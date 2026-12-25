@@ -8,6 +8,7 @@
 import type { Host } from '../api/types';
 import type { Tone } from '../components/ui/tones';
 import { ACQUISITION_LABEL, ACQUISITION_TONE, isNotAcquired } from './acquisition';
+import { movesBack, returnUndecided } from './returns';
 import { stepsActive } from './status';
 import { keepsData, movesToRescue, placeInLine, rescueRequired, rescueUnknown, showsRescuePanel, stillInRescue } from './waiting';
 
@@ -99,6 +100,7 @@ function rescueWords(host: Waiting): PhaseWords | null {
   switch (rescue.state) {
     case 'Moving': {
       const place = placeInLine(host);
+      if (movesBack(host)) return words(place ? `restarted, waits to be moved back: ${place}` : 'restarted, moving back to the rescue system', 'accent');
       return words(place ? `waits to move to the rescue system: ${place}` : 'moving to the rescue system', 'accent');
     }
     case 'NoAnswer':
@@ -112,6 +114,7 @@ function rescueWords(host: Waiting): PhaseWords | null {
   if (phase !== 'Pending' || !rescueRequired(host)) return null;
   // The move needs an address: nothing that a person does there helps.
   if (!host.ipv4) return words('cannot wait in the rescue system', 'warning');
+  if (returnUndecided(host)) return words('restarted, not moved back yet', 'info');
   if (keepsData(host)) return null;
   const failed = host.moveFailed ?? '';
   return failed ? words('the move to the rescue system failed', 'warning', failed) : words('not in the rescue system', 'info');

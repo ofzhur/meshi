@@ -33,7 +33,7 @@ export function loginProblem(host: HostDetail): string | null {
 
 /** Why a host's login cannot be removed now, as the API refuses it; null when it can, also of a host that its account lost. */
 export function removeLoginProblem(host: HostDetail): string | null {
-  return busyProblem(host) ?? null;
+  return busyProblem(host, true) ?? null;
 }
 
 /**

@@ -200,7 +200,7 @@ func anewText(look *waitingLook, w *v1alpha1.HostWaiting, waits, still bool) str
 		return "the server is not in the rescue system any more (" + look.why + ")"
 	case look.found == foundLocked, look.found == foundKeyless:
 		return "the server does not wait ready any more (" + look.why + ")"
-	case look.found == foundThere && w.ReadyAt == nil:
+	case look.found == foundThere && !w.MadeReady():
 		return "nobody made the rescue system ready that the server is in, and it may take passwords"
 	case look.found == foundThere:
 		return "somebody asked for a restart of the server a moment ago"

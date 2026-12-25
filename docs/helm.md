@@ -63,7 +63,8 @@ flags of [the design](design.md#flags-meshi):
 --max-automatic-operations-per-account=2  maxAutomaticOperationsPerAccount: hosts of an account meshi
                                      acquires by itself at once
 --acquisition-for-new-accounts=true  acquisition.enabledForNewAccounts: accounts added in the UI or through
-                                     the API have their hosts acquired unless they say otherwise
+                                     the API have their hosts acquired unless they say otherwise, and
+                                     with an SSH key their servers wait in the rescue system
 --ump-storage=https://...            ump.storage, when set: where the published OS profiles are read
 --ump-rescue-version=...             ump.rescueVersion, when set: the version of ump's rescue image an
                                      install loads
@@ -365,8 +366,11 @@ Things to know:
   `acquisition.enabled: true`, without which Kubernetes refuses the
   account, and a key Secret. The upgrade that sets it restarts no server:
   the hosts whose servers do not wait there become `Pending` until somebody
-  moves them. Without the value the UI asks once what the account is to do;
-  write `false` to answer it. The chart writes a `false` like a `true`, as
+  moves them. From then on meshi [moves a server
+  back](hosts.md#when-a-server-that-waits-restarts) that restarts while it waits
+  there. An account from values never has this by itself, though a new one from
+  the UI or the API does. Without the value the UI asks once what the account
+  is to do; write `false` to answer it. The chart writes a `false` like a `true`, as
   for `registerKey` below.
 - **`acquisition.rescue.trustFirstHostKey: true`** is what an account of
   type `hetzner-cloud` needs to use the rescue system: for [acquiring a host

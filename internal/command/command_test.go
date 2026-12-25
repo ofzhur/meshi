@@ -616,6 +616,27 @@ func TestRestoreBesideLog(t *testing.T) {
 	}
 }
 
+// TestRestoreWithServersThatWaited: the command says what a restore changes for the
+// servers that waited in the ISP's rescue system, where the backup has any.
+func TestRestoreWithServersThatWaited(t *testing.T) {
+	s := newSite(t)
+	s.store(func(c client.Client) {
+		h := &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "node-1"}, Spec: v1alpha1.MeshiHostSpec{AccountRef: v1alpha1.LocalReference{Name: "main"}, ServerID: "4711"}}
+		if err := c.Create(t.Context(), h); err != nil {
+			t.Fatal(err)
+		}
+		at := metav1.Now()
+		h.Status.Waiting = &v1alpha1.HostWaiting{State: v1alpha1.WaitingReady, Since: at, ReadyAt: &at}
+		if err := c.Status().Update(t.Context(), h); err != nil {
+			t.Fatal(err)
+		}
+	})
+	s.want(0, `Wrote the backup .*`, `^$`, "", "database", "backup", s.file("backup.db"))
+	const said = `such as a reboot that went through since\.\n`
+	s.want(0, `The database \S+/meshi\.db is now .*`+said+`Servers that waited in the rescue system at the time of the backup may be in use since: meshi moves none of them back there by itself until it has found it there again\.\n`,
+		`"event":"database.restored"`, "", "database", "restore", s.file("backup.db"), "--yes")
+}
+
 // TestStoppedFlags: what a running meshi knows, a stopped one has to be
 // told.
 func TestStoppedFlags(t *testing.T) {

@@ -245,6 +245,8 @@ export interface AcquisitionForm {
   acquire: boolean;
   /** Trust the first host key of a rescue system; it counts where the ISP reports none, and goes with required there. */
   trust: boolean;
+  /** Nobody touched the box for required: it is on where the account has a key, and the question stays open where not (asPreset). */
+  preset?: boolean;
 }
 
 /** Whether the account's servers get in by a first host key: what the box for that shows. */
@@ -264,6 +266,16 @@ export function trustsByOldSetting(saved: AccountInspection | null): boolean {
 /** What the servers of an account lack to wait in the rescue system: isp is what its ISP cannot do (ispLacks). */
 export function rescueLacks(isp: string, withKey: boolean): string {
   return isp || (withKey ? '' : NO_KEY);
+}
+
+/** What the add dialog shows and sends: its own answer for required follows the key, as long as nobody gave another. */
+export function asPreset(f: AcquisitionForm, withKey: boolean): AcquisitionForm {
+  return f.preset ? { ...f, required: withKey } : f;
+}
+
+/** The same after somebody changed something in what the dialog showed. */
+export function changedPreset(shown: AcquisitionForm, next: AcquisitionForm): AcquisitionForm {
+  return shown.preset && next.required === shown.required ? next : { ...next, preset: false };
 }
 
 /** The setting of a new account; undefined where the form could not ask. */
@@ -287,7 +299,11 @@ export interface AddForm {
   acquisition: AcquisitionForm;
 }
 
-/** An empty form; acquisition is how examining the hosts starts (info's acquisitionDefault). */
+/**
+ * An empty form; acquisition is how examining the hosts starts (info's
+ * acquisitionDefault). Where that is off, so is having their servers wait in
+ * the rescue system, which takes it along.
+ */
 export function newAddForm(type: ProviderType | undefined, namespace: string, acquisition = false): AddForm {
   return {
     type: type?.name ?? '',
@@ -301,7 +317,12 @@ export function newAddForm(type: ProviderType | undefined, namespace: string, ac
     paused: false,
     hostLabels: [],
     inspection: emptyInspection(),
-    acquisition: { required: RESCUE_FOR_NEW_ACCOUNTS, acquire: acquisition, trust: false },
+    acquisition: {
+      required: RESCUE_FOR_NEW_ACCOUNTS && acquisition,
+      acquire: acquisition,
+      trust: false,
+      preset: RESCUE_FOR_NEW_ACCOUNTS && acquisition,
+    },
   };
 }
 
@@ -345,7 +366,8 @@ export function checkAddForm(f: AddForm, type: ProviderType | undefined): Record
   const { errors } = labelsFromRows(f.hostLabels);
   const labelProblem = errors.find(Boolean);
   if (labelProblem) e.hostLabels = labelProblem;
-  return { ...e, ...checkInspection(f.inspection), ...checkRescue(f.acquisition, rescueLacks('', withKey(f.inspection))) };
+  const key = withKey(f.inspection);
+  return { ...e, ...checkInspection(f.inspection), ...checkRescue(asPreset(f.acquisition, key), rescueLacks('', key)) };
 }
 
 /** Whether the account logs in with a key after the form is saved. */
@@ -382,8 +404,10 @@ export function addFormBody(f: AddForm, type: ProviderType | undefined): Account
   if (f.inspection.enabled) body.inspection = inspectionInput(f.inspection);
   // Always as the form shows it: the server's defaults may change meanwhile,
   // and the question is not asked again.
-  const rescue = newRescue(f.acquisition, f.type, withKey(f.inspection));
-  body.acquisition = { enabled: f.acquisition.required || f.acquisition.acquire, ...(rescue ? { rescue } : {}) };
+  const key = withKey(f.inspection);
+  const acquisition = asPreset(f.acquisition, key);
+  const rescue = newRescue(acquisition, f.type, key);
+  body.acquisition = { enabled: acquisition.required || acquisition.acquire, ...(rescue ? { rescue } : {}) };
   return body;
 }
 

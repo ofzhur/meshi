@@ -68,8 +68,11 @@ func (l *line) asks(name string, what func(*v1alpha1.MeshiHost)) *v1alpha1.Meshi
 
 func (l *line) turn(name string) moveTurn {
 	l.t.Helper()
-	h := &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name}}
-	got, err := l.q.turn(context.Background(), l.c, Options{}.withDefaults(nil), l.acct, h, "id-"+name, l.now)
+	h := &v1alpha1.MeshiHost{}
+	if err := l.c.Get(context.Background(), types.NamespacedName{Namespace: "ns", Name: name}, h); err != nil {
+		h = &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name}} // (not there yet)
+	}
+	got, err := l.q.turn(context.Background(), l.c, Options{}.withDefaults(nil), l.acct, h, "id-"+name, v1alpha1.ReturnAsked(h), l.now)
 	if err != nil {
 		l.t.Fatal(err)
 	}

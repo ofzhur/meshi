@@ -55,6 +55,13 @@ export const RESCUE_ACCOUNT = 'rescue-demo';
 export const SPARE = { namespace: 'default', name: `${RESCUE_ACCOUNT}-2345721`, title: 'rack-spare-01' };
 export const STUBBORN = { namespace: 'default', name: `${RESCUE_ACCOUNT}-2345722`, title: 'rack-spare-02' };
 
+// The fake ISP of these servers, as it says itself (webServer.wait in
+// playwright.config.ts), and the login it takes: for somebody who restarts a
+// server there, and not in meshi.
+export const rescueISP = () => process.env.MESHI_E2E_RESCUE_ISP ?? '';
+export const ROBOT_LOGIN = 'dev-robot-login';
+export const ROBOT_PASSWORD = 'dev-robot-password';
+
 // The sign-in suites (E2E_SUITE=auth, the auth-*.spec.ts files) run
 // against dev servers of their own:
 //

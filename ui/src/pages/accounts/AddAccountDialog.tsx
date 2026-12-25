@@ -22,6 +22,8 @@ import { providerLabel } from '../../lib/providers';
 import { cn } from '../../lib/util';
 import {
   addFormBody,
+  asPreset,
+  changedPreset,
   checkAddForm,
   defaultCredentials,
   labelsFromRows,
@@ -109,6 +111,7 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
 
   const title = step === 'type' ? 'Add an ISP account' : `Add a ${type ? providerLabel(type.name) : ''} account`;
   const namespaces = writableNamespaces(grant, info);
+  const acquisition = asPreset(form.acquisition, withKey(form.inspection));
 
   return (
     <Dialog
@@ -290,8 +293,8 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
           <section aria-label="Acquisition" className="rounded-lg border border-border p-3">
             <RescueFields
               provider={form.type}
-              value={form.acquisition}
-              onChange={(acquisition) => set({ acquisition })}
+              value={acquisition}
+              onChange={(next) => set({ acquisition: changedPreset(acquisition, next) })}
               withKey={withKey(form.inspection)}
               hasSSH={form.inspection.enabled}
               passwordGoesOut={form.inspection.enabled && passwordGoesOut(form.inspection)}

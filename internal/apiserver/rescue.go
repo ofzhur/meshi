@@ -27,16 +27,19 @@ import (
 
 // rescueForNewAccounts is whether an account that is created without saying so
 // (acquisition.rescue.required left out) requires that its servers wait in the
-// rescue system, where they can (requiredByDefault). It becomes true with the
-// change that has meshi move a server back by itself that restarted while it
-// waited: until then such an account would lose its Available hosts to every
-// power cut, and wait for a person each time.
-const rescueForNewAccounts = false
+// rescue system, where they can (requiredByDefault). The UI's add dialog starts
+// its box the same way. It is about new accounts alone, and of those only about the
+// ones that are made here: no other account ever requires it unless somebody says so,
+// neither one that is there nor one from git, the chart or kubectl.
+const rescueForNewAccounts = true
 
 // requiredByDefault is spec.acquisition.rescue of a new account that does not
 // say whether its servers are to wait in the rescue system; on is
 // rescueForNewAccounts. nil leaves the question open: the account does not have
-// what it needs, or on is false.
+// what it needs (acquisition, and an SSH key: every ISP that meshi knows has a
+// rescue system), or on is false. It does not trust the first host key of a rescue
+// system for anybody: where the servers cannot wait without that, the answer says so
+// (AccountRescue.Problem).
 func requiredByDefault(on bool, a *v1alpha1.MeshiAccount) *v1alpha1.RescueSpec {
 	if !on || !v1alpha1.AcquisitionEnabled(a) || a.Spec.Inspection == nil || a.Spec.Inspection.SSHKeyRef == nil {
 		return nil
@@ -104,6 +107,12 @@ func (in *rescueInput) apply(old *v1alpha1.RescueSpec) *v1alpha1.RescueSpec {
 		return nil
 	}
 	return out
+}
+
+// answers says whether the request says anything of whether the account's servers
+// are to wait in the rescue system: yes, no, or that this stays open (null).
+func (in *acquisitionInput) answers() bool {
+	return in.Rescue.Null || in.Rescue.Set && in.Rescue.Value.Required.Set
 }
 
 // requires says whether the request asks for hosts that are Available only
@@ -177,11 +186,12 @@ func rescueAudit(before, after *v1alpha1.MeshiAccount) map[string]string {
 }
 
 // errNoRescueSetting is the answer to a request that sets
-// spec.acquisition.rescue where the CRD in the cluster does not have it.
+// spec.acquisition.rescue where the CRD in the cluster does not have it, and to
+// one for a new account that would have it by default (requiredByDefault).
 func errNoRescueSetting() error {
 	return newError(http.StatusInternalServerError, CodeInternal,
 		"the MeshiAccount CRD in the cluster (meshiaccounts.%s) is older than meshi and does not know spec.acquisition.rescue; "+
-			"upgrade meshi's CRDs (docs/install.md), then try again, or leave acquisition.rescue out", v1alpha1.GroupVersion.Group)
+			"upgrade meshi's CRDs (docs/install.md), then try again, or send acquisition.rescue: null", v1alpha1.GroupVersion.Group)
 }
 
 // unknownRescueSetting says whether err is of a strict write whose
@@ -268,9 +278,18 @@ func newRescue(h *v1alpha1.MeshiHost) *HostRescue {
 		return nil
 	}
 	state, why := v1alpha1.RescueState(h)
-	out := &HostRescue{State: state, Message: why}
+	out := &HostRescue{State: state, Message: why, Returns: []time.Time{}}
 	if w := h.Status.Waiting; w != nil {
+		for _, at := range w.Returns {
+			out.Returns = append(out.Returns, at.UTC())
+		}
 		out.Runs, out.Since, out.ReadyAt, out.By, out.Clean = string(w.Runs), timePtr(&w.Since), timePtr(w.ReadyAt), w.By, w.Clean
+		out.OwnSystemKnown = len(w.OwnKeys) > 0
+	}
+	switch v1alpha1.ComputePhase(h) {
+	case v1alpha1.HostArchived, v1alpha1.HostMissing: // (nobody looks at them)
+	default:
+		out.Undecided = v1alpha1.InRescueCondition(h) != nil && v1alpha1.ReturnOpen(h, time.Now())
 	}
 	if state != v1alpha1.InRescueMoving {
 		return out

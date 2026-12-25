@@ -21,6 +21,7 @@ import { disksVersion, disksWordLabel, lookedFrom } from '../../lib/disks';
 import { heldText } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { refusalText, refusedFor } from '../../lib/makeReady';
+import { returnUndecided, returnWaits, takesReturn } from '../../lib/returns';
 import { resetAsk, shutdownSteps, type ResetAsk } from '../../lib/shutdown';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { decidesThen, keepsDataText, mayBeInRescue, rescueRequired, rescueUnknown, stillInRescue, type RescueThen } from '../../lib/waiting';
@@ -92,7 +93,9 @@ export function RescueDialog({
     disks.isPending ? 'reading' : wish ? (plan?.hash || 'asking') : known === 'decided' ? answer?.decision?.hash : [known, answer?.decision?.hash, past],
     [seen.disks?.word, seen.disks?.sentence, seen.disks?.at, answer?.survey?.hash],
     [host.power, stillInRescue(host), host.rescue?.state === 'NoAnswer', rescueUnknown(host), host.disks?.word === 'blank', nothingToLose, reset],
+    [returnWaits(host), returnUndecided(host)],
   ]);
+  const taken = takesReturn(host, then);
   const busy = decide.isPending || move.isPending;
 
   const ask = async () => {
@@ -145,6 +148,11 @@ export function RescueDialog({
       )}
       <p>{ACTION_HELP['acquire-rescue']}</p>
       <Afterwards host={host} then={then} onThen={setThen} />
+      {taken && (
+        <p className="font-medium" data-testid="takes-return">
+          {taken}
+        </p>
+      )}
       {then === 'wait' && (
         <>
           {disks.isPending ? (

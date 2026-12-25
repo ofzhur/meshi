@@ -631,6 +631,8 @@ func (t *rescueTrip) press(ctx context.Context, p *rescueProvider, key accountKe
 	switch {
 	case err != nil:
 		return stepFailed(err)
+	case state == provider.PowerOff && t.returns():
+		return stepFailed(t.isOffText())
 	case state == provider.PowerOff:
 		// one that somebody switched off since the check stays off in a cleanup, and
 		// nobody knows how it went off
@@ -650,6 +652,8 @@ func (t *rescueTrip) press(ctx context.Context, p *rescueProvider, key accountKe
 			return stepFailed(err)
 		}
 		return t.toStart("the server restarted into the rescue system by itself")
+	case t.returnsTo(keys, runs) != nil:
+		return stepFailed(t.returnsTo(keys, runs))
 	case runs == runsNothing:
 		sh.Reset = resetNothing
 		return t.toStart("there is no system to shut down; restarting the server into the rescue system next")
@@ -797,7 +801,7 @@ func (t *rescueTrip) goesDown(ctx context.Context, p *rescueProvider, key accoun
 			waits = "the server answers nothing; waiting until the provider says that it is off"
 		}
 	}
-	if !sh.Accepted && !sh.Again && state == provider.PowerOn && passed(sh.PressedAt, resetTakes, now) {
+	if !sh.Accepted && !sh.Again && state == provider.PowerOn && passed(sh.PressedAt, resetTakes, now) && t.mayCutOld(ctx) == nil {
 		if out, ok := t.armedStill(ctx, p, key); !ok {
 			return out
 		}
@@ -808,7 +812,7 @@ func (t *rescueTrip) goesDown(ctx context.Context, p *rescueProvider, key accoun
 		if err != nil {
 			logf.FromContext(ctx).Info("whether the server may be reset could not be read", "error", err.Error())
 		}
-		if may != "" {
+		if may != "" && t.mayCutOld(ctx) == nil {
 			sh.Reset = may
 			return t.toStart(fmt.Sprintf("the server did not shut down within %d minutes; resetting it into the rescue system next", int(hardAfter.Minutes())))
 		}
@@ -960,6 +964,9 @@ func (t *rescueTrip) toRescue(ctx context.Context, signer ssh.Signer, pub sshkey
 			if sh.Reset == "" {
 				return stepNext(v1alpha1.StepShutDown).with(t.checkpoint(), "the server runs, and may not be reset any more"), false
 			}
+			if err := t.mayCutOld(ctx); err != nil {
+				return stepFailed(err), false
+			}
 		}
 		switch t.off = state == provider.PowerOff; {
 		case t.off && rec.pressed():
@@ -1051,6 +1058,9 @@ func (t *rescueTrip) watch(ctx context.Context, p *rescueProvider) stepOutcome {
 	seen, key := t.look(ctx)
 	other := t.otherSystem(key)
 	if other && (t.reported(key) || t.inMemory(ctx, key)) {
+		if t.somebodysRescue(key, sh.PressedAt) {
+			return t.leaves(leftOther, provider.PowerOn)
+		}
 		sh.Restarted, sh.OffAgain, sh.Silent, rec.ResetAt = true, false, false, ptrTime(now)
 		back.SentAt, back.Accepted, back.HostKey = nil, false, ""
 		return t.bootDisks(ctx, p)
@@ -1118,7 +1128,8 @@ func (t *rescueTrip) powerOn(ctx context.Context, p *rescueProvider) stepOutcome
 // to its start got lost: a reset does nothing to it at some providers, so that it
 // is switched on. One that is on is reset only where that may cut off what runs
 // there (mayCut). Else that is asked to shut down once more, and watch starts the
-// server once it is off.
+// server once it is off. A move back, which nobody asked for, does neither: somebody
+// may have started the server since, and use it.
 func (t *rescueTrip) wake(ctx context.Context, p *rescueProvider, reset func() stepOutcome) stepOutcome {
 	sh, now := t.rec.Shut, t.s.r.now()
 	if sh == nil {
@@ -1135,12 +1146,18 @@ func (t *rescueTrip) wake(ctx context.Context, p *rescueProvider, reset func() s
 		sh.OffAgain, sh.Restarted = true, false
 		return t.powerOn(ctx, p)
 	}
-	may, merr := t.mayCut(ctx)
+	var may bool
+	var merr error
+	if !t.returns() {
+		may, merr = t.mayCut(ctx)
+	}
 	switch {
 	case may:
 		return reset()
 	case err != nil || merr != nil:
 		return stepFailed(errors.Join(err, merr))
+	case state == provider.PowerOn && t.returns():
+		return t.leaves(leftSilent, state)
 	case state == provider.PowerOn:
 		sh.PressedAt, sh.Answer, sh.Down, sh.Silent = nil, "", false, true
 		return t.askDown(ctx, p)

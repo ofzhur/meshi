@@ -137,6 +137,9 @@ func stay(ctx context.Context, s *stepRun) stepOutcome {
 			from = *op.StartedAt
 		}
 		next.SeenReady(h.Status.Waiting, from, metav1.NewTime(now))
+		if was := h.Status.Waiting; was != nil && trip.returns() {
+			next.Returns = was.Returns // (a person's move begins anew)
+		}
 		changeWaiting(h, next, op, now)
 	}})
 	// A CRD older than meshi would drop status.waiting without a word, and the

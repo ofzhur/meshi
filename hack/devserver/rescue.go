@@ -138,8 +138,9 @@ func answers(facts string) func(*installtest.Command) (int, bool) {
 	}
 }
 
-// printRescue says in the banner what the rescueServers are there for.
-func printRescue(w io.Writer) {
+// printRescue says in the banner what the rescueServers are there for, and how
+// to restart one at its fake ISP, which is at url.
+func printRescue(w io.Writer, url string) {
 	for _, srv := range rescueServers() {
 		if srv.ignoresButton {
 			fmt.Fprintf(w, `
@@ -156,7 +157,12 @@ its host's page, and leaves the server there if you ask for that. Install OS…
 goes through too, and starts from there while the server waits.
 The UI asks what Available is to mean in %s: have its servers wait in the
 rescue system, and the host is Pending until you make the server ready for an
-install.
-`, srv.name, rescueAccount, rescueAccount)
+install. Nobody asked for it in meshi when somebody restarts it at its ISP:
+
+  curl -u %s:%s -d type=hw %s/reset/%d
+
+Where Available means that here, meshi moves a server back that waited: Check
+again on its host's page has it see the restart sooner.
+`, srv.name, rescueAccount, rescueAccount, RobotLogin, RobotPassword, url, srv.number)
 	}
 }

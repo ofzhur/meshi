@@ -59,7 +59,9 @@ how people sign in and what they may do.
   changes no server and adds at most the account's public key at the ISP
   ([the key at the ISP](#the-key-at-the-isp)); an SSH
   inspection only reads; a server boots into a rescue system only when a
-  person asked for that.
+  person asked for that, or when it had waited there and restarted, in an
+  account that has its servers wait there ([back after a
+  restart](#back-after-a-restart)).
 
 ## Objects
 
@@ -1719,12 +1721,15 @@ as `Acquired` has it for the acquisition. The code is in
   no move: it takes no turn in the queue below, and `Moving` never speaks of
   it.
 - **Nobody answered.** `required` is a pointer: absent, false and true are
-  three things. The UI asks where it is absent, and meshi never writes it
-  by itself, so an object in git stays what it is. The API does not turn it
-  on for a new account that does not say (`rescueForNewAccounts`), nor does
-  the UI's dialog (`RESCUE_FOR_NEW_ACCOUNTS`): meshi does not move a server
-  back that restarted, and such an account would lose its `Available`
-  hosts to every power cut.
+  three things. The UI asks where it is absent, and no controller ever writes
+  it, so an object in git stays what it is.
+- **New accounts have it.** The API turns it on for a new account that does not
+  say, where its acquisition is on and it has a key (`requiredByDefault`,
+  `rescueForNewAccounts`), and the UI's dialog starts with it
+  (`RESCUE_FOR_NEW_ACCOUNTS`). So `Available` has one meaning for the accounts
+  that are added from now on. The trust in the first host key that Hetzner Cloud
+  needs is never assumed: the UI sends it, and says so in the dialog, and the API
+  answers what is missing (`problem`).
 - **What an account lacks** is not in the CRD, but for `enabled`: the key,
   the ISP's capabilities and the trust in the first host key are checked by
   the API (`RescueSettingProblem`), which also refuses to take them away.
@@ -1733,6 +1738,87 @@ as `Acquired` has it for the acquisition. The code is in
 - **An older CRD** would drop the setting without a word. So the API checks
   a write that has it with a dry run and strict field validation, and
   answers `500` (`checkRescueSetting`).
+
+### Back after a restart
+
+A server that waits and restarts runs its old system. Where the account requires that
+its servers wait, meshi moves it back ([hosts](hosts.md#when-a-server-that-waits-restarts)).
+It is the only restart that nobody asks for, so its rules go before its comfort: where
+anything is open, the server runs on. The code is in `internal/controller/returns.go`, and
+what a move back is (`IsReturn`), how often it may be (`MaxReturns`) and which of them
+count in `api/v1alpha1/returns.go`.
+
+- **The move is an `acquire-rescue` with `then=wait`**, asked for in the annotation as
+  everybody's, with `requestedBy` `meshi` and the `reason` `restarted`. So it has the
+  clean shutdown, the queue, the checkpoint after a restart of meshi, the cancel and the
+  history of any move. There is no state of its own: `NotThere` is written first, with
+  what runs, and `Moving` follows from the request (`RescueState`).
+- **Whose system it is.** `status.waiting.ownKeys` are the host keys that the system
+  showed right before it was shut down. The look says whether one of them answers
+  (`waitingLook.old`); a system that only shows a key which a login recorded is the
+  server's own too, but not moved.
+- **What this process saw.** `status.waiting.readyAt` says when the server was last
+  found waiting, but a restored database, a copy of one, a cluster or a machine set
+  back to a snapshot say so too, and mean what was. So `returnNotes` keeps in memory
+  which servers this meshi found waiting itself, and when. A server that it has not
+  seen, or not within 2 hours by both, is left to a person. The price: one that
+  restarts while meshi is restarted is not moved back.
+- **What takes a server out of meshi's hands** also takes it out of these notes: its host
+  held, claimed, archived, not listed, in maintenance or deleted, its data to be kept,
+  its account paused, gone or without the setting, every operation that somebody asked
+  for and that does something to the server, and every look that finds it out of the
+  rescue system for something else than its old system, or not ready there (`mindLeft`).
+  When that is over, meshi has to find the server waiting once more. So the reason on the host is in
+  the past: it is what was so when meshi decided.
+- **Undecided.** Whatever finds the restart writes `it restarted: its own system runs
+  again` alone. For 2 hours that means that nobody has decided yet (`ReturnOpen`), and
+  the loop looks at the server within about a minute: it asks for the move, or writes
+  why it does not after these words. The API says so as `rescue.undecided`.
+- **The same server twice.** Right before the start `twin` looks for another account of
+  the namespace with the same ISP and the same server, and ends the move where there is
+  one. Accounts of other namespaces are not compared: their people may not learn of each
+  other.
+- **The rules are asked four times** (`notBack`): in the look that finds the restart; on
+  the copy of the host that the request is written to; on the copy that the move's
+  start is written to, read from the API server and not from the cache; and with every
+  record until the server was asked to shut down (`returnGuard`). After that only
+  somebody who takes the server stops it, until it starts into the rescue system. Each
+  is a write that is locked to the version it read: who was first wins, and meshi reads
+  again.
+- **The data is to be kept.** An install that keeps it starts from the system on the
+  disks (`WaitingKeepProblem`), so that a move back would only be in its way. What the
+  host says of its disks does not follow the decision while a move waits or runs
+  (`noteDisks`). So `kept` reads the decision itself, before the move's turn and with
+  every record until the server starts into the rescue system.
+- **Right before the shutdown, and before a reset**, the server has to show one of the
+  old keys (`returnsTo`, `mayCutOld`). One that answers nothing, or anything else, is
+  neither pressed nor reset, and one that is off is not started: somebody may have
+  switched it off. The cleanup goes by the same, also a day later, by another meshi or
+  after a restore: a server that is on and answers nothing is left as it is (`wake`),
+  and so is one in a rescue system that may be somebody else's (`somebodysRescue`).
+  Other moves reset such a server where a decision allows it, as a person asked for
+  them.
+- **How often.** `status.waiting.returns` has the starts of the last three, written with
+  the start itself, so that no restart, failure or cancel loses one; the notes count them
+  too, for a clock that is set. A person's move empties the list. A CRD that is older than
+  meshi drops it without a word: the move ends then, before it touches anything.
+- **It ends once.** A move back that is refused, fails or is cancelled is not asked for
+  again: the host says why, and a person decides. The cleanup starts a server that this
+  move had shut down from its disks again, as for one that did not wait: it is never left
+  off.
+- **A request of meshi's stands in nobody's way** until it has its turn: the API writes a
+  person's move, power action, install or hold over it, and archives the host
+  (`takesReturnsPlace`), locked to the request that it replaces. In the queue it comes
+  behind all of theirs, and one of the three moves at a time is meshi's at most
+  (`MaxReturnsAtOnce`). One whose server answers nothing at its turn gives the turn away
+  (`putOff`): it looks once a minute without one, no other waits for it, and it asks for a
+  turn again once the server answers. One that waited for more than the 2 hours ends.
+- **A restored database.** `meshi database restore` empties `readyAt`
+  (`Restored.Unseen`), so that no server counts as seen by its word. `readyFrom` stays, so
+  that the first look makes the host `Ready` again where the server waits.
+- **The walks** (`returns_walks_test.go`) have servers restart at any moment, taken away,
+  given back and moved, and meshi restarted in between, and compare what the ISP was asked
+  for with these rules.
 
 ### The queue of the moves
 
@@ -1769,7 +1855,8 @@ the numbers in `api/v1alpha1/moves.go`):
   next move can start. It is written where it changed. The API works out a
   move's place anew for each answer (`MovesInLine`), and does not wait for
   that.
-- **The order** is that in which people asked, then the name. It is worked
+- **The order** is that in which people asked, then the name; the moves that
+  [meshi asked for](#back-after-a-restart) come after all of them. It is worked
   out from the hosts each time, and nowhere stored.
 - **What counts.** The queue remembers the moves that this process started
   within the hour, as the cache may lack them for a moment. Those before it
@@ -2883,7 +2970,7 @@ begins with a word is [a command](#the-commands), with flags of its own
 | `--default-sync-interval` | `15m` | an account's syncInterval when it sets none |
 | `--max-concurrent-operations` | `4` | host operation steps that run at once |
 | `--max-automatic-operations-per-account` | `2` | hosts of an account meshi acquires by itself at once, at least 1 ([the queue](#the-queue)) |
-| `--acquisition-for-new-accounts` | true | accounts created through the API or in the UI that do not say have `spec.acquisition.enabled`; not those of kubectl or the chart |
+| `--acquisition-for-new-accounts` | true | accounts created through the API or in the UI that do not say have `spec.acquisition.enabled`, and with an SSH key also `rescue.required`; not those of kubectl or the chart |
 | `--ump-storage` | `https://ump.zhurko.de/dl` | base URL of ump's storage, where the published OS profiles are read; `http` or `https`, without an `@` (a user or a password), `?` or `#` |
 | `--ump-rescue-version` | `2026.12.16` (`DefaultRescueVersion`) | the version of ump's rescue image an install loads; letters, digits, dots, hyphens and underscores, at most 64; its installer must run detached |
 | `--auth-mode` | `token` | `token` or `none` |

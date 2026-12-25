@@ -197,10 +197,10 @@ func availableAfter(h *v1alpha1.MeshiHost, n int) int {
 func (g *gate) looks() {
 	g.t.Helper()
 	h := g.host(readyThere)
-	if !loopLooks(h, nil) {
+	if !g.hosts.loopLooks(h, nil) {
 		g.t.Fatalf("the loop does not look at %s, %s", h.Name, h.Status.Phase)
 	}
-	if err := g.hosts.writeWaiting(context.Background(), h, &waitingLook{at: h.Status.Waiting.DeepCopy(), found: foundThere}, false, g.clock.Now()); err != nil {
+	if _, err := g.hosts.writeWaiting(context.Background(), h, &waitingLook{at: h.Status.Waiting.DeepCopy(), found: foundThere}, false, g.clock.Now()); err != nil {
 		g.t.Fatal(err)
 	}
 }
@@ -354,13 +354,13 @@ func TestRestoredAndSilent(t *testing.T) {
 	g.changeHost(readyThere, func(h *v1alpha1.MeshiHost) { h.Spec.Archive = &v1alpha1.HostArchive{ArchivedAt: metav1.Now()} })
 	g.run(readyThere)
 	g.changeHost(readyThere, func(h *v1alpha1.MeshiHost) { h.Spec.Archive = nil })
-	if loopLooks(g.host(readyThere), nil) {
+	if g.hosts.loopLooks(g.host(readyThere), nil) {
 		t.Error("the loop looks at a host that still says that it is archived")
 	}
 	g.run(readyThere)
 	h := g.host(readyThere)
 	entries := len(h.Status.History)
-	if err := g.hosts.writeWaiting(context.Background(), h, &waitingLook{at: h.Status.Waiting.DeepCopy(), found: foundSilent}, false, g.clock.Now()); err != nil {
+	if _, err := g.hosts.writeWaiting(context.Background(), h, &waitingLook{at: h.Status.Waiting.DeepCopy(), found: foundSilent}, false, g.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	g.expectSays(readyThere, v1alpha1.HostPending, v1alpha1.InRescueNoAnswer, silentText)

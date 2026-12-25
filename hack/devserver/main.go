@@ -423,7 +423,7 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		r.publicURL, r.idps, r.boot = cfg.publicURL, idps, boot
 		authBanner = func(w io.Writer) { printAuthBanner(w, cfg, boot, idps, authFile, st) }
 	}
-	printBanner(stdout, base, cfg, st, robotURL, cloudURL, storageURL, tmp, auditPath, sshd, authBanner)
+	printBanner(stdout, base, cfg, st, robotURL, cloudURL, rescueURL, storageURL, tmp, auditPath, sshd, authBanner)
 	if cfg.ready != nil {
 		cfg.ready(r)
 	}
@@ -747,7 +747,7 @@ func waitHealthy(ctx context.Context, url string, done <-chan error) error {
 	}
 }
 
-func printBanner(w io.Writer, base string, cfg config, st *store, robotURL, cloudURL, storageURL, tmp, auditLog string, logins *sshServers, auth func(io.Writer)) {
+func printBanner(w io.Writer, base string, cfg config, st *store, robotURL, cloudURL, rescueURL, storageURL, tmp, auditLog string, logins *sshServers, auth func(io.Writer)) {
 	fmt.Fprintf(w, `
 meshi (version %s) is running, with %s and fake Hetzner APIs.
 
@@ -791,7 +791,7 @@ real server.
 `, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, auditLog, syncInterval, rescueSyncInterval)
 	logins.printLogins(w)
 	logins.printTakeover(w)
-	printRescue(w)
+	printRescue(w, rescueURL)
 	if auth != nil {
 		auth(w)
 	}

@@ -219,6 +219,7 @@ session routes); unknown JSON fields are `400`.
     "state": "Succeeded",
     "message": "",
     "requestedBy": "token:admin",
+    "reason": "",
     "requestedAt": "2026-12-12T10:01:00Z",
     "startedAt": "2026-12-12T10:01:01Z",
     "finishedAt": "2026-12-12T10:01:04Z",
@@ -286,7 +287,7 @@ session routes); unknown JSON fields are `400`.
   ```json
   {"state": "Ready", "message": "ready in the rescue system", "runs": "",
    "since": "2026-12-23T18:40:12Z", "readyAt": "2026-12-23T19:10:12Z", "by": "user:anna", "clean": true,
-   "before": null}
+   "returns": [], "before": null}
   ```
 
   `state` is `Ready` (it let meshi in when it was last asked), `Moving` (it
@@ -309,7 +310,14 @@ session routes); unknown JSON fields are `400`.
   does, and `readyAt` when the rescue system last let meshi in, to about
   half an hour (`null` for one that nobody made ready). `by` is who moved the
   server there, or
-  took it out; `""` where nobody asked for it, as after a power cut. The
+  took it out: `meshi` where that moves the server back after a restart, and `""`
+  where nobody asked for it, as after a power cut. `returns` are the times at which
+  meshi began to move the server [back by
+  itself](hosts.md#when-a-server-that-waits-restarts) since somebody moved it there,
+  at most the last three. `undecided` is `true` while meshi has yet to say whether it
+  moves a server back that restarted, for a minute or two; `message` says why not after
+  that, or a move is asked for. `ownSystemKnown` says whether meshi knows a host key of
+  the server's own system: it moves back no other. The
   host's `phase` depends on it only where the account requires that its
   servers wait there; `conditions` has `InRescue` then, with `state` as its
   reason. `clean` says how the server's own system
@@ -888,12 +896,17 @@ AccountCreate:
   (`acquisition.enabled: must be true or false`).
 - `acquisition.rescue` is optional. `required` `true` has a host be
   `Available` only while its server [waits in the rescue
-  system](accounts.md#servers-that-wait-in-the-rescue-system). A new
-  account does not have it unless the request says so. Left out, the
-  question stays open and the UI asks it; `false` answers it.
+  system](accounts.md#servers-that-wait-in-the-rescue-system), and meshi move a
+  server [back by itself](hosts.md#when-a-server-that-waits-restarts) that restarted
+  there. **Left out for a new account, it is `true`** where acquisition is on and the
+  account has an SSH key: send `false` for hosts that are `Available` whatever their
+  servers run. Without acquisition or a key the question stays open, and the UI asks
+  it; so it does with `null`.
   `trustFirstHostKey` `true` has meshi trust [a rescue system's first host
-  key](accounts.md#a-rescue-systems-first-host-key). `required` `true` for
-  an account that cannot do it is `422`, with one of these after
+  key](accounts.md#a-rescue-systems-first-host-key). It is `false` where the request does not
+  have it: a new Hetzner Cloud account that is to have `required` by itself gets it all
+  the same, and the answer's `problem` says what is missing. `required` `true` in a
+  request for an account that cannot do it is `422`, with one of these after
   `acquisition.rescue.required: `:
 
   | Message | What is missing |
@@ -944,7 +957,8 @@ require the rescue system and lack what that needs is `422`, as in create:
 one that turns acquisition off and leaves `required` `true`, that removes
 the key, or that turns `trustFirstHostKey` off on Hetzner Cloud. Turning
 `required` on or off restarts no server; the hosts' phases follow at once,
-also on a paused account.
+also on a paused account. Turned on, a server that waits in the rescue system
+already is moved back from then on when it restarts.
 
 A create, and a patch that names `acquisition`, record `acquisition:
 on` or `acquisition: off` in the `api.write` audit event, and what the
@@ -964,8 +978,9 @@ spec.inspection.registerKey; upgrade meshi's CRDs (docs/install.md), then try ag
 ```
 
 Nothing is stored then, no Secret either. A request that gives
-`acquisition.rescue` answers `500` there in the same way (`... does not know
-spec.acquisition.rescue; ... or leave acquisition.rescue out`).
+`acquisition.rescue`, and one for a new account that would have `required` by itself,
+answer `500` there in the same way (`... does not know
+spec.acquisition.rescue; ... or send acquisition.rescue: null`).
 
 In a patch's `inspection` for an account that has inspection already, a
 key or a password left out (or `""`) is kept (meshi makes no key then:
@@ -1708,7 +1723,13 @@ read: that event has only the method, path and status. It answers:
   turn](hosts.md#one-move-after-another) the answer says that it can be
   withdrawn (`meshihost default/robot-main-2345678 has an acquire-rescue
   request (id ...) that waits for its turn and has not started: withdraw
-  it, then ask again`),
+  it, then ask again`). A move back that [meshi asked for
+  itself](hosts.md#when-a-server-that-waits-restarts) and that waits is in nobody's way:
+  an `acquire-rescue`, a power action, an `install` and a `hold` take its place, and
+  an archive and a decision about the disks go through (one that keeps the data ends
+  the move back). For other actions the answer is
+  `... restarted while it waited in the rescue system, and meshi moves it back there:
+  cancel that, or wait for it`,
 - `409` while the host cleans up after an operation of several steps
   (`... is cleaning up after <action>; wait for it`),
 - `409` when the host is archived,
@@ -1790,9 +1811,14 @@ Operation:
 
 ```json
 {"id": "6f1c0f3e9b2a4d1e", "action": "reboot", "state": "Pending", "message": "",
- "requestedBy": "token:admin", "requestedAt": "2026-12-12T10:01:00Z", "startedAt": null, "finishedAt": null,
+ "requestedBy": "token:admin", "reason": "", "requestedAt": "2026-12-12T10:01:00Z", "startedAt": null, "finishedAt": null,
  "step": "", "stepIndex": 0, "stepCount": 0, "progress": "", "cleanup": false}
 ```
+
+`requestedBy` is `meshi` for what meshi asked for by itself. `reason` says why it
+did: `restarted` for a server that waited in the rescue system, restarted, and is
+[moved back](hosts.md#when-a-server-that-waits-restarts); `""` for everything else.
+Later releases may add values.
 
 `step`, `stepIndex`, `stepCount`, `progress` and `cleanup` are for an
 operation of several steps, which `acquire-rescue` and `install` are. `step` is

@@ -19,6 +19,7 @@ import { hostTitle } from '../../lib/host';
 import { installProblem } from '../../lib/install';
 import { busyProblem, powerProblem } from '../../lib/power';
 import { mayLetOldKeyIn, readyForOldKey } from '../../lib/rescueSetting';
+import { afterRestart, movesBack, returnDecided, returnUndecided, returnWaits } from '../../lib/returns';
 import { stepsActive } from '../../lib/status';
 import {
   keepsDataText,
@@ -36,6 +37,7 @@ import {
 import { ActionConfirm } from './HostActions';
 import { InstallDialog } from './InstallDialog';
 import { MakeReady } from './MakeReady';
+import { LeaveAlone, MovesBackButtons, MovesBackSaid } from './MovesBack';
 
 /**
  * A server that somebody left in the ISP's rescue system, or that its account
@@ -77,15 +79,20 @@ export function RescuePanel({
       }
     >
       <div className="space-y-3 text-sm">
-        <Said
-          host={host}
-          rescue={rescue}
-          unwatched={unwatched(host, account)}
-          oldKey={oldKey ? keySince(account) : ''}
-          mayLetOldKeyIn={mayLetOldKeyIn(host, account)}
-          canCheck={mayOperate && host.inspectionConfigured}
-          canCancel={mayOperate && canUpdate}
-        />
+        {movesBack(host) ? (
+          <MovesBackSaid host={host} canCancel={mayOperate && canUpdate} />
+        ) : (
+          <Said
+            host={host}
+            rescue={rescue}
+            afterRestart={afterRestart(host, account)}
+            unwatched={unwatched(host, account)}
+            oldKey={oldKey ? keySince(account) : ''}
+            mayLetOldKeyIn={mayLetOldKeyIn(host, account)}
+            canCheck={mayOperate && host.inspectionConfigured}
+            canCancel={mayOperate && canUpdate}
+          />
+        )}
         {mayOperate && (
           <Buttons
             host={host}
@@ -126,7 +133,9 @@ const KEY_AGAIN = 'meshi looks every 10 minutes, and logs in there once the acco
 
 /** Whether meshi goes on looking at a server that is not ready there, and for what. */
 function looksOn(host: HostDetail, mayLetOldKeyIn: boolean): string {
+  if (returnUndecided(host)) return 'meshi looks at it within a minute or two, and moves it back where it may.';
   if (mayLetOldKeyIn) return NOT_LEFT_YET;
+  if (returnDecided(host)) return 'meshi does not look at it again by itself, and does not move it back later either: you decide.';
   return lacksKey(host) ? KEY_AGAIN : 'meshi does not look by itself any more.';
 }
 
@@ -141,6 +150,7 @@ function keySince(account: Account | undefined): string {
 function Said({
   host,
   rescue,
+  afterRestart,
   unwatched,
   oldKey,
   mayLetOldKeyIn,
@@ -149,6 +159,7 @@ function Said({
 }: {
   host: HostDetail;
   rescue: HostRescue;
+  afterRestart: string;
   unwatched: string;
   /** What to say of one that is ready and lets only an older key in; "" for every other. */
   oldKey: string;
@@ -171,11 +182,11 @@ function Said({
             {oldKey || keeps ? 'In the rescue system' : 'Ready for an install'} since <Since time={since} />
             {by && `, asked for by ${holderText(by)}`}.
           </p>
-          <p className="text-muted">
+          <p className="text-muted" data-testid="rescue-panel-words">
             The server runs the ISP&apos;s rescue system, from memory, and not its own system.{' '}
             {oldKey ||
               `${keeps || 'An install starts from there, without a restart before it.'} Whoever has the account's key gets in as root; password logins are off.`}{' '}
-            After a restart it starts from its disks.
+            {afterRestart}
           </p>
         </>
       ) : (
@@ -330,6 +341,8 @@ function Buttons({
           </Button>
         )}
         {canMakeReady && <MakeReady host={host} canWriteAccount={canWriteAccount} />}
+        {canUpdate && returnUndecided(host) && <LeaveAlone host={host} />}
+        {canUpdate && movesBack(host) && returnWaits(host) && <MovesBackButtons host={host} account={account} canWriteAccount={canWriteAccount} />}
       </div>
       {offersInstall && installReason && !busy && (
         <p className="mt-2 text-xs break-words text-muted" data-testid="rescue-install-off">

@@ -118,7 +118,8 @@ exposing the UI and clusterctl.
   `Available` only while its server waits in the ISP's rescue system, ready
   for an install. Setting it restarts no server: the hosts whose servers do
   not wait there become `Pending`, and say why, until somebody moves them.
-  It needs `acquisition.enabled: true` and a key; without the value the
+  A server that restarts while it waits there is moved back by meshi, at most 3
+  times in 24 hours. It needs `acquisition.enabled: true` and a key; without the value the
   chart leaves the setting alone. Helm cannot create objects of a CRD it installs in
   the same release, so they are rendered once the cluster serves the
   CRDs: on a first install that also installs the CRDs, run `helm

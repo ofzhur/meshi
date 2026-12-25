@@ -2,11 +2,26 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import { ADMIN_TOKEN, CLOUD_TOKEN } from './env';
 import { hostLink, settled, signIn } from './helpers';
 
 const headers = { Authorization: `Bearer ${ADMIN_TOKEN}` };
+const RESCUE_BOX = 'Available means: waits in the rescue system, ready for an install';
+
+/**
+ * Has the hosts of a new account be Available at once. The fake's servers answer
+ * no SSH: meshi need not try to acquire them, and none can wait in the rescue
+ * system, which the dialog offers first, with the trust that Hetzner Cloud needs.
+ */
+async function availableAtOnce(dialog: Locator) {
+  const rescue = dialog.getByRole('checkbox', { name: RESCUE_BOX });
+  await expect(rescue).toBeChecked();
+  await expect(dialog.getByRole('checkbox', { name: "Trust a rescue system's first host key" })).toBeChecked();
+  await rescue.uncheck();
+  await expect(dialog.getByRole('checkbox', { name: "Trust a rescue system's first host key" })).not.toBeChecked();
+  await dialog.getByRole('checkbox', { name: 'Acquire hosts before they are Available' }).uncheck();
+}
 
 test('a Hetzner Cloud account is added with a token, synced, and deleted', async ({ page, request }) => {
   await signIn(page, undefined, '/accounts');
@@ -31,8 +46,7 @@ test('a Hetzner Cloud account is added with a token, synced, and deleted', async
     await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
     // The dev server's fake Cloud API takes this token, so the account syncs.
     await token.fill(CLOUD_TOKEN);
-    // The fake's servers answer no SSH: meshi need not try to acquire them.
-    await dialog.getByRole('checkbox', { name: 'Acquire hosts before they are Available' }).uncheck();
+    await availableAtOnce(dialog);
     await dialog.getByRole('button', { name: 'Add account' }).click();
 
     await expect(page.getByText('Account added')).toBeVisible();
@@ -120,8 +134,11 @@ test('the hosts of a new account wait for their acquisition: one is accepted, th
     await dialog.getByRole('button', { name: 'Next' }).click();
     await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
     await dialog.getByLabel('API token').fill(CLOUD_TOKEN);
-    await expect(dialog.getByRole('checkbox', { name: 'Acquire hosts before they are Available' })).toBeChecked();
+    // Without a key its servers cannot wait in the rescue system.
+    await expect(dialog.getByRole('checkbox', { name: RESCUE_BOX })).toBeChecked();
     await dialog.getByRole('checkbox', { name: /Inspect hardware over SSH/ }).uncheck();
+    await expect(dialog.getByRole('checkbox', { name: RESCUE_BOX })).not.toBeChecked();
+    await expect(dialog.getByRole('checkbox', { name: 'Acquire hosts before they are Available' })).toBeChecked();
     await expect(dialog.getByText(/Hosts wait until someone accepts them/)).toBeVisible();
     await dialog.getByRole('button', { name: 'Add account' }).click();
     await expect(page.getByText('Account added')).toBeVisible();
@@ -365,8 +382,7 @@ test("a new account's key is at the ISP by the name on the card, and so is a new
     await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
     await dialog.getByLabel('API token').fill(CLOUD_TOKEN);
     await expect(dialog.getByRole('checkbox', { name: 'Register the key at Hetzner Cloud' })).toBeChecked();
-    // The fake's servers answer no SSH: meshi need not try to acquire them.
-    await dialog.getByRole('checkbox', { name: 'Acquire hosts before they are Available' }).uncheck();
+    await availableAtOnce(dialog);
     await dialog.getByRole('button', { name: 'Add account' }).click();
     await expect(dialog).toBeHidden();
 

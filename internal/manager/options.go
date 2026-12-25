@@ -210,7 +210,7 @@ func (o *Options) BindFlags(fs *flag.FlagSet) {
 	fs.DurationVar(&o.DefaultSyncInterval, "default-sync-interval", o.DefaultSyncInterval, "sync interval of accounts that set none (at least 1m)")
 	fs.IntVar(&o.MaxConcurrentOperations, "max-concurrent-operations", o.MaxConcurrentOperations, "host operation steps that run at once")
 	fs.IntVar(&o.MaxAutomaticOperationsPerAccount, "max-automatic-operations-per-account", o.MaxAutomaticOperationsPerAccount, "hosts of an account meshi acquires by itself at once")
-	fs.BoolVar(&o.AcquisitionForNewAccounts, "acquisition-for-new-accounts", o.AcquisitionForNewAccounts, "accounts created over the API or in the UI that do not say have their hosts acquired before they are Available")
+	fs.BoolVar(&o.AcquisitionForNewAccounts, "acquisition-for-new-accounts", o.AcquisitionForNewAccounts, "accounts created over the API or in the UI that do not say have their hosts acquired before they are Available; one with an SSH key also has its servers wait in the ISP's rescue system: a host is Available only there, and meshi moves its server back after a restart")
 	fs.StringVar(&o.UmpStorage, "ump-storage", o.UmpStorage, "base URL of ump's storage, which publishes the OS profiles, without credentials (default: "+profile.DefaultStorage+")")
 	fs.StringVar(&o.UmpRescueVersion, "ump-rescue-version", o.UmpRescueVersion, "version of ump's rescue image an install loads; its installer must run detached (default: "+controller.DefaultRescueVersion+")")
 	fs.StringVar(&o.AuthMode, "auth-mode", o.AuthMode, "API authentication: token, or none (only behind an authenticating proxy)")

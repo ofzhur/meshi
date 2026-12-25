@@ -62,6 +62,8 @@ var InRescueStates = []string{InRescueReady, InRescueMoving, InRescueNoAnswer, I
 const (
 	rescueMoves     = "it is on its way to the rescue system"
 	rescueAsked     = "a move to the rescue system is asked for, and waits for its turn"
+	rescueReturns   = "it restarted, and its own system ran again: meshi moves it back to the rescue system"
+	rescueBack      = "it restarted, and its own system runs again: meshi moves it back, and the move waits for its turn"
 	rescueNobody    = "nobody moved it to the rescue system yet"
 	rescueFailed    = "the last move to the rescue system did not go through: the host's history says why"
 	rescueNoAddress = "it has no IPv4 address, so it cannot wait in the rescue system: leave it alone, or do not require the rescue system of the account's servers (acquisition.rescue.required)"
@@ -126,10 +128,14 @@ func RescueState(h *MeshiHost) (state, why string) {
 	w := h.Status.Waiting
 	waits := w != nil && string(w.State) == InRescueReady
 	switch {
+	case MovesToRescue(h) && Returns(h):
+		return InRescueMoving, rescueReturns
 	case MovesToRescue(h):
 		return InRescueMoving, rescueMoves
 	case waits:
 		return InRescueReady, w.Message
+	case ReturnAsked(h):
+		return InRescueMoving, rescueBack
 	case asksForRescue(h):
 		return InRescueMoving, rescueAsked
 	case w != nil && string(w.State) == InRescueNoAnswer:

@@ -32,6 +32,9 @@ const (
 	maxHistoryBy        = 256
 	maxHistoryAction    = 32
 	maxHistoryOperation = 64
+	// maxReason is the longest reason of an operation that meshi asked for by
+	// itself.
+	maxReason = 64
 )
 
 // phaseChange is a change of a host's phase; zero when it did not change.

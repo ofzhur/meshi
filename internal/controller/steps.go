@@ -252,8 +252,10 @@ type stepRun struct {
 	// guard, when set, refuses the records of a forward step on a fresh
 	// copy of the host that the operation must not go on with (an install
 	// whose hold was removed): the record writes nothing and returns its
-	// error, and the step stops before its side effect.
-	guard func(h *v1alpha1.MeshiHost) error
+	// error, and the step stops before its side effect. acct is the host's account,
+	// as accounts has it at that moment (nil: the cache), and nil where it is gone.
+	guard    func(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) error
+	accounts client.Reader
 }
 
 // op is the operation's record as the step last read or wrote it.
@@ -331,7 +333,11 @@ func (s *stepRun) recordWith(ctx context.Context, checkpoint, progress string, a
 	written := fresh.DeepCopy()
 	var waited *v1alpha1.HostWaiting
 	var change phaseChange
-	phases := phasesOf(r.Client, written)
+	accounts := s.accounts
+	if accounts == nil {
+		accounts = r.Client
+	}
+	phases := phasesOf(accounts, written)
 	err = patchStatus(ctx, phases.with(r.patcher()), written, func(h *v1alpha1.MeshiHost) {
 		op := h.Status.LastOperation
 		waited, change = h.Status.Waiting.DeepCopy(), phaseChange{}
@@ -340,7 +346,7 @@ func (s *stepRun) recordWith(ctx context.Context, checkpoint, progress string, a
 			return
 		}
 		if s.guard != nil && !s.cleaning {
-			if refused = s.guard(h); refused != nil {
+			if refused = s.guard(h, phases.account); refused != nil {
 				return
 			}
 		}

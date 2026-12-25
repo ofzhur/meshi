@@ -5,6 +5,7 @@
 // The actions that switch or restart a server, and what is in their way.
 
 import type { Host, HostAction, HostDetail } from '../api/types';
+import { returnWaits } from './returns';
 import { isOperationActive } from './status';
 
 export const POWER: HostAction[] = ['power-on', 'power-off', 'power-off-hard', 'reboot', 'reset'];
@@ -12,10 +13,19 @@ export const POWER: HostAction[] = ['power-on', 'power-off', 'power-off-hard', '
 const BUSY = 'An operation is running on this host';
 /** A move whose turn has not come runs nothing, for hours on an account with an hourly limit: it can be withdrawn. */
 const MOVE_WAITS = 'A move to the rescue system waits for its turn: cancel it first';
+/** The same of one that meshi asked for by itself, for what does not take its place. */
+const RETURN_WAITS = 'The server restarted, and meshi moves it back to the rescue system: cancel that first, or wait for it';
 
-/** Why no operation can be asked for now: another one waits or runs; undefined where none does. */
-export function busyProblem({ lastOperation: op }: Pick<Host, 'lastOperation'>): string | undefined {
+/**
+ * Why no operation can be asked for now: another one waits or runs; undefined
+ * where none does. takesPlace is for what the API runs in the place of a move
+ * back that meshi asked for by itself and that has not started: a move, a power
+ * action, an install, a hold, and the host's login.
+ */
+export function busyProblem(host: Pick<Host, 'lastOperation'>, takesPlace = false): string | undefined {
+  const { lastOperation: op } = host;
   if (!isOperationActive(op?.state)) return undefined;
+  if (returnWaits(host)) return takesPlace ? undefined : RETURN_WAITS;
   return op?.action === 'acquire-rescue' && op.state === 'Pending' ? MOVE_WAITS : BUSY;
 }
 
@@ -30,7 +40,7 @@ export function claimedBy(host: HostDetail): string {
  * they hold hosts.force: power actions on a claimed host need it.
  */
 export function powerProblem(host: HostDetail, canForce: boolean): string | undefined {
-  const busy = busyProblem(host);
+  const busy = busyProblem(host, true);
   if (busy) return busy;
   if (!host.accountCapabilities.includes('power')) return "The account's provider cannot switch power";
   if (host.phase === 'Claimed' && !canForce) {

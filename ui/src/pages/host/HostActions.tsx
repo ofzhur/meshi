@@ -18,6 +18,7 @@ import { hostTitle, showsObjectName } from '../../lib/host';
 import { installProblem } from '../../lib/install';
 import { busyProblem, claimedBy, POWER, powerProblem } from '../../lib/power';
 import { newHostKeyPath, newHostKeyProblem, rescueProblem } from '../../lib/rescue';
+import { endsReturn } from '../../lib/returns';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { leavesRescue, rescueUnknown } from '../../lib/waiting';
 import { HoldDialog } from './HoldPanels';
@@ -89,7 +90,8 @@ export function HostActions({
   // Leaving a server alone asks nothing of it or its provider; a claimed
   // host is the cluster's, and a held one is left alone already.
   const offersHold = canUpdate && host.hold === null;
-  const holdReason = busyReason ?? (claimed ? `Claimed by ${claimedBy(host)}: what is on it is the cluster's` : undefined);
+  const holdBusy = busyProblem(host, true);
+  const holdReason = holdBusy ?? (claimed ? `Claimed by ${claimedBy(host)}: what is on it is the cluster's` : undefined);
   const menuReason = powerReason && (!offersHold || holdReason) ? powerReason : undefined;
   const rescueReason = canUpdate ? rescueProblem(host, account, canWriteAccount) : null;
   const installReason = canInstall ? installProblem(host, account, canWriteAccount) : null;
@@ -128,8 +130,10 @@ export function HostActions({
   const request = (action: HostAction) => {
     // A claimed host needs force for power actions, and whoever switches
     // a held one reads first who left it alone, or one that leaves the
-    // rescue system what starts then: always ask then.
-    if (CONFIRM[action] === 'none' && !((claimed || host.hold || leavesRescue(host, action)) && POWER.includes(action))) run(action);
+    // rescue system what starts then, or that meshi may move back there that
+    // it does not: always ask then.
+    if (CONFIRM[action] === 'none' && !((claimed || host.hold || leavesRescue(host, action) || endsReturn(host, action)) && POWER.includes(action)))
+      run(action);
     else ask(action);
   };
 
@@ -210,7 +214,7 @@ export function HostActions({
               icon={<Hand className="size-3.5" />}
               disabled={Boolean(holdReason)}
               title={holdReason}
-              hint={busyReason ? 'busy' : claimed ? 'claimed' : undefined}
+              hint={holdBusy ? 'busy' : claimed ? 'claimed' : undefined}
               onSelect={() => setHolding(true)}
             >
               Leave this server alone…
@@ -304,7 +308,7 @@ export function ActionConfirm({
   const [force, setForce] = useState(false);
   const claimed = canForce && host.phase === 'Claimed' && POWER.includes(action);
   const hard = CONFIRM[action] === 'type';
-  const leaves = fromDisks ? '' : leavesRescue(host, action);
+  const leaves = [fromDisks ? '' : leavesRescue(host, action), endsReturn(host, action)].filter(Boolean).join(' ');
   return (
     <ConfirmDialog
       open

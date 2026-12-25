@@ -17,8 +17,12 @@ import (
 
 // MaxMovesAtOnce is how many acquire-rescues of one account's hosts run at a
 // time, those included that clean up, unless they only watch a server that did
-// not shut down.
-const MaxMovesAtOnce = 3
+// not shut down. MaxReturnsAtOnce is how many of them may be moves that meshi
+// asked for by itself (IsReturn).
+const (
+	MaxMovesAtOnce   = 3
+	MaxReturnsAtOnce = 1
+)
 
 // The requests of a Hetzner Robot account in an hour. (A Hetzner Cloud
 // project has 3600, which the moves do not come near.)
@@ -93,21 +97,29 @@ func WaitsForMove(h *MeshiHost) bool {
 }
 
 // MovesInLine are the hosts of an account whose acquire-rescue waits for its
-// turn, the next one first: in the order in which they were asked for, and
-// by name where that is the same. hosts may have those of other accounts.
+// turn, the next one first: those that people asked for before those of meshi's
+// own (IsReturn), in the order in which they were asked for, and by name where that
+// is the same. hosts may have those of other accounts.
 func MovesInLine(hosts []MeshiHost, namespace, account string) []*MeshiHost {
 	type move struct {
 		host *MeshiHost
 		at   time.Time
+		own  bool
 	}
 	var line []move
 	for i := range hosts {
 		h := &hosts[i]
 		if h.Namespace == namespace && h.Spec.AccountRef.Name == account && WaitsForMove(h) {
-			line = append(line, move{host: h, at: MoveAsked(h).RequestedAt})
+			line = append(line, move{host: h, at: MoveAsked(h).RequestedAt, own: ReturnAsked(h)})
 		}
 	}
 	slices.SortFunc(line, func(a, b move) int {
+		if a.own != b.own {
+			if a.own {
+				return 1
+			}
+			return -1
+		}
 		// a request that does not say when goes last
 		if a.at.IsZero() != b.at.IsZero() {
 			if a.at.IsZero() {

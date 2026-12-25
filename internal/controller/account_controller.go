@@ -100,6 +100,9 @@ func (r *AccountReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, nil
 	}
 	now := r.now()
+	if why := accountForbids(&acct); why != "" {
+		r.Options.returns.forgetAll(req.NamespacedName, why, now)
+	}
 	// The key's public half, read at every reconcile: a key changed with
 	// kubectl shows at the next one.
 	setSSH := r.sshStatus(ctx, &acct)

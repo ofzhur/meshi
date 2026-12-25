@@ -543,7 +543,7 @@ func beginInstall(ctx context.Context, s *stepRun, spec bool) (run *installRun, 
 	if !holdsFor(s.host, s.id) {
 		return nil, stepFailed(errHoldGone(s.host)), false
 	}
-	s.guard = func(h *v1alpha1.MeshiHost) error {
+	s.guard = func(h *v1alpha1.MeshiHost, _ *v1alpha1.MeshiAccount) error {
 		if !holdsFor(h, s.id) {
 			return errHoldGone(h)
 		}

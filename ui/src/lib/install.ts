@@ -229,7 +229,7 @@ export function clockTime(at: string | null): string {
  */
 export function installProblem(host: HostDetail, account: Account | undefined, canWriteAccount: boolean): string | null {
   const caps = host.accountCapabilities;
-  const busy = busyProblem(host);
+  const busy = busyProblem(host, true);
   if (busy) return busy;
   if (host.phase === 'Claimed') return 'Never on a claimed host, also not with force';
   if (host.phase === 'Missing') return 'The account does not list the server';

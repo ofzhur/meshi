@@ -19,9 +19,9 @@ export const ACCOUNT_API = `/api/v1/accounts/${SPARE.namespace}/${RESCUE_ACCOUNT
 /** What these tests read of the host in the API. */
 interface HostAnswer {
   phase: string;
-  rescue: { state: string; message: string; by: string; clean: boolean | null } | null;
+  rescue: { state: string; message: string; by: string; clean: boolean | null; returns: string[] } | null;
   disks: { word: string; from: string } | null;
-  lastOperation: { id: string; action: string; state: string; requestedBy: string } | null;
+  lastOperation: { id: string; action: string; state: string; requestedBy: string; reason: string } | null;
 }
 
 export async function read(request: APIRequestContext, host = SPARE): Promise<HostAnswer> {

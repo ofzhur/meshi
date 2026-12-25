@@ -446,8 +446,12 @@ False NotThere: it restarted: its own system runs again
 | `InRescue` says | Cause | Fix |
 |---|---|---|
 | `NotThere`, `the last move to the rescue system did not go through: the host's history says why` | The last `acquire-rescue` failed, or somebody cancelled it: the server's old system did not shut down, for one. meshi did not leave the server in the rescue system. | Read the operation's message in `status.history`, or under **History** on the host's page. Put it right, as with a server that [does not shut down](hosts.md#when-the-server-does-not-shut-down), and make it ready again. On the hosts page the filter **Rescue system: the move there failed** finds all such hosts. |
-| `NotThere`, `nobody moved it to the rescue system yet` | The account got the setting after the host, or the server is new. meshi moves no server by itself. | **Make ready for an install…** on the host's page, or for [many servers at once](hosts.md#many-servers-at-once). It restarts the server: what runs on it stops ([making servers ready](accounts.md#servers-that-wait-in-the-rescue-system)). |
-| `NotThere`, `it restarted: its own system runs again` | A power cut, a reset at the ISP, or somebody restarted it. The rescue system is gone with that, and meshi does not bring it back. | The same, once you know that its old system is not wanted. |
+| `NotThere`, `nobody moved it to the rescue system yet` | The account got the setting after the host, or the server is new. meshi moves no server there by itself that nobody moved there before. | **Make ready for an install…** on the host's page, or for [many servers at once](hosts.md#many-servers-at-once). It restarts the server: what runs on it stops ([making servers ready](accounts.md#servers-that-wait-in-the-rescue-system)). |
+| `Moving`, `it restarted, and its own system runs again: meshi moves it back, and the move waits for its turn`; later `... ran again: meshi moves it back to the rescue system` | A power cut, a reset at the ISP, or somebody restarted it. The rescue system is gone with that, and meshi [moves the server back](hosts.md#when-a-server-that-waits-restarts). | Nothing. If its old system is to run, **Leave alone…** while the move waits, or **Cancel…**. |
+| `NotThere`, `it restarted: its own system runs again; meshi does not move it back: ...` | The same, and one of the [conditions](hosts.md#when-a-server-that-waits-restarts) does not hold: the message says which. | See [below](#meshi-does-not-move-a-server-back). |
+| `NotThere`, `it restarted: its own system runs again; meshi did not get it back into the rescue system: ...` | meshi tried once, and the move failed: the old system did not shut down, for one. It runs, and meshi does not try again. | Read the operation's message under **History**, put it right, and make the server ready again. |
+| `NotThere`, `it restarted: its own system runs again; somebody cancelled the move back that meshi had asked for` | Its old system runs, as somebody wanted. | **Make ready for an install…** once it is free again. |
+| `NotThere`, `it restarted: its own system runs again` | An `inspect` or an install found that. meshi looks at the server within a minute or two, and moves it back, or says why it does not. It looks at none of a paused account, and gives up after 2 hours where the server answers nothing any more. | Wait. **Leave alone…** if its old system is to run. After the 2 hours **Make ready for an install…**, once you know that nobody wants the old system. |
 | `NotThere`, `it has no IPv4 address, so it cannot wait in the rescue system: ...` | meshi reaches the rescue system at the IPv4 address only. | [Leave the server alone](hosts.md#held-hosts-and-release), or give it an IPv4 address, or turn the setting off for the account. |
 | `NotThere`, another message | How the server left the rescue system, or why nobody can tell. | [Its table](#a-host-left-in-the-rescue-system). |
 | `Moving`, `it is on its way to the rescue system` | A move runs. | Wait: some minutes. |
@@ -480,6 +484,25 @@ server's own old system, if meshi never logged in to it there. Look at it, then
 install again ([what an install finds
 there](hosts.md#an-install-on-a-server-that-waits)).
 
+<a id="meshi-does-not-move-a-server-back"></a>
+**meshi does not move a server back.** A server that waited has restarted, and its host
+stays `Pending` with `it restarted: its own system runs again; meshi does not move it
+back:` and one of these:
+
+| The reason | What to do |
+|---|---|
+| `its host was held by anna`, `anna had left it alone`, `its host was claimed by ...`, `its host was in maintenance`, `its host was archived`, `the account was paused`, or another word for a server that somebody has | Nothing, while that holds. meshi does not come back to it afterwards: **Make ready for an install…** when the server is free. |
+| `meshi has not seen it wait there since it started, and it may be in use again`, or `since` something else | meshi was started again, or somebody had the server since. meshi has not seen in between what became of it. Make it ready, if nobody uses it. |
+| `meshi last saw it wait there 3 hours ago, and it may be in use again` | Nothing was seen of the server for more than 2 hours: meshi was stopped, or had no network, or the move waited that long for its turn. The same. |
+| `it did so 3 times within 24 hours, and the server goes on restarting` | Something restarts the server time and again. Look at its console and its hardware at the ISP. A move that you ask for begins the count anew. |
+| `it did not see this system's host keys as it shut the server down for the rescue system` | The system that runs did not show its keys on SSH before the move. It cannot be told from another system, so a person looks. The same. |
+| `the account did not have its servers wait in the rescue system` | The setting was turned off meanwhile. Nothing. |
+| `its data was to be kept` | Somebody decided to [keep the data](hosts.md#keeping-the-data), and the install for that starts from the system that runs now. Install, or decide something else about the disks and make the server ready. |
+| that the account has no SSH key, or the server no IPv4 address | What the rescue system needs. Give the account its key again. |
+
+To have meshi move no server back at all, [turn the setting
+off](accounts.md#servers-that-wait-in-the-rescue-system) for the account.
+
 ### A host left in the rescue system
 
 A server may be in the rescue system because somebody wants it there: an
@@ -499,7 +522,7 @@ Nothing is wrong then. To start it from its disks, ask for an
 |---|---|---|
 | `NoAnswer`, `nothing answers there: it may be off, or out of meshi's reach` | Three looks within 5 minutes found nothing: the server is off, or something is between it and meshi. | See at the ISP whether it is on. The host says `Ready` again within 10 minutes once the rescue system answers; `inspect` looks at once. |
 | `NoAnswer`, `meshi has not looked at it since its host was archived`, or `since the ISP's account did not list it` | The host was `Ready`, and meshi does not look at the server of an archived or `Missing` host: its own system may run by now. | Nothing: once the host is restored, or listed again, meshi looks within a minute or two. `inspect` looks at once. |
-| `NotThere`, `it restarted: its own system runs again` | Somebody or something restarted the server; the rescue system is gone with that. meshi knows the system by its host key, which it read before it shut that system down, or at a login. It does not bring the server back, whatever the account means by `Available`. | Ask for the `acquire-rescue` with `then=wait` again, if it is to wait there. |
+| `NotThere`, `it restarted: its own system runs again` | Somebody or something restarted the server; the rescue system is gone with that. meshi knows the system by its host key, which it read before it shut that system down, or at a login. Where the account wants its servers in the rescue system, meshi [moves it back](hosts.md#when-a-server-that-waits-restarts), or the message says why not. Elsewhere it does nothing. | Ask for the `acquire-rescue` with `then=wait` again, if it is to wait there. |
 | `NotThere`, `anna installed debian-13 on it` | An install went through, and the server runs its new system. | Nothing. Where its account wants it in the rescue system, its host is `Pending` once it is released: ask for the `acquire-rescue` with `then=wait` when the server is free for another install. |
 | `NotThere`, `it runs a system that meshi did not see before` | Another host key answers: a rescue system that somebody else started, or a system of the server's own that meshi never logged in to. | Look at its console at the ISP. |
 | `NotThere`, `the account has another key now: ...` | The account's key changed, and the rescue system knows the old one. | The old key still opens it ([another key while servers wait](accounts.md#another-key-while-servers-wait)). Move the server there again, or start it from its disks with a `reset`. If the account was to keep its old key, give it that one again: the host says `Ready` again within 10 minutes; `inspect` looks at once. |
@@ -754,6 +777,7 @@ are on.
 | Answer | Cause | Fix |
 |---|---|---|
 | `409` `conflict`, `has an acquire-rescue request (...) that waits for its turn and has not started: withdraw it, then ask again` | A [move waits for its turn](hosts.md#one-move-after-another), and the host takes no other request meanwhile. | [Withdraw it](hosts.md#cancelling-an-operation), which leaves the server as it is, and ask again. |
+| `409` `conflict`, `... restarted while it waited in the rescue system, and meshi moves it back there: cancel that, or wait for it` | meshi asked for a [move back](hosts.md#when-a-server-that-waits-restarts), and the request is one that does not take its place, as an `inspect`. | Wait some minutes, or [cancel the move](hosts.md#cancelling-an-operation): the server runs its old system then. |
 | `409` `conflict`, an operation is not done yet | The host has an operation request that is not done (its `meshi.zhurko.de/operation` annotation is there), running or waiting. | Wait until the annotation is gone; `status.lastOperation` then shows the outcome. |
 | `409` `conflict`, the host is claimed | A power operation on a host a cluster machine holds. | Make sure you mean it, then send `"force": true`. |
 | `409` `conflict` for `hold` or `release`, `an operation is under way on ...: cancel it or wait for it` | Another operation of the host is asked for, waits or runs; the message names it and who asked for it. | Wait for it, or cancel it. |
@@ -839,7 +863,9 @@ $ kubectl -n default get mhost robot-main-2345678 \
 
 To withdraw a request that has not run yet, see
 [hosts](hosts.md#cancelling-an-operation). For moves that wait for their turn,
-select the hosts on the hosts page and press **Withdraw moves…**.
+select the hosts on the hosts page and press **Withdraw moves…**. A server that
+meshi was to [move back after a restart](hosts.md#when-a-server-that-waits-restarts)
+runs its old system then.
 
 ### An operation failed
 

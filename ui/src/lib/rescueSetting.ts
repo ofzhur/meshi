@@ -11,13 +11,12 @@ import { plural } from './format';
 import { providerLabel } from './providers';
 
 /**
- * How the box for it starts in the add dialog. It becomes true with the change
- * that has meshi move a server back by itself that restarted while it waited,
- * together with rescueForNewAccounts in internal/apiserver/rescue.go; a test
- * holds the two together. Until then the hosts of such an account become
- * Pending with every power cut, and wait for a person each time.
+ * How the box for it starts in the add dialog, of an account that has its hosts
+ * examined and an SSH key, as rescueForNewAccounts in
+ * internal/apiserver/rescue.go has it for one that is made through the API; a
+ * test holds the two together. No account that is there already gets it.
  */
-export const RESCUE_FOR_NEW_ACCOUNTS = false;
+export const RESCUE_FOR_NEW_ACCOUNTS = true;
 
 /** What an account says whose answer has no word of it: an older meshi's, which takes no answer to the question either. */
 const UNTOLD: AccountRescue = {

@@ -74,6 +74,7 @@ export function NextStep({ host }: { host: HostDetail }) {
   const canOperate = can('hosts.operate', host.namespace);
   const canUpdate = can('hosts.update', host.namespace);
   const busyReason = busyProblem(host);
+  const holdReason = busyProblem(host, true);
   const loginReason = loginProblem(host);
   const { message } = host.acquisition;
   const required = rescueRequired(host);
@@ -129,8 +130,8 @@ export function NextStep({ host }: { host: HostDetail }) {
               <Button
                 size="sm"
                 icon={<Hand className="size-3.5" />}
-                disabled={busyReason !== undefined}
-                title={busyReason ?? ACTION_HELP.hold}
+                disabled={holdReason !== undefined}
+                title={holdReason ?? ACTION_HELP.hold}
                 onClick={() => setDialog('hold')}
               >
                 Leave alone…

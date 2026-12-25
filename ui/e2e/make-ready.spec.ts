@@ -3,14 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Many servers made ready for an install at once: the servers of rescue-demo,
-// of which one really restarts, and forty that no dev server has, which the
-// test plays at the API's place.
+// of which one really restarts, and is moved back by meshi itself once it does so
+// while it waits, and forty that no dev server has, which the test plays at the
+// API's place.
 
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import type { Account, Host, HostDisks, Operation } from '../src/api/types';
-import { RESCUE_ACCOUNT, SPARE, STUBBORN } from './env';
+import { ADMIN_TOKEN, RESCUE_ACCOUNT, rescueISP, ROBOT_LOGIN, ROBOT_PASSWORD, SPARE, STUBBORN } from './env';
 import { PHONE, signIn } from './helpers';
-import { ACCOUNT_API, apiOf, ended, fromItsDisks, headers, nobodyAnswered, read, RESCUE_TIMEOUT } from './rescue';
+import { ACCOUNT_API, apiOf, ended, fromItsDisks, headers, nobodyAnswered, pageOf, read, RESCUE_TIMEOUT } from './rescue';
 
 /** The changes that the page asks for: the method and the path. */
 function changes(page: Page): { what: string; body: Record<string, unknown> }[] {
@@ -29,21 +30,40 @@ async function act(request: APIRequestContext, host: typeof SPARE, data: object)
   return ended(request, host, ((await asked.json()) as { operation: { id: string } }).operation.id);
 }
 
+/** As before these tests: nobody holds the hosts, their servers run their own systems, and nobody answered for the account. */
+async function asAtFirst(request: APIRequestContext) {
+  for (const host of [SPARE, STUBBORN]) {
+    if ((await read(request, host)).phase === 'Held') expect(await act(request, host, { action: 'release' })).toBe('release Succeeded');
+    await fromItsDisks(request, host);
+  }
+  await nobodyAnswered(request);
+}
+
+/** Has the account's servers wait in the rescue system. */
+async function haveThemWait(request: APIRequestContext) {
+  expect((await request.patch(ACCOUNT_API, { headers, data: { acquisition: { enabled: true, rescue: { required: true } } } })).ok()).toBe(true);
+}
+
 const OLD_SYSTEM = 'An old system may be erased. Ask me about anything else';
 
-test('hosts that became Pending are selected for one dialog, which moves those that it applies to', async ({ page, request }) => {
-  test.setTimeout(8 * 60_000);
-  const release = async () => {
-    if ((await read(request, STUBBORN)).phase === 'Held') expect(await act(request, STUBBORN, { action: 'release' })).toBe('release Succeeded');
-  };
-  await release();
-  await fromItsDisks(request);
-  await fromItsDisks(request, STUBBORN);
-  await nobodyAnswered(request);
-  const asked = changes(page);
-  try {
+// The loop lists the hosts once a minute.
+const LOOP_TIMEOUT = 90_000;
+
+// Two moves of the seven that meshi allows itself in an hour on this account's
+// Robot: the second test goes on with the server that the first one left waiting. A
+// try that failed costs two more at most. rescue.spec.ts takes three.
+test.describe('servers that really restart', () => {
+  test.afterAll(async ({ request }) => {
+    test.setTimeout(8 * 60_000);
+    await asAtFirst(request);
+  });
+
+  test('hosts that became Pending are selected for one dialog, which moves those that it applies to', async ({ page, request }) => {
+    test.setTimeout(8 * 60_000);
+    await asAtFirst(request);
+    const asked = changes(page);
     // Somebody turned the setting on.
-    expect((await request.patch(ACCOUNT_API, { headers, data: { acquisition: { enabled: true, rescue: { required: true } } } })).ok()).toBe(true);
+    await haveThemWait(request);
     for (const host of [SPARE, STUBBORN]) await expect.poll(async () => (await read(request, host)).phase, { timeout: RESCUE_TIMEOUT }).toBe('Pending');
     await signIn(page);
     const notice = page.getByTestId('not-ready');
@@ -84,11 +104,54 @@ test('hosts that became Pending are selected for one dialog, which moves those t
     expect(asked.map((a) => a.what)).toEqual([`PUT ${SPARE.namespace}/${SPARE.name}/disks/decision`, `POST ${SPARE.namespace}/${SPARE.name}/actions`]);
     expect(asked[0]?.body).toMatchObject({ way: 'erase', free: false, confirm: SPARE.name });
     expect(asked[1]?.body).toMatchObject({ action: 'acquire-rescue', confirm: SPARE.name, params: { then: 'wait' } });
-  } finally {
-    await release();
-    await fromItsDisks(request);
-    await nobodyAnswered(request);
-  }
+  });
+
+  test('a server that restarts while it waits is moved back without anybody asking for it', async ({ page, request }) => {
+    test.setTimeout(8 * 60_000);
+    const asked: object[] = [];
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && r.url().endsWith('/actions')) asked.push(r.postDataJSON() as object);
+    });
+    await haveThemWait(request);
+    await ended(request);
+    if ((await read(request)).rescue?.state !== 'Ready') {
+      expect(await act(request, SPARE, { action: 'acquire-rescue', confirm: SPARE.name, params: { then: 'wait' } })).toBe('acquire-rescue Succeeded');
+    }
+    await signIn(page, ADMIN_TOKEN, pageOf(SPARE));
+    const panel = page.getByTestId('rescue-panel');
+    await expect(panel.getByTestId('rescue-state')).toHaveText('ready');
+    await expect(panel).toContainText('After a restart it starts from its disks. Where nobody asked meshi for that restart, meshi moves it back, at most 3 times a day.');
+
+    // Somebody resets it at the ISP. meshi finds that by itself within 10 minutes; Check again is sooner,
+    // once the server answers again.
+    const reset = await request.post(`${rescueISP()}/reset/2345721`, {
+      headers: { Authorization: `Basic ${Buffer.from(`${ROBOT_LOGIN}:${ROBOT_PASSWORD}`).toString('base64')}` },
+      form: { type: 'hw' },
+    });
+    expect(reset.ok()).toBe(true);
+    const said = panel.getByTestId('rescue-said');
+    await expect(async () => {
+      await panel.getByRole('button', { name: 'Check again' }).click({ timeout: 5_000 });
+      await expect(said).toContainText(/its (own|old) system r[ua]n/, { timeout: 10_000 });
+    }).toPass({ timeout: LOOP_TIMEOUT });
+
+    // It ran its old system again, and nobody had to ask for the way back.
+    await expect(said).toContainText(/^It restarted around .*, and its old system ran again\. meshi moves it back now \(1 of 3 today\)\.$/, {
+      timeout: LOOP_TIMEOUT,
+    });
+    await expect(page.getByTestId('phase-words')).toHaveText('restarted, moving back to the rescue system');
+    await expect(page.getByTestId('last-operation')).toContainText('requested by meshi, as the server restarted while it waited');
+    await expect(panel.getByTestId('rescue-state')).toHaveText('ready', { timeout: RESCUE_TIMEOUT });
+    await expect(said).toContainText(/^Ready for an install since .*, asked for by meshi\.$/);
+    await expect(panel.getByTestId('rescue-clean')).toContainText('shut down cleanly');
+    await expect(page.getByTestId('history-entry').filter({ hasText: 'In the rescue system, asked by meshi' }).first()).toBeVisible();
+
+    const { rescue, lastOperation } = await read(request);
+    expect(rescue).toMatchObject({ state: 'Ready', by: 'meshi', clean: true });
+    expect(rescue?.returns).toHaveLength(1);
+    expect(lastOperation).toMatchObject({ action: 'acquire-rescue', state: 'Succeeded', requestedBy: 'meshi', reason: 'restarted' });
+    expect(new Set(asked.map((data) => JSON.stringify(data)))).toEqual(new Set(['{"action":"inspect"}']));
+  });
 });
 
 const FORTY = 40;

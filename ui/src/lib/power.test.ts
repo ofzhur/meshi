@@ -35,6 +35,18 @@ describe('what another operation is in the way of', () => {
     expect(busyProblem(asked(action, state))).toBe('An operation is running on this host');
   });
 
+  it('lets what decides what the server runs take the place of a move back that meshi asked for, and nothing else', () => {
+    const move = asked('acquire-rescue', 'Pending');
+    const host = { ...move, lastOperation: { ...move.lastOperation!, requestedBy: 'meshi', reason: 'restarted' } };
+    expect(busyProblem(host)).toBe('The server restarted, and meshi moves it back to the rescue system: cancel that first, or wait for it');
+    expect(busyProblem(host, true)).toBeUndefined();
+    expect(powerProblem(host, true)).toBeUndefined();
+    expect(loginProblem(host)).toBeNull();
+    // Once it runs it is an operation like any other.
+    const runs = { ...host, lastOperation: { ...host.lastOperation, state: 'Running' as const } };
+    expect(busyProblem(runs, true)).toBe('An operation is running on this host');
+  });
+
   it.each(['Succeeded', 'Failed'] as const)('says nothing of one that ended: %s', (state) => {
     expect(busyProblem(asked('acquire-rescue', state))).toBeUndefined();
     expect(busyProblem({ lastOperation: null })).toBeUndefined();

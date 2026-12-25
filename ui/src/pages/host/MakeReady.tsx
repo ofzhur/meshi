@@ -33,7 +33,7 @@ export function MakeReady({
   const ask = useRescueAsking();
   const accounts = useAccounts(host.namespace);
   const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
-  const busy = busyProblem(host);
+  const busy = busyProblem(host, true);
   const again = stillInRescue(host);
   const problem = rescueProblem(host, account, canWriteAccount);
   const inSettings = canWriteAccount && account !== undefined && problem !== null && problem === newHostKeyProblem(account, canWriteAccount);

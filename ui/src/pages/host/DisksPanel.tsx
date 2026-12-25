@@ -185,7 +185,7 @@ export function RescueLook({
   const accounts = useAccounts(host.namespace);
   const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
   const action = 'acquire-rescue' as const;
-  const problem = busyProblem(host) ?? rescueProblem(host, account, can('accounts.write', host.namespace));
+  const problem = busyProblem(host, true) ?? rescueProblem(host, account, can('accounts.write', host.namespace));
   return (
     <div className={inline ? 'flex flex-wrap items-center gap-x-2 gap-y-1' : undefined}>
       <Button

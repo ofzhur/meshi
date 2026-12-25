@@ -122,7 +122,7 @@ const (
 
 	// Operations on hosts that ended, recorded by the host controller
 	// (actor meshi:host-controller) when the host's history records
-	// them: action, operationID, requestedBy, force, params, the message
+	// them: action, operationID, requestedBy, reason, force, params, the message
 	// and, for an operation of several steps, the step it ended at and
 	// how its cleanup went.
 	OperationSucceeded = "operation.succeeded"

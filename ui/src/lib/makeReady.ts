@@ -17,6 +17,7 @@ import { beforeStep } from './phaseWords';
 import { busyProblem } from './power';
 import { rescueProblem } from './rescue';
 import { movesText, movesWithOneSync, neverMoves, noMovesText, readyForOldKey, rescueOf } from './rescueSetting';
+import { returnWaits } from './returns';
 import { isOperationActive } from './status';
 import { settleAll } from './util';
 import { decidesThen, keepsData, movesToRescue, placeInLine, rescueRequired } from './waiting';
@@ -37,7 +38,8 @@ export function notMoved(host: Host, account: Account | undefined, may: MayMove,
   if (host.hold?.reason === 'Install') return `${heldText(host, now)}. Release it, or make it ready on its own page`;
   const problem = rescueProblem(host, account, may.writeAccount);
   if (problem) return problem;
-  if (movesToRescue(host)) {
+  // One that meshi asked for by itself is no person's: this one takes its place.
+  if (movesToRescue(host) && !returnWaits(host)) {
     const place = placeInLine(host);
     return place ? `It waits for its turn to move there already: ${place}` : 'It is on its way there already';
   }
@@ -45,7 +47,7 @@ export function notMoved(host: Host, account: Account | undefined, may: MayMove,
   // Somebody wanted its data: no answer for many servers replaces that.
   const kept = pastKeep(host.disks);
   if (kept) return `${kept}: decide about its disks on its own page`;
-  const busy = busyProblem(host);
+  const busy = busyProblem(host, true);
   if (busy) return busy;
   if (account?.paused) return 'Its account is paused: no move starts there';
   if (host.rescue?.state === 'Ready' && !readyForOldKey(host, account)) {
@@ -57,6 +59,7 @@ export function notMoved(host: Host, account: Account | undefined, may: MayMove,
 /** What a person should know of a host before its server restarts, beside its disks: each a sentence without its full stop. */
 export function hostNotes(host: Host): string[] {
   return [
+    returnWaits(host) ? 'It restarted while it waited there. This takes the place of the move back that meshi asked for by itself' : '',
     beforeStep(host) === 'look' ? 'It was there before meshi, and nobody has looked at it' : '',
     host.moveFailed ? `Its last move there failed: ${host.moveFailed.replace(/\.$/, '')}` : '',
     host.maintenance ? 'It is in maintenance' : '',
@@ -83,10 +86,19 @@ export function moveWaits({ lastOperation: op }: Pick<Host, 'lastOperation'>): b
 /** How many servers of an account meshi moves at a time (MaxMovesAtOnce in internal/controller/move_queue.go). */
 export const MOVES_AT_ONCE = 3;
 
-/** How many moves of an account wait or run now: they come before those that somebody asks for next. */
+/**
+ * How many moves of an account wait or run now that come before those that
+ * somebody asks for next. Those that meshi asked for by itself, and that have not
+ * started, come after them.
+ */
 export function movesNow(hosts: Host[], account: Pick<Account, 'namespace' | 'name'>): number {
   return hosts.filter(
-    (h) => h.namespace === account.namespace && h.account === account.name && h.lastOperation?.action === 'acquire-rescue' && isOperationActive(h.lastOperation.state),
+    (h) =>
+      h.namespace === account.namespace &&
+      h.account === account.name &&
+      h.lastOperation?.action === 'acquire-rescue' &&
+      isOperationActive(h.lastOperation.state) &&
+      !returnWaits(h),
   ).length;
 }
 
