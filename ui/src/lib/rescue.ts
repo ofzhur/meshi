@@ -5,7 +5,7 @@
 // Acquisition through the ISP's rescue system (docs/hosts.md, "Acquiring
 // through the rescue system").
 
-import type { Account, HostDetail } from '../api/types';
+import type { Account, Host, HostDetail } from '../api/types';
 import { heldRefusal } from './hold';
 import { rescueOf } from './rescueSetting';
 
@@ -61,11 +61,12 @@ export function newHostKeyPath(host: Pick<HostDetail, 'namespace' | 'account'>):
  * Why a host cannot be acquired through its ISP's rescue system, as the
  * API refuses it; null when nothing is in the way. Without its account
  * (not read yet) only what the host says counts: the API has the last
- * word. canWriteAccount says whether the principal holds accounts.write in
+ * word. A host of a list does not say what its provider can do; its account
+ * does. canWriteAccount says whether the principal holds accounts.write in
  * the host's namespace.
  */
-export function rescueProblem(host: HostDetail, account: Account | undefined, canWriteAccount: boolean): string | null {
-  const caps = host.accountCapabilities;
+export function rescueProblem(host: Host & Partial<Pick<HostDetail, 'accountCapabilities'>>, account: Account | undefined, canWriteAccount: boolean): string | null {
+  const caps = host.accountCapabilities ?? account?.capabilities ?? [];
   if (host.phase === 'Claimed') return 'Never on a claimed host, also not with force';
   // held after an install it can be: meshi knows what runs on it
   if (host.hold && host.hold.reason !== 'Install') return heldRefusal(host) ?? null;

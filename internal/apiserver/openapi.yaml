@@ -621,6 +621,8 @@ paths:
             Where the servers are, seen from the provider's rescue system
             (`rescue.state`), comma-separated: `Ready`, `Moving`, `NoAnswer`,
             `NotThere`. A host whose `rescue` is null is in none of them.
+            `MoveFailed` is for the hosts whose last move there did not go
+            through (`moveFailed`), whatever else is said of them.
           schema:
             type: string
           example: NoAnswer,NotThere
@@ -1329,6 +1331,17 @@ paths:
       operationId: cancelOperation
       tags: [hosts]
       summary: Cancel an operation on a host.
+      parameters:
+        - name: waiting
+          in: query
+          description: |
+            `true` withdraws a request that waits (`Pending`) and nothing
+            else: an operation that has begun meanwhile goes on (409,
+            'acquire-rescue has begun, and goes on'). Any other value is
+            422.
+          schema:
+            type: string
+            enum: ["true"]
       description: |
         Removes the host's request of that ID from its
         `meshi.zhurko.de/operation` annotation, with a patch locked to the
@@ -1370,6 +1383,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
         "500":
           $ref: "#/components/responses/Internal"
   /api/v1/hosts/{namespace}/{name}/archive:
@@ -4354,7 +4369,7 @@ components:
       type: object
       required: [namespace, name, account, provider, serverID, serverName, kind, product, location, providerStatus, arch,
         ipv4, ipv6, power, phase, maintenance, description, labels, hardware, price, providerPrice, consumer, since,
-        sinceSource, firstSeen, lastSeen, removedAt, detailsUpdated, lastOperation, acquisition, disks, rescue, archive, hold,
+        sinceSource, firstSeen, lastSeen, removedAt, detailsUpdated, lastOperation, acquisition, disks, rescue, moveFailed, archive, hold,
         historyAt, conditions, createdAt]
       properties:
         namespace:
@@ -4484,6 +4499,14 @@ components:
           oneOf:
             - $ref: "#/components/schemas/HostRescue"
             - type: "null"
+        moveFailed:
+          type: string
+          description: |
+            Why the host's last `acquire-rescue` did not go through, while its
+            server does not wait in the rescue system, nobody asked again and
+            no system was installed on it since. "" for any other host, for
+            one that is archived or `Missing`, and where somebody cancelled
+            the move.
         archive:
           description: The host's archive (`spec.archive`); null when it is not archived.
           oneOf:
@@ -4833,7 +4856,7 @@ components:
               description: The host's object name, where the plan says `needsName`.
     DiskPlan:
       type: object
-      required: [resourceVersion, disks, gone, stays, problems, warnings, hash, loses, lost, kept, expires, needsName]
+      required: [resourceVersion, disks, gone, stays, problems, warnings, hash, loses, lost, kept, expires, needsName, nothingToLose]
       properties:
         resourceVersion:
           type: string
@@ -4878,6 +4901,9 @@ components:
         needsName:
           type: boolean
           description: Saving it needs the host's name in `confirm`.
+        nothingToLose:
+          type: boolean
+          description: Once it is saved, everything on the disks may go, as `nothingToLose` of the host's disks says it of the decision that is kept.
     PlanDisk:
       type: object
       required: [key, use, text]

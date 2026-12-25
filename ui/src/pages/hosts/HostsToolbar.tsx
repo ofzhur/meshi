@@ -5,7 +5,7 @@
 import { Columns3, FilterX, Search, Tags, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAccounts, useProviderTypes, useSummary } from '../../api/queries';
-import { ACQUISITION_STATES, HOST_PHASES, POWER_STATES, RESCUE_STATES } from '../../api/types';
+import { ACQUISITION_STATES, HOST_PHASES, POWER_STATES } from '../../api/types';
 import { Button } from '../../components/ui/Button';
 import { Input, Select } from '../../components/ui/form';
 import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator } from '../../components/ui/Menu';
@@ -15,7 +15,7 @@ import { DISKS_FILTERS, disksFilterLabel } from '../../lib/disks';
 import { useDebounced, useHotkey } from '../../lib/hooks';
 import { activeFilterCount, type ListFilterKey, type PageFilters } from '../../lib/hostFilters';
 import { byProviderLabel, providerLabel } from '../../lib/providers';
-import { RESCUE_FILTER_LABEL, rescueLabel } from '../../lib/waiting';
+import { RESCUE_FILTERS, rescueFilterLabel, rescueLabel } from '../../lib/waiting';
 import { COLUMN_LABELS, DEFAULT_VISIBILITY } from './columns';
 
 export interface HostsToolbarProps {
@@ -113,7 +113,7 @@ export function HostsToolbar({
           label="Rescue system"
           value={single(filters.rescue)}
           onChange={(v) => setList('rescue', v)}
-          options={RESCUE_STATES.map((s) => ({ value: s, label: RESCUE_FILTER_LABEL[s] }))}
+          options={RESCUE_FILTERS.map((s) => ({ value: s, label: rescueFilterLabel(s) }))}
           multi={(filters.rescue ?? []).length > 1 ? filters.rescue?.map(rescueLabel) : undefined}
         />
         <FilterSelect

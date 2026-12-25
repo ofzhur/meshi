@@ -23,12 +23,15 @@ import {
   toggleValue,
   type PageFilters,
 } from '../../lib/hostFilters';
+import { MAKE_READY_DIALOG } from '../../lib/makeReady';
 import { rememberHostsSearch, useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
 import { loadLocal, objectKey, saveLocal } from '../../lib/util';
 import { BulkActions } from './BulkActions';
 import { DEFAULT_VISIBILITY } from './columns';
 import { HostsTable } from './HostsTable';
 import { HostsToolbar } from './HostsToolbar';
+import { MakeReadyMany } from './MakeReadyMany';
+import { NotReadyNotice } from './NotReadyNotice';
 import { BULK_PERMISSIONS, canInList, HOST_WRITE_PERMISSIONS, readOnlyHere } from './permissions';
 import { ReadOnlyBadge } from './ReadOnlyBadge';
 import { RescueQuestions } from './RescueQuestions';
@@ -132,6 +135,38 @@ export function HostsPage() {
   const selectableItems = useMemo(() => (selectable ? items.filter(canSelect) : []), [items, selectable, canSelect]);
   const selected = useMemo(() => selectableItems.filter((h) => rowSelection[objectKey(h)]), [selectableItems, rowSelection]);
   const filtered = activeFilterCount(filters) > 0;
+
+  // The hosts that the dialog is open for, as they were selected: they leave the
+  // list, and the selection, as soon as a filter no longer holds for them.
+  const [makeReady, setMakeReady] = useState<Host[] | null>(null);
+  const selectAll = () => setRowSelection(Object.fromEntries(selectableItems.map((h) => [objectKey(h), true])));
+
+  // A link says to select the hosts of its filters and open the dialog for them,
+  // once: not again after a reload or on the way back.
+  const asksDialog = params.get('dialog') === MAKE_READY_DIALOG;
+  const read = !hosts.isPlaceholderData && !hosts.isFetching && (hosts.isSuccess || hosts.isError);
+  useEffect(() => {
+    if (!asksDialog || !read) return;
+    if (selectableItems.length > 0) {
+      setRowSelection(Object.fromEntries(selectableItems.map((h) => [objectKey(h), true])));
+      setMakeReady(selectableItems);
+    }
+    setParams(
+      (p) => {
+        const n = new URLSearchParams(p);
+        n.delete('dialog');
+        return n;
+      },
+      { replace: true },
+    );
+  }, [asksDialog, read, selectableItems, setParams]);
+
+  // The button that opened it may be gone by the end, with the selection.
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current && !makeReady && document.activeElement === document.body) headingRef.current?.focus();
+    wasOpen.current = makeReady !== null;
+  }, [makeReady]);
   const error = hosts.error;
 
   return (
@@ -172,6 +207,7 @@ export function HostsPage() {
       />
 
       <RescueQuestions namespace={ns} onAnswered={() => headingRef.current?.focus()} />
+      <NotReadyNotice namespace={ns} />
 
       <Card className="overflow-hidden">
         <HostsToolbar
@@ -185,7 +221,8 @@ export function HostsPage() {
           <BulkActions
             selected={selected}
             matching={selectableItems.length}
-            onSelectAllMatching={() => setRowSelection(Object.fromEntries(selectableItems.map((h) => [objectKey(h), true])))}
+            onSelectAllMatching={selectAll}
+            onMakeReady={setMakeReady}
             onClear={() => setRowSelection({})}
           />
         )}
@@ -236,6 +273,8 @@ export function HostsPage() {
           )
         )}
       </Card>
+
+      {makeReady && <MakeReadyMany chosen={makeReady} namespace={ns} onClose={() => setMakeReady(null)} />}
     </div>
   );
 }

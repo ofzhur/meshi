@@ -614,11 +614,14 @@ check the power before asking again`.
 
 In the UI, the host's page has the operations, and the hosts table runs
 `refresh`, `acquire`, `hold`, `power-on`, `power-off` and `reboot` on
-the selected hosts. `acquire` and `accept` are in the page's
+the selected hosts, moves their servers [to the rescue
+system](#many-servers-at-once) (`acquire-rescue`), and looks at them there
+(**Check again**, an `inspect`). `acquire` and `accept` are in the page's
 **Acquisition** panel ([acquisition](#acquisition)), `hold` in the menu
 behind the three dots, and `release` next to who holds the host ([held
 hosts](#held-hosts-and-release)). `acquire-rescue` is in the same menu
-as `hold`, and asks for the host's name. `install` is there too, as
+as `hold`, and asks for the host's name; so does **Make ready for an
+install…** in the *Rescue system* panel. `install` is in that menu too, as
 **Install OS…** ([installing a system from the
 UI](#installing-a-system-from-the-ui)); the hosts table does not offer
 it. The reverse DNS entries are
@@ -848,6 +851,9 @@ What happens depends on where the operation is:
 Writing another request over the annotation (`kubectl annotate
 --overwrite`) cancels the same way; the new request runs once the
 cleanup ended.
+
+With `?waiting=true` the API withdraws a request that waits, and nothing
+else: one that has begun meanwhile goes on (`409`).
 
 Cancelling through the UI or the API needs `hosts.operate`, and the
 action's own permission: `hosts.update` for `set-rdns`, `accept`,
@@ -2867,7 +2873,8 @@ server: its old system runs on, or it goes on waiting where it waits, and
 meshi goes on looking at it there.
 
 A move that waits can be [withdrawn](#cancelling-an-operation), which
-leaves the server as it is. Other actions on that host are refused
+leaves the server as it is; the UI does that [for many at
+once](#many-servers-at-once), too. Other actions on that host are refused
 meanwhile (`409`): withdraw the move first. On a paused account no move
 starts. What meshi counts it reads from the
 hosts again when it restarts, so a restart of meshi does not start more.
@@ -2947,6 +2954,101 @@ once more to see that only keys are taken. All of it is in that system's
 memory and goes with it; nothing is written to a disk. A server that
 would still take a password does not stay: the operation fails and says
 so, and the server goes back to its disks.
+
+### Saying it before the move
+
+The dialog of the UI says what the last look found on the server's disks,
+and asks what may happen to them later, at an install. So whoever moves a
+server need not come back to [decide about its
+disks](#what-happens-to-a-servers-disks):
+
+| Answer | What is decided |
+|---|---|
+| **Ask me after the look in the rescue system** (chosen at first) | nothing. meshi looks at the disks in the rescue system, and somebody decides then, unless they are empty |
+| **What the last look found may be erased** | everything that this look lists may go, and no more. It needs a look |
+| **An old system may be erased. Ask me about anything else** | on a server that nobody looked at: the disks may be erased if they are blank, or have an old system and nothing else. On one whose last look found just that: what it lists. Where the look found more, nothing can be decided this way |
+| **Whatever is on them may be erased** | on a server that nobody looked at only: nobody will have seen what is lost |
+
+They are the ways that the page about [the server's
+disks](#what-happens-to-a-servers-disks) has too, [with a
+look](#when-a-decision-holds) or [without one](#deciding-without-a-look), and
+the same rules hold. The last three need `hosts.install`; whoever may only move
+servers sees them in grey, and why. **Others may use this server without asking
+again** stands below them. Nothing is asked where the disks look empty or a
+decision holds already: the dialog shows that one, and leaves it. A decision
+that does not hold any more, as the disks changed since, is shown too, with who
+made it and why it does not hold: an answer replaces it.
+
+You type the host's object name once, and the UI asks for two things, one after
+the other: it saves the decision, and then it asks for the move. **The decision
+erases nothing by itself**, and holds only while a look finds what it covers.
+
+- **The decision is refused**, as somebody looked at the disks meanwhile, for
+  one: the server is not moved. The dialog says why and shows what is there
+  now, and the name has to be typed again.
+- **The decision is saved, and the move is refused**: the dialog says so. The
+  decision holds, and what you ask for again is the move alone. Take the
+  decision back in the panel *What happens to its disks* if you do not want it.
+- **No good answer comes**, as the connection broke, for one: the dialog says
+  which of the two that was. The decision may be saved, or the server may move,
+  all the same: look at the host before you ask again.
+
+Where everything on the disks may go with that decision, meshi [resets the
+server](#when-the-server-does-not-shut-down) if it does not shut down, and the
+box about that is not there. For **An old system may be erased** on a server
+that nobody looked at the box stays: nobody knows yet what is there.
+
+### Many servers at once
+
+In the UI, select the hosts and press **Make ready for an install…** in the bar
+above the table. One dialog asks for all of them:
+
+- **It lists each server**, with what the last look found on it, what is
+  decided about its disks with the answer that you chose, and how it comes to
+  its restart. **Show what is on each** has the partitions and volumes: what
+  goes and what stays, where something is decided. Of a
+  server that nobody looked at it says only that. It also says which servers
+  were there before meshi with nobody having looked at them, which are in
+  maintenance, and why the last move of one failed. The answer is worked out for
+  each server from its own look: where it does not fit, nothing is decided
+  about that server, and somebody is asked after the look in the rescue system.
+  In an account that wants its servers there, such hosts stay `Pending` until
+  then, and the dialog says how many.
+- **Below are the hosts that stay as they are**, each with the reason: claimed,
+  held, without an IPv4 address, there already, on its way there, or with a
+  decision to keep its data, for some. That is so too where such a decision does
+  not hold any more, or where meshi cannot read a decision: decide about these
+  disks on the host's own page. A host that is held [after an
+  install](#held-hosts-and-release) is among them: move that one from its own
+  page.
+- **The box about the reset** is there once for all servers that run. A second
+  one is for those of which the ISP does not say whether they are on: without
+  it they are left out.
+- **It says how long that takes**, as far as anybody can: how many moves the
+  account allows in an hour, how many are before these, and about when the last
+  one starts. Where a [sync interval](accounts.md#how-many-moves-an-hour) of an
+  hour gives more moves, it says how many. The servers of an account that is too
+  large for any move are among those that stay as they are.
+
+You type the number of servers, not their names. When something changes while
+the dialog is open, a new look at one of them for example, the number has to be
+typed again.
+
+meshi gets a request for each server, with that host's name as its
+confirmation: the decision first, where there is one, and then the move. The
+dialog stays open and says for each server what happened: asked for, refused
+and why, without a good answer, or not asked for. A move whose answer was lost
+is shown as asked for once the host has it. **Stop here** ends it after the requests under way.
+So does closing the page, about which the browser asks first. What was asked for
+goes on either way, and the other servers stay as they are. **Ask again** opens
+the dialog once more for those that are left. Nothing is
+asked twice by itself.
+
+The moves then [wait for their turn](#one-move-after-another). **Withdraw**
+there, or **Withdraw moves…** for selected hosts later, takes back those that
+have not begun: these servers stay as they are, and what was decided about
+their disks stays too. A move that has begun goes on; **Cancel…** on the host's
+page [ends that one](#cancelling-an-operation).
 
 ### What the host says
 

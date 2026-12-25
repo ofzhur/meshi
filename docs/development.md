@@ -266,7 +266,8 @@ and on, and which starts the rescue system where that is armed:
 - **What `Available` is to mean** is open for this account alone, so the UI
   asks: on the hosts page and on the account's card. **Have them wait in the
   rescue system…** leads to the box; saved, the host is `Pending` until you
-  choose **Make ready for an install…** and decide about its disks ([servers
+  choose **Make ready for an install…**, for one server or for both, and decide
+  about their disks, there or afterwards ([servers
   that wait in the rescue
   system](accounts.md#servers-that-wait-in-the-rescue-system)). Turn the box
   off, or start the dev server again, to begin anew.

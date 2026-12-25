@@ -5,7 +5,7 @@
 import { CircleAlert, TriangleAlert } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Button } from './ui/Button';
-import { Dialog } from './ui/Dialog';
+import { Dialog, type DialogProps } from './ui/Dialog';
 import { Input } from './ui/form';
 
 export interface ConfirmDialogProps {
@@ -26,6 +26,15 @@ export interface ConfirmDialogProps {
    * ("the host's object name"): the label then says which name to type.
    */
   typeToConfirmWhat?: string;
+  /**
+   * What the typed text agrees to, where the dialog follows what it shows: with
+   * another value it has to be typed again. It says so of what is still read, too:
+   * '' is for a dialog that does not change while it is open.
+   */
+  agreesTo?: string;
+  /** Wider than a question of a few lines, and what scrolls then, as of Dialog. */
+  size?: DialogProps['size'];
+  scrolls?: DialogProps['scrolls'];
   /** Whether everything that has to be chosen is; the children say what is not. */
   ready?: boolean;
   busy?: boolean;
@@ -52,6 +61,9 @@ export function ConfirmDialog({
   danger = false,
   typeToConfirm,
   typeToConfirmWhat,
+  agreesTo = '',
+  size = 'sm',
+  scrolls,
   ready = true,
   busy = false,
   error,
@@ -61,7 +73,8 @@ export function ConfirmDialog({
       open={open}
       onClose={onClose}
       title={title}
-      size="sm"
+      size={size}
+      scrolls={scrolls}
       busy={busy}
       onSubmit={undefined}
     >
@@ -73,6 +86,7 @@ export function ConfirmDialog({
         danger={danger}
         typeToConfirm={typeToConfirm}
         typeToConfirmWhat={typeToConfirmWhat}
+        agreesTo={agreesTo}
         ready={ready}
         busy={busy}
         error={error}
@@ -91,13 +105,16 @@ function ConfirmBody({
   danger,
   typeToConfirm,
   typeToConfirmWhat,
+  agreesTo = '',
   ready,
   busy,
   error,
   children,
-}: Omit<ConfirmDialogProps, 'open' | 'title'>) {
+}: Omit<ConfirmDialogProps, 'open' | 'title' | 'size' | 'scrolls'>) {
   const id = useId();
-  const [typed, setTyped] = useState('');
+  const [input, setInput] = useState({ text: '', to: '' });
+  const changed = input.text !== '' && input.to !== '' && input.to !== agreesTo;
+  const typed = changed ? '' : input.text;
   const ok = ready && (!typeToConfirm || typed === typeToConfirm);
   return (
     <form
@@ -127,9 +144,13 @@ function ConfirmBody({
             autoComplete="off"
             spellCheck={false}
             value={typed}
-            onChange={(e) => setTyped(e.target.value)}
+            onChange={(e) => setInput({ text: e.target.value, to: agreesTo })}
             aria-label={`Type ${typeToConfirmWhat ? `${typeToConfirmWhat} ` : ''}${typeToConfirm} to confirm`}
           />
+          {/* A live region has to be there before its text. */}
+          <p role="status" className="text-xs text-amber-800 empty:hidden dark:text-amber-300" data-testid="confirm-changed">
+            {changed && 'What it says above has changed since you typed that. Read it again, and type it once more.'}
+          </p>
         </div>
       )}
       {error && (

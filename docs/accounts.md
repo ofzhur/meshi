@@ -1637,19 +1637,22 @@ their servers do not wait there become `Pending`, at once, and each says so
 or in maintenance keep their phase; once released, or out of maintenance,
 the same holds for them. meshi logs in to no server because of it.
 
-**Making servers ready** is a person's work, one server after the other:
+**Making servers ready** is a person's work. The hosts page and the account's
+card say how many hosts are `Pending` for that, and **Make them ready for an
+install…** there opens [one dialog for all of
+them](hosts.md#many-servers-at-once). For each server:
 
 1. **Look** at one that was there before, as in [every
    account](#from-a-new-account-to-available-hosts).
-2. **Move it** with **Make ready for an install…** on the host's page
-   (`acquire-rescue` with `then=wait`). It has the server's old system
+2. **Move it** with **Make ready for an install…**, on the host's page or for
+   the hosts that you select (`acquire-rescue` with `then=wait`). It has the server's old system
    [shut down](hosts.md#the-old-system-shuts-down-first), and starts the
    server into the rescue system. Whatever runs on it stops, and stays
    stopped. The move acquires the server as well, or meshi has done that
    before.
 3. **[Decide about its
-   disks](hosts.md#what-happens-to-a-servers-disks)**, before the move or
-   while it waits. While meshi sees the server ready there, a decision
+   disks](hosts.md#what-happens-to-a-servers-disks)**: before the move, [in the
+   same dialog](hosts.md#saying-it-before-the-move), or while it waits. While meshi sees the server ready there, a decision
    does not run out.
 
 **Do not move a server whose data is to be kept.** An install that [keeps the
@@ -1771,7 +1774,9 @@ none of its servers.
 
 The account's card says the number and why, and so do `movesAnHour` and
 `syncRequestsAnHour` in the account's `acquisition.rescue` of the API. Set a
-longer `syncInterval` before you move many. This holds for every
+longer `syncInterval` before you move many: the dialog for [many
+servers](hosts.md#many-servers-at-once) says how many moves `1h` would give,
+where that is more. This holds for every
 `acquire-rescue`, whatever the account means by `Available`, and not for Hetzner
 Cloud, whose limit is far away.
 

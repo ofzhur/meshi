@@ -5,7 +5,7 @@
 // Servers that wait in the ISP's rescue system (docs/hosts.md, "A server
 // that waits in the rescue system").
 
-import type { AcquireRescueParams, Host, HostAction, RescueState } from '../api/types';
+import { RESCUE_STATES, type AcquireRescueParams, type Host, type HostAction, type RescueState } from '../api/types';
 import type { Tone } from '../components/ui/tones';
 
 /** What becomes of a server at the end of an acquisition through the rescue system. */
@@ -173,7 +173,18 @@ export const RESCUE_LABEL: Record<RescueState, string> = {
 };
 
 /** The same as a filter: of a host whose server nobody moved there, and whose account does not want it there, the API tells no state. */
-export const RESCUE_FILTER_LABEL: Record<RescueState, string> = { ...RESCUE_LABEL, NotThere: 'not there, though it was or should be' };
+const RESCUE_FILTER_LABEL: Record<RescueState, string> = { ...RESCUE_LABEL, NotThere: 'not there, though it was or should be' };
+
+/** What the filter of the hosts page has besides the states: hosts whose last move there failed (docs/ui.md). */
+export const MOVE_FAILED = 'MoveFailed';
+
+/** The values of that filter, in the order that it offers them. */
+export const RESCUE_FILTERS: readonly string[] = [...RESCUE_STATES, MOVE_FAILED];
+
+/** A value of that filter in its list. */
+export function rescueFilterLabel(value: string): string {
+  return RESCUE_FILTER_LABEL[value as RescueState] ?? rescueLabel(value);
+}
 
 export const RESCUE_TONE: Record<RescueState, Tone> = {
   Ready: 'success',
@@ -182,8 +193,9 @@ export const RESCUE_TONE: Record<RescueState, Tone> = {
   NotThere: 'neutral',
 };
 
-/** The name of a state, also of one a later meshi adds. */
+/** The name of a state, or of the filter for a failed move, also of one a later meshi adds. */
 export function rescueLabel(state: string): string {
+  if (state === MOVE_FAILED) return 'the move there failed';
   return RESCUE_LABEL[state as RescueState] ?? state;
 }
 

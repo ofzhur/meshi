@@ -29,7 +29,7 @@ export interface PhaseWords {
 
 type Waiting = Pick<
   Host,
-  'phase' | 'detailsUpdated' | 'acquisition' | 'disks' | 'hardware' | 'rescue' | 'conditions' | 'power' | 'ipv4' | 'lastOperation' | 'hold'
+  'phase' | 'detailsUpdated' | 'acquisition' | 'disks' | 'hardware' | 'rescue' | 'conditions' | 'power' | 'ipv4' | 'lastOperation' | 'hold' | 'moveFailed'
 >;
 
 /**
@@ -113,14 +113,8 @@ function rescueWords(host: Waiting): PhaseWords | null {
   // The move needs an address: nothing that a person does there helps.
   if (!host.ipv4) return words('cannot wait in the rescue system', 'warning');
   if (keepsData(host)) return null;
-  const failed = failedMove(host);
+  const failed = host.moveFailed ?? '';
   return failed ? words('the move to the rescue system failed', 'warning', failed) : words('not in the rescue system', 'info');
-}
-
-/** Why the host's last operation did not get its server to the rescue system, where it was to; '' of every other, also of one that somebody cancelled. */
-function failedMove({ lastOperation: op }: Waiting): string {
-  if (op?.action !== 'acquire-rescue' || op.state !== 'Failed' || !op.startedAt || op.message.startsWith('cancelled: ')) return '';
-  return op.message;
 }
 
 /** Whether an acquisition through the rescue system is under way: the server's own system does not run then. */

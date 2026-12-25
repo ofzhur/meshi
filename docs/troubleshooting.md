@@ -445,8 +445,8 @@ False NotThere: it restarted: its own system runs again
 
 | `InRescue` says | Cause | Fix |
 |---|---|---|
-| `NotThere`, `the last move to the rescue system did not go through: the host's history says why` | The last `acquire-rescue` failed, or somebody cancelled it: the server's old system did not shut down, for one. meshi did not leave the server in the rescue system. | Read the operation's message in `status.history`, or under **History** on the host's page. Put it right, as with a server that [does not shut down](hosts.md#when-the-server-does-not-shut-down), and make it ready again. |
-| `NotThere`, `nobody moved it to the rescue system yet` | The account got the setting after the host, or the server is new. meshi moves no server by itself. | **Make ready for an install…** on the host's page, which restarts the server: what runs on it stops ([making servers ready](accounts.md#servers-that-wait-in-the-rescue-system)). |
+| `NotThere`, `the last move to the rescue system did not go through: the host's history says why` | The last `acquire-rescue` failed, or somebody cancelled it: the server's old system did not shut down, for one. meshi did not leave the server in the rescue system. | Read the operation's message in `status.history`, or under **History** on the host's page. Put it right, as with a server that [does not shut down](hosts.md#when-the-server-does-not-shut-down), and make it ready again. On the hosts page the filter **Rescue system: the move there failed** finds all such hosts. |
+| `NotThere`, `nobody moved it to the rescue system yet` | The account got the setting after the host, or the server is new. meshi moves no server by itself. | **Make ready for an install…** on the host's page, or for [many servers at once](hosts.md#many-servers-at-once). It restarts the server: what runs on it stops ([making servers ready](accounts.md#servers-that-wait-in-the-rescue-system)). |
 | `NotThere`, `it restarted: its own system runs again` | A power cut, a reset at the ISP, or somebody restarted it. The rescue system is gone with that, and meshi does not bring it back. | The same, once you know that its old system is not wanted. |
 | `NotThere`, `it has no IPv4 address, so it cannot wait in the rescue system: ...` | meshi reaches the rescue system at the IPv4 address only. | [Leave the server alone](hosts.md#held-hosts-and-release), or give it an IPv4 address, or turn the setting off for the account. |
 | `NotThere`, another message | How the server left the rescue system, or why nobody can tell. | [Its table](#a-host-left-in-the-rescue-system). |
@@ -838,7 +838,8 @@ $ kubectl -n default get mhost robot-main-2345678 \
   their annotations and run when meshi is back.
 
 To withdraw a request that has not run yet, see
-[hosts](hosts.md#cancelling-an-operation).
+[hosts](hosts.md#cancelling-an-operation). For moves that wait for their turn,
+select the hosts on the hosts page and press **Withdraw moves…**.
 
 ### An operation failed
 

@@ -4,13 +4,16 @@
 
 import { CircleAlert, KeyRound } from 'lucide-react';
 import { Link } from 'react-router';
+import { useNotReady } from '../../api/notReady';
 import { RESCUE_STATES, type Account } from '../../api/types';
 import { RESCUE_QUESTION, RescueAnswers } from '../../components/RescueQuestion';
 import { TONE_DOT } from '../../components/ui/tones';
-import { useMultiNamespace } from '../../lib/namespace';
+import { plural } from '../../lib/format';
+import { useMultiNamespace, useNamespace } from '../../lib/namespace';
 import { asksAboutRescue, countText, movesText, rescueOf, rescueQuery } from '../../lib/rescueSetting';
 import { cn } from '../../lib/util';
 import { RESCUE_TONE } from '../../lib/waiting';
+import { MakeReadyLink } from '../hosts/NotReadyNotice';
 
 /** When a server leaves the list of those that let an old key in. */
 function seesRestart(account: Account): string {
@@ -20,14 +23,16 @@ function seesRestart(account: Account): string {
 
 /**
  * What the ISP's rescue system is to an account's servers, on its card: how
- * many of them are where, what keeps them from waiting there although the
- * account requires it, how fast they get there, which of them let an older key
- * in, and the question what Available is to mean, for whoever may answer it.
- * Nothing where nothing of that holds. onAnswered puts the focus somewhere as
- * the question goes away.
+ * many of them are where, the way to the dialog that moves those there that are
+ * to wait there, what keeps them from it although the account requires it, how
+ * fast they get there, which of them let an older key in, and the question what
+ * Available is to mean, for whoever may answer it. Nothing where nothing of that
+ * holds. onAnswered puts the focus somewhere as the question goes away.
  */
 export function AccountRescueInfo({ account, canWrite, onAnswered }: { account: Account; canWrite: boolean; onAnswered: () => void }) {
   const multi = useMultiNamespace();
+  const [ns] = useNamespace();
+  const [notReady] = useNotReady(ns, [account]);
   const { required, counts, problem, openToOldKey } = rescueOf(account);
   const states = RESCUE_STATES.filter((s) => counts[s] > 0);
   const moves = required || counts.Moving > 0 ? movesText(account) : '';
@@ -50,6 +55,14 @@ export function AccountRescueInfo({ account, canWrite, onAnswered }: { account: 
               {countText(s, counts[s])}
             </Link>
           ))}
+        </p>
+      )}
+      {notReady && (
+        <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1" data-testid="account-not-ready">
+          <span>
+            {plural(notReady.n, 'host is', 'hosts are')} Pending, as {notReady.n === 1 ? 'its server does' : 'their servers do'} not wait there.
+          </span>
+          <MakeReadyLink account={account} n={notReady.n} />
         </p>
       )}
       {required && problem && (

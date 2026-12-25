@@ -37,7 +37,7 @@ import { busyProblem } from '../../lib/power';
 import { rescueProblem } from '../../lib/rescue';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { cn } from '../../lib/util';
-import { ActionConfirm } from './HostActions';
+import { useRescueAsking } from './rescue-asking';
 
 /**
  * What meshi saw last on the server's disks: a word and a sentence, a bar
@@ -181,9 +181,7 @@ export function RescueLook({
 }) {
   const { can } = useAuth();
   const toast = useToast();
-  const mutation = useHostAction();
-  const [asking, setAsking] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const ask = useRescueAsking();
   const accounts = useAccounts(host.namespace);
   const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
   const action = 'acquire-rescue' as const;
@@ -195,40 +193,18 @@ export function RescueLook({
         icon={<LifeBuoy className="size-3.5" />}
         disabled={problem !== null}
         title={problem ?? ACTION_HELP[action]}
-        onClick={() => {
-          setError(null);
-          setAsking(true);
-        }}
+        onClick={() =>
+          ask({
+            makeReady,
+            onRequested: () => toast.success(`${ACTION_LABEL[action]} requested`, `${hostTitle(host)}: the operation runs in the background.`),
+          })
+        }
       >
         {label}
       </Button>
       {/* The banner above says already who left a held host alone. */}
       {!(problem && host.hold) && (problem || help) && (
         <p className={cn('text-xs text-muted', !inline && 'mt-2')}>{problem ? `${problem}.` : help}</p>
-      )}
-      {asking && (
-        <ActionConfirm
-          action={action}
-          makeReady={makeReady}
-          host={host}
-          busy={mutation.isPending}
-          error={error}
-          canForce={false}
-          onClose={() => setAsking(false)}
-          onConfirm={(_, params) => {
-            setError(null);
-            mutation.mutate(
-              { host, action, confirm: host.name, params: { ...params } },
-              {
-                onSuccess: () => {
-                  toast.success(`${ACTION_LABEL[action]} requested`, `${hostTitle(host)}: the operation runs in the background.`);
-                  setAsking(false);
-                },
-                onError: (err) => setError(`${ACTION_LABEL[action]} was refused: ${errorMessage(err)}`),
-              },
-            );
-          }}
-        />
       )}
     </div>
   );

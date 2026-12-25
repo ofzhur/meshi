@@ -403,6 +403,12 @@ export interface Host {
   disks: DisksSummary | null;
   /** Whether the server waits in the ISP's rescue system, or how it left that; null while nobody ever left it there. */
   rescue: HostRescue | null;
+  /**
+   * Why the host's last move to the rescue system did not go through, while its
+   * server waits in none and nobody asked again; "" for any other, and where
+   * somebody cancelled it. An older meshi does not say.
+   */
+  moveFailed?: string;
   /** Why the host is held; null when it is not. */
   hold: HostHold | null;
   /** The archive; null when the host is not archived. */
@@ -772,6 +778,8 @@ export interface DiskPlan {
   expires: string | null;
   /** Saving it needs the host's name typed. */
   needsName: boolean;
+  /** Everything on the disks may go once it is saved, as nothingToLose of HostDisks says it of the decision that is kept. */
+  nothingToLose: boolean;
 }
 
 /** The decision about a server's disks. */

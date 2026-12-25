@@ -1616,8 +1616,9 @@ which has the server shut down and restarts it twice, or once and leaves it in
 the rescue system, and `install`, which resets it twice, or restarts it once
 where it waits there, and writes a new system, are an outage of a production
 server.
-Bulk actions in the UI can switch or reboot many hosts at once; they do
-not offer `power-off-hard`, `reset`, `acquire-rescue` and `install`.
+Bulk actions in the UI can switch or reboot many hosts at once, and [move many
+servers to the rescue system](hosts.md#many-servers-at-once); they do
+not offer `power-off-hard`, `reset` and `install`.
 meshi's safety rails:
 
 - **Nothing destructive by itself.** A sync never switches power and
@@ -1687,6 +1688,12 @@ meshi's safety rails:
   is unique, not the server's name it shows as the title, which may
   repeat. For `acquire-rescue` and `install` the API checks the name
   too (`confirm`; `422` without it); for the others only the UI asks.
+  Where many servers are moved to the rescue system at once, you type how many
+  they are, below a list of them with what is on their disks; when that list
+  changes, you type it again. Each request has its own host's name then, and a
+  decision about the disks is saved for the look that the list shows, or
+  refused. A server whose data somebody wanted to keep is left out, also where
+  that decision does not hold any more.
   It asks before every bulk power action, and before it sends `force`
   for a claimed host. The dialogs that switch off or reboot open with
   the focus on **Cancel**, so a stray Enter closes them instead of
