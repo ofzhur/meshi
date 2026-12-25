@@ -528,15 +528,56 @@ describe('an install on a server that waits', () => {
     expect(element).not.toHaveTextContent('Stop your databases first');
   });
 
+  it('starts from there where the decision keeps the data and the old system shut down before, and says when it does not', async () => {
+    const state = decided('keep');
+    const { user, element, dialog } = await toConfirm(state);
+    const steps = dialog.getAllByRole('listitem').map((li) => li.textContent);
+    expect(steps[0]).toBe('meshi looks at the disks again, in the rescue system where the server waits, and whether something there uses them.');
+    expect(steps[1]).toBe(
+      "The install goes on from there: the server is not restarted before ump's rescue system runs. Its old system was shut down before the server was moved there.",
+    );
+    expect(steps[2]).toContain('nothing is written and the server stays in the rescue system');
+    expect(dialog.getByTestId('install-from-there')).toHaveTextContent(
+      "If the server's own system runs again, meshi shuts it down first, as on any server that runs, and what runs on it stops. If something uses the disks in the rescue system, if nothing answers there for 2 minutes, or if anything else is not as it was, the install ends, and restarts nothing.",
+    );
+    expect(dialog.getByTestId('install-keeps')).toHaveTextContent(/^Keeping data is no backup\.$/);
+    expect(element).not.toHaveTextContent('old system starts again');
+    expect(dialog.queryByTestId('install-waits')).not.toBeInTheDocument();
+    await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
+    expect(await screen.findByText('Install requested')).toBeInTheDocument();
+  });
+
+  it('is off where the decision keeps the data and the rescue system lets only an older key of its account in', async () => {
+    const state = decided('keep');
+    const { user, dialog } = await toConfirm(state, () => {
+      state.accounts.find((a) => a.name === 'robot-main')!.acquisition = acquisitionSetting({}, { openToOldKey: [ROBOT] });
+    });
+    await waitFor(() =>
+      expect(dialog.getByTestId('install-waits')).toHaveTextContent('that may let only an older key of the account in. Make it ready again, then install.'),
+    );
+    await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
+    expect(dialog.getByRole('button', { name: 'Replace the system, keep the data' })).toBeDisabled();
+  });
+
+  const FROM_DISKS =
+    "start it from its disks, and install once its system runs: the install shuts it down cleanly itself. Where the account's key does not get in there, have it wait in the rescue system again first, without a reset.";
+
   it.each([
-    ['waits there', {}],
-    ['was left there', { state: 'NotThere', message: LEFT, runs: 'Rescue', readyAt: null }],
-  ])('is off where the decision keeps the data, on a server that %s: that starts from the system on its disks', async (_, r) => {
+    ['was reset for the move there', { clean: false }, `its old system was not shut down cleanly, as it was reset, or its power cut, while it ran: ${FROM_DISKS}`],
+    ['waits there, and nobody knows how its old system ended', { clean: null }, `nobody knows whether its old system was shut down cleanly: ${FROM_DISKS}`],
+    [
+      'was left there, and is not ready', { state: 'NotThere', message: LEFT, runs: 'Rescue', readyAt: null },
+      `the rescue system that it is in is not ready for an install: have it wait there again, then install; or ${FROM_DISKS}`,
+    ],
+  ])('is off where the decision keeps the data, on a server that %s', async (_, r, why) => {
     const state = decided('keep');
     const { user, dialog } = await toConfirm(state, () => (hostOf(state).rescue = rescue(r)));
     expect(dialog.getByTestId('install-waits')).toHaveTextContent(
-      'The server is in the rescue system, and an install that keeps the data starts from the system on its disks: start it from its disks first.',
+      `The server is in the rescue system, and an install that keeps its data cannot start there: ${why}`,
     );
+    // Nothing of that happens now.
+    expect(dialog.queryByTestId('install-steps')).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('What happens now');
     await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
     expect(dialog.getByRole('button', { name: 'Replace the system, keep the data' })).toBeDisabled();
     expect(mutations(state).filter((r) => r.path.endsWith('/actions'))).toEqual([]);
@@ -563,7 +604,7 @@ describe('an install on a server that waits', () => {
     const { user, element, dialog } = await toConfirm(state, () => (hostOf(state).rescue = rescue({ state: 'NotThere', message: UNKNOWN, runs: 'Unknown' })));
     expect(dialog.queryByTestId('install-waits')).not.toBeInTheDocument();
     expect(dialog.getByTestId('install-may-wait')).toHaveTextContent(
-      'The server may be in the rescue system. If it is, the install ends before anything restarts: start the server from its disks then.',
+      'The server may be in the rescue system. If it is, the install ends before anything restarts, for nobody knows how its old system ended: start the server from its disks then, and install again.',
     );
     expect(element).toHaveTextContent('nothing is written and the old system starts again');
     await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
@@ -590,8 +631,22 @@ describe('an install on a server that waits', () => {
     expect(screen.getByTestId('cancel-install')).toHaveTextContent(want);
   });
 
-  it('is cancelled before it took the server out, and the server waits on', async () => {
-    const state = waitingState();
+  it('is cancelled after it went into the next rescue system from there, though it keeps the data: no old system starts then', async () => {
+    const state = decided('keep');
+    hostOf(state).rescue = rescue({ state: 'NotThere', message: 'admin asked for an install', runs: 'Unknown', readyAt: null });
+    const op = operation({ step: 'wait-image', stepIndex: 6 });
+    hostOf(state).lastOperation = op;
+    state.operationRequests[KEY] = op;
+    const { user } = await open(state);
+    await user.click(await within(screen.getByTestId('last-operation')).findByRole('button', { name: 'Cancel…' }));
+    expect(screen.getByTestId('cancel-install')).toHaveTextContent(/meshi does not start it from its disks\.$/);
+  });
+
+  it.each([
+    ['erases', () => waitingState()],
+    ['keeps the data', () => decided('keep')],
+  ])('is cancelled before it took the server out, and the server waits on: one that %s', async (_, make) => {
+    const state = make();
     const op = operation({ step: 'load-image', stepIndex: 5 });
     hostOf(state).lastOperation = op;
     state.operationRequests[KEY] = op;
@@ -810,31 +865,92 @@ describe('a server that its account wants in the rescue system', () => {
     );
   });
 
-  it('says of one whose data is to be kept that the move is no way to that install, before it and after it', async () => {
-    const why =
-      'Its data is to be kept: the install for that starts from the system on its disks, not from the rescue system, and the host is not Available there.';
+  it('says of one whose data is to be kept when an install can start there, before the move and after it', async () => {
+    const MOVE =
+      'Its data is to be kept. It can be installed as it is, without a move to the rescue system. After the move an install can start from the rescue system, if the server shuts down for it.';
     const state = decided('keep', requiredState());
     syncAcquisition(state, 'default', 'robot-main');
     const { user, element, panel, queryClient } = await open(state);
     expect(screen.getByTestId('phase-badge')).toHaveTextContent('Pending');
-    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^its data is to be kept$/);
-    await user.click(screen.getByTestId('phase-words'));
-    expect(document.getElementById('disks-decision')).toHaveFocus();
-    expect(panel.getByTestId('rescue-required')).toHaveTextContent(`${why} Install without moving it there, or decide something else about its disks.`);
+    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^not in the rescue system$/);
+    expect(panel.getByTestId('rescue-required')).toHaveTextContent(`The host is Available only while its server waits there: its account says so. ${MOVE}`);
 
-    // Somebody may want it there all the same: the dialog says it as well.
     await waitFor(() => expect(panel.getByRole('button', { name: MAKE_READY })).toBeEnabled());
     await user.click(panel.getByRole('button', { name: MAKE_READY }));
-    expect(within(screen.getByRole('dialog')).getByTestId('then-decide')).toHaveTextContent(`${why} Install without moving it there`);
+    expect(within(screen.getByRole('dialog')).getByTestId('then-decide')).toHaveTextContent(MOVE);
     await user.type(within(screen.getByRole('dialog')).getByRole('textbox'), `${ROBOT}{Enter}`);
     await carry(state, queryClient);
     await waitFor(() => expect(panel.getByTestId('rescue-state')).toHaveTextContent('ready'));
+    // It shut down for the move: an install starts from there, for whoever decided.
+    expect(screen.getByTestId('phase-badge')).toHaveTextContent('Available');
+    expect(screen.getByTestId('phase-words')).toHaveTextContent('ready in the rescue system, not free for others');
+    expect(panel.getByTestId('rescue-said')).toHaveTextContent(/^Ready for an install since /);
+    expect(element).toHaveTextContent('An install starts from there, without a restart before it.');
+    expect(panel.getByTestId('rescue-clean')).toHaveTextContent('Its old system was shut down cleanly');
+  });
+
+  it('says of one whose data is to be kept, and whose old system was reset for the move, what a person does', async () => {
+    const state = decided('keep', requiredState());
+    hostOf(state).rescue = rescue({ clean: false });
+    syncAcquisition(state, 'default', 'robot-main');
+    noteDisks(hostOf(state), state.disks[`default/${ROBOT}`]);
+    syncAcquisition(state, 'default', 'robot-main');
+    const { user, element, panel } = await open(state);
     expect(screen.getByTestId('phase-badge')).toHaveTextContent('Pending');
-    expect(screen.getByTestId('phase-words')).toHaveTextContent('in the rescue system: its data is to be kept');
+    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^in the rescue system: no install there keeps its data$/);
+    await user.click(screen.getByTestId('phase-words'));
+    expect(document.getElementById('rescue-system')).toHaveFocus();
     expect(panel.getByTestId('rescue-said')).toHaveTextContent(/^In the rescue system since /);
-    expect(element).toHaveTextContent(`${why} Start it from its disks and install then, or decide something else about its disks. Whoever has the account's key gets in as root`);
+    const WHY =
+      "its old system was not shut down cleanly, as it was reset, or its power cut, while it ran: start it from its disks, and install once its system runs: the install shuts it down cleanly itself. Where the account's key does not get in there, have it wait in the rescue system again first, without a reset.";
+    expect(element).toHaveTextContent(`Its data is to be kept, and an install cannot start in the rescue system: ${WHY} Whoever has the account's key gets in as root`);
     expect(element).not.toHaveTextContent('Ready for an install');
     expect(element).not.toHaveTextContent('An install starts from there');
+    expect(screen.getByTestId('decision-keeps')).toHaveTextContent(`No cluster claims it: its data is to be kept. An install cannot start in the rescue system: ${WHY}`);
+    expect(panel.getByRole('button', { name: 'Start from its disks…' })).toBeEnabled();
+  });
+
+  it('says of such a one that its data can be kept once it runs its own system again, before that starts', async () => {
+    const CAN = "An install that keeps its data can start once the old system runs and lets the account's key in.";
+    const state = decided('keep', requiredState());
+    hostOf(state).rescue = rescue({ clean: false });
+    syncAcquisition(state, 'default', 'robot-main');
+    noteDisks(hostOf(state), state.disks[KEY]);
+    const { user, panel } = await open(state);
+    await user.click(panel.getByRole('button', { name: 'Start from its disks…' }));
+    const start = screen.getByRole('dialog', { name: 'Start worker-07 from its disks?' });
+    expect(start).toHaveTextContent(`The old system starts again. ${CAN} meshi resets it at once, and whatever runs in the rescue system stops.`);
+    expect(start).not.toHaveTextContent('not ready for an install');
+    await user.click(within(start).getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getByRole('button', { name: 'Reboot' }));
+    expect(within(screen.getByRole('dialog')).getByTestId('leaves-rescue')).toHaveTextContent(
+      `The server waits in the rescue system, and leaves it: it starts from its disks. ${CAN} meshi does not move it back by itself then, as somebody asked for this.`,
+    );
+  });
+
+  it.each([
+    ['does not answer there', { state: 'NoAnswer', message: SILENT, clean: null }, 'nobody knows whether its old system was shut down cleanly: '],
+    ['is not ready there', { state: 'NotThere', message: LEFT, runs: 'Rescue', readyAt: null }, 'the rescue system that it is in is not ready for an install: '],
+  ] as const)('says that no install there keeps its data, of a server that %s', async (_, r, why) => {
+    const state = decided('keep', requiredState());
+    hostOf(state).rescue = rescue(r);
+    syncAcquisition(state, 'default', 'robot-main');
+    noteDisks(hostOf(state), state.disks[KEY]);
+    const { panel } = await open(state);
+    expect(panel.getByTestId('rescue-keeps')).toHaveTextContent(`Its data is to be kept, and an install cannot start in the rescue system: ${why}`);
+    expect(panel.getAllByText(/Its data is to be kept/)).toHaveLength(1);
+  });
+
+  it('says so beside the choice to keep the data, before anybody decided', async () => {
+    const state = waitingState({ clean: false });
+    const { summary, answer } = looked('keep');
+    hostOf(state).disks = summary;
+    state.disks[KEY] = { ...answer, host: ROBOT, resourceVersion: '1' };
+    noteDisks(hostOf(state), state.disks[KEY]);
+    await open(state);
+    expect(await screen.findByTestId('keep-not-there')).toHaveTextContent(
+      'The server is in the rescue system, and an install that keeps its data cannot start there: its old system was not shut down cleanly',
+    );
   });
 
   it('starts the server from its disks again where somebody chooses that, and calls it what it is', async () => {

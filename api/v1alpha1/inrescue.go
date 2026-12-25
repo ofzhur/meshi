@@ -200,9 +200,9 @@ func asksForRescue(h *MeshiHost) bool {
 
 // installableFrom says whether the InRescue condition c and the disks of a
 // host leave it Available: the server waits, and somebody decided about its
-// disks, for everybody or for an install of their own, or they are blank. A
-// decision that keeps data does not: such an install starts from the system
-// on the disks.
+// disks, for everybody or for an install of their own, or they are blank. With a
+// decision that keeps the data and replaces the system alone, it is Available
+// where that install can start in the rescue system (KeepsThere).
 func installableFrom(h *MeshiHost, c *metav1.Condition) bool {
 	d := DisksFreeCondition(h)
 	if c.Status != metav1.ConditionTrue || d == nil {
@@ -211,6 +211,8 @@ func installableFrom(h *MeshiHost, c *metav1.Condition) bool {
 	switch d.Reason {
 	case DisksFreeBlank, DisksFreeFreed, DisksFreeDecided:
 		return true
+	case DisksFreeKeepsData:
+		return h.Status.Disks == nil || h.Status.Disks.Way != DisksWayKeep || KeepsThere(h)
 	}
 	return false
 }

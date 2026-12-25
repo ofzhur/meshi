@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 19 of 23 [parts](#the-parts-in-order) done, the latest of them accounts whose hosts are `Available` only while their servers wait in the rescue system, the clean shutdown of a server before it starts there, a server that waits there for its install, an install that starts from there, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 20 of 24 [parts](#the-parts-in-order) done, the latest of them accounts whose hosts are `Available` only while their servers wait in the rescue system, the clean shutdown of a server before it starts there, a server that waits there for its install, an install that starts from there, also one that keeps the data, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. PostgreSQL comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -331,6 +331,7 @@ for a rescue system and an install a person asks for, they are.
 | OS installs without a cluster: the install, the record | done |
 | An install starts in the rescue system where the server waits | done |
 | Replacing the system and keeping the data | done |
+| Keeping the data on a server that waits in the rescue system | done |
 | Erasing the disks on release | planned |
 
 What ump adds for these parts is in its releases v0.11.0, v0.11.1 and
@@ -409,9 +410,9 @@ What changes:
   somebody installs on it or starts it from its disks ([a server that
   waits](hosts.md#a-server-that-waits-in-the-rescue-system)). meshi looks
   at it every ten minutes, and says on the host when it left. An install
-  that erases [starts from
-  there](hosts.md#an-install-on-a-server-that-waits), without a restart
-  before ump's rescue system runs. meshi moves no server there by itself
+  [starts from there](hosts.md#an-install-on-a-server-that-waits), without a
+  restart before ump's rescue system runs; one that keeps the data [where the old
+  system shut down before the move](hosts.md#keep-on-waiting). meshi moves no server there by itself
   the first time. One that waited there and restarted it [moves
   back](hosts.md#when-a-server-that-waits-restarts), where the account wants its
   servers there.
@@ -437,7 +438,8 @@ What changes:
   servers](hosts.md#many-servers-at-once) ready, and asks before the move what
   may happen to their disks later. A server that a restart took out goes back by
   itself, with a clean shutdown, at most 3 times in 24 hours, and only while nobody
-  has used it since ([hosts](hosts.md#when-a-server-that-waits-restarts)). Planned:
+  has used it since or wants its data kept
+  ([hosts](hosts.md#when-a-server-that-waits-restarts)). Planned:
   a switch of the account's that has meshi move its new servers there by itself.
 - **What is on the disks.** Done. An acquisition, either way, and an
   inspection also look at the partitions, volumes and file systems, with
@@ -611,6 +613,8 @@ What it brought:
   place, its root is formatted, and every other volume stays and is
   mounted where it was. The server is shut down first, not reset, and
   what the installer says it would write is compared with the decision.
+  On a server that waits in the rescue system, and that shut down before, it
+  [starts from there](hosts.md#keep-on-waiting).
   Ubuntu and Debian can be installed so; NixOS, Arch Linux and Talos
   keep data on other disks only, with *disk by disk*. Kept volumes in a
   new disk layout come later.

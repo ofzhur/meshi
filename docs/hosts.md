@@ -563,7 +563,7 @@ The API refuses a request at once:
 | `409` | `acquire-rescue` or `install` on a host that somebody left alone (`bob left worker-07 alone on 17 Dec: it is in use. Release it first`), with `force` too |
 | `409` | `install` on a host that waits for its acquisition, failed it or is ruled out (`worker-07 is Pending: acquire or accept it first`), or one whose details nobody has read yet |
 | `409` | `install` where the [decision about the disks](#what-happens-to-a-servers-disks) does not let it: nobody decided about a server with data (`worker-07 has data, and nobody decided what happens to it`), the request names no decision and there is one (`anna decided about worker-07 2 minutes ago: install with that decision`), or another one than there is (`anna decided something else about worker-07 2 minutes ago`), the decision was taken back, it no longer holds (the condition's message, as for `Changed` and `RunOut`), or another install has taken it |
-| `409` | `install` where the decision [keeps the data](#keeping-the-data), on a server that [waits in the rescue system](#a-server-that-waits-in-the-rescue-system) (`worker-07 waits in the rescue system, and an install that keeps the data starts from the system on its disks: start it from its disks first`) |
+| `409` | `install` where the decision [keeps the data](#keeping-the-data), on a server that [waits in the rescue system](#a-server-that-waits-in-the-rescue-system) and whose old system [did not shut down before that](#keep-on-waiting), as far as meshi knows (`worker-07 waits in the rescue system, and an install that keeps its data cannot start there: nobody knows whether its old system was shut down cleanly: ...`, and what to do) |
 | `409` | `release` on a host that is not held (`... is not held`, and who released it last) |
 | `409` | `release` with `disks=free` on a host whose disks nobody looked at (`nobody has looked at the disks of worker-07: look at it first, or release it with disks=ask`), or whose disks cannot all be erased |
 | `422` | `release` with `disks=free` on a host whose [data somebody decided to keep](#keeping-the-data) (`a server whose data is kept is not for others: take the decision about the disks of worker-07 back first, or release it with disks=ask`) |
@@ -1597,7 +1597,7 @@ every look and every change of the decision:
 | `True` | `Freed` | anna said on 17 Dec that its disks may be erased |
 | `False` | `Undecided` | there is something on its disks: decide what happens to it |
 | `False` | `Decided` | decided by anna: ready to install |
-| `False` | `KeepsData` | its data is to be kept: it can be installed, not claimed |
+| `False` | `KeepsData` | its data is to be kept: it can be installed, not claimed; of a server that [waits in the rescue system](#keep-on-waiting), its data is to be kept: it can be installed from the rescue system that it waits in, not claimed; or, where that is not so, its data is to be kept, and an install cannot start in the rescue system: ..., with why, and what to do |
 | `False` | `Changed` | the disks changed since anna decided: data/mail (40 GB) is new; or, where [the data was kept](#keeping-the-data), ax41-05 was installed with this decision already: look at it and decide again |
 | `False` | `RunOut` | the decision is older than 30 days |
 | `Unknown` | `NotLooked` | meshi has not read its disks |
@@ -1622,12 +1622,14 @@ Where the account has its servers [wait in the rescue
 system](concepts.md#available-only-in-the-rescue-system), the gate does not
 matter: every host is `Pending` until its disks look empty or somebody
 decided about them. A decision for an install of your own (`Decided`) is
-enough there; that does not free the server for others. One that keeps the
-data (`KeepsData`) is not. Once the setting is off, the gate counts again.
+enough there; that does not free the server for others. So is one that keeps the
+data (`KeepsData`), as long as an install can [start in the rescue
+system](#keep-on-waiting) that the server waits in. Once the setting is off, the
+gate counts again.
 
-One decision keeps a host `Pending` without the gate too: that [its data
-is kept](#keeping-the-data). A cluster would erase the data, so the host
-is `Pending` from the decision on, also when it has changed or run out
+In every other account one decision keeps a host `Pending` without the gate too:
+that [its data is kept](#keeping-the-data). A cluster would erase the data, so the
+host is `Pending` from the decision on, also when it has changed or run out
 since, until somebody takes it back. An install that kept the data, or
 that failed once it may have written, sets the gate on any host: the data
 outlasts the decision, which goes with the install or with the release.
@@ -2003,7 +2005,10 @@ its data is to be kept.`
 Such a decision never frees the server: the host's condition `DisksFree`
 says `KeepsData`, the host is `Pending` from then on, also [without the
 gate](#the-condition-disksfree), and no cluster claims it. That stays so
-after the install and its release, until somebody frees the disks. Like
+after the install and its release, until somebody frees the disks. Where the
+account has its servers wait in the rescue system, the host is `Available` while
+the install [can start there](#keep-on-waiting): it is ready for that install,
+and for nobody else. Like
 any other, it runs out after 30 days where something known is lost, such
 as a folder with data on the old root.
 
@@ -2037,7 +2042,8 @@ $ kubectl get mdisks robot-main-2345678 -o jsonpath='{.status.lastCheck.plan}' |
 ### Before you install
 
 - **Stop your databases** and whatever else writes to the volumes that
-  stay. The shutdown ends them, ready or not.
+  stay. The shutdown ends them, ready or not. On a server that [waits in the
+  rescue system](#keep-on-waiting) nothing of its own runs any more.
 - **Copy what you need from the root**: `/etc`, crontabs, `/root`, home
   folders and databases that are no volume of their own. Or keep the old
   system's files.
@@ -2087,7 +2093,7 @@ The steps are [those of any install](#its-steps). These differ:
 | Step | With the data kept |
 |---|---|
 | `check` | the installer in ump's storage must be able to say what it would write (the capability `keep-plan`, ump v0.12.0); else the install ends here, with nothing changed |
-| `look` | must go through: the server is off, or lets meshi in as somebody who can shut it down, and its disks can be read. Otherwise the install ends with `Nothing was written and robot-main-2345678 was not restarted.` or `robot-main-2345678 lets nobody in, so it cannot be shut down cleanly: meshi shuts it down with the account's key only. …` |
+| `look` | must go through: the server is off, or its own system runs and lets meshi in as somebody who can shut it down, and its disks can be read. A rescue system that somebody started at the ISP is not its own system: nobody knows how that ended ([what to do](#keep-on-waiting)). Otherwise the install ends with `Nothing was written and robot-main-2345678 was not restarted.` or `robot-main-2345678 lets nobody in, so it cannot be shut down cleanly: meshi shuts it down with the account's key only. …` |
 | `enter-provider-rescue` | arms the rescue system, **shuts the running system down** over SSH and waits until it is down: it has 5 minutes to go down, and counts as down once nothing has answered there for 2 minutes. Only then the provider resets the server, so that the volumes that stay are unmounted first |
 | `check-disks` | compares the disks with the decision, then asks the installer what it would write, compares that with the decision too, and stores it in `status.lastCheck.plan`. Anything it would format that you did not agree to, or not keep that you were promised, ends the install with nothing written |
 | `run-installer` | writes only while the installer's plan is still the one that was compared |
@@ -2170,6 +2176,124 @@ volume that is there but not mounted reads `Installed, but /srv/vm1 is
 not mounted: data/vm1 is there and unchanged`. An encrypted volume that
 waits for its passphrase counts as kept.
 
+<a id="keep-on-waiting"></a>
+### Where the server waits in the rescue system
+
+A server that [waits in the rescue system](#a-server-that-waits-in-the-rescue-system)
+has shut its old system down before it was moved there, as a rule. Then nothing is
+left to shut down, and an install that keeps the data starts from there, as [one
+that erases](#an-install-on-a-server-that-waits) does: meshi looks at the disks in
+that system and loads ump's rescue system from it. The server is not restarted
+before that, and the ISP is asked for nothing. You can also decide there to keep
+the data: the look that the server was moved with is enough.
+
+It starts there where both hold:
+
+- the server is `Ready` there, or `NoAnswer` and it answers again;
+- [`clean`](#what-the-host-says) is `true`: the old system shut down before the
+  move, and nothing ran from the disks since.
+
+Otherwise the install is refused, by the API and again in `check`, before anything
+happens to the server: `robot-main-2345678 waits in the rescue system, and an
+install that keeps its data cannot start there: ...`, and then why. (In `check`
+meshi looks at the server first, and the message begins with `Nothing was written
+and robot-main-2345678 was not restarted.`)
+
+| `clean` | Why |
+|---|---|
+| `false` | `its old system was not shut down cleanly, as it was reset, or its power cut, while it ran`. That is so where the move [was allowed to reset the server](#when-the-server-does-not-shut-down), by its request or by a decision that the disks might be erased, and did |
+| absent | `nobody knows whether its old system was shut down cleanly`: the server was off before the move, or went off since, or is in a rescue system that meshi did not see start; or meshi did not know the system that shut down for the move, by its host key |
+
+**What to do then**: `start it from its disks, and install once its system runs: the
+install shuts it down cleanly itself`. Choose **Start from its disks…** in the panel
+*Rescue system*, or ask for a `reset`. The old system starts, and repairs its file
+systems from their journals as after any power cut. Look whether it is all right.
+Then ask for the install, with the same decision: it goes [the usual
+way](#how-it-runs), and shuts the system down first. You need not wait for the start:
+an install that you ask for right after it looks again until 5 minutes after that,
+and the progress says `its own system does not answer yet, ...`.
+
+`Where the account's key does not get in there, have it wait in the rescue system
+again first, without a reset`: such an install cannot log in to shut the system down.
+The move can shut it down with the ISP's button, which needs no login. Do not allow the
+reset in that move. The install starts in the rescue system then, if meshi saw one of
+the old system's host keys as the move began: where nothing there answers meshi,
+`clean` is absent after the move, and the server has to be in its reach once. A server
+that is in a rescue system which is not ready can be moved there again at once, with
+`then=wait`, where `clean` is `true`.
+
+**When such a server restarts while it waits**, its own system runs with the data
+again, and meshi [does not move it back by itself](#when-a-server-that-waits-restarts).
+Install as it is: the install shuts that system down first. Or move it there once
+more, and install there. In an account that has its servers wait there, the host is
+`Pending` until then. Decide to keep the data only after meshi moved a server back,
+and `clean` says whether the install can start there, as after any other move.
+
+**What meshi checks there.** Whoever has the account's key may have logged in to
+the rescue system, and the jump into ump's ends it without a shutdown. So `look`
+asks that system first what uses the server's disks:
+
+- a file system that is mounted for writing, in any container or `chroot` too, or
+  that is still in use after it was unmounted;
+- swap, a pool of ZFS, an array or a volume that rebuilds, checks itself or moves;
+- a program that has a disk or a volume open for writing, such as a repair or a
+  copy, in a `chroot` too.
+
+A loop device that lies on one of the server's volumes, such as the disk of a virtual
+machine, counts as that volume.
+
+If there is one, the install ends, and the server waits on: `Nothing was written
+and robot-main-2345678 was not restarted. Its disks are in use in the rescue system
+that it waits in: /dev/mapper/data-pg is mounted at /mnt (ext4). Unmount or stop
+that there, or let it finish, then install again`. So it does where meshi cannot
+find that out. In some rescue systems, such as Hetzner Cloud's, a disk that is mounted
+only for reading ends the install too: ump's look at the disks cannot tell such a
+system from one that runs from that disk. Right before the jump meshi asks once more,
+and has that system refuse from then on whatever would write to the disks, partitions,
+arrays and volumes that are there. So leave the rescue system alone while an install runs: a volume that
+somebody starts there after that can be written to until the jump. The refusal is a
+setting in its memory and changes nothing on a disk. If the install ends there, meshi
+takes it back. Only where the rescue system does not answer any more then, its disks stay
+read-only until it ends.
+
+**A file system that was not unmounted cleanly.** `look` also reads whether the
+file systems were (ext4, xfs and btrfs). Where the old system had mounted one that
+was not, it did not shut down as the ISP said. The install ends, and the host says
+`clean: false` from then on: `Its old system did not unmount data/pg
+(/var/lib/postgresql) cleanly before it was moved to the rescue system: start it
+from its disks, and install once its system runs: ...`. One that the old system does not mount says
+nothing about its shutdown: the install goes on, and leaves it as it is. A warning
+about it is in the progress and in the message at the end. A file system in an
+array or a volume group that the rescue system has not started is not seen here.
+For the old root, ump's installer looks once more after the jump: where it was not
+unmounted cleanly, the install ends before it writes. On a server that the install
+shut down itself, or that was off, it goes on, and says so in the same two places.
+
+`check` also finds out when the server is not there any more. It never restarts
+the server for that:
+
+| It finds | The install |
+|---|---|
+| the server's own system, by its host key | goes the usual way: it looks there, shuts the system down, and only then restarts the server. The progress says `its own system runs again: meshi shuts it down first, as on any server that runs` |
+| nothing that answers there, for 2 minutes | ends: `Nothing has answered for 2 minutes in the rescue system that it was in. ...`. The host is `NoAnswer` from then on |
+| the same, and the ISP says that the server is off | ends: `It is off: the rescue system went with its power, and nobody knows what ran there before. ...`. The host says so from then on, without a `clean`. If nothing ran there since the move, install again: there is nothing to shut down on a server that is off. Else switch it on, so that it starts from its disks, and install then |
+| a system that meshi does not know, or, for 2 minutes, one that takes no SSH connection | ends, as [an install that erases](#an-install-on-a-server-that-waits) does |
+| the rescue system, which refuses the account's key, or for which the account has another key by now | ends: `It does not wait ready any more: ...` |
+| nothing, as meshi itself has no network for 2 minutes | ends, and the server waits on |
+
+It ends with `Nothing was written and robot-main-2345678 was not restarted.` in
+each of these.
+
+An install that started there and ends before it wrote leaves the server where it
+is, and starts nothing: it waits on, or stays in ump's rescue system after the
+jump. The old system and its data are as they were, `clean` stays as it was, and
+the message says so: `its old system and its data are as they were: start it from
+its disks, or have it wait in the rescue system again`. One that ends after the
+jump, before ump's rescue system answered, does not know that: somebody may have
+restarted the server meanwhile. Then `clean` is absent, and the message says `nobody
+saw whether that is ump's, or whether its old system ran before it`, and what to do.
+Once the installer has written, what comes next holds, as for a server that ran.
+
 ### When it fails while writing
 
 `Writing had begun: mkfs.ext4 failed. The old root is gone. "data" (5
@@ -2205,6 +2329,14 @@ are`. The two ways out:
 - **ump's command line**, `ump server reinstall NAME --keep-data --root
   DEVICE`, which installs onto the root and leaves everything else as it
   is; the lines of the new `/etc/fstab` are then yours to write.
+
+A server that was moved into the ISP's rescue system after such a failure is the
+same: what was saved went with ump's. An install that keeps the data does not
+start there: `an earlier install may have left its disks half-written, and what the
+installer saved of its old system is not in the rescue system that it is in: switch
+it off, then install again`. Do not start it from its disks. Where an install finds
+such a server off, it ends with `It is off, and the rescue system went with its
+power: install again`, and the next one goes on as on any server that is off.
 
 A server that somebody started again by hand after such a failure may
 run half a system, or none. When an install says that it could not be
@@ -3022,11 +3154,18 @@ above the table. One dialog asks for all of them:
   about that server, and somebody is asked after the look in the rescue system.
   In an account that wants its servers there, such hosts stay `Pending` until
   then, and the dialog says how many.
+- **A server whose data is to be kept** is moved like the others. The dialog
+  changes nothing about that decision, and never allows the reset for this server,
+  whatever you allow for the others: after a reset [no install that keeps the
+  data](#keep-on-waiting) could start in the rescue system. One that does not shut
+  down runs on, and its move fails. The dialog says whether an install can start
+  there after the move.
 - **Below are the hosts that stay as they are**, each with the reason: claimed,
-  held, without an IPv4 address, there already, on its way there, or with a
-  decision to keep its data, for some. That is so too where such a decision does
-  not hold any more, or where meshi cannot read a decision: decide about these
-  disks on the host's own page. A host that is held [after an
+  held, without an IPv4 address, there already, or on its way there, for some. So
+  does one with a decision to keep its data that does
+  not hold any more, or that meshi cannot read: decide about these
+  disks on the host's own page. And so does one whose data is to be kept and of
+  which the ISP does not say whether it is on, as only a reset would move it. A host that is held [after an
   install](#held-hosts-and-release) is among them: move that one from its own
   page. A server that restarted, and whose [move back by
   meshi](#when-a-server-that-waits-restarts) waits for its turn, is not among them:
@@ -3114,7 +3253,9 @@ meshi says `true` or `false` only where it knows the whole way since. So `clean`
 is absent for a server that was off before you asked, also after a `power-off` by
 meshi: somebody may have started it at the ISP in between. So it is too where the
 server was left in the rescue system once, and meshi cannot tell whether it still
-runs that one or its own. It goes as soon as the
+runs that one or its own; and where the system that was shut down showed another
+host key than the one meshi had logged in to, and did not let meshi in to ask what
+it is: somebody may have started a rescue system there. It goes as soon as the
 server leaves the rescue system or is off, or somebody asks for that. `true` says
 that the ISP called the server off after meshi had asked its system to shut down.
 meshi cannot tell that from a power cut at the ISP in those minutes.
@@ -3263,13 +3404,13 @@ Each change adds an entry `InRescue` or `LeftRescue` to the host's
 - **Install on it.** An [install](#installing-an-operating-system) that
   erases [starts from there](#an-install-on-a-server-that-waits): it looks at
   the disks in the rescue system that the server waits in, and loads ump's
-  rescue system from it. The server is not restarted before that. An
-  install that [keeps the data](#keeping-the-data) is refused: it reads the
-  old system while that runs, and shuts it down in order. So it is on a
-  server that is `NotThere` with `runs` `Rescue`. Start the server from its
-  disks first. With `runs` `Unknown` the install asks the server itself: it
-  ends before anything restarts where the system runs from memory, or lets
-  nobody in.
+  rescue system from it. The server is not restarted before that. So does
+  one that [keeps the data](#keep-on-waiting), where the old system shut down
+  before the move. Where it did not, or nobody knows, that one is refused, and
+  so it is on a server that is `NotThere` with `runs` `Rescue`. With `runs`
+  `Unknown` or `Leaving` it asks the server itself: it ends before anything
+  restarts where the rescue system still answers there, or another system that runs
+  from memory, or one that lets nobody in.
 - **Archive it, or remove its account.** The server stays where it is,
   and nobody looks at it any more. It still lets the key in that it was
   given, until it restarts. Start it from its disks, or switch it off,
@@ -3281,6 +3422,9 @@ server as one that [was there
 before](concepts.md#servers-that-were-there-before).
 
 ### An install on a server that waits
+
+This is about an install that erases. For one that keeps the data [there are
+conditions, and it never restarts a server that does not answer](#keep-on-waiting).
 
 An install that erases goes on in the rescue system where the server waits
 (`Ready`, or `NoAnswer` and it answers again). meshi arms nothing and
@@ -3339,15 +3483,16 @@ below](#when-a-server-that-waits-is-moved-again).
 |---|---|---|
 | before the jump: the disks differ, ump's rescue system cannot be loaded, somebody cancels it | still waits | `Ready`, as before |
 | in ump's rescue system, before the first write | stays there | `NotThere`, with `runs` `Rescue`: `an install that anna asked for failed, and left it in ump's rescue system: make it ready again, or start it from its disks` |
+| after the jump, in a rescue system that meshi did not see start: ump's, as a rule, before it answered | stays there | `NotThere`, with `runs` `Rescue`: `..., and left it in a rescue system: make it ready again, or start it from its disks` |
 | after the jump, and nothing answers | is left as it is | `NotThere`, with `runs` `Unknown`: `..., and nothing answers there: look at it at its provider, and check again` |
 | the same, and the ISP says that the server is off | stays off | `NotThere`: `..., and it is off: switch it on, or have it wait there again` |
 | after the installer began to write | stays in ump's rescue system, and the host is held, [as after any such install](#how-it-ends) | `NotThere`: `..., and its disks may be half-written` |
 
 meshi never resets a server after the jump because nothing answers: it may
-be on its way into ump's rescue system, or in it. In the second, the third and
-the fourth case ask for an `acquire-rescue`, with `then=wait` to have the server
+be on its way into ump's rescue system, or in it. In the second to the fifth
+case ask for an `acquire-rescue`, with `then=wait` to have the server
 wait again, or `then=back` to start it from its disks, or for the install
-again. In ump's rescue system there is nothing to shut down, and either of them
+again. In a rescue system there is nothing to shut down, and either of them
 resets the server into a fresh one. Where nothing answered, the server's own
 system may run by now: an `acquire-rescue` [has it shut down
 first](#the-old-system-shuts-down-first), an install resets the server at once.
@@ -3393,6 +3538,10 @@ A host does not go on saying `it is off` of a server that somebody started since
 Once the ISP says that the server is on, it says `it was switched on since: it
 starts from its disks`, and a check that finds another system says which.
 
+Hetzner Cloud does not say which host key its rescue system has. Where the operation
+ends there before the fresh one let meshi in, the third message has `left it in a
+rescue system`: nobody knows then whether it is that one.
+
 In the third case nothing closed the rescue system for passwords yet. Ask
 for the `acquire-rescue` again, with the `then` that you want. The host
 has the fresh system's host key and the key that it lets in, so that the
@@ -3437,7 +3586,7 @@ this holds:
 |---|---|
 | the system that runs is the one that was shut down for the rescue system: it shows one of the host keys that meshi saw then (`ownKeys`) | the server runs on, whatever it is |
 | nobody has the server: its host is not held, claimed, archived, `Missing` or in maintenance, and the account is not paused | the same |
-| nobody has decided to [keep the data](#keeping-the-data) on its disks | the same: an install that does so starts from the system on them |
+| nobody has decided to [keep the data](#keeping-the-data) on its disks | the same: the system that somebody wants the data from runs again, and somebody may be at work there. An install that keeps it starts from that system as it is |
 | this meshi saw the server wait in the rescue system, less than 2 hours ago, and nobody has asked for anything on it since: no move, power action or install. Nor did meshi find it off, running another system, or not ready there meanwhile | the same, as somebody may use the server again. So it is after a restart of meshi until its first look, which comes as it starts |
 | no other account in the namespace has the same server: an ISP's account can be there twice | the same, as it may be in use there |
 | the account's servers can wait there: it has its key, and the server an IPv4 address | the same |
@@ -3448,7 +3597,8 @@ until it has asked the server to shut down. Where something does not hold, the
 host is `Pending` and says why, as it was at that moment: `it restarted: its own system
 runs again; meshi does not move it back: its host was in maintenance`. meshi does not
 think about it again, also when that is over, and an `inspect` leaves the reason there.
-**Make ready for an install…** moves the server.
+**Make ready for an install…** moves the server, also one whose data is to be kept. On
+that one you can install without a move as well.
 
 The move is an [`acquire-rescue` with
 `then=wait`](#acquiring-through-the-rescue-system) like any other, asked for by

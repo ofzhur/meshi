@@ -603,9 +603,9 @@ func TestInstallKeepUnknown(t *testing.T) {
 		runs      v1alpha1.WaitingRuns
 		ends      string
 	}{
-		{"it is in the rescue system", "", func(d *rescueHost) { d.srv.Cut(0) }, false, "node-1 is still in the rescue system, and an install that keeps the data starts from the system on its disks: start it from its disks first", v1alpha1.WaitingRunsRescue, leftThereText},
+		{"it is in the rescue system", "", func(d *rescueHost) { d.srv.Cut(0) }, false, "node-1 is still in the rescue system, and an install that keeps its data cannot start there: nobody knows whether its old system was shut down cleanly: " + v1alpha1.ThenInstall, v1alpha1.WaitingRunsRescue, leftThereText},
 		{"it runs a system that refuses the login", "", func(d *rescueHost) { d.srv.Cut(0) }, true, "node-1 lets nobody in, so it cannot be shut down cleanly", v1alpha1.WaitingRunsUnknown, unaskedText},
-		{"it answers late, in the rescue system", v1alpha1.StepLook, func(d *rescueHost) { d.srv.Cut(0) }, false, "Nothing was written and node-1 was not restarted. It runs from memory, as a rescue system does, and an install that keeps the data starts from the system on its disks: start it from its disks first", v1alpha1.WaitingRunsUnknown, ""},
+		{"it answers late, in the rescue system", v1alpha1.StepLook, func(d *rescueHost) { d.srv.Cut(0) }, false, "Nothing was written and node-1 was not restarted. It is in a rescue system, and nobody knows whether its old system was shut down cleanly: " + v1alpha1.ThenInstall, v1alpha1.WaitingRunsUnknown, ""},
 		{"it answers nothing", "", nil, false, "node-1 lets nobody in, so it cannot be shut down cleanly", v1alpha1.WaitingRunsUnknown, ""},
 		{"its own system runs", "", func(d *rescueHost) {
 			d.srv.Cut(0)

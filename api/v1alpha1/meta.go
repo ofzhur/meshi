@@ -267,8 +267,9 @@ func sanitize(s string) string {
 // host is Pending while it waits for a decision about its disks
 // (status.disks.gate is set and its DisksFree condition is not True); without
 // the gate it keeps its phase whatever is on its disks. With it, a host is
-// Pending while the condition is not True, and while nobody decided about
-// disks that are not blank (installableFrom).
+// Pending while the condition is not True, while nobody decided about disks
+// that are not blank, and while an install with a decision that keeps the data
+// cannot start in the rescue system (installableFrom).
 func ComputePhase(h *MeshiHost) HostPhase {
 	return phaseWith(h, InRescueCondition(h))
 }

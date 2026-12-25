@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
@@ -194,6 +195,24 @@ func due(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) time.
 	}
 	// a second late, so that the reconcile finds it run out
 	return v.Again.Sub(now) + time.Second
+}
+
+// keepsElsewhere lets a write of a host's status through that changes whether an
+// install can start in the rescue system that the server is in, where its data is
+// to be kept: the condition DisksFree says that (hostdisks.Free), and the loop that
+// looks at servers which wait, and the listing, write what they found without the
+// decision. While an operation is asked for, its own end brings the reconcile.
+func keepsElsewhere() predicate.Funcs {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		was, old := e.ObjectOld.(*v1alpha1.MeshiHost)
+		is, ok := e.ObjectNew.(*v1alpha1.MeshiHost)
+		if !old || !ok || is.Annotations[v1alpha1.AnnotationOperation] != "" {
+			return false
+		}
+		c := v1alpha1.DisksFreeCondition(is)
+		return c != nil && c.Reason == v1alpha1.DisksFreeKeepsData &&
+			(v1alpha1.StillInRescue(was) != v1alpha1.StillInRescue(is) || v1alpha1.WaitingKeepWhy(was, false) != v1alpha1.WaitingKeepWhy(is, false))
+	}}
 }
 
 // disksChanged asks for a reconcile of the host of a MeshiHostDisks whose

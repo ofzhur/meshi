@@ -493,10 +493,11 @@ func (l *waitingLook) loggedIn(in *login, err error) {
 // (lookWaiting says when that one counts as another). A rescue system that
 // nobody made ready (MadeReady) is not Ready because it lets meshi in: it
 // may take passwords still. Only stay makes one ready. Where another system runs,
-// or may, that may be the one on the disks (ranSince); and of a server that is off,
-// nobody knows what ran before it went off. What the host says of a move back to
-// the rescue system, after a restart that nobody asked for, holds on while the
-// server's own system runs.
+// or may, that may be the one on the disks (ranSince), and it may have run before a
+// rescue system that nobody saw until now; and of a server that is off, nobody knows
+// what ran before it went off. What the host says of a move back to the rescue
+// system, after a restart that nobody asked for, holds on while the server's own
+// system runs.
 func (l *waitingLook) apply(h *v1alpha1.MeshiHost, now time.Time) {
 	w := h.Status.Waiting
 	if l == nil || !l.of(w) {
@@ -515,6 +516,7 @@ func (l *waitingLook) apply(h *v1alpha1.MeshiHost, now time.Time) {
 	case l.found == foundThere && (l.fresh != "" || !w.MadeReady()):
 		if l.fresh != "" {
 			next.HostKey, next.Key, next.ReadyAt, next.ReadyFrom = l.fresh, l.freshKey, nil, nil
+			ranSince(next) // (it started since, and nobody saw what ran before it)
 		} else if w.Runs == v1alpha1.WaitingRunsRescue && w.By != "" {
 			return // the operation that left it there said so
 		}
@@ -1092,6 +1094,14 @@ func (l *waitingLoop) end(key types.NamespacedName, look *waitingLook, now time.
 	return true
 }
 
+// goesSilent writes that nothing answers any more in the rescue system that the
+// server waits ready in.
+func goesSilent(h *v1alpha1.MeshiHost, now time.Time) {
+	next := h.Status.Waiting.DeepCopy()
+	next.State, next.Message = v1alpha1.WaitingNoAnswer, silentText
+	changeWaiting(h, next, nil, now)
+}
+
 // writeWaiting writes what a look of the loop found, where the host is still
 // as the loop looks at one: an operation that began meanwhile says itself what
 // becomes of the server. last says that it is the last of the tries that a
@@ -1128,9 +1138,7 @@ func (r *HostReconciler) writeWaiting(ctx context.Context, h *v1alpha1.MeshiHost
 			case w.State == v1alpha1.WaitingNotThere:
 				look.apply(h, now)
 			case last && w.State == v1alpha1.WaitingReady:
-				next := w.DeepCopy()
-				next.State, next.Message = v1alpha1.WaitingNoAnswer, silentText
-				changeWaiting(h, next, nil, now)
+				goesSilent(h, now)
 			case w.State == v1alpha1.WaitingNoAnswer && w.Message != silentText:
 				// it was not looked at while its host was archived, or Missing
 				w.Message = silentText

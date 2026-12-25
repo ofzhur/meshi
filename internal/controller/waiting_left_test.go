@@ -146,7 +146,7 @@ func (d *rescueHost) expectLeft(h *v1alpha1.MeshiHost, runs string, before *v1al
 		w.By != "admin" || w.OperationID != op.ID || w.ReadyAt != nil || w.Address != d.address || w.Key != d.pub.SHA256 || w.HostKey == before.HostKey {
 		d.t.Errorf("the host says %+v, before %+v", w, before)
 	}
-	if problem := v1alpha1.WaitingKeepProblem(h); problem == "" {
+	if problem := v1alpha1.WaitingKeepProblem(h, false); problem == "" {
 		d.t.Error("an install that keeps the data is not refused")
 	}
 }

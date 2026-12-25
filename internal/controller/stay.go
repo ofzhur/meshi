@@ -547,6 +547,8 @@ func (rec *rescueRecord) endWaited(h *v1alpha1.MeshiHost, op *v1alpha1.Operation
 		said = failed(offNow + " again")
 	case rec.Left == "" && rec.wentBack():
 		said = failed("it was started from its disks again")
+	case rec.Left == leftRescue && !rec.leftInOwn():
+		said, runs = failed("left it in a rescue system: "+notReadyThere), v1alpha1.WaitingRunsRescue
 	case rec.Left == leftRescue && rec.jumped():
 		said, runs = failed("left it in ump's rescue system: "+notReadyThere), v1alpha1.WaitingRunsRescue
 	case rec.Left == leftRescue:
@@ -617,7 +619,27 @@ func (rec *rescueRecord) neverRan() bool {
 	if rec.Own != nil || rec.Shut == nil && rec.ResetAt != nil && !rec.jumped() && !rec.ranThere() {
 		return false
 	}
-	return rec.Left == leftRescue
+	return rec.Left == leftRescue && rec.leftInOwn()
+}
+
+// leftInOwn says whether the rescue system that the server shows in the end
+// (leftRescue) is one that this operation is known to have started: ump's library
+// kept its host key, which it does for the provider's that let it in and for its own
+// that has the word it was loaded with, or the provider reported that key as it
+// armed the rescue system. Another one that runs from memory and lets the account's
+// key in is most likely the same, where the operation ended before it answered. But
+// somebody may have started the server from its disks meanwhile, and into a rescue
+// system after that.
+func (rec *rescueRecord) leftInOwn() bool {
+	if rec.LeftKey == "" {
+		return true
+	}
+	key := parseHostKey(rec.LeftKey)
+	if key == nil || rec.Rescue == nil {
+		return false
+	}
+	r := rec.Rescue.Rescue
+	return r != nil && len(r.HostKeyFingerprints) > 0 && provider.CheckHostKey(r.HostKeyFingerprints, key) == nil
 }
 
 // ranThere says whether the server showed the rescue system that it waited in
@@ -678,6 +700,8 @@ func (rec *rescueRecord) waitedNote() string {
 		return "the server was not restarted, and stays in the rescue system"
 	case rec.Left == leftWaits:
 		return "the server still waits in the rescue system"
+	case rec.Left == leftRescue && !rec.leftInOwn():
+		return "the server was left in a rescue system, and not started from its disks"
 	case rec.Left == leftRescue && rec.jumped():
 		return "the server was left in ump's rescue system, and not started from its disks"
 	case rec.Left == leftRescue:

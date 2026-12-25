@@ -911,7 +911,7 @@ the account's key.
 | `readyAt` | time | | When it last let meshi in, to about half an hour: meshi asks every 10 minutes and writes it down less often. Absent for a rescue system that nobody made ready. |
 | `readyFrom` | time | | Since when meshi has found it ready there again and again, never more than 30 days apart: when the move began, or the look that found it so first. A decision about the disks that held then holds until 30 days after `readyAt`. |
 | `ownKeys` | list of strings | at most 8, each at most 64 characters | The SHA256 fingerprints of the host keys of the system on the server's disks, read without a login right before it was asked to shut down. A server that shows one of them again runs that system. Absent where nothing answered then. |
-| `clean` | boolean | | How the system on the server's disks ended before the move into the rescue system. `true`: it shut down, and the ISP said that the server was off. `false`: meshi cut it off while it ran. Absent where nobody knows, as of a server that was off before, and once the server left the rescue system or was off since. The move of a server that waits already, or went off there, leaves `ownKeys` as the first one wrote them, unless its own system ran in between; `clean` stays only where the server still shows `hostKey`. |
+| `clean` | boolean | | How the system on the server's disks ended before the move into the rescue system. `true`: it shut down, and the ISP said that the server was off. `false`: meshi cut it off while it ran. Absent where nobody knows, as of a server that was off before, or one that showed another host key than its own and did not let meshi in, and once the server left the rescue system or was off since. The move of a server that waits already, or went off there, leaves `ownKeys` as the first one wrote them, unless its own system ran in between; `clean` stays only where the server still shows `hostKey`. An install that keeps the data [starts there](hosts.md#keep-on-waiting) only with `true`; where it finds a file system that the old system did not unmount cleanly, it writes `false`. |
 | `wentOff` | boolean | | The server went off in the rescue system, and nobody was seen to start it since. Absent for any other. |
 | `returns` | list of times | at most 3 | When meshi began to [move the server back](hosts.md#when-a-server-that-waits-restarts) by itself after a restart, the oldest first, however these moves ended. With three within 24 hours it begins no other. Somebody's own move there empties the list. |
 
@@ -945,7 +945,7 @@ the account's key.
 | `DisksFree` | `True` | `Freed` | a person decided that the disks may be erased, by others too: `anna said on 17 Dec that its disks may be erased` |
 | `DisksFree` | `False` | `Undecided` | there is something on the disks and nobody decided (`there is something on its disks: decide what happens to it`), or the decision cannot be read, with why |
 | `DisksFree` | `False` | `Decided` | a person decided for an installation of their own: `decided by anna: ready to install` |
-| `DisksFree` | `False` | `KeepsData` | a person decided for an installation of their own that keeps data on a disk it writes to ([keeping the data](hosts.md#keeping-the-data)): `its data is to be kept: it can be installed, not claimed` |
+| `DisksFree` | `False` | `KeepsData` | a person decided for an installation of their own that keeps data on a disk it writes to ([keeping the data](hosts.md#keeping-the-data)): `its data is to be kept: it can be installed, not claimed`. Of a server in the rescue system the message says whether [an install can start there](hosts.md#keep-on-waiting): `...: it can be installed from the rescue system that it waits in, not claimed`, or `..., and an install cannot start in the rescue system: ...` with why, and what to do |
 | `DisksFree` | `False` | `Changed` | a look since the decision found something it does not cover: `the disks changed since anna decided: data/mail (40 GB) is new`; or an install with the decision, which keeps the data, went through: `ax41-05 was installed with this decision already: look at it and decide again` |
 | `DisksFree` | `False` | `RunOut` | the decision loses something known and is older than 30 days: `the decision is older than 30 days`. Not while meshi sees the server ready in the rescue system, nor for 30 days after it last did ([when a decision holds](hosts.md#when-a-decision-holds)) |
 | `DisksFree` | `Unknown` | `NotLooked` | meshi has not read the disks: `meshi has not read its disks` |
@@ -973,7 +973,7 @@ that applies:
 | `Claimed` | `spec.consumerRef` is set |
 | `Held` | `spec.hold` is set |
 | `Maintenance` | `spec.maintenance` is `true` |
-| `Pending` | `status.detailsUpdated` is unset: the details were never read; or condition `Acquired` is `False`; or condition `DisksFree` is not `True` and `status.disks.gate` is set, or the decision keeps the server's data (`status.disks.way` is `keep`, or the reason is `KeepsData`). On a host with the condition `InRescue`, in place of this about the disks: that condition is not `True`, or the reason of `DisksFree` is none of `Blank`, `Freed` and `Decided` |
+| `Pending` | `status.detailsUpdated` is unset: the details were never read; or condition `Acquired` is `False`; or condition `DisksFree` is not `True` and `status.disks.gate` is set, or the decision keeps the server's data (`status.disks.way` is `keep`, or the reason is `KeepsData`). On a host with the condition `InRescue`, in place of this about the disks: that condition is not `True`, or the reason of `DisksFree` is none of `Blank`, `Freed`, `Decided` and `KeepsData`, or it is `KeepsData` with the way `keep` and `status.waiting.clean` is not `true` |
 | `Available` | otherwise |
 
 meshi writes it whenever it updates the host's status and whenever the
@@ -1871,9 +1871,9 @@ hour](accounts.md#how-many-moves-an-hour) as its limit of requests leaves
 room for; the others stay `Pending` until their turn comes. One that meshi asked for
 itself comes after all others, and restarts a server only where [all that it takes for
 that](hosts.md#when-a-server-that-waits-restarts) holds. For an `install` it checks the same, the profile, the
-decision about the disks against the request's `decision`, that a server
-whose data is to stay does not wait in the rescue system, and the disks
-against the decision twice, the second time right before the first
+decision about the disks against the request's `decision`, that a server in
+the rescue system whose data is to stay [shut its old system down
+before](hosts.md#keep-on-waiting), and the disks against the decision twice, the second time right before the first
 write; none of that can be skipped. The one exception: while the
 decision is marked as used by an install that ended, the disks that the
 `MeshiHostDisks`' `status.written` names count as that install's

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	umpdisks "github.com/ofzhur/ump/pkg/disks"
+	"github.com/ofzhur/ump/pkg/install/installtest"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
@@ -612,6 +613,89 @@ func TestDecisionSeenByTheManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.waitHost(t, ns, name, "forgotten", free(v1alpha1.DisksFreeNotLooked, "", v1alpha1.HistoryDisksDecisionRemoved, 1))
+}
+
+// TestDecisionKeepsDataSeenByTheManager: where the data is to be kept, the suite's
+// running manager brings what the host says of its disks in line with every write
+// that changes whether an install can start in the rescue system. The loop that looks
+// at servers which wait, and the listing, make such writes, and none of the two reads
+// the decision.
+func TestDecisionKeepsDataSeenByTheManager(t *testing.T) {
+	s := needSuite(t)
+	ns := s.namespace(t)
+	s.cloudAccount(t, ns, "cloud-main", nil, nil)
+	s.waitSettled(t, ns, "cloud-main", 8)
+	name := cloudHost(fakehetzner.CloudWebFSN)
+	// (nothing else looks at the server meanwhile)
+	s.changeAccount(t, ns, "cloud-main", func(a *v1alpha1.MeshiAccount) { a.Spec.Paused = true })
+	h := s.waitHost(t, ns, name, "listed", func(*v1alpha1.MeshiHost) error { return nil })
+
+	m, err := installtest.Start(installtest.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if err := m.SetDisks(installtest.LVMSurvey()); err != nil {
+		t.Fatal(err)
+	}
+	survey := m.Disks()
+	survey.From = umpdisks.FromRescue
+	seen := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	looked, err := hostdisks.Encode(survey, seen, "0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, plan := hostdisks.Make(survey, umpdisks.Wish{Way: umpdisks.WayKeep}, hostdisks.MachineOf(h))
+	if d == nil {
+		t.Fatalf("no decision: %+v", plan.Problems)
+	}
+	text, err := hostdisks.Text(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := &v1alpha1.MeshiHostDisks{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
+	if err := controllerutil.SetControllerReference(h, kept, s.c.Scheme()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.c.Create(context.Background(), kept); err != nil {
+		t.Fatal(err)
+	}
+	direct := patcher{c: s.c, reader: s.c}
+	if err := patchStatus(context.Background(), direct, kept, func(d *v1alpha1.MeshiHostDisks) { d.Status.Survey = looked }); err != nil {
+		t.Fatal(err)
+	}
+	change(t, s.c, kept, func(k *v1alpha1.MeshiHostDisks) {
+		k.Spec.Decision = &v1alpha1.DiskDecision{Text: text, Hash: d.Hash(), Survey: looked.Hash, Source: v1alpha1.DecisionByPerson, By: "user:anna", At: metav1.NewTime(seen.Add(time.Minute))}
+	})
+	says := func(want string) {
+		t.Helper()
+		s.waitHost(t, ns, name, want, func(h *v1alpha1.MeshiHost) error {
+			if c := v1alpha1.DisksFreeCondition(h); c == nil || c.Reason != v1alpha1.DisksFreeKeepsData || c.Message != want {
+				return fmt.Errorf("DisksFree %+v", c)
+			}
+			return nil
+		})
+	}
+	const cannot = "its data is to be kept, and an install cannot start in the rescue system: "
+	says("its data is to be kept: it can be installed, not claimed")
+	at := metav1.NewTime(seen)
+	for _, tc := range []struct {
+		state v1alpha1.WaitingState
+		clean *bool
+		want  string
+	}{
+		{v1alpha1.WaitingReady, new(true), "its data is to be kept: it can be installed from the rescue system that it waits in, not claimed"},
+		{v1alpha1.WaitingReady, nil, cannot + "nobody knows whether its old system was shut down cleanly: " + v1alpha1.ThenInstall},
+		{v1alpha1.WaitingReady, new(false), cannot + "its old system was not shut down cleanly, as it was reset, or its power cut, while it ran: " + v1alpha1.ThenInstall},
+		{v1alpha1.WaitingNotThere, nil, "its data is to be kept: it can be installed, not claimed"},
+	} {
+		if err := patchStatus(context.Background(), direct, h, func(h *v1alpha1.MeshiHost) {
+			h.Status.Waiting = &v1alpha1.HostWaiting{State: tc.state, Message: "as somebody found it", Address: "192.0.2.11", HostKey: "ssh-ed25519 AAAA", Since: at, ReadyAt: &at, Clean: tc.clean}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		says(tc.want)
+	}
 }
 
 // TestNoteDisksLongBy: a name longer than the host's status keeps (one

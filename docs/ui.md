@@ -404,14 +404,15 @@ step.
 | `restarted, not moved back yet` | Its server waited there and restarted, and meshi decides within a minute or two whether it [moves it back](hosts.md#when-a-server-that-waits-restarts) | the panel **Rescue system** |
 | `restarted, moving back to the rescue system`, `restarted, waits to be moved back: it is next`, `...: 2 moves are before it` | Its server waited there and restarted, and [meshi moves it back](hosts.md#when-a-server-that-waits-restarts) by itself | the panel **Rescue system** |
 | `look at it first` | The server [was there before](concepts.md#servers-that-were-there-before) its account's acquisition was turned on, and nobody has looked at it | [the next step](#servers-that-were-there-before) |
-| `looked at: take it or leave it alone`; `looked at: make it ready or leave it alone` where the account wants its servers in the rescue system, unless its data is to be kept | The same, and somebody has looked at it | [the next step](#servers-that-were-there-before) |
+| `looked at: take it or leave it alone`; `looked at: make it ready or leave it alone` where the account wants its servers in the rescue system | The same, and somebody has looked at it | [the next step](#servers-that-were-there-before) |
 | `waiting for acquisition`, `acquiring`, `acquisition failed`, `ruled out` | Its [acquisition](hosts.md#acquisition) | the panel **Acquisition** |
 | `does not answer in the rescue system` | Its server was left in the ISP's rescue system, and [nothing answers there](#a-server-that-waits-in-the-rescue-system) | the panel **Rescue system** |
 | `the move to the rescue system failed` | Beside `Pending`, where its account wants its server there: the last move failed. Hover over the words for why | the panel **Rescue system** |
-| `not in the rescue system` | Beside `Pending`: its account wants its server there, and somebody is to [make it ready](#a-server-that-waits-in-the-rescue-system). Not said of a server whose data is to be kept: that does not help it | the panel **Rescue system** |
+| `not in the rescue system` | Beside `Pending`: its account wants its server there, and somebody is to [make it ready](#a-server-that-waits-in-the-rescue-system) | the panel **Rescue system** |
 | `cannot wait in the rescue system` | The same, and the server has no IPv4 address: leave it alone | the panel **Rescue system** |
 | `decide about its disks` | Somebody is to [decide about its disks](hosts.md#what-happens-to-a-servers-disks) | the panel **What happens to its disks** |
 | `its data is to be kept` | A decision [keeps its data](hosts.md#keeping-the-data), so the server is for nobody else | the panel **What happens to its disks** |
+| `in the rescue system: no install there keeps its data`; `no install in the rescue system keeps its data` where the server is not ready there | The server's data is to be kept, and its old system [did not shut down before](hosts.md#keep-on-waiting), as far as meshi knows, or nobody made it ready. Start it from its disks, and install once its system runs | the panel **Rescue system** |
 | `decided, not free for others` | Somebody decided about its disks, but not that others may use the server | the panel **What happens to its disks** |
 | `ready in the rescue system`; `ready in the rescue system, not free for others` where somebody decided for an install of their own only | An install: its server [waits in the ISP's rescue system](#a-server-that-waits-in-the-rescue-system) | the panel **Rescue system** |
 | `runs its own system`, `is off`, `not in the rescue system`, `being acquired through the rescue system` | Nothing. Beside `Available` they say what its server does | the panel **Rescue system**, where the server was moved there before |
@@ -590,7 +591,9 @@ it does](hosts.md#many-servers-at-once)). From top to bottom it has:
    answer comes to for its disks, and how it restarts. What else there is to
    know of a server stands there in amber: that nobody has looked at it, that
    its last move failed, or that a decision about its disks does not hold any
-   more. **Show what is on each** opens the lists of partitions and volumes;
+   more. Of a server [whose data is to be kept](hosts.md#keep-on-waiting) it
+   says whether an install can start there after the move, and that this one is
+   not reset. **Show what is on each** opens the lists of partitions and volumes;
 4. the hosts that stay as they are, each with the reason;
 5. the boxes about the [reset](#a-server-that-does-not-shut-down) of servers
    that do not shut down;
@@ -654,8 +657,7 @@ page says what comes next and has the buttons for it:
    leave it alone.` **Acquire** takes it: meshi logs in once more and
    checks the hardware. Where the account wants its servers in the [rescue
    system](#a-server-that-waits-in-the-rescue-system), **Make ready for an
-   install…** stands in its place and takes the server as well, unless its
-   data is to be kept.
+   install…** stands in its place and takes the server as well.
 
 A server without an IPv4 address meshi cannot look at. There **Accept…**
 is the button of both steps. It is not there where the account wants its
@@ -1047,7 +1049,8 @@ the move has begun. For all three you need `hosts.update` beside `hosts.operate`
 Where meshi does not move a server back, the panel has the reason in place of all this,
 such as `it restarted: its own system runs again; meshi does not move it back: its host
 was in maintenance`, and **Make ready for an install…**. meshi does not try again when
-the reason is over, and the panel says that too.
+the reason is over, and the panel says that too. Where the reason is that the server's
+data is to be kept, it can be installed as it is, and the panel says so.
 
 For a minute or two after an inspection found the restart, meshi has not decided yet. The
 words beside the phase are `restarted, not moved back yet`, the panel says that meshi
@@ -1058,12 +1061,22 @@ The dialogs of **Power on**, **Power off**, **Reboot**, **Reset…**, **Leave al
 the action takes the place of the one that waits, that meshi does not move the server
 back then where it has yet to decide, or not after a restart that you ask for.
 
-Where somebody decided to [keep the server's
-data](hosts.md#keeping-the-data), the panel says that the install for that
-starts from the system on its disks, not from the rescue system, that the host
-is not `Available` there, and what to do: install without moving the server
-there, or start it from its disks first where it is there already. The dialog
-says the same before the move, in every account.
+Where somebody decided to [keep the server's data](hosts.md#keep-on-waiting), the panel
+and the dialog say before the move: `Its data is to be kept. It can be installed as it
+is, without a move to the rescue system. After the move an install can start from the
+rescue system, if the server shuts down for it. Where it is reset instead, it has to
+start from its disks once more before the install.` Before the server is acquired or
+accepted they say that it can be installed as it is only after that. Where the server
+was in the rescue system before, they say `if meshi finds its old system by the host
+key, and that shuts down for it` in place of `if the server shuts down for it`:
+whatever else shuts down there may be another system. The dialog says so too where
+nothing answers in the rescue system now, and adds that the install needs no move once
+that answers again. Of a server that is off they say that no such install can start
+there after the move. Where the server is there and an install cannot keep its data,
+the panel says why, and what to do, in the words of the condition
+[`DisksFree`](hosts.md#the-condition-disksfree), also while nothing answers there or
+the server is not ready. So does the panel of the disks, below the decision; and where
+nobody decided yet, beside the choice to keep the data.
 
 While the server is `ready` or `does not answer`, the panel also says how its
 old system ended: `Its old system was shut down cleanly: the server was off
@@ -1105,7 +1118,9 @@ The buttons of the panel:
   as long as a rescue system runs on the server as far as meshi knows, or
   may run there, also where the panel says `not there`: after the account
   got another key, or after a move that failed. Where nobody knows which
-  system runs, the dialog says so. A server that was in use before a move
+  system runs, the dialog says so. Where the server's data is to be kept, it
+  says that an install which does so can start once the old system runs and
+  lets the account's key in. A server that was in use before a move
   that failed does not have it: use **Reset…** there.
 
 **Check again** and **Start from its disks…** need `hosts.operate`, on a
@@ -1120,7 +1135,8 @@ not ready, or may be in one, as nobody knows which system it runs (the
 dialogs say `may be in the rescue system` then):
 
 - **Reboot**, **Reset…**, **Power off** and **Power off (hard)…** take it
-  out of the rescue system, and their dialogs say so. **Power on** asks
+  out of the rescue system, and their dialogs say so; **Reboot** and
+  **Reset…** also what that means for an install. **Power on** asks
   first where the server does not answer, may be there, or is off as the
   ISP says: if it is off, it starts from its disks. **Reboot** and **Power
   off** only ask the system that runs. Until somebody saw what came of it,
@@ -1141,10 +1157,14 @@ dialogs say `may be in the rescue system` then):
   panel says `not there` where it left the server in ump's rescue system:
   **Acquire through rescue…** has it wait again, and **Start from its
   disks…** starts it.
-- For a decision that [keeps the data](hosts.md#keeping-the-data) the last page
-  says to start the server from its disks first, and its button is off. On a
-  server that only may be there the button works: the install asks the
-  server, and ends before anything restarts if a rescue system runs.
+- An install that [keeps the data](hosts.md#keep-on-waiting) goes on there as
+  well, if the old system shut down before the move. Its last page says that
+  meshi also looks whether something uses the disks there; that it shuts the
+  server's own system down first if that runs again; and that in every other case
+  it ends, and restarts nothing. If the old system did not shut down, or nobody
+  knows, the page says why the install cannot start there and what to do, in place
+  of what happens now, and its button is off. On a server that only may be there the button works: the install
+  asks the server, and ends before anything restarts if a rescue system runs.
 - **Archive…**, **Delete from inventory** and the deletion of its account
   leave the server where it is, and nobody looks at it any more. Each says
   so before you confirm. **Archive…** and the deletion of the account also
@@ -1322,7 +1342,9 @@ neither button.
   too, in /old-root-DATE** formats no root, and says how much room it
   has. Where the server has two old systems, `Which system is replaced?`
   lists them. It frees no server for others, and a host whose data is
-  kept is `Pending`, with `its data is to be kept` beside it.
+  kept is `Pending`, with `its data is to be kept` beside it, unless [its install
+  can start in the rescue system](hosts.md#keep-on-waiting) and its account asks
+  for no more.
 
   **Others may use this server
   without asking again** frees the server; where that loses something,

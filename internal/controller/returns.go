@@ -270,7 +270,9 @@ func hostForbids(h *v1alpha1.MeshiHost) string {
 }
 
 // keptText is why a server whose data a person decided to keep is not moved back:
-// the install that does so starts from the system on its disks.
+// its own system runs again with data that somebody wants, and a move could find
+// somebody at work there. The install that keeps the data can start from that system
+// as it is, and shuts it down cleanly itself. A person may move the server.
 const keptText = "its data was to be kept"
 
 // saysKept says whether a host says that its server's data is to be kept, also

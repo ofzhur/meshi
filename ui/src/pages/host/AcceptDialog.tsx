@@ -14,7 +14,7 @@ import { Field, Input } from '../../components/ui/form';
 import { useToast } from '../../components/ui/toast-context';
 import { acquisitionLabel, byteLength, checkAcceptNote, MAX_ACCEPT_NOTE } from '../../lib/acquisition';
 import { hostTitle } from '../../lib/host';
-import { keepsData, rescueRequired } from '../../lib/waiting';
+import { rescueRequired } from '../../lib/waiting';
 
 /** What a host is after it was accepted: the rest of the sentence, and what else its account asks for. */
 function becomes(host: HostDetail): string {
@@ -23,7 +23,6 @@ function becomes(host: HostDetail): string {
   }
   const waits = '. That does not make it Available: its account says that it is only while its server waits in the rescue system';
   if (!host.ipv4) return `${waits}, and without an IPv4 address it cannot.`;
-  if (keepsData(host)) return `${waits}, and not while its data is to be kept.`;
   return host.rescue?.state === 'Ready' ? `${waits}, with nothing to decide about its disks.` : `${waits}. Make it ready for an install then.`;
 }
 

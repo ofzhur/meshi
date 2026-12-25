@@ -7,6 +7,7 @@
 
 import { RESCUE_STATES, type AcquireRescueParams, type Host, type HostAction, type RescueState } from '../api/types';
 import type { Tone } from '../components/ui/tones';
+import { isNotAcquired } from './acquisition';
 
 /** What becomes of a server at the end of an acquisition through the rescue system. */
 export type RescueThen = NonNullable<AcquireRescueParams['then']>;
@@ -25,46 +26,134 @@ export function rescueRequired(host: Pick<Host, 'conditions'>): boolean {
 /** Why a server that waits is ready for an install, of the condition DisksFree: empty disks, or somebody decided about them. */
 const INSTALLABLE = ['Blank', 'Freed', 'Decided'];
 
+/** Whether somebody decided to keep the data and to replace the system alone, which needs an old system that shut down. */
+function keepsSystem({ disks }: Pick<Host, 'disks'>): boolean {
+  return disks?.free?.reason === 'KeepsData' && disks.way === 'keep';
+}
+
 /**
  * Whether somebody still decides about a server's disks once it waits in the
  * rescue system, for its host to be Available where the account requires that:
  * 'yes', 'no', or 'perhaps' where nobody has looked at them. 'again' where its
- * data is to be kept: no host is Available with that decision.
+ * data is to be kept: that is decided, and the host is Available there once its
+ * old system shut down for the move (keepsDataText).
  */
-export function decidesThen({ disks }: Pick<Host, 'disks'>): 'yes' | 'no' | 'perhaps' | 'again' {
-  const reason = disks?.free?.reason ?? '';
-  if (reason === 'KeepsData') return 'again';
-  if (INSTALLABLE.includes(reason)) return 'no';
+export function decidesThen(host: Pick<Host, 'disks'>): 'yes' | 'no' | 'perhaps' | 'again' {
+  const reason = host.disks?.free?.reason ?? '';
+  if (keepsSystem(host)) return 'again';
+  if (INSTALLABLE.includes(reason) || reason === 'KeepsData') return 'no';
   return reason === '' || reason === 'NotLooked' ? 'perhaps' : 'yes';
 }
 
-/**
- * Whether the rescue system is no way to the install that somebody decided on:
- * one that keeps the data starts from the system on the disks
- * (v1alpha1.WaitingKeepProblem). Not of a host held for an install: one that
- * failed while it wrote goes on in the rescue system.
- */
-export function keepsData(host: Pick<Host, 'disks' | 'hold'>): boolean {
-  return decidesThen(host) === 'again' && host.hold?.reason !== 'Install';
+/** Whether an install that keeps the data starts in the rescue system that the server waits in: its old system shut down before, as v1alpha1.KeepsThere. */
+export function keepsThere(host: Pick<Host, 'rescue'>): boolean {
+  return waitsInRescue(host) && host.rescue?.clean === true;
 }
 
-/** What to say of such a server where somebody may move it to the rescue system, or did; '' of every other. */
-export function keepsDataText(host: Pick<Host, 'disks' | 'hold' | 'rescue'>): string {
-  if (!keepsData(host)) return '';
-  const why =
-    'Its data is to be kept: the install for that starts from the system on its disks, not from the rescue system, and the host is not Available there.';
-  return stillInRescue(host)
-    ? `${why} Start it from its disks and install then, or decide something else about its disks.`
-    : `${why} Install without moving it there, or decide something else about its disks.`;
+/** What a person does with a server whose old system has to run once more before its data can be kept, as v1alpha1.ThenInstall. */
+const THEN_INSTALL =
+  "start it from its disks, and install once its system runs: the install shuts it down cleanly itself. Where the account's key does not get in there, have it wait in the rescue system again first, without a reset";
+
+/**
+ * Why an install that keeps the data could not start in the rescue system that the
+ * server is in, whatever was decided about its disks, and what a person does then,
+ * as v1alpha1.WaitingKeepWhy; '' where it could, and of a server that is not there.
+ */
+export function whyNotThere(host: Pick<Host, 'rescue'>): string {
+  if (!stillInRescue(host) || keepsThere(host)) return '';
+  switch (host.rescue?.clean) {
+    case true:
+      return `the rescue system that it is in is not ready for an install: have it wait there again, then install; or ${THEN_INSTALL}`;
+    case false:
+      return `its old system was not shut down cleanly, as it was reset, or its power cut, while it ran: ${THEN_INSTALL}`;
+  }
+  return `nobody knows whether its old system was shut down cleanly: ${THEN_INSTALL}`;
+}
+
+/** How the reason begins where an earlier install may have left the disks half-written, as v1alpha1.ThenOffAndInstall: nothing starts such a server from them. */
+const HALF_WRITTEN = 'an earlier install may have left its disks half-written';
+
+/** Why an install that keeps the data cannot start in the rescue system, and what a person does then, from what the condition DisksFree says (hostdisks.Free); '' where it can. */
+export function whyNotKept(message: string | undefined): string {
+  const [, why = ''] = (message ?? '').split(' cannot start in the rescue system: ');
+  return why;
+}
+
+/**
+ * Whether the install that somebody decided on, one that keeps the data, cannot
+ * start in the rescue system that the server is in (v1alpha1.WaitingKeepProblem).
+ * Not of a host held for an install: one that failed while it wrote goes on in
+ * ump's rescue system.
+ */
+export function cannotKeepThere(host: Pick<Host, 'disks' | 'hold' | 'rescue'>): boolean {
+  if (!keepsSystem(host) || host.hold?.reason === 'Install' || !stillInRescue(host)) return false;
+  return !keepsThere(host) || whyNotKept(host.disks?.free?.message) !== '';
+}
+
+/**
+ * That an install which keeps the data can start once a server that waits runs its
+ * own system again, which it shuts down first; without a full stop. '' where nobody
+ * decided on that, where the host is not acquired, and where an install before may
+ * have left the disks half-written: that server is not ready for an install then.
+ */
+export function keepsFromDisksText(host: Pick<Host, 'acquisition' | 'disks' | 'hold'>): string {
+  if (!keepsSystem(host) || isNotAcquired(host.acquisition.state) || host.hold?.reason === 'Install') return '';
+  if (whyNotKept(host.disks?.free?.message).startsWith(HALF_WRITTEN)) return '';
+  return "An install that keeps its data can start once the old system runs and lets the account's key in";
+}
+
+/** Whether the server was left in the rescue system once: status.waiting speaks of it. */
+function wasThere(host: InRescue): boolean {
+  return host.rescue !== null && !neverThere(host);
+}
+
+/**
+ * What a move needs for an install that keeps the data to start there afterwards.
+ * Of a server that was there before, the system that shuts down for the move counts
+ * as its old one only where meshi knows that by its host key, as runsUnplaced in
+ * internal/controller/shutdown.go.
+ */
+export function shutsDownFor(host: InRescue): string {
+  return wasThere(host) ? 'meshi finds its old system by the host key, and that shuts down for it' : 'the server shuts down for it';
+}
+
+/**
+ * What to say of a server whose data is to be kept where somebody may move it to
+ * the rescue system, or did: whether an install can start there, and that it needs
+ * no move. '' of every other, and of one that answers there where it can.
+ */
+export function keepsDataText(host: Pick<Host, 'acquisition' | 'disks' | 'hold' | 'rescue' | 'power'>): string {
+  if (!keepsSystem(host) || host.hold?.reason === 'Install') return '';
+  if (cannotKeepThere(host)) {
+    // why, and what to do, as the condition says it
+    const said = host.disks?.free?.message ?? '';
+    return `${said.charAt(0).toUpperCase()}${said.slice(1)}.`;
+  }
+  if (stillInRescue(host) && host.rescue?.state !== 'NoAnswer') return '';
+  // (nobody knows which system runs, if any: the install asks that one first)
+  const can = isNotAcquired(host.acquisition.state) ? 'Once it is acquired or accepted, it can' : 'It can';
+  const asItIs = rescueUnknown(host) || stillInRescue(host) ? '' : ` ${can} be installed as it is, without a move to the rescue system.`;
+  if (host.power === 'off') {
+    return `Its data is to be kept.${asItIs} The server is off, so that nobody would know there how its old system ended: after the move no install that keeps the data can start, until the server has run from its disks once more.`;
+  }
+  const again = 'it has to start from its disks once more before the install.';
+  if (host.rescue?.state === 'NoAnswer') {
+    return `Its data is to be kept. Nothing answers in the rescue system now: once that answers again, an install can start there without a move. After a move one can start there if that system is found again, or if ${shutsDownFor(host)}. Otherwise, or where the old system is reset, ${again}`;
+  }
+  const reset = wasThere(host) ? 'Otherwise, or where it is reset,' : 'Where it is reset instead,';
+  return `Its data is to be kept.${asItIs} After the move an install can start from the rescue system, if ${shutsDownFor(host)}. ${reset} ${again}`;
 }
 
 /**
  * Whether an Available host stays so when its account comes to require the
- * rescue system: its server waits there, and nobody is to decide about its
- * disks first, as installableFrom in api/v1alpha1/inrescue.go.
+ * rescue system: its server waits there, nobody is to decide about its disks
+ * first, and an install as it was decided can start there, as installableFrom in
+ * api/v1alpha1/inrescue.go.
  */
-export function readyToInstall({ rescue, disks }: Pick<Host, 'rescue' | 'disks'>): boolean {
-  return rescue?.state === 'Ready' && INSTALLABLE.includes(disks?.free?.reason ?? '');
+export function readyToInstall(host: Pick<Host, 'rescue' | 'disks'>): boolean {
+  if (host.rescue?.state !== 'Ready') return false;
+  const decides = decidesThen(host);
+  return decides === 'no' || (decides === 'again' && keepsThere(host));
 }
 
 /** Whether a move that leaves the server in the rescue system is asked for or under way. */
@@ -202,9 +291,9 @@ export function rescueLabel(state: string): string {
 /**
  * What an action does to a server that is in the rescue system, or may be,
  * before somebody confirms it: it leaves that. "" where it is not there, or
- * stays.
+ * stays. install is what keepsFromDisksText says of it.
  */
-export function leavesRescue(host: Pick<Host, 'rescue' | 'power'>, action: HostAction): string {
+export function leavesRescue(host: Pick<Host, 'rescue' | 'power'>, action: HostAction, install = ''): string {
   if (!mayBeInRescue(host)) return '';
   const waits = waitsInRescue(host);
   const unknown = rescueUnknown(host);
@@ -216,7 +305,7 @@ export function leavesRescue(host: Pick<Host, 'rescue' | 'power'>, action: HostA
   switch (action) {
     case 'reboot':
     case 'reset':
-      return `${there}: it starts from its disks${waits ? ', and is not ready for an install then' : ''}.`;
+      return `${there}: it starts from its disks${!waits ? '' : install ? `. ${install}` : ', and is not ready for an install then'}.`;
     case 'power-off':
     case 'power-off-hard':
       return `${there}: switched on again, it starts from its disks.`;

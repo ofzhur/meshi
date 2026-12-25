@@ -84,6 +84,13 @@ type rescueHost struct {
 	// without it that succeeds. stays counts the scripts.
 	stay  func(*installtest.Command) (int, bool)
 	stays int
+	// uses answers whether the disks are in use in the rescue system (the lines
+	// of inspecttest.DiskUseAnswer); without it nothing uses them. useCalls are the
+	// command lines that came, and heldAt is the start of the system whose kernel
+	// writes to no disk of the server since, 0 for none (holds).
+	uses     func(command string) [][]string
+	useCalls []string
+	heldAt   int
 	// requests counts the requests to the ISP, and stopRequest stops meshi
 	// right after the ISP carried out the n-th.
 	requests, stopRequest int
@@ -363,8 +370,8 @@ func (d *rescueHost) namespaceOf() string {
 }
 
 // exec answers the script that reads the hardware, the one that looks at the
-// disks and the one that closes the system for passwords, in the rescue system
-// only.
+// disks, those that ask whether they are in use, and the one that closes the
+// system for passwords, in the rescue system only.
 func (d *rescueHost) exec(c *installtest.Command) (int, bool) {
 	switch {
 	case c.System != installtest.SystemRescue:
@@ -373,6 +380,8 @@ func (d *rescueHost) exec(c *installtest.Command) (int, bool) {
 		return d.look(c)
 	case c.Line == stayCommand:
 		return d.staying(c)
+	case inspecttest.AsksDiskUse(c.Line):
+		return d.usesDisks(c)
 	case c.Line != inspect.AcquireCommand:
 		return 0, false
 	}
@@ -396,6 +405,45 @@ func (d *rescueHost) staying(c *installtest.Command) (int, bool) {
 		return 0, true
 	}
 	return stay(c)
+}
+
+func (d *rescueHost) usesDisks(c *installtest.Command) (int, bool) {
+	_, _ = io.Copy(io.Discard, c.Stdin)
+	d.mu.Lock()
+	d.useCalls = append(d.useCalls, c.Line)
+	uses := d.uses
+	d.mu.Unlock()
+	var said [][]string
+	if uses != nil {
+		said = uses(c.Line)
+	}
+	d.mu.Lock()
+	switch {
+	case c.Line == inspect.ReleaseDisksCommand:
+		said, d.heldAt = nil, 0
+	case c.Line == inspect.HoldDisksCommand && len(said) == 0:
+		d.heldAt = d.starts()
+	}
+	d.mu.Unlock()
+	_, _ = io.WriteString(c.Stdout, inspecttest.DiskUseAnswer(said...))
+	return 0, true
+}
+
+// starts counts the systems that the server started, by what may start one.
+func (d *rescueHost) starts() int {
+	n := 1
+	for _, name := range []string{"reset", "entry", "power-on", "reboot", "shutdown", "power-off"} {
+		n += d.srv.Count(name)
+	}
+	return n
+}
+
+// holds says whether the rescue system that the server runs writes to none of its
+// disks, as an install that began to jump had it.
+func (d *rescueHost) holds() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.srv.System() == installtest.SystemRescue && d.heldAt == d.starts()
 }
 
 func (d *rescueHost) look(c *installtest.Command) (int, bool) {

@@ -15,7 +15,7 @@ import { LOGIN_HELP, loginProblem, onlyPasswordKeptBack } from '../../lib/login'
 import { beforeStep, NEXT_STEP_PLACE } from '../../lib/phaseWords';
 import { busyProblem } from '../../lib/power';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
-import { keepsData, rescueRequired } from '../../lib/waiting';
+import { rescueRequired } from '../../lib/waiting';
 import { AcceptDialog } from './AcceptDialog';
 import { LoginDialog } from './LoginDialog';
 import { HoldDialog } from './HoldPanels';
@@ -62,8 +62,7 @@ function instead(host: HostDetail, account: Account | undefined): keyof typeof I
  * take it or leave it alone. Without a login that can work, the server's
  * own comes first; a server that meshi cannot reach is accepted as it is. In an
  * account that requires the rescue system, taking it is making it ready there,
- * unless its data is to be kept, and one that meshi cannot reach can only be
- * left alone. Nothing for every other host.
+ * and one that meshi cannot reach can only be left alone. Nothing for every other host.
  */
 export function NextStep({ host }: { host: HostDetail }) {
   const { can } = useAuth();
@@ -78,7 +77,7 @@ export function NextStep({ host }: { host: HostDetail }) {
   const loginReason = loginProblem(host);
   const { message } = host.acquisition;
   const required = rescueRequired(host);
-  const makeReady = required && step === 'decide' && way !== 'accept' && !keepsData(host);
+  const makeReady = required && step === 'decide' && way !== 'accept';
   const help = way === 'accept' && required ? REQUIRED_HELP.accept : makeReady ? REQUIRED_HELP.decide : way ? INSTEAD_HELP[way] : step && STEP[step].help;
   // A dialog stays, whatever becomes of the host meanwhile: somebody types in it.
   if (!step && !dialog) return null;

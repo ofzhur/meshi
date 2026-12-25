@@ -394,7 +394,11 @@ func TestShutDownStartedCancelled(t *testing.T) {
 						t.Errorf("the server runs %s, its rescue system armed: %t: %v", ran, d.srv.Armed(), d.srv.Effects())
 					}
 					d.expectSwitched(tc.sends...)
-					d.expectEnd(h, req, v1alpha1.OperationFailed, "cancelled: the request was removed while acquire-rescue ran; cleanup: done"+tc.left, audit.OperationCancelled, "done")
+					left := tc.left
+					if tc.waits && typ == cloudType {
+						left = inSomeNote // (the ISP does not say which host key its rescue system has)
+					}
+					d.expectEnd(h, req, v1alpha1.OperationFailed, "cancelled: the request was removed while acquire-rescue ran; cleanup: done"+left, audit.OperationCancelled, "done")
 					if w := h.Status.Waiting; tc.waits && (w.Runs != v1alpha1.WaitingRunsRescue || !slices.ContainsFunc(d.srv.HostKeys(tc.runs), func(k ssh.PublicKey) bool { return hostKeyLine(k) == w.HostKey })) {
 						t.Errorf("the host says %+v", w)
 					}

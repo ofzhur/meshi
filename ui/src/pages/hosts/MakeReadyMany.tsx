@@ -22,7 +22,7 @@ import { disksVersion, disksWordLabel, disksWordTone } from '../../lib/disks';
 import { formatDiskSize, plural } from '../../lib/format';
 import { holdDay, holderText } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
-import { fasterWithOneSync, hostNotes, movesNow, notMoved, pendingThenText, queueText, type Move } from '../../lib/makeReady';
+import { fasterWithOneSync, hostNotes, keptHere, movesNow, notMoved, pendingThenText, queueText, type Move } from '../../lib/makeReady';
 import { beforeStep } from '../../lib/phaseWords';
 import { accountSettingsPath } from '../../lib/rescueSetting';
 import { resetAsk, resetForMany, restartWords, type ResetAsk } from '../../lib/shutdown';
@@ -91,6 +91,7 @@ interface Row {
   /** Something about it is still asked for. */
   loading: boolean;
   nothingToLose: boolean;
+  /** What the dialog asks before a reset; none also for a server whose data is to be kept: no box here is about it. */
   ask: ResetAsk;
 }
 
@@ -345,7 +346,7 @@ function useRows(heard: Heard[], picked: DiskAnswer, mayDecide: (h: Host) => boo
         : disksText(host, known, { ...w.here, wish: w.wish }, made, w.error ? `could not read what is known of them: ${w.error}` : noPlan, mayDecide(host) || w.here.wish === null),
       loading,
       nothingToLose,
-      ask: resetAsk(host, nothingToLose),
+      ask: keptHere(host) ? 'none' : resetAsk(host, nothingToLose),
     };
   });
   // Of a row whose look is decided about, its own plan says what goes and what stays.
@@ -368,7 +369,7 @@ function disksText(
   failed: string,
   mayDecide: boolean,
 ): string {
-  if (known === 'decided') {
+  if (known === 'decided' || known === 'keeps') {
     const day = holdDay(disks?.decidedAt ?? null);
     return `${holderText(disks?.by ?? '')} decided about its disks${day && ` on ${day}`}, and that holds`;
   }

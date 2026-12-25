@@ -22,6 +22,7 @@ import {
   type Move,
   type MoveOutcome,
 } from './makeReady';
+import { whyNotThere } from './waiting';
 
 const NOW_TEXT = '2026-12-20T12:00:00Z';
 const NOW = Date.parse(NOW_TEXT);
@@ -43,7 +44,7 @@ const op = (o: Partial<Operation> = {}): Operation => ({
 
 describe('which servers of a selection can be moved to the rescue system', () => {
   const may = { operate: true, update: true, writeAccount: true };
-  const keeps = { ...looked('data').summary, free: { status: 'False' as const, reason: 'KeepsData', message: '' } };
+  const keeps = keeping();
   const keptOnce = (reason: string) => ({
     ...looked('data').summary,
     way: 'keep' as const,
@@ -68,7 +69,19 @@ describe('which servers of a selection can be moved to the rescue system', () =>
     ['one that waits for its turn', { rescue: rescue({ state: 'Moving', before: 3 }) }, 'It waits for its turn to move there already: 3 moves are before it'],
     ['one that restarted, and whose move back by meshi waits', { rescue: rescue({ state: 'Moving', before: 3 }), lastOperation: op({ requestedBy: 'meshi' }) }, ''],
     ['one that meshi moves back now', { rescue: rescue({ state: 'Moving' }), lastOperation: op({ requestedBy: 'meshi', state: 'Running' }) }, 'It is on its way there already'],
-    ['one whose data is to be kept', { disks: keeps }, /^Its data is to be kept: the install for that starts from the system on its disks/],
+    ['one whose data is to be kept', { disks: keeps }, ''],
+    ['one whose data is to be kept, and that is off', { disks: keeps, power: 'off' }, ''],
+    [
+      'one whose data is to be kept, and of which nobody knows whether it is on',
+      { disks: keeps, power: 'unknown' },
+      'Its data is to be kept, and the ISP does not say whether it is on: only a reset would move it, and none is allowed for it here. Make it ready on its own page',
+    ],
+    ['one whose data is to be kept, and that waits there', { disks: keeps, rescue: rescue() }, 'It waits there already'],
+    [
+      'one whose data is to be kept, and that was reset for its move there',
+      { disks: keeps, rescue: rescue({ clean: false }) },
+      'It waits there already. No install there keeps its data: its own page says what to do',
+    ],
     ['one whose data was to be kept, until its disks changed', { disks: keptOnce('Changed') }, /^anna decided on 17 Dec: keep the data, .+ \(it is so\): decide about its disks on its own page$/],
     ['one whose data was to be kept, for 30 days', { disks: keptOnce('RunOut') }, /^anna decided on 17 Dec: keep the data, /],
     ['one that may be erased, until its disks changed', { disks: { ...keptOnce('Changed'), way: 'erase' } }, ''],
@@ -118,7 +131,57 @@ describe('which servers of a selection can be moved to the rescue system', () =>
 
 const required = { type: 'InRescue', status: 'False' as const, reason: 'NotThere', message: '', lastTransitionTime: '2026-12-20T11:58:00Z' };
 
+/** The disks of a host whose data somebody decided to keep, in this way, and what the condition says of it. */
+function keeping(message = 'its data is to be kept: it can be installed, not claimed', way: 'keep' | 'items' = 'keep') {
+  return { ...looked('data').summary, way, free: { status: 'False' as const, reason: 'KeepsData', message } };
+}
+
 describe('what to know of a host before its server restarts', () => {
+  it('says of one whose data is to be kept that it is not reset, and whether an install can start there then', () => {
+    const notReset = 'It is not reset, whatever is allowed for the others: after a reset no install that keeps its data could start there';
+    const there = 'Its data is to be kept: an install can start there after the move';
+    const disks = keeping();
+    expect(hostNotes({ ...worker, disks })).toEqual([`${there}, if the server shuts down for it`, notReset]);
+    // What shuts down of a server that was there before counts only where meshi knows that system.
+    const known = 'if meshi finds its old system by the host key, and that shuts down for it';
+    for (const r of [{ runs: 'Unknown' }, { runs: 'Leaving' }, { message: 'it restarted: its own system runs again' }]) {
+      const host = { ...worker, conditions: [required], disks, rescue: rescue({ state: 'NotThere', clean: null, ...r }) };
+      expect(hostNotes(host)).toEqual([`${there}, ${known}`, notReset]);
+    }
+    expect(hostNotes({ ...worker, conditions: [required], disks, rescue: rescue({ state: 'NoAnswer' }) })).toEqual([
+      expect.stringMatching(new RegExp(`^Its data is to be kept\\. Nothing answers in the rescue system now: .+ if that system is found again, or ${known}\\. .+[^.]$`)),
+      notReset,
+    ]);
+    // One in the rescue system that is to be made ready there again has nothing to shut down.
+    expect(hostNotes({ ...worker, disks, rescue: rescue() })).toEqual([there]);
+    const unready = 'its data is to be kept, and an install cannot start in the rescue system: ';
+    const left = rescue({ state: 'NotThere', runs: 'Rescue' });
+    expect(hostNotes({ ...worker, disks: keeping(unready + whyNotThere({ rescue: left })), rescue: left })).toEqual([there]);
+    // What an install left half-written comes up from no disks, however its old system ended.
+    const half = `${unready}an earlier install may have left its disks half-written: switch it off, then install again`;
+    expect(hostNotes({ ...worker, disks: keeping(half), rescue: rescue() })).toEqual([half.replace(/^i/, 'I')]);
+    // A volume may stay on a disk that is erased otherwise: that install starts from anywhere.
+    expect(hostNotes({ ...worker, disks: keeping(undefined, 'items') })).toEqual([
+      'Some of its data is to be kept',
+      'It is not reset, whatever is allowed for the others: what it has not written yet would be lost',
+    ]);
+  });
+
+  it('says of one whose data is to be kept, and whose old system nobody sees shut down, what comes before the install', () => {
+    // Also where it went off as it waited, and the rescue system with it.
+    expect(hostNotes({ ...worker, disks: keeping(), power: 'off', rescue: rescue({ state: 'NoAnswer', clean: true }) })).toEqual([
+      expect.stringMatching(/^Its data is to be kept\. The server is off, /),
+    ]);
+    const off = hostNotes({ ...worker, disks: keeping(), power: 'off' });
+    expect(off).toEqual([expect.stringMatching(/^Its data is to be kept\. It can be installed as it is, .+ The server is off, .+, until the server has run from its disks once more$/)]);
+    const cut = rescue({ clean: false, state: 'NotThere', runs: 'Rescue' });
+    const message = `its data is to be kept, and an install cannot start in the rescue system: ${whyNotThere({ rescue: cut })}`;
+    expect(hostNotes({ ...worker, conditions: [required], disks: keeping(message), rescue: cut })).toEqual([
+      expect.stringMatching(/^Its data is to be kept, and an install cannot start in the rescue system: its old system was not shut down cleanly, .+[^.]$/),
+      'Its host stays Pending until then',
+    ]);
+  });
+
   it('says what the hosts page says beside its phase', () => {
     expect(hostNotes(worker)).toEqual([]);
     const before = { ...worker, phase: 'Pending' as const, detailsUpdated: NOW_TEXT, acquisition: { ...worker.acquisition, state: 'waiting' as const, arrival: 'Before' as const }, hardware: null };

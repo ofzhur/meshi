@@ -107,9 +107,12 @@ type shutRecord struct {
 	// OwnKeys are the SHA256 fingerprints of the host keys that the system which
 	// the server ran showed right before it was asked to shut down: the one on
 	// its disks. Unplaced says that this may have been a rescue system: the
-	// server was in one, or may have been, and nothing told what runs there.
+	// server was in one, or may have been, and nothing told what runs there. Other
+	// says that it showed another host key than the one that a login of meshi's saw,
+	// and nothing told what it runs from: somebody may have started a rescue system.
 	OwnKeys  []string `json:"ownKeys,omitempty"`
 	Unplaced bool     `json:"unplaced,omitempty"`
+	Other    bool     `json:"other,omitempty"`
 	// PressedAt is when the request to shut down was recorded, right before it
 	// went out; nil while none may have, and after the provider refused it.
 	// Accepted says that the provider took it: without it, it may have gone out,
@@ -169,8 +172,11 @@ type oldSystem struct {
 func (rec *rescueRecord) pressed() bool { return rec.Shut != nil && rec.Shut.PressedAt != nil }
 
 // touched says whether the operation may have restarted the server, or asked
-// its system to shut down.
-func (rec *rescueRecord) touched() bool { return rec.ResetAt != nil || rec.pressed() }
+// its system to shut down; or whether it found one off that waited in the rescue
+// system, and is not there any more.
+func (rec *rescueRecord) touched() bool {
+	return rec.ResetAt != nil || rec.pressed() || rec.Waited != nil && rec.isOff()
+}
 
 // touchedAt is when it last did.
 func (rec *rescueRecord) touchedAt() *metav1.Time {
@@ -276,7 +282,7 @@ func (rec *rescueRecord) before() *oldSystem {
 // knows whether that cut the system off: it may have shut down in the end. Nor does
 // anybody know it where nobody could place the one that was shut down or reset.
 func (sh *shutRecord) ended() *bool {
-	if sh.Unplaced || sh.Clean != nil && !*sh.Clean && !sh.Taken {
+	if sh.Unplaced || sh.Other || sh.Clean != nil && !*sh.Clean && !sh.Taken {
 		return nil
 	}
 	return sh.Clean
@@ -380,6 +386,10 @@ const (
 	// that was left in the rescue system once: that one, or its own. It counts as its
 	// own, but for its host keys and for how that ended (shutRecord.Unplaced).
 	runsUnplaced
+	// runsOther: one that shows another host key than its own system did as meshi
+	// logged in, and does not say what it runs from. It counts as its own, but for how
+	// that ended (shutRecord.Other).
+	runsOther
 	// runsNothing: nothing that a reset could cut off.
 	runsNothing
 	// runsArmed: the rescue system that this operation armed. The server
@@ -431,8 +441,12 @@ func (t *rescueTrip) lookRunning(ctx context.Context) (keys []string, runs runni
 			keys = append(keys, fp)
 		}
 	}
-	if !placed && t.rec.before() != nil {
+	switch {
+	case placed:
+	case t.rec.before() != nil:
 		return keys, runsUnplaced
+	case len(keys) > 0 && seenOwnKey(t.s.host):
+		return keys, runsOther
 	}
 	return keys, runsSystem
 }
@@ -661,7 +675,7 @@ func (t *rescueTrip) press(ctx context.Context, p *rescueProvider, key accountKe
 		// it restarted since the check, and may have used the arming up before
 		rec.Rescue.Phase = install.PhaseArm
 	}
-	sh.OwnKeys, sh.Unplaced = keys, runs == runsUnplaced
+	sh.OwnKeys, sh.Unplaced, sh.Other = keys, runs == runsUnplaced, runs == runsOther
 	if state != provider.PowerOn {
 		if sh.UnknownAt == nil {
 			sh.UnknownAt = ptrTime(now)
@@ -951,7 +965,7 @@ func (t *rescueTrip) toRescue(ctx context.Context, signer ssh.Signer, pub sshkey
 			switch _, runs := t.lookRunning(ctx); runs {
 			case runsArmed:
 				sh.Restarted = true
-			case runsSystem, runsUnplaced:
+			case runsSystem, runsUnplaced, runsOther:
 				// one that waited in the rescue system restarted, perhaps into the
 				// armed one first
 				sh.Reset, cp.Phase = "", install.PhaseArm

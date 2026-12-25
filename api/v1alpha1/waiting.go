@@ -218,18 +218,59 @@ func MayBeInRescue(h *MeshiHost) bool {
 	return StillInRescue(h) || w != nil && w.State == WaitingNotThere && w.Runs == WaitingRunsUnknown
 }
 
-// WaitingKeepProblem says why an install that keeps the data cannot start on
-// a server that is in the rescue system: such an install reads the system
-// that is on the disks while it runs, and restarts it. "" for a server that
-// is not there, and for one of which nobody knows which system it runs: the
-// install itself asks that one before anything restarts.
-func WaitingKeepProblem(h *MeshiHost) string {
-	is := "waits"
-	switch {
+// KeepsThere says of an install that keeps the data whether it starts in the
+// rescue system that the server waits in: it waits there, and its old system shut
+// down before it was moved there and has not run since (status.waiting.clean), so
+// that its file systems were unmounted.
+func KeepsThere(h *MeshiHost) bool {
+	return WaitsInRescue(h) && h.Status.Waiting.Clean != nil && *h.Status.Waiting.Clean
+}
+
+// ThenInstall ends what is said of a server whose old system has to run once
+// more before its data can be kept. The install shuts that down with the account's
+// key; the move does it with the ISP's button, which needs no login.
+const ThenInstall = "start it from its disks, and install once its system runs: the install shuts it down cleanly itself. " +
+	"Where the account's key does not get in there, have it wait in the rescue system again first, without a reset"
+
+// ThenOffAndInstall ends what is said of a server in a rescue system whose disks an
+// earlier install may have left half-written: nothing starts it from them, and what
+// the installer saved of the old system is in the rescue system that it ran in, or
+// nowhere.
+const ThenOffAndInstall = "an earlier install may have left its disks half-written, and what the installer saved of its old system is not in the rescue system that it is in: switch it off, then install again"
+
+// WaitingKeepWhy says why an install that keeps the data cannot start on a
+// server that is in the rescue system, and what a person does then, in a
+// sentence without the server's name, which it calls it; "" where it can
+// (KeepsThere), for a server that is not there, and for one of which nobody
+// knows which system it runs: the install itself asks that one before anything
+// restarts. half says that an earlier install may have left the disks
+// half-written: nothing starts such a server from them.
+func WaitingKeepWhy(h *MeshiHost, half bool) string {
+	switch w := h.Status.Waiting; {
 	case !StillInRescue(h):
 		return ""
-	case !WaitsInRescue(h):
+	case half:
+		return ThenOffAndInstall
+	case KeepsThere(h):
+		return ""
+	case w.Clean != nil && *w.Clean:
+		return "the rescue system that it is in is not ready for an install: have it wait there again, then install; or " + ThenInstall
+	case w.Clean != nil:
+		return "its old system was not shut down cleanly, as it was reset, or its power cut, while it ran: " + ThenInstall
+	}
+	return "nobody knows whether its old system was shut down cleanly: " + ThenInstall
+}
+
+// WaitingKeepProblem is WaitingKeepWhy with the server's name and where it is,
+// for a refusal.
+func WaitingKeepProblem(h *MeshiHost, half bool) string {
+	why := WaitingKeepWhy(h, half)
+	if why == "" {
+		return ""
+	}
+	is := "waits"
+	if !WaitsInRescue(h) {
 		is = "is still"
 	}
-	return fmt.Sprintf("%s %s in the rescue system, and an install that keeps the data starts from the system on its disks: start it from its disks first", Title(h), is)
+	return fmt.Sprintf("%s %s in the rescue system, and an install that keeps its data cannot start there: %s", Title(h), is, why)
 }

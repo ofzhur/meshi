@@ -457,7 +457,7 @@ func TestInstallLeftInImage(t *testing.T) {
 				if w := h.Status.Waiting; w.Message != "an install that admin asked for was cancelled, and "+leftInImage || w.Runs != v1alpha1.WaitingRunsRescue {
 					t.Fatalf("the host says %+v", w)
 				}
-				if problem := v1alpha1.WaitingKeepProblem(h); problem == "" {
+				if problem := v1alpha1.WaitingKeepProblem(h, false); problem == "" {
 					t.Error("an install that keeps the data is not refused")
 				}
 				d.clock.Add(time.Minute)

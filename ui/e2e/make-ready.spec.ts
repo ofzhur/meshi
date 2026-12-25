@@ -157,6 +157,8 @@ test.describe('servers that really restart', () => {
 const FORTY = 40;
 /** The server whose decision the API refuses. */
 const REFUSED = 'web-04';
+/** The one whose data is to be kept. */
+const KEPT = 13;
 
 /** An operation of a host that waits for its turn. */
 const queued = (h: Host, action: Operation['action']): Operation => ({
@@ -168,8 +170,8 @@ const queued = (h: Host, action: Operation['action']): Operation => ({
  * Plays the API of an account with forty servers that can be moved and three
  * that cannot, all of them Pending: one of each five was never looked at, one looks empty, one has an
  * old system, one has data, and somebody decided about one. Of two the ISP does
- * not say whether they are on, one was there before meshi, and one did not go off
- * at its last move. Everything that this answers is what the dev
+ * not say whether they are on, one was there before meshi, one did not go off
+ * at its last move, and the data of one is to be kept. Everything that this answers is what the dev
  * server says of rack-spare-01, with other names and disks.
  */
 async function playFleet(page: Page, request: APIRequestContext) {
@@ -177,11 +179,13 @@ async function playFleet(page: Page, request: APIRequestContext) {
   const { items: accounts } = (await (await request.get('/api/v1/accounts', { headers })).json()) as { items: Account[] };
   const model = list.items.find((h) => h.name === SPARE.name)!;
   const at = '2026-12-20T09:48:00Z';
+  const DECIDED: Record<string, { state: string; way: string }> = { Freed: { state: 'Free', way: 'erase' }, KeepsData: { state: 'Decided', way: 'keep' } };
   const disks = (word: string, sentence: string, free: { status: string; reason: string; message: string }): Host['disks'] =>
     ({
-      word, sentence, count: 2, size: 1.024e12, at, from: 'running', shape: '', reason: '', decision: free.reason === 'Freed' ? 'Free' : 'None', way: '',
-      by: free.reason === 'Freed' ? 'user:anna' : '', decidedAt: free.reason === 'Freed' ? at : null, gate: false, free, waits: free.status === 'False',
+      word, sentence, count: 2, size: 1.024e12, at, from: 'running', shape: '', reason: '', decision: DECIDED[free.reason]?.state ?? 'None', way: DECIDED[free.reason]?.way ?? '',
+      by: free.reason in DECIDED ? 'user:anna' : '', decidedAt: free.reason in DECIDED ? at : null, gate: false, free, waits: free.status === 'False',
     }) as Host['disks'];
+  const keeps = disks('has-data', 'Debian 13, 12 GB used', { status: 'False', reason: 'KeepsData', message: 'its data is to be kept: it can be installed, not claimed' });
   const undecided = { status: 'False', reason: 'Undecided', message: 'there is something on its disks: decide what happens to it' };
   const found = [
     null,
@@ -194,14 +198,15 @@ async function playFleet(page: Page, request: APIRequestContext) {
     const no = String(i + 1).padStart(2, '0');
     const h: Host = {
       ...model, name: `${RESCUE_ACCOUNT}-24000${no}`, serverID: `24000${no}`, serverName: `web-${no}`, ipv4: `198.51.100.${i + 1}`, phase: 'Pending', hold: null,
-      disks: found[i % found.length] ?? null, power: i === 7 || i === 20 ? 'unknown' : i % 9 === 8 ? 'off' : 'on', lastOperation: null,
+      disks: i === KEPT ? keeps : (found[i % found.length] ?? null), power: i === 7 || i === 20 ? 'unknown' : i % 9 === 8 ? 'off' : 'on', lastOperation: null,
       rescue: { state: 'NotThere', message: 'its account wants it there', runs: '', since: null, readyAt: null, by: '', clean: null },
       conditions: [{ type: 'InRescue', status: 'False', reason: 'NotThere', message: 'its account wants it there', lastTransitionTime: at }],
       ...(i === 2 ? { moveFailed: 'the server was asked to shut down, and still ran 15 minutes later; the server did not go off, and runs on' } : {}),
       ...(i === 5 ? { acquisition: { state: 'waiting' as const, message: 'nobody has looked at it', arrival: 'Before' as const }, hardware: null } : {}),
     };
     if (i === FORTY) return { ...h, ipv4: '' };
-    if (i === FORTY + 1) return { ...h, disks: disks('has-data', 'Debian 13, 12 GB used', { status: 'False', reason: 'KeepsData', message: 'its data is to be kept' }) };
+    // Only a reset would move this one, and what is to be kept is not reset from here.
+    if (i === FORTY + 1) return { ...h, disks: keeps, power: 'unknown' };
     if (i === FORTY + 2) return { ...h, lastOperation: { ...queued(h, 'refresh'), state: 'Running', startedAt: at } };
     return h;
   });
@@ -221,10 +226,9 @@ async function playFleet(page: Page, request: APIRequestContext) {
   await page.route('**/api/v1/hosts/*/*/disks', (route) => {
     const { name, disks: d } = of(`${route.request().url()}/`)!;
     const reason = d?.free?.reason ?? '';
-    const decided = ['Freed', 'KeepsData'].includes(reason);
     // What the page reads of a look and a decision.
     const survey = d && { word: d.word, sentence: d.sentence, at, from: d.from, hash: name };
-    const decision = decided ? { way: reason === 'Freed' ? 'erase' : 'keep', by: 'user:anna', at, problem: '' } : null;
+    const decision = reason in DECIDED ? { way: DECIDED[reason]?.way, by: 'user:anna', at, problem: '' } : null;
     const answer = { host: name, resourceVersion: '1', reason: '', lastCheck: null, written: null, afterwards: null, survey, decision, condition: d?.free ?? null, nothingToLose: reason === 'Freed' };
     return route.fulfill({ json: answer satisfies Record<keyof HostDisks, unknown> });
   });
@@ -307,10 +311,13 @@ for (const [name, viewport] of Object.entries({ 'a wide window': { width: 1280, 
     await expect(dialog.getByTestId('make-ready-pending')).toHaveText(
       /^\d+ hosts stay Pending in the rescue system until somebody decides about the disks of each, on its own page\. So do \d+ that nobody has looked at, unless the disks are empty\.$/,
     );
-    await expect(dialog.getByTestId('make-ready-note')).toHaveCount(2);
+    await expect(dialog.getByTestId('make-ready-note')).toHaveCount(4);
+    const kept = dialog.getByTestId('make-ready-server').nth(KEPT);
+    await expect(kept).toContainText('Its data is to be kept: an install can start there after the move, if the server shuts down for it');
+    await expect(kept).toContainText('It is not reset, whatever is allowed for the others: after a reset no install that keeps its data could start there');
     await page.keyboard.press('ArrowDown');
     await expect(focused).toHaveAccessibleName('What the last look found may be erased');
-    await expect(dialog.getByText(/^May be erased: /)).toHaveCount(16);
+    await expect(dialog.getByText(/^May be erased: /)).toHaveCount(15);
     await page.keyboard.press('Tab');
     await expect(focused).toHaveAccessibleName('Others may use these servers without asking again');
     await page.keyboard.press('Tab');
@@ -324,6 +331,7 @@ for (const [name, viewport] of Object.entries({ 'a wide window': { width: 1280, 
     await page.keyboard.press('Tab');
     await expect(focused).toHaveAccessibleName(/^Reset those of \d+ that do not shut down within 5 minutes\./);
     await expect(focused).toBeInViewport();
+    const mayReset = Number(/\d+/.exec((await dialog.getByText(/^Reset those of \d+ /).textContent())!)![0]);
     await page.keyboard.press('Space');
     await page.keyboard.press('Tab');
     // Of the other one everything on the disks may go now.
@@ -349,9 +357,12 @@ for (const [name, viewport] of Object.entries({ 'a wide window': { width: 1280, 
     await expect(refused).toContainText('It was refused: the disks were looked at again meanwhile: read what is on them, and decide again. Nothing was changed.');
     await expectDialogFits(page);
     await picture('asked');
-    expect(asked.filter((a) => a.what.startsWith('PUT'))).toHaveLength(16);
+    expect(asked.filter((a) => a.what.startsWith('PUT'))).toHaveLength(15);
     expect(asked.filter((a) => a.what.startsWith('POST'))).toHaveLength(FORTY - 1);
     for (const { what, body } of asked) expect(what).toContain(`/${String(body.confirm)}/`);
+    // Both boxes are ticked, and neither is about the server whose data is to be kept: nothing is decided about it either.
+    expect(asked.filter((a) => a.what.includes(`-24000${KEPT + 1}/`)).map((a) => a.body.params)).toEqual([{ then: 'wait' }]);
+    expect(asked.filter((a) => (a.body.params as { hard?: string } | undefined)?.hard)).toHaveLength(mayReset + 1);
     await page.keyboard.press('Tab');
     await expect(focused).toHaveAccessibleName('What happened to each server');
     await page.keyboard.press('Tab');

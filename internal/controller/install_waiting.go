@@ -20,7 +20,8 @@ import (
 
 // This file holds how an install that erases starts on a server that waits
 // ready in the ISP's rescue system (docs/hosts.md, "A server that waits in the
-// rescue system"): it goes on in the system that is there. Nothing is armed and
+// rescue system"), and what one that keeps the data shares with it
+// (install_keep_waiting.go): it goes on in the system that is there. Nothing is armed and
 // nothing restarts the server, and the ISP is not asked: the first thing that
 // takes the server out of that system is its jump into ump's, which
 // rescueRecord.ResetAt stands for here. check decides whether the server is
@@ -116,10 +117,7 @@ func (run *installRun) lookThere(ctx context.Context, cp install.Checkpoint) (lo
 	rec.saw(look, now)
 	switch {
 	case look.found == foundThere && w.State == v1alpha1.WaitingReady:
-		cp.Step, cp.User, cp.Address = install.StepLoadImage, "root", w.Address
-		cp.HostKeys.Rescue, cp.Rescue = w.HostKey, &install.Rescue{}
-		rec.Rescue, rec.Waited, rec.Power, rec.Asked = &cp, w, v1alpha1.PowerOn, true
-		if err := s.recordWith(ctx, rec.String(), "", note); err != nil {
+		if err := run.beginThere(ctx, cp, w, note); err != nil {
 			return nil, stepFailed(err), false
 		}
 		return nil, stepOutcome{}, true
@@ -140,6 +138,17 @@ func (run *installRun) lookThere(ctx context.Context, cp install.Checkpoint) (lo
 		logf.FromContext(ctx).Info("the install does not start in the rescue system that the server was left in", "why", rec.Anew)
 	}
 	return look, stepOutcome{}, true
+}
+
+// beginThere records that the install goes on in the rescue system that the
+// server waits in, as w says, with the checkpoint from which ump's load-image
+// does; note is what the look at it found.
+func (run *installRun) beginThere(ctx context.Context, cp install.Checkpoint, w *v1alpha1.HostWaiting, note func(*v1alpha1.MeshiHost)) error {
+	rec := run.rec
+	cp.Step, cp.User, cp.Address = install.StepLoadImage, "root", w.Address
+	cp.HostKeys.Rescue, cp.Rescue = w.HostKey, &install.Rescue{}
+	rec.Rescue, rec.Waited, rec.Power, rec.Asked = &cp, w, v1alpha1.PowerOn, true
+	return run.s.recordWith(ctx, rec.String(), "", note)
 }
 
 // saw keeps how long check has found nothing that answers there, a system that
@@ -215,6 +224,9 @@ func (rec *installRecord) says(progress string) string {
 		return progress
 	}
 	why := rec.Anew + ": meshi restarts it into a fresh one"
+	if rec.keeps() {
+		why = rec.Anew + ": meshi shuts it down first, as on any server that runs"
+	}
 	if progress == "" {
 		return why
 	}
@@ -295,6 +307,9 @@ func (run *installRun) loadThere(ctx context.Context) stepOutcome {
 		return out
 	}
 	reached := run.trip.at == sightOpen
+	if run.rec.Held {
+		run.s.r.releaseDisks(ctx, run.s.host, run.s.account)
+	}
 	look := run.s.r.lookWaiting(ctx, run.s.host, run.s.account)
 	look.close()
 	if look.found == foundThere && reached {

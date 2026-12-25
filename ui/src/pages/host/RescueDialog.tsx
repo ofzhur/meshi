@@ -93,7 +93,7 @@ export function RescueDialog({
     disks.isPending ? 'reading' : wish ? (plan?.hash || 'asking') : known === 'decided' ? answer?.decision?.hash : [known, answer?.decision?.hash, past],
     [seen.disks?.word, seen.disks?.sentence, seen.disks?.at, answer?.survey?.hash],
     [host.power, stillInRescue(host), host.rescue?.state === 'NoAnswer', rescueUnknown(host), host.disks?.word === 'blank', nothingToLose, reset],
-    [returnWaits(host), returnUndecided(host)],
+    [returnWaits(host), returnUndecided(host), keepsDataText(seen)],
   ]);
   const taken = takesReturn(host, then);
   const busy = decide.isPending || move.isPending;
@@ -358,8 +358,8 @@ function Afterwards({ host, then, onThen }: { host: HostDetail; then: RescueThen
 
 /**
  * That a server which waits is not all that its account asks for: somebody
- * decides about its disks as well. In every account, that the move is no way to
- * an install that keeps the data.
+ * decides about its disks as well. In every account, when an install that keeps
+ * the data can start there.
  */
 function DecidesThen({ host }: { host: HostDetail }) {
   const keeps = keepsDataText(host);

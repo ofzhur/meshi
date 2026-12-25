@@ -125,6 +125,11 @@ func answers(facts string) func(*installtest.Command) (int, bool) {
 		case inspect.LookCommand:
 			c.Line = disks.Command
 			return 0, false
+		case inspect.DiskUseCommand, inspect.HoldDisksCommand, inspect.ReleaseDisksCommand:
+			// nobody logs in there, and nothing writes to them
+			_, _ = io.Copy(io.Discard, c.Stdin)
+			_, _ = io.WriteString(c.Stdout, inspecttest.DiskUseAnswer())
+			return 0, true
 		case inspect.Command, inspect.AcquireCommand:
 			_, _ = io.Copy(io.Discard, c.Stdin)
 			_, _ = io.WriteString(c.Stdout, facts)

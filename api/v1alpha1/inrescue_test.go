@@ -32,8 +32,9 @@ func TestPhaseInRescue(t *testing.T) {
 		DisksFreeDecided: metav1.ConditionFalse, DisksFreeKeepsData: metav1.ConditionFalse, DisksFreeChanged: metav1.ConditionFalse,
 		DisksFreeRunOut: metav1.ConditionFalse, DisksFreeNotLooked: metav1.ConditionUnknown, "": "",
 	}
-	// the reasons that leave a server that waits ready to install
-	installable := map[string]bool{DisksFreeBlank: true, DisksFreeFreed: true, DisksFreeDecided: true}
+	// the reasons that leave a server that waits ready to install; for a decision
+	// that replaces the system alone see TestPhaseKeepsThere
+	installable := map[string]bool{DisksFreeBlank: true, DisksFreeFreed: true, DisksFreeDecided: true, DisksFreeKeepsData: true}
 	keeps := map[string]struct {
 		change func(*MeshiHost)
 		phase  HostPhase
@@ -92,6 +93,40 @@ func TestPhaseInRescue(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// TestPhaseKeepsThere: with a decision that keeps the data and replaces the
+// system alone, a host of an account that requires the rescue system is Available
+// where the install can start there, and Pending where its old system did not shut
+// down, or nobody knows. A decision disk by disk needs no such system.
+func TestPhaseKeepsThere(t *testing.T) {
+	now := metav1.Now()
+	for _, tt := range []struct {
+		name  string
+		way   string
+		clean *bool
+		state string
+		want  HostPhase
+	}{
+		{"shut down", DisksWayKeep, new(true), InRescueReady, HostAvailable},
+		{"reset", DisksWayKeep, new(false), InRescueReady, HostPending},
+		{"nobody knows", DisksWayKeep, nil, InRescueReady, HostPending},
+		{"shut down, and not there", DisksWayKeep, new(true), InRescueNotThere, HostPending},
+		{"disk by disk, reset", "custom", new(false), InRescueReady, HostAvailable},
+	} {
+		h := &MeshiHost{Status: MeshiHostStatus{DetailsUpdated: &now, Disks: &HostDisks{Word: DisksHasData, Way: tt.way, Gate: true},
+			Waiting: &HostWaiting{State: WaitingReady, Clean: tt.clean}}}
+		in := metav1.ConditionFalse
+		if tt.state == InRescueReady {
+			in = metav1.ConditionTrue
+		} else {
+			h.Status.Waiting.State = WaitingNotThere
+		}
+		h.Status.Conditions = []metav1.Condition{{Type: ConditionInRescue, Status: in, Reason: tt.state}, {Type: ConditionDisksFree, Status: metav1.ConditionFalse, Reason: DisksFreeKeepsData}}
+		if got := ComputePhase(h); got != tt.want {
+			t.Errorf("%s: %s, want %s", tt.name, got, tt.want)
 		}
 	}
 }

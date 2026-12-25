@@ -93,7 +93,7 @@ func (r *HostReconciler) SetupWithManager(mgr ctrl.Manager, opts Options) error 
 	countHosts(mgr.GetClient())
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("meshihost").
-		For(&v1alpha1.MeshiHost{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
+		For(&v1alpha1.MeshiHost{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, keepsElsewhere()))).
 		Watches(&v1alpha1.MeshiAccount{}, handler.EnqueueRequestsFromMapFunc(r.hostsOf),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&v1alpha1.MeshiHostDisks{}, r.disksChanged()).

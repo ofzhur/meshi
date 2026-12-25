@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { ADMIN_TOKEN, RESCUE_ACCOUNT, SPARE, STUBBORN, VIEWER_TOKEN } from './env';
 import { filterHosts, signIn } from './helpers';
 import { apiOf, ended, fromItsDisks, headers, nobodyAnswered, pageOf, read, RESCUE_TIMEOUT } from './rescue';
@@ -215,44 +215,51 @@ test('an account answers what Available is to mean: its servers are that only on
   }
 });
 
-test('an install starts in the rescue system where the server waits', async ({ page, request }) => {
-  test.setTimeout(8 * 60_000);
+/**
+ * Has a server wait in the rescue system for an install, also after a try that failed: that may
+ * have installed it, or have left it held.
+ */
+async function waitsForInstall(request: APIRequestContext, host = SPARE) {
   const act = async (data: object) => {
-    const asked = await request.post(`${apiOf(SPARE)}/actions`, { headers, data });
+    const asked = await request.post(`${apiOf(host)}/actions`, { headers, data });
     expect(asked.status()).toBe(202);
-    return ended(request, SPARE, ((await asked.json()) as { operation: { id: string } }).operation.id);
+    return ended(request, host, ((await asked.json()) as { operation: { id: string } }).operation.id);
   };
-  await ended(request);
-  // A try that failed may have installed it, or have left it held.
-  if ((await read(request)).phase === 'Held') expect(await act({ action: 'release' })).toBe('release Succeeded');
+  await ended(request, host);
+  if ((await read(request, host)).phase === 'Held') expect(await act({ action: 'release' })).toBe('release Succeeded');
   // The test before left it waiting: that saves one of the few moves that Robot allows in an hour.
-  if ((await read(request)).rescue?.state !== 'Ready') {
-    expect(await act({ action: 'acquire-rescue', confirm: SPARE.name, params: { then: 'wait' } })).toBe('acquire-rescue Succeeded');
+  if ((await read(request, host)).rescue?.state !== 'Ready') {
+    const params = { then: 'wait', ...(host === STUBBORN ? { hard: 'true' } : {}) };
+    expect(await act({ action: 'acquire-rescue', confirm: host.name, params })).toBe('acquire-rescue Succeeded');
   }
+}
+
+test('an install that keeps the data starts there too, as the old system shut down before the move', async ({ page, request }) => {
+  test.setTimeout(8 * 60_000);
+  await waitsForInstall(request);
+  expect(await read(request)).toMatchObject({ rescue: { state: 'Ready', clean: true } });
   await signIn(page, ADMIN_TOKEN, pageOf(SPARE));
   const panel = page.getByTestId('rescue-panel');
-  await expect(panel.getByTestId('rescue-state')).toHaveText('ready');
-  await expect(panel).toContainText('An install starts from there, without a restart before it.');
-
   await panel.getByRole('button', { name: 'Install OS…' }).click();
   const dialog = page.getByRole('dialog', { name: `Install an operating system on ${SPARE.title}` });
-  await expect(dialog.getByRole('radio', { name: /Erase everything and start over/ })).toBeChecked();
+  // The look that the server was moved with is enough to decide there.
+  await dialog.getByRole('radio', { name: /^Keep the data, replace the system/ }).check();
   await dialog.getByRole('button', { name: 'Next' }).click();
   await dialog.getByRole('radio', { name: 'ubuntu-24.04' }).check();
   await dialog.getByRole('button', { name: 'Next' }).click();
 
   const last = page.getByRole('dialog', { name: `Install Ubuntu 24.04 on ${SPARE.title}` });
   const steps = last.getByTestId('install-steps');
-  await expect(steps).toContainText('meshi looks at the disks again, in the rescue system where the server waits.');
-  await expect(steps).toContainText('the server is not restarted before ump\'s rescue system runs.');
-  await expect(last.getByTestId('install-from-there')).toContainText('If nothing answers there for 2 minutes');
+  await expect(steps).toContainText('in the rescue system where the server waits, and whether something there uses them.');
+  await expect(steps).toContainText('Its old system was shut down before the server was moved there.');
+  await expect(last.getByTestId('install-from-there')).toContainText('the install ends, and restarts nothing.');
   await last.getByLabel(`Type ${SPARE.name} to confirm`).fill(SPARE.name);
-  await last.getByRole('button', { name: 'Erase 1 disk and install' }).click();
+  await last.getByRole('button', { name: 'Replace the system, keep the data' }).click();
   await expect(last).toBeHidden();
 
   await expect.poll(() => ended(request), { timeout: RESCUE_TIMEOUT }).toBe('install Succeeded');
   await expect(panel.getByTestId('rescue-state')).toHaveText('not there');
-  await expect(panel.getByTestId('rescue-said')).toContainText('token:admin installed ubuntu-24.04 on it');
+  await expect(page.getByTestId('install-kept').first()).toBeVisible();
   expect(await read(request)).toMatchObject({ phase: 'Held', rescue: { state: 'NotThere', by: 'token:admin', clean: null } });
 });
 
@@ -290,4 +297,36 @@ test('a server that does not shut down is reset after 5 minutes, once somebody a
   expect(await ended(request, STUBBORN)).toBe('acquire-rescue Succeeded');
   expect(await read(request, STUBBORN)).toMatchObject({ rescue: { state: 'Ready', clean: false } });
   expect(asked).toEqual([{ action: 'acquire-rescue', confirm: STUBBORN.name, params: { then: 'wait', hard: 'true' } }]);
+});
+
+// Without a shutdown before the move: only an install that keeps the data needs that.
+test('an install starts in the rescue system where the server waits', async ({ page, request }) => {
+  test.setTimeout(SHUTDOWN_TIMEOUT + 8 * 60_000);
+  await waitsForInstall(request, STUBBORN);
+  expect(await read(request, STUBBORN)).toMatchObject({ rescue: { state: 'Ready', clean: false } });
+  await signIn(page, ADMIN_TOKEN, pageOf(STUBBORN));
+  const panel = page.getByTestId('rescue-panel');
+  await expect(panel.getByTestId('rescue-state')).toHaveText('ready');
+  await expect(panel).toContainText('An install starts from there, without a restart before it.');
+
+  await panel.getByRole('button', { name: 'Install OS…' }).click();
+  const dialog = page.getByRole('dialog', { name: `Install an operating system on ${STUBBORN.title}` });
+  await expect(dialog.getByRole('radio', { name: /Erase everything and start over/ })).toBeChecked();
+  await dialog.getByRole('button', { name: 'Next' }).click();
+  await dialog.getByRole('radio', { name: 'ubuntu-24.04' }).check();
+  await dialog.getByRole('button', { name: 'Next' }).click();
+
+  const last = page.getByRole('dialog', { name: `Install Ubuntu 24.04 on ${STUBBORN.title}` });
+  const steps = last.getByTestId('install-steps');
+  await expect(steps).toContainText('meshi looks at the disks again, in the rescue system where the server waits.');
+  await expect(steps).toContainText('the server is not restarted before ump\'s rescue system runs.');
+  await expect(last.getByTestId('install-from-there')).toContainText('If nothing answers there for 2 minutes');
+  await last.getByLabel(`Type ${STUBBORN.name} to confirm`).fill(STUBBORN.name);
+  await last.getByRole('button', { name: 'Erase 1 disk and install' }).click();
+  await expect(last).toBeHidden();
+
+  await expect.poll(() => ended(request, STUBBORN), { timeout: RESCUE_TIMEOUT }).toBe('install Succeeded');
+  await expect(panel.getByTestId('rescue-state')).toHaveText('not there');
+  await expect(panel.getByTestId('rescue-said')).toContainText('token:admin installed ubuntu-24.04 on it');
+  expect(await read(request, STUBBORN)).toMatchObject({ phase: 'Held', rescue: { state: 'NotThere', by: 'token:admin', clean: null } });
 });

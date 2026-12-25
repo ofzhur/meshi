@@ -199,6 +199,8 @@ export function takeUpOperation(
     op.message = removed ? `removed the reverse DNS entry of ${set.ip}` : `set the reverse DNS of ${set.ip} to ${set.name}`;
   }
   noteRescue(h, req, op, now, installParams.get(req)?.profile ?? '');
+  // Whether an install that keeps the data can start changes with where the server is.
+  if (h.disks?.free?.reason === 'KeepsData') noteDisks(h, state.disks[key]);
   h.lastOperation = op;
   const then = rescueThen.get(req);
   if (then) rescueThen.set(op, then);
@@ -401,6 +403,12 @@ function toHost(h: HostDetail) {
   return rest;
 }
 
+/** As installableFrom: with a decision that keeps the data and replaces the system alone, where its old system shut down before. */
+function installableThere({ disks, rescue }: HostDetail): boolean {
+  const reason = disks?.free?.reason ?? '';
+  return ['Blank', 'Freed', 'Decided'].includes(reason) || (reason === 'KeepsData' && (disks?.way !== 'keep' || rescue?.clean === true));
+}
+
 /** As ComputePhase: the first that applies, Archived first. */
 function phaseOf(h: HostDetail): HostDetail['phase'] {
   if (h.archive) return 'Archived';
@@ -410,7 +418,7 @@ function phaseOf(h: HostDetail): HostDetail['phase'] {
   if (h.maintenance) return 'Maintenance';
   if (!h.detailsUpdated || isNotAcquired(h.acquisition.state)) return 'Pending';
   const inRescue = h.conditions.find((c) => c.type === 'InRescue');
-  if (inRescue) return inRescue.status === 'True' && ['Blank', 'Freed', 'Decided'].includes(h.disks?.free?.reason ?? '') ? 'Available' : 'Pending';
+  if (inRescue) return inRescue.status === 'True' && installableThere(h) ? 'Available' : 'Pending';
   // As the gate: an acquisition set it, and the disks are not free. A
   // server whose data is to be kept is for nobody else, gate or not.
   if ((h.disks?.gate || h.disks?.way === 'keep') && h.disks.free?.status !== 'True') return 'Pending';

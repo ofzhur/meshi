@@ -356,27 +356,38 @@ func TestInstallKeepProfiles(t *testing.T) {
 	}
 }
 
-// TestInstallKeepWaiting: an install that keeps the data needs the system on
-// the disks, which does not run on a server that is in the rescue system, ready
-// there or not: it is refused before anything is written. One that left the
-// rescue system is as any other, and one of which nobody knows which system it
-// runs is asked by the install.
+// TestInstallKeepWaiting: an install that keeps the data starts in the rescue
+// system that the server waits in where its old system is known to have shut down
+// before. Else it is refused before anything is written, with what to do then, as
+// on a server that is there and not ready. One that left the rescue system is as
+// any other, and one of which nobody knows which system it runs is asked by the
+// install.
 func TestInstallKeepWaiting(t *testing.T) {
-	const keeps = " in the rescue system, and an install that keeps the data starts from the system on its disks: start it from its disks first"
+	const (
+		cannot = " in the rescue system, and an install that keeps its data cannot start there: "
+		reset  = "its old system was not shut down cleanly, as it was reset, or its power cut, while it ran: " + v1alpha1.ThenInstall
+		nobody = "nobody knows whether its old system was shut down cleanly: " + v1alpha1.ThenInstall
+	)
 	for _, tt := range []struct {
 		state   v1alpha1.WaitingState
 		runs    v1alpha1.WaitingRuns
+		clean   *bool
 		problem string
 	}{
-		{v1alpha1.WaitingReady, "", "worker-2345678 waits" + keeps},
-		{v1alpha1.WaitingNoAnswer, "", "worker-2345678 waits" + keeps},
-		{v1alpha1.WaitingNotThere, v1alpha1.WaitingRunsRescue, "worker-2345678 is still" + keeps},
-		{v1alpha1.WaitingNotThere, v1alpha1.WaitingRunsUnknown, ""},
-		{v1alpha1.WaitingNotThere, v1alpha1.WaitingRunsLeaving, ""},
-		{v1alpha1.WaitingNotThere, "", ""},
+		{v1alpha1.WaitingReady, "", new(true), ""},
+		{v1alpha1.WaitingNoAnswer, "", new(true), ""},
+		{v1alpha1.WaitingReady, "", new(false), "worker-2345678 waits" + cannot + reset},
+		{v1alpha1.WaitingReady, "", nil, "worker-2345678 waits" + cannot + nobody},
+		{v1alpha1.WaitingNoAnswer, "", nil, "worker-2345678 waits" + cannot + nobody},
+		{v1alpha1.WaitingNotThere, v1alpha1.WaitingRunsRescue, nil, "worker-2345678 is still" + cannot + nobody},
+		{v1alpha1.WaitingNotThere, v1alpha1.WaitingRunsRescue, new(true), "worker-2345678 is still" + cannot +
+			"the rescue system that it is in is not ready for an install: have it wait there again, then install; or " + v1alpha1.ThenInstall},
+		{v1alpha1.WaitingNotThere, v1alpha1.WaitingRunsUnknown, nil, ""},
+		{v1alpha1.WaitingNotThere, v1alpha1.WaitingRunsLeaving, nil, ""},
+		{v1alpha1.WaitingNotThere, "", nil, ""},
 	} {
 		h, kept := lvmHost(t, nil, waitsInRescue(tt.state, "x", "user:anna"))
-		h.Status.Waiting.Runs = tt.runs
+		h.Status.Waiting.Runs, h.Status.Waiting.Clean = tt.runs, tt.clean
 		hash := decidedKeep(t, kept).Hash
 		e := newEnvWith(t, envConfig{opts: withStorage(t, osprofiletest.New())}, robotAccount(withKey), h, kept)
 		rec := e.admin(http.MethodPost, actionsPath, installBody(hash, nil))
@@ -389,6 +400,20 @@ func TestInstallKeepWaiting(t *testing.T) {
 			t.Errorf("a refused install left the request %s", v)
 		}
 	}
+}
+
+// TestInstallKeepWaitingWritten: an install that failed while it wrote leaves what
+// it saved of the old system in ump's rescue system: from the ISP's, where the
+// server waits since, no other one can go on, and starting the server from its
+// disks is what nobody should do.
+func TestInstallKeepWaitingWritten(t *testing.T) {
+	h, kept, decision := keepInstalled(t, v1alpha1.InstallFailed, true)
+	waitsInRescue(v1alpha1.WaitingReady, "", "user:anna")(h)
+	h.Status.Waiting.Clean = new(true)
+	e := newEnvWith(t, envConfig{opts: withStorage(t, osprofiletest.New())}, robotAccount(withKey), h, kept)
+	expectError(t, e.admin(http.MethodPost, actionsPath, installBody(decision.Hash, nil)), http.StatusConflict, CodeConflict,
+		"worker-2345678 waits in the rescue system, and an install that keeps its data cannot start there: an earlier install may have left its disks half-written, "+
+			"and what the installer saved of its old system is not in the rescue system that it is in: switch it off, then install again")
 }
 
 // TestReleaseFreeKeepsData: while a decision keeps a server's data, no
