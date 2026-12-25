@@ -34,9 +34,10 @@ export async function hostRows(page: Page): Promise<Locator> {
 }
 
 /** Narrows the hosts table with one of the toolbar's filters. */
-export async function filterHosts(page: Page, filter: 'Account' | 'Provider' | 'Location' | 'Phase' | 'Power' | 'Disks', value: string) {
+export async function filterHosts(page: Page, filter: 'Account' | 'Provider' | 'Location' | 'Phase' | 'Power' | 'Disks' | 'Rescue system', value: string) {
+  const param = filter === 'Rescue system' ? 'rescue' : filter.toLowerCase();
   await page.getByRole('combobox', { name: filter, exact: true }).selectOption(value);
-  await expect(page).toHaveURL(new RegExp(`[?&]${filter.toLowerCase()}=${encodeURIComponent(value)}`));
+  await expect(page).toHaveURL(new RegExp(`[?&]${param}=${encodeURIComponent(value)}`));
   await settled(page);
 }
 

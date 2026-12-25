@@ -6,8 +6,8 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { AcquisitionRecord, HostAcquisition, HostDetail } from '../../api/types';
-import { acquisitionRecord, ONE_STEP } from '../../test/fixtures';
-import { createMockState, mutations, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
+import { acquisitionRecord, acquisitionSetting, looked, ONE_STEP, rescue } from '../../test/fixtures';
+import { createMockState, mutations, syncAcquisition, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 
 // worker-07: Robot, its account has SSH settings.
@@ -210,6 +210,47 @@ describe('Acquire', () => {
     await user.click(acquireButton()!);
     expect(await screen.findByText('Acquire was refused')).toBeInTheDocument();
     expect(screen.getByText('meshihost is busy')).toBeInTheDocument();
+  });
+});
+
+describe('a host whose account has its servers wait in the rescue system', () => {
+  const taken = 'until an acquisition finds it in order or someone accepts it, and its server waits in the rescue system';
+
+  /** The same host in such an account. */
+  function required(state: MockState): MockState {
+    state.accounts.find((a) => a.name === 'robot-main')!.acquisition = acquisitionSetting({ enabled: true, enabledSince: '2026-12-10T10:00:00Z' }, { required: true });
+    syncAcquisition(state, 'default', 'robot-main');
+    return state;
+  }
+
+  it.each([
+    ['waits', { state: 'waiting', message: 'the server is off', arrival: '' }],
+    ['was there before', { state: 'waiting', message: 'nobody has looked at it', arrival: 'Before' }],
+    ['is ruled out', { state: 'ruledOut', message: 'the server has 1 disk', arrival: '' }],
+  ] as const)('is told that being taken is not enough: one that %s', async (_, acquisition) => {
+    await openHost(ROBOT, { state: required(withHost(ROBOT, acquisition)) });
+    expect(panel()).toHaveTextContent(`The host does not become Available ${taken}.`);
+  });
+
+  it('is told so before an acquisition that may rule it out', async () => {
+    await openHost(ROBOT, { state: required(withHost(ROBOT, { state: 'acquired', message: '', arrival: '' })) });
+    expect(within(panel()).getByTestId('acquire-warning')).toHaveTextContent(`does not become Available ${taken}.`);
+  });
+
+  it.each([
+    ['', {}, 'only while its server waits in the rescue system. Make it ready for an install then. Who accepted it'],
+    [' that waits there', { rescue: rescue() }, 'only while its server waits in the rescue system, with nothing to decide about its disks. Who accepted it'],
+    // Neither the acceptance nor the move there helps: the decision does not.
+    [' whose data is to be kept', { disks: { ...looked('keep').summary, free: { status: 'False', reason: 'KeepsData', message: '' } } }, 'only while its server waits in the rescue system, and not while its data is to be kept. Who accepted it'],
+    [' without an address', { ipv4: '' }, 'only while its server waits in the rescue system, and without an IPv4 address it cannot. Who accepted it'],
+  ])('is not promised to be Available once it is accepted: one%s', async (_, over, want) => {
+    const state = ruledOut();
+    Object.assign(hostIn(state, ROBOT), over);
+    const { user } = await openHost(ROBOT, { state: required(state) });
+    await user.click(acceptButton()!);
+    const dialog = screen.getByRole('dialog', { name: 'Accept worker-07?' });
+    expect(dialog).toHaveTextContent(`without an acquisition that went through. That does not make it Available: its account says that it is ${want}`);
+    expect(dialog).not.toHaveTextContent('becomes Available');
   });
 });
 

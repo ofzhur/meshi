@@ -36,6 +36,13 @@ import (
 // ownKeyUnknown is a host whose own system meshi never logged in to.
 func ownKeyUnknown(h *v1alpha1.MeshiHost) { h.Status.Inspection.HostKey = "" }
 
+// forgetsOwn is that of a host whose server was moved as well: its own system
+// showed no host key either before it was shut down for that.
+func forgetsOwn(h *v1alpha1.MeshiHost) {
+	ownKeyUnknown(h)
+	h.Status.Waiting.OwnKeys = nil
+}
+
 // check has the server looked at again, and returns the host then.
 func (d *rescueHost) check(action string) *v1alpha1.MeshiHost {
 	d.t.Helper()

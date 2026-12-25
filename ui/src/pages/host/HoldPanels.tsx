@@ -14,7 +14,8 @@ import { Card } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { afterRelease, holdLine, releasedHold } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
-import { ACTION_HELP, isOperationActive } from '../../lib/status';
+import { busyProblem } from '../../lib/power';
+import { ACTION_HELP } from '../../lib/status';
 
 /** Leaves a server alone: nothing is installed on it until someone releases it. */
 export function HoldDialog({ host, onClose }: { host: HostDetail; onClose: () => void }) {
@@ -54,7 +55,7 @@ export function HeldBanner({ host, canRelease }: { host: HostDetail; canRelease:
   const [open, setOpen] = useState(false);
   const { hold } = host;
   if (!hold) return null;
-  const busy = isOperationActive(host.lastOperation?.state);
+  const busy = busyProblem(host);
   return (
     <Card aria-label="Held" className="border-border-strong bg-surface-2/60 px-5 py-4" data-testid="held-banner">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -81,8 +82,8 @@ export function HeldBanner({ host, canRelease }: { host: HostDetail; canRelease:
             size="sm"
             icon={<LockOpen className="size-3.5" />}
             onClick={() => setOpen(true)}
-            disabled={busy}
-            title={busy ? 'An operation is running on this host' : undefined}
+            disabled={busy !== undefined}
+            title={busy}
           >
             Release…
           </Button>

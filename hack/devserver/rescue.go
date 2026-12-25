@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"time"
 
 	"github.com/ofzhur/ump/pkg/disks"
 	"github.com/ofzhur/ump/pkg/install/installtest"
@@ -37,6 +38,12 @@ const (
 	rescueStubborn = 2345722
 )
 
+// rescueSyncInterval is the sync interval of rescueAccount, longer than that
+// of the others: meshi counts an account's syncs as requests to its Robot, and
+// with one a minute it would allow itself one move into the rescue system an
+// hour, so whoever tries a second one would wait.
+const rescueSyncInterval = time.Hour
+
 // rescueServers are the servers of rescueAccount, each with an old system on
 // its disks, which lets the account's key in: one shuts down when it is asked
 // to, the other takes no notice.
@@ -49,6 +56,13 @@ func rescueServers() []existingServer {
 			user: "root", port: 22, accountKey: true, ignoresButton: true,
 			facts: inspecttest.AcquireAMDRyzenNVMe, disks: inspecttest.DisksOldSystem},
 	}
+}
+
+// answered is the acquisition of every seeded account but rescueAccount:
+// somebody said there that Available stays as it is, so the UI asks what it is
+// to mean in rescueAccount alone, where both answers can be tried.
+func answered(enabled bool) *v1alpha1.AcquisitionSpec {
+	return &v1alpha1.AcquisitionSpec{Enabled: enabled, Rescue: &v1alpha1.RescueSpec{Required: new(false)}}
 }
 
 // stayCommand is what internal/controller runs in the rescue system that a
@@ -140,6 +154,9 @@ The server %s of %s restarts when meshi tells its ISP to, and starts
 the rescue system where that is armed: Acquire through rescue… goes through on
 its host's page, and leaves the server there if you ask for that. Install OS…
 goes through too, and starts from there while the server waits.
-`, srv.name, rescueAccount)
+The UI asks what Available is to mean in %s: have its servers wait in the
+rescue system, and the host is Pending until you make the server ready for an
+install.
+`, srv.name, rescueAccount, rescueAccount)
 	}
 }

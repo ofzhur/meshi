@@ -211,6 +211,9 @@ type Options struct {
 	// one. The account's and the host's reconciler must share it (Setup
 	// has them do so).
 	queue *acquisitionQueue
+	// moves has the acquire-rescues of an account start one after the other;
+	// nil: a new one.
+	moves *moveQueue
 }
 
 // withDefaults fills in what is unset; the Cache from mgr when nil.
@@ -238,6 +241,9 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 	}
 	if o.queue == nil {
 		o.queue = &acquisitionQueue{}
+	}
+	if o.moves == nil {
+		o.moves = &moveQueue{}
 	}
 	if o.RescueVersion == "" {
 		o.RescueVersion = DefaultRescueVersion

@@ -67,9 +67,8 @@ type HostReconciler struct {
 
 // SetupWithManager registers the reconciler with the manager. Hosts are
 // reconciled when created and when their spec or annotations change; the
-// hosts of an account whose spec changed (paused, resumed) or that was
-// deleted, that have an operation requested or under way, are reconciled
-// too. Status writes start no reconcile: an operation of several steps
+// hosts of an account whose spec changed or that was deleted are reconciled
+// too (hostsOf). Status writes start no reconcile: an operation of several steps
 // requeues itself between its steps. A MeshiHostDisks that appears, also
 // at the start, without a host of its name has that name reconciled, which
 // deletes it. The workers (MaxConcurrentOperations) bound the steps that
@@ -95,7 +94,7 @@ func (r *HostReconciler) SetupWithManager(mgr ctrl.Manager, opts Options) error 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("meshihost").
 		For(&v1alpha1.MeshiHost{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
-		Watches(&v1alpha1.MeshiAccount{}, handler.EnqueueRequestsFromMapFunc(r.waitingHosts),
+		Watches(&v1alpha1.MeshiAccount{}, handler.EnqueueRequestsFromMapFunc(r.hostsOf),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&v1alpha1.MeshiHostDisks{}, r.disksChanged()).
 		WithOptions(controller.Options{MaxConcurrentReconciles: r.Options.MaxConcurrentOperations}).
@@ -115,20 +114,22 @@ func (r *HostReconciler) withoutHost(ctx context.Context, o client.Object) []rec
 	return []reconcile.Request{{NamespacedName: key}}
 }
 
-// waitingHosts are the hosts of an account that have an operation
-// requested or under way: a paused account resumed, or an account gone,
-// whose hosts' cleanups end at once.
-func (r *HostReconciler) waitingHosts(ctx context.Context, o client.Object) []reconcile.Request {
+// hostsOf are the hosts of an account whose spec changed: those that have an
+// operation requested or under way go on where it was resumed, or end it
+// where the account is gone; and every host gets the condition and the phase
+// that the account's setting makes of it (phaseWriter), also where the
+// account is paused or its syncs fail. All of them, whatever they say now: a
+// write that is under way may still go by the setting of before. A host that
+// is in line is read from the cache only, and not written.
+func (r *HostReconciler) hostsOf(ctx context.Context, o client.Object) []reconcile.Request {
 	var list v1alpha1.MeshiHostList
 	if err := r.List(ctx, &list, client.InNamespace(o.GetNamespace()), client.MatchingFields{IndexHostAccount: o.GetName()}); err != nil {
 		logf.FromContext(ctx).Error(err, "listing the hosts of an account failed", "account", client.ObjectKeyFromObject(o))
 		return nil
 	}
-	var out []reconcile.Request
+	out := make([]reconcile.Request, 0, len(list.Items))
 	for i := range list.Items {
-		if v1alpha1.OperationActive(&list.Items[i]) {
-			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
-		}
+		out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 	}
 	return out
 }
@@ -152,6 +153,9 @@ type outcome struct {
 	mutate func(h *v1alpha1.MeshiHost)
 	// arch is the CPU architecture the operation found.
 	arch string
+	// counts says of a wait that its message counts something down: another
+	// number is no news (wait).
+	counts bool
 	// checks are what an acquire or acquire-rescue that went through
 	// checked.
 	checks []v1alpha1.AcquisitionCheck
@@ -307,7 +311,8 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 	var closed *v1alpha1.OperationStatus
 	recorded := false
 	var change phaseChange
-	err = patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+	phases := phasesOf(r.Client, h)
+	err = patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
 		closed, recorded = nil, false
 		if op := h.Status.LastOperation; op != nil && !isFinal(op.State) && !v1alpha1.StepsActive(h) && h.Annotations[v1alpha1.AnnotationOperation] == "" {
 			msg := msgWithdrawn
@@ -328,7 +333,7 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 			setWaiting(h, waits, r.Options, now.Time)
 		}
 		noteDisks(h, disks, now.Time, nil)
-		change = setPhase(h, now.Time)
+		change = phases.setPhase(h, now.Time)
 		h.Status.ObservedGeneration = h.Generation
 	})
 	if apierrors.IsNotFound(err) {
@@ -387,7 +392,8 @@ func (r *HostReconciler) reject(ctx context.Context, h *v1alpha1.MeshiHost, valu
 
 // run runs an operation request: Pending while the account is paused (an
 // acquire meshi asked for itself ends, as it is not due then), else
-// Running, then Succeeded or Failed. An action of one step runs in
+// Running, then Succeeded or Failed. An acquire-rescue waits for its turn
+// (moveQueue). An action of one step runs in
 // one go, within its step's limit; one of several steps runs its first
 // step and goes on step by step (startSteps). An acquire meshi asked for
 // itself runs only while it is still due on the copy its Running is
@@ -426,6 +432,21 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 	if err := hostRefuses(h, opReq, info, r.now()); err != nil {
 		return r.finish(ctx, h, value, opReq, nil, failed(err))
 	}
+	if opReq.Action == v1alpha1.ActionAcquireRescue {
+		waits, err := r.moveWaits(ctx, h, &acct, opReq)
+		switch {
+		case err != nil:
+			return ctrl.Result{}, err
+		case waits != nil:
+			return r.wait(ctx, h, opReq, *waits)
+		}
+		// (a request that was withdrawn meanwhile, or refused, took no turn)
+		defer func() {
+			if op := h.Status.LastOperation; op == nil || op.ID != opReq.ID || op.StartedAt == nil {
+				r.Options.moves.leave(client.ObjectKeyFromObject(&acct), opReq.ID)
+			}
+		}()
+	}
 	if info.MultiStep() {
 		return r.startSteps(ctx, h, value, opReq, info)
 	}
@@ -434,7 +455,8 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 	var change phaseChange
 	var waited *v1alpha1.HostWaiting
 	began, notAnyMore := false, ""
-	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+	phases := phasesOf(r.Client, h)
+	err := patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
 		// A request withdrawn or replaced meanwhile (the write is locked
 		// to the host as read, and a conflict reads it again), or a host
 		// archived, does not run: nothing reaches the provider.
@@ -458,7 +480,7 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		}
 		h.Status.LastOperation = operationStatus(opReq, v1alpha1.OperationRunning, "", &started, nil)
 		powerTakesOut(h, h.Status.LastOperation, started.Time)
-		change = setPhase(h, started.Time)
+		change = phases.setPhase(h, started.Time)
 		h.Status.ObservedGeneration = h.Generation
 		began = true
 	})
@@ -1038,17 +1060,18 @@ func notePower(h *v1alpha1.MeshiHost, state provider.PowerState) {
 func (r *HostReconciler) wait(ctx context.Context, h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, out outcome) (ctrl.Result, error) {
 	msg := out.message
 	last := h.Status.LastOperation
-	already := last != nil && last.ID == opReq.ID && last.State == v1alpha1.OperationPending && last.Message == msg
+	already := last != nil && last.ID == opReq.ID && last.State == v1alpha1.OperationPending && (last.Message == msg || out.counts)
 	var change phaseChange
 	var waited *v1alpha1.HostWaiting
-	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+	phases := phasesOf(r.Client, h)
+	err := patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
 		waited = h.Status.Waiting.DeepCopy()
 		if out.mutate != nil {
 			out.mutate(h)
 		}
 		h.Status.LastOperation = operationStatus(opReq, v1alpha1.OperationPending, msg, nil, nil)
 		powerTookOut(h, h.Status.LastOperation)
-		change = setPhase(h, r.now())
+		change = phases.setPhase(h, r.now())
 		h.Status.ObservedGeneration = h.Generation
 	})
 	if err != nil {
@@ -1087,7 +1110,8 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 	recorded := false
 	var waited *v1alpha1.HostWaiting
 	key := client.ObjectKeyFromObject(h)
-	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+	phases := phasesOf(r.Client, h)
+	err := patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
 		waited = h.Status.Waiting.DeepCopy()
 		if out.mutate != nil {
 			out.mutate(h)
@@ -1102,7 +1126,7 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 		}
 		seedHistory(h)
 		recorded = recordOperation(h, opReq, state, msg, now.Time)
-		change = setPhase(h, now.Time)
+		change = phases.setPhase(h, now.Time)
 		h.Status.ObservedGeneration = h.Generation
 		ended = h.Status.LastOperation.DeepCopy()
 	})

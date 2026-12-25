@@ -457,7 +457,7 @@ test('the button on the card has meshi register the key of an account that did n
 // with a key alone keeps a host's rescue system shut until somebody turns
 // the checkbox on. Nothing is asked of a server here: the fake's servers
 // answer no SSH.
-test("a host whose rescue system is not trusted leads to the checkbox in its account's SSH settings", async ({ page, request }) => {
+test("a host whose rescue system is not trusted leads to the checkbox in its account's settings", async ({ page, request }) => {
   const name = `e2e-trust-${Date.now().toString(36)}`;
   const api = `/api/v1/accounts/default/${name}`;
   const host = `${name}-51000001`;
@@ -465,7 +465,7 @@ test("a host whose rescue system is not trusted leads to the checkbox in its acc
   const menu = page.getByRole('menu', { name: 'More actions' });
   const rescue = menu.getByRole('menuitem', { name: /^Acquire through rescue…/ });
   const install = menu.getByRole('menuitem', { name: /^Install OS…/ });
-  const link = menu.getByRole('menuitem', { name: "Open the account's SSH settings…" });
+  const link = menu.getByRole('menuitem', { name: "Open the account's settings…" });
 
   const made = await request.post('/api/v1/accounts', {
     headers,
@@ -494,7 +494,7 @@ test("a host whose rescue system is not trusted leads to the checkbox in its acc
     await page.getByTestId('danger-menu').click({ timeout: 30_000 });
     for (const item of [rescue, install]) {
       await expect(item).toBeDisabled();
-      await expect(item).toContainText(`turn on "${label}" in the account's SSH settings`);
+      await expect(item).toContainText(`turn on "${label}" in the account's settings`);
     }
     await link.click();
 
@@ -508,7 +508,8 @@ test("a host whose rescue system is not trusted leads to the checkbox in its acc
     await expect(box).not.toBeChecked();
     // The warning beside it can be read to its end.
     await expect(edit.getByText(/someone in between at that connection can pass for the server/)).toBeInViewport({ ratio: 1 });
-    await expect(edit.getByRole('radio', { name: 'Keep the current key' })).toBeChecked();
+    // Nothing of the SSH settings is about to change with it.
+    await expect(edit.getByRole('region', { name: 'SSH inspection' }).getByRole('radio', { name: 'Keep' })).toBeChecked();
     await box.check();
     await edit.getByRole('button', { name: 'Save' }).click();
     await expect(page.getByText('Account saved')).toBeVisible();

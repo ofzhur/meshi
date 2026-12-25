@@ -7,7 +7,7 @@ import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { qk } from '../../api/keys';
-import { newHostKeyLabel } from '../../lib/rescue';
+import { FIRST_HOST_KEY_LABEL, PASSWORD_TO_NEW_HOST_KEY_LABEL } from '../../lib/rescue';
 import { FAKE_KEYS, fakeSSH, ONE_STEP, rescue } from '../../test/fixtures';
 import { createMockState, mutations, oneNamespaceState, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { TOTP_CODE } from '../../test/mockAuth';
@@ -109,7 +109,8 @@ describe('accounts page', () => {
           credentials: { token: 'example-cloud-token' },
           // SSH on, with a key meshi makes and keeps at the ISP: no key in the request.
           inspection: { user: 'root', port: 22, auto: false, registerKey: true },
-          acquisition: { enabled: true },
+          // As the form shows it, so that nobody asks later what Available is to mean.
+          acquisition: { enabled: true, rescue: { required: false } },
         },
       },
     ]);
@@ -202,7 +203,7 @@ describe('accounts page', () => {
       type: 'hetzner-robot',
       existingSecret: 'robot-two-secret',
       inspection: { user: 'root', port: 2222, auto: true, sshPrivateKey: `${EXAMPLE_KEY}\n`, registerKey: true },
-      acquisition: { enabled: true },
+      acquisition: { enabled: true, rescue: { required: false } },
     });
   });
 
@@ -501,15 +502,16 @@ describe('accounts page', () => {
 
   it('shows why there is no new key while a host is acquired through the rescue system', async () => {
     const state = createMockState();
-    state.operationRequests['default/robot-main-2345678'] = {
+    state.hosts.find((h) => h.name === 'robot-main-2345678')!.lastOperation = {
       ...ONE_STEP,
       id: 'abc',
       action: 'acquire-rescue',
-      state: 'Pending',
+      state: 'Running',
+      step: 'enter-rescue',
       message: '',
       requestedBy: 'user:alice',
       requestedAt: '2026-12-12T10:00:00Z',
-      startedAt: null,
+      startedAt: '2026-12-12T10:00:00Z',
       finishedAt: null,
     };
     const { user } = await openAccounts({ state });
@@ -529,26 +531,50 @@ describe('accounts page', () => {
     const { user } = await openAccounts({ state });
     await user.click(within(card('cloud-main')).getByRole('button', { name: 'Edit' }));
     const dialog = screen.getByRole('dialog', { name: 'Edit cloud-main' });
+    const trust = () => within(dialog).getByRole('checkbox', { name: FIRST_HOST_KEY_LABEL });
+    expect(trust()).not.toBeChecked();
+    expect(trust()).toHaveAccessibleDescription(/^Hetzner Cloud reports no host key for its rescue system\..* sends no password\.$/);
+    // With a password there is a setting for that, which allows this too, and is not on because of this one.
     await user.click(within(dialog).getByRole('radio', { name: 'Change' }));
-    const optIn = within(dialog).getByRole('checkbox', { name: "Trust a rescue system's first host key" });
-    expect(optIn).not.toBeChecked();
-    expect(optIn).toHaveAccessibleDescription(/^Hetzner Cloud reports no host key for its rescue system\..* sends no password\.$/);
-    await user.click(optIn);
-    // With a password it is what it was, and says both.
+    await user.click(trust());
     await user.type(within(dialog).getByLabelText(/^SSH password/), 'pw-example-5');
-    const both = within(dialog).getByRole('checkbox', { name: 'Send the password to a new host key' });
-    expect(both).toBeChecked();
-    expect(both).toHaveAccessibleDescription(/gets the password\..*Hetzner Cloud reports no host key for its rescue system/);
+    const password = within(dialog).getByRole('checkbox', { name: PASSWORD_TO_NEW_HOST_KEY_LABEL });
+    expect(password).not.toBeChecked();
+    expect(password).toHaveAccessibleDescription(/gets the password\. On, it allows what “Trust a rescue system's first host key” below does, too\./);
+    await user.click(trust());
+    await user.click(password);
+    expect(trust()).toBeChecked();
+    expect(trust()).toBeDisabled();
+    expect(trust()).toHaveAccessibleDescription(/^“Send the password to a new host key” allows it already\./);
+    // Without the password the trust alone stays what was asked for.
     await user.clear(within(dialog).getByLabelText(/^SSH password/));
+    expect(trust()).not.toBeChecked();
+    await user.click(trust());
+    await user.click(within(dialog).getByRole('radio', { name: 'Keep' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mutations(state)[0]?.body).toEqual({ acquisition: { enabled: false, rescue: { trustFirstHostKey: true } } }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(within(card('cloud-main')).getByRole('button', { name: 'Edit' }));
+    expect(screen.getByRole('checkbox', { name: FIRST_HOST_KEY_LABEL })).toBeChecked();
+  });
+
+  it('shows an account that trusts by the older setting as one that does, and takes that away with the box', async () => {
+    const state = createMockState();
+    const cloud = state.accounts.find((a) => a.name === 'cloud-main')!;
+    cloud.inspection = { sshKeySecret: 'cloud-main-ssh', passwordSet: false, passwordToNewHostKey: true, user: 'root', port: 22, auto: false, registerKey: false };
+    cloud.ssh = fakeSSH('first', 'default', 'cloud-main', true);
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('cloud-main')).getByRole('button', { name: 'Edit' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit cloud-main' });
+    const box = within(dialog).getByRole('checkbox', { name: FIRST_HOST_KEY_LABEL });
+    expect(box).toBeChecked();
+    await user.click(box);
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(mutations(state)[0]?.body).toEqual({
-        inspection: { user: 'root', port: 22, auto: false, passwordToNewHostKey: true, registerKey: false },
+        inspection: { user: 'root', port: 22, auto: false, passwordToNewHostKey: false, registerKey: false },
       }),
     );
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    await user.click(within(card('cloud-main')).getByRole('button', { name: 'Edit' }));
-    expect(screen.getByTestId('inspection-now')).toHaveTextContent("with the key in cloud-main-ssh, a rescue system's first host key trusted");
   });
 
   describe('opened at an account (?edit=)', () => {
@@ -567,11 +593,9 @@ describe('accounts page', () => {
       const state = withCloudKey();
       const { user, router } = await openAccounts({ path: AT_KEY, state });
       const dialog = await screen.findByRole('dialog', { name: 'Edit cloud-main' });
-      const ssh = within(dialog).getByRole('region', { name: 'SSH inspection' });
-      expect(within(ssh).getByRole('radio', { name: 'Change' })).toBeChecked();
-      expect(within(ssh).getByRole('radio', { name: 'Keep the current key' })).toBeChecked();
+      expect(within(within(dialog).getByRole('region', { name: 'SSH inspection' })).getByRole('radio', { name: 'Keep' })).toBeChecked();
       expect(within(dialog).getByRole('checkbox', { name: /Rotate credentials/ })).not.toBeChecked();
-      const box = within(ssh).getByRole('checkbox', { name: newHostKeyLabel(false) });
+      const box = within(within(dialog).getByRole('region', { name: 'Acquisition' })).getByRole('checkbox', { name: FIRST_HOST_KEY_LABEL });
       expect(box).toHaveFocus();
       expect(box).not.toBeChecked();
       expect(box).toHaveAccessibleDescription(/someone in between at that connection can pass for the server/);
@@ -581,19 +605,23 @@ describe('accounts page', () => {
       expect(box).toBeChecked();
       await user.click(within(dialog).getByRole('button', { name: 'Save' }));
       await screen.findByText('Account saved');
-      // Only the setting is sent: the key and the credentials stay.
-      expect(mutations(state).map((m) => m.body)).toEqual([
-        { inspection: { user: 'root', port: 22, auto: false, passwordToNewHostKey: true, registerKey: false } },
-      ]);
+      // Only the setting is sent: the key, the credentials and what Available means stay.
+      expect(mutations(state).map((m) => m.body)).toEqual([{ acquisition: { enabled: false, rescue: { trustFirstHostKey: true } } }]);
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
       await waitFor(() => expect(router.state.location.search).toBe(''));
     });
 
-    it('finds the checkbox by its other name on an account with a password, which stays', async () => {
-      await openAccounts({ path: AT_KEY, state: withCloudKey(true) });
+    it('leads to the same checkbox on an account with a password, which goes nowhere because of it', async () => {
+      const state = withCloudKey(true);
+      const { user } = await openAccounts({ path: AT_KEY, state });
       const dialog = await screen.findByRole('dialog', { name: 'Edit cloud-main' });
-      expect(within(dialog).getByRole('checkbox', { name: newHostKeyLabel(true) })).toHaveFocus();
-      expect(within(dialog).getByRole('radio', { name: 'Keep the password' })).toBeChecked();
+      const box = within(dialog).getByRole('checkbox', { name: FIRST_HOST_KEY_LABEL });
+      expect(box).toHaveFocus();
+      await user.click(box);
+      await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+      await screen.findByText('Account saved');
+      expect(mutations(state).map((m) => m.body)).toEqual([{ acquisition: { enabled: false, rescue: { trustFirstHostKey: true } } }]);
+      expect(state.accounts.find((a) => a.name === 'cloud-main')!.inspection!.passwordToNewHostKey).toBe(false);
     });
 
     it('takes both parameters out of the address when the dialog is cancelled, and keeps the others', async () => {
@@ -607,7 +635,7 @@ describe('accounts page', () => {
       expect(within(screen.getByRole('dialog', { name: 'Edit cloud-main' })).getByRole('radio', { name: 'Keep' })).toBeChecked();
     });
 
-    it('opens the dialog as Edit does without a setting, or for an account without SSH settings', async () => {
+    it('opens the dialog as Edit does without a setting, or for an account without a key', async () => {
       const first = await openAccounts({ path: '/accounts?edit=default/cloud-main', state: withCloudKey() });
       expect(within(await screen.findByRole('dialog', { name: 'Edit cloud-main' })).getByRole('radio', { name: 'Keep' })).toBeChecked();
       first.unmount();
@@ -634,14 +662,14 @@ describe('accounts page', () => {
         Object.assign(state.accounts.find((a) => a.name === 'cloud-main')!.inspection!, { user: 'debian', port: 2222 });
       });
       const dialog = await screen.findByRole('dialog', { name: 'Edit cloud-main' });
+      expect(within(dialog).getByRole('checkbox', { name: FIRST_HOST_KEY_LABEL })).toHaveFocus();
+      await user.click(within(dialog).getByRole('radio', { name: 'Change' }));
       expect(within(dialog).getByRole('textbox', { name: 'User' })).toHaveValue('debian');
-      const box = within(dialog).getByRole('checkbox', { name: newHostKeyLabel(false) });
-      expect(box).toHaveFocus();
-      await user.click(box);
+      await user.click(within(dialog).getByRole('checkbox', { name: /^Inspect automatically/ }));
       await user.click(within(dialog).getByRole('button', { name: 'Save' }));
       await screen.findByText('Account saved');
       expect(mutations(state).map((m) => m.body)).toEqual([
-        { inspection: { user: 'debian', port: 2222, auto: false, passwordToNewHostKey: true, registerKey: false } },
+        { inspection: { user: 'debian', port: 2222, auto: true, registerKey: false } },
       ]);
     });
 
@@ -661,8 +689,8 @@ describe('accounts page', () => {
       const { user } = await openAccounts({ path: '/accounts?edit=lab/cloud-main&setting=new-host-key', state });
       const dialog = await screen.findByRole('dialog', { name: 'Edit cloud-main' });
       expect(dialog).toHaveTextContent('Hetzner Cloud · lab');
-      expect(within(dialog).getByRole('textbox', { name: 'User' })).toHaveValue('meshi-lab');
-      await user.click(within(dialog).getByRole('checkbox', { name: newHostKeyLabel(false) }));
+      expect(within(dialog).getByTestId('inspection-now')).toHaveTextContent('meshi-lab@:22');
+      await user.click(within(dialog).getByRole('checkbox', { name: FIRST_HOST_KEY_LABEL }));
       await user.click(within(dialog).getByRole('button', { name: 'Save' }));
       await screen.findByText('Account saved');
       expect(mutations(state).map((m) => m.path)).toEqual(['/api/v1/accounts/lab/cloud-main']);

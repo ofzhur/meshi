@@ -184,15 +184,16 @@ func checkLook(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, before, survey
 	return check, nil
 }
 
-// due is when the host's decision runs out, from now; zero when it does
-// not, or has.
+// due is when the host's decision is to be judged again, from now: when it runs
+// out, or would if meshi did not see the server ready in the rescue system
+// until then (Verdict.Again); zero when it does not, or has.
 func due(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) time.Duration {
 	v := hostdisks.Free(h, d, now)
-	if v.Expires == nil {
+	if v.Again == nil {
 		return 0
 	}
 	// a second late, so that the reconcile finds it run out
-	return v.Expires.Sub(now) + time.Second
+	return v.Again.Sub(now) + time.Second
 }
 
 // disksChanged asks for a reconcile of the host of a MeshiHostDisks whose

@@ -23,7 +23,7 @@ import { hostsListPath, useMultiNamespace, useNamespace, withNamespace } from '.
 import { ACQUISITION_PLACE, DECISION_PLACE, RESCUE_PLACE } from '../../lib/phaseWords';
 import { ACTION_LABEL, ACTION_PERMISSION, stepsActive } from '../../lib/status';
 import { objectKey } from '../../lib/util';
-import { mayBeInRescue, rescueUnknown } from '../../lib/waiting';
+import { mayBeInRescue, rescueUnknown, showsRescuePanel } from '../../lib/waiting';
 import { AcquisitionPanel } from './AcquisitionPanel';
 import { ArchivedBanner, ArchivePanel } from './ArchivePanels';
 import { DisksDecision } from './DisksDecision';
@@ -176,7 +176,7 @@ function HostView({ host }: { host: HostDetail }) {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <PhaseDot phase={host.phase} className="size-2.5" />
+              <PhaseDot host={host} className="size-2.5" />
               <h1 ref={titleRef} tabIndex={-1} className="truncate text-xl font-semibold tracking-tight focus:outline-none">
                 {title}
               </h1>
@@ -248,11 +248,12 @@ function HostView({ host }: { host: HostDetail }) {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="min-w-0 space-y-4 lg:col-span-2">
           <HardwarePanel host={host} />
-          {host.rescue && (
+          {showsRescuePanel(host) && (
             <Place id={RESCUE_PLACE}>
               <RescuePanel
                 host={host}
                 canOperate={canOperate}
+                canUpdate={canUpdate}
                 canForce={can('hosts.force', host.namespace)}
                 canInstall={canInstall}
                 canWriteAccount={can('accounts.write', host.namespace)}

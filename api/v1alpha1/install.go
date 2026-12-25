@@ -316,8 +316,8 @@ func InstallProblem(h *MeshiHost, acct *MeshiAccount) string {
 	switch {
 	case in == nil || in.SSHKeyRef == nil:
 		return "install needs the account's SSH key: meshi arms the rescue system with it, and the new system's administrator gets its public half"
-	case acct.Spec.Type == ProviderHetznerCloud && !in.PasswordToNewHostKey:
-		return newHostKeyProblem(in)
+	case acct.Spec.Type == ProviderHetznerCloud && !TrustsFirstHostKey(acct):
+		return newHostKeyProblem
 	case h.Status.Addresses.IPv4 == "":
 		return "install needs an IPv4 address to reach the server at, and the server has none"
 	}

@@ -159,7 +159,12 @@ func (d *rescueHost) sincePress(wait time.Duration, do func()) *v1alpha1.MeshiHo
 // decideErase has a person decide that what the last look found may be erased.
 func (d *rescueHost) decideErase() {
 	d.t.Helper()
-	survey, err := inspecttest.SurveyOf(inspecttest.DisksOldSystem)
+	d.decideEraseOf(inspecttest.DisksOldSystem)
+}
+
+func (d *rescueHost) decideEraseOf(disks string) {
+	d.t.Helper()
+	survey, err := inspecttest.SurveyOf(disks)
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -470,17 +475,13 @@ func TestShutDownResetLost(t *testing.T) {
 }
 
 // TestShutDownNotHarmless: these decisions do not let the server's system be cut
-// off: they are about disks without that system, or hold no more.
+// off: they are about disks without that system.
 func TestShutDownNotHarmless(t *testing.T) {
 	s := needSuite(t)
 	for name, decide := range map[string]func(*rescueHost){
 		"an old system may go": func(d *rescueHost) { d.decideBlind(umpdisks.AllowOldSystem) },
 		"empty disks":          func(d *rescueHost) { d.decideBlind(umpdisks.AllowBlank) },
 		"the disks look empty": func(d *rescueHost) { d.setStatus(blank) },
-		"the decision runs out": func(d *rescueHost) {
-			d.decideErase()
-			d.changeDisks(func(k *v1alpha1.MeshiHostDisks) { k.Spec.Decision.Expires = ptrTime(d.clock.Now().Add(hardAfter / 2)) })
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -494,6 +495,70 @@ func TestShutDownNotHarmless(t *testing.T) {
 			d.expectSwitched("press: running")
 			d.expectServer(installtest.SystemRunning)
 		})
+	}
+}
+
+// TestShutDownDecisionRunsOut: a person decided that everything on the disks may
+// go, and that decision would run out while the server shuts down. It holds on
+// while the server is moved to wait in the rescue system, as it does there, so that
+// the server may be reset. Where it goes back to its disks, the decision ends, and
+// nothing cuts the system on them off.
+func TestShutDownDecisionRunsOut(t *testing.T) {
+	s := needSuite(t)
+	for i, then := range thens {
+		t.Run(then, func(t *testing.T) {
+			t.Parallel()
+			d := s.rescueHost(t, rescueSetup{typ: bothTypes[i]})
+			// (the look in the rescue system finds what was decided about)
+			found := strings.Replace(inspecttest.DisksOldSystem, "mode\trunning\n", "mode\trescue\n", 1)
+			d.disks = &found
+			d.decideErase()
+			d.changeDisks(func(k *v1alpha1.MeshiHostDisks) { k.Spec.Decision.Expires = ptrTime(d.clock.Now().Add(hardAfter / 2)) })
+			d.ignoreButton(true)
+			d.move(then)
+			h := d.run("")
+			op, free := h.Status.LastOperation, hostdisks.Free(h, d.s.hostDisks(t, d.key), d.clock.Now()).Reason
+			if then == v1alpha1.ThenWait {
+				d.expectSwitched("press: running", "reset: running")
+				if op.State != v1alpha1.OperationSucceeded || free != v1alpha1.DisksFreeDecided {
+					t.Errorf("ended %s: %s; the disks: %s", op.State, op.Message, free)
+				}
+				return
+			}
+			d.expectSwitched("press: running")
+			d.expectServer(installtest.SystemRunning)
+			if op.State != v1alpha1.OperationFailed || !strings.HasPrefix(op.Message, "node-1 was asked to shut down, and still ran 15 minutes later. ") || free != v1alpha1.DisksFreeRunOut {
+				t.Errorf("ended %s: %s; the disks: %s", op.State, op.Message, free)
+			}
+		})
+	}
+}
+
+// TestLookDue: how often the provider is asked for the power of a server that
+// answers nothing after it was asked to shut down: Hetzner Cloud every 30 seconds,
+// and Robot, which counts the requests, only a few times so. Both are asked right at
+// the end of each limit.
+func TestLookDue(t *testing.T) {
+	press := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		typ  v1alpha1.ProviderType
+		want int
+	}{{cloudType, 60}, {robotType, quickLooks + 6}} {
+		trip := &rescueTrip{
+			s:   &stepRun{account: &v1alpha1.MeshiAccount{Spec: v1alpha1.MeshiAccountSpec{Type: tt.typ}}},
+			rec: &rescueRecord{Shut: &shutRecord{PressedAt: ptrTime(press)}},
+		}
+		looks := map[time.Duration]bool{}
+		for after := powerLook; after <= watchLimit; after += 15 * time.Second {
+			if now := press.Add(after); trip.lookDue(now) {
+				looks[after] = true
+				trip.rec.Shut.PowerAt = ptrTime(now)
+				trip.rec.Shut.Looks++
+			}
+		}
+		if len(looks) != tt.want || !looks[powerLook] || !looks[hardAfter] || !looks[shutLimit] || !looks[watchLimit] {
+			t.Errorf("%s: %d looks: %v; want %d", tt.typ, len(looks), looks, tt.want)
+		}
 	}
 }
 
@@ -931,6 +996,9 @@ func TestShutDownStartOwed(t *testing.T) {
 					op := h.Status.LastOperation
 					if said != (name == itsLimit) {
 						t.Errorf("the progress said that the ISP takes no requests: %t", said)
+					}
+					if ends := "acquire-rescue did not finish within 1h0m0s: the ISP takes no more requests for now, for its rate limit; "; strings.HasPrefix(op.Message, ends) != said {
+						t.Errorf("ended: %s", op.Message)
 					}
 					d.expectSpared()
 					if op.State != v1alpha1.OperationFailed || h.Status.Waiting != nil {

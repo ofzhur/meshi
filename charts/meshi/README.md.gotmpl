@@ -97,8 +97,10 @@ exposing the UI and clusterctl.
   (`inspection.existingSecret`), a password Secret
   (`inspection.existingPasswordSecret`) or both; a password goes to a
   server whose host key meshi has not recorded only with
-  `inspection.passwordToNewHostKey: true`, which a Hetzner Cloud account
-  also needs to acquire hosts through the rescue system.
+  `inspection.passwordToNewHostKey: true`. To acquire hosts through the
+  rescue system, to leave them there or to install them, a Hetzner Cloud
+  account needs `acquisition.rescue.trustFirstHostKey: true`, by which no
+  password goes anywhere, or that setting.
   `inspection.registerKey: true` has each sync register the public half
   of the key at the ISP when it is not there, so that you can choose it
   when you order a server; without the value the chart leaves the
@@ -111,7 +113,13 @@ exposing the UI and clusterctl.
   `Available`: those that are there already when somebody asks for it,
   those that come later by meshi itself. Without it an account from
   values has none looked at, `acquisition.enabledForNewAccounts` being
-  for accounts added in the UI or through the API. Helm cannot create objects of a CRD it installs in
+  for accounts added in the UI or through the API.
+  `acquisition.rescue.required: true` has a host of the account be
+  `Available` only while its server waits in the ISP's rescue system, ready
+  for an install. Setting it restarts no server: the hosts whose servers do
+  not wait there become `Pending`, and say why, until somebody moves them.
+  It needs `acquisition.enabled: true` and a key; without the value the
+  chart leaves the setting alone. Helm cannot create objects of a CRD it installs in
   the same release, so they are rendered once the cluster serves the
   CRDs: on a first install that also installs the CRDs, run `helm
   upgrade` once more (NOTES says so). Deleting an account deletes its

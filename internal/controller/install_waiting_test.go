@@ -17,8 +17,10 @@ import (
 
 	"github.com/ofzhur/ump/pkg/install"
 	"github.com/ofzhur/ump/pkg/install/installtest"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/hostdisks"
 )
 
 // The tests of an install that is to start in the rescue system that the server
@@ -375,10 +377,13 @@ func TestInstallJumpLost(t *testing.T) {
 // TestInstallSilentAfterJump: the server jumps, and nothing answers from then on.
 // The install does not reset it: it may run ump's rescue system. It ends, asks the
 // ISP once whether the server is on, and the host says that nothing answers there.
+// A decision whose own 30 days are over holds on, as nothing says that the server
+// runs another system: until 30 days after meshi saw it ready last.
 func TestInstallSilentAfterJump(t *testing.T) {
 	s := needSuite(t)
 	d, decision := s.waitingInstallHost(t, robotType, eraseWish, nil)
-	before := d.srv.Effects()
+	decision = d.waitsLong()
+	was, before := d.host().Status.Waiting, d.srv.Effects()
 	d.stopEffect, d.atEffect = "entry 1", func() { d.srv.Cut(24 * time.Hour) }
 	d.install(decision)
 	h := d.run("")
@@ -387,6 +392,11 @@ func TestInstallSilentAfterJump(t *testing.T) {
 		w.Message != "an install that admin asked for failed, and nothing answers there: look at it at its provider, and check again" {
 		t.Errorf("ended %s: %s; the host says %+v", op.State, op.Message, w)
 	}
+	if end := hostdisks.Ends(h, decision, d.clock.Now()); w.ReadyAt == nil || w.ReadyAt.Before(was.ReadyAt) || end == nil || !end.Time.Equal(w.ReadyAt.Add(v1alpha1.DecisionLife)) {
+		t.Errorf("the decision ends %v; the host says %+v, before %+v", end, w, was)
+	}
+	d.once()
+	expectFree(t, d.host(), metav1.ConditionFalse, v1alpha1.DisksFreeDecided, "decided by anna", v1alpha1.DecisionDecided)
 	d.srv.Cut(0)
 	d.expectTruth(h)
 	d.expectNotHeld(h)

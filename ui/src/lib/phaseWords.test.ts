@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { HOST_PHASES, type DisksFree, type DisksSummary, type Host, type HostAcquisition } from '../api/types';
+import { HOST_PHASES, type DisksFree, type DisksSummary, type Host, type HostAcquisition, type HostRescue, type Operation } from '../api/types';
 import { hosts, NO_DECISION, rescue } from '../test/fixtures';
-import { beforeStep, phaseWords } from './phaseWords';
+import { availableHelp, availableTone, beforeStep, phaseWords } from './phaseWords';
 
 const catalog = hosts()[0]!.hardware!;
 const looked = { ...catalog, source: 'ssh' as const };
@@ -26,6 +26,16 @@ const host = (over: Partial<Host> = {}): Host => ({
 });
 
 const text = (over: Partial<Host>) => phaseWords(host(over))?.text ?? null;
+
+/** An acquisition through the rescue system that starts the server from its disks again. */
+const acquiring = (over: Partial<Operation> = {}): Operation => ({
+  id: '7q2t9k3x1m5a8', action: 'acquire-rescue', state: 'Running', message: '', requestedBy: 'user:anna', requestedAt: null,
+  startedAt: null, finishedAt: null, step: 'enter-rescue', stepIndex: 2, stepCount: 6, progress: '', cleanup: false, ...over,
+});
+
+/** What the API says of a server that nobody moved, and whose host asks for a move. */
+const neverMoved = (over: Partial<HostRescue> = {}): HostRescue =>
+  rescue({ state: 'NotThere', message: 'nobody moved it to the rescue system yet', since: null, readyAt: null, by: '', ...over });
 
 /** What meshi knows of a host's disks, with the condition DisksFree as given. */
 function disks(reason: string, over: Partial<DisksSummary> = {}): DisksSummary {
@@ -105,7 +115,7 @@ describe('the words beside the phase', () => {
 
   it('says nothing beside a phase that waits for nothing', () => {
     expect(text({ disks: disks('Freed') })).toBeNull();
-    for (const phase of HOST_PHASES.filter((p) => p !== 'Pending')) {
+    for (const phase of HOST_PHASES.filter((p) => p !== 'Pending' && p !== 'Available')) {
       expect(text({ phase, acquisition: acquisition('waiting', 'Before'), detailsUpdated: null })).toBeNull();
       expect(text({ phase, disks: disks('Decided') })).toBeNull();
     }
@@ -158,8 +168,136 @@ describe('the words beside the phase of a server that waits in the rescue system
   });
 
   it('are gone once it left the rescue system', () => {
-    expect(text({ phase: 'Available', rescue: rescue({ state: 'NotThere', message: 'anna reset it' }) })).toBeNull();
-    expect(text({ phase: 'Available', rescue: rescue({ state: 'Moving' }) })).toBeNull();
+    for (const phase of ['Maintenance', 'Held', 'Claimed'] as const) {
+      expect(text({ phase, rescue: rescue({ state: 'NotThere', message: 'anna reset it' }) })).toBeNull();
+    }
+    expect(text({ rescue: rescue({ state: 'NotThere', message: 'anna reset it' }) })).toBeNull();
+  });
+
+  it('say that it moves there, or how many moves are before it, before everything else but its details', () => {
+    const moving = (before?: number) => rescue({ state: 'Moving', message: 'it is on its way', ...(before === undefined ? {} : { before }) });
+    const was = { acquisition: acquisition('waiting', 'Before'), disks: disks('Undecided') };
+    expect(phaseWords(host({ ...was, rescue: moving() }))).toEqual({
+      text: 'moving to the rescue system',
+      tone: 'accent',
+      why: 'it is on its way',
+      place: 'rescue-system',
+    });
+    expect(text({ ...was, rescue: moving(0) })).toBe('waits to move to the rescue system: it is next');
+    expect(text({ ...was, rescue: moving(1) })).toBe('waits to move to the rescue system: 1 move is before it');
+    expect(text({ ...was, phase: 'Available', rescue: moving(4) })).toBe('waits to move to the rescue system: 4 moves are before it');
+    expect(text({ ...was, detailsUpdated: null, rescue: moving() })).toBe('reading its details');
+  });
+});
+
+describe('the words beside the phase in an account that requires the rescue system', () => {
+  const conditions: Host['conditions'] = [{ type: 'InRescue', status: 'False', reason: 'NotThere', message: '', lastTransitionTime: null }];
+  const notThere = rescue({ state: 'NotThere', message: 'nobody moved it to the rescue system yet', since: null, readyAt: null, by: '' });
+  const required = (over: Partial<Host>) => host({ conditions, rescue: notThere, acquisition: acquisition('acquired'), ...over });
+
+  it('say where the server is not, before what its disks wait for', () => {
+    expect(phaseWords(required({ disks: disks('Undecided') }))).toEqual({
+      text: 'not in the rescue system',
+      tone: 'info',
+      why: 'nobody moved it to the rescue system yet',
+      place: 'rescue-system',
+    });
+    expect(phaseWords(required({ ipv4: '' }))).toMatchObject({ text: 'cannot wait in the rescue system', tone: 'warning', place: 'rescue-system' });
+    // Nobody is to do anything about these.
+    for (const phase of ['Held', 'Claimed', 'Maintenance', 'Missing'] as const) expect(phaseWords(required({ phase }))).toBeNull();
+  });
+
+  it('say that the move there failed, and why, and not of one that somebody cancelled', () => {
+    const message = 'worker-07 was asked to shut down, and still ran 15 minutes later. Shut it down yourself and try again, or allow the reset; cleanup: done';
+    const failed = acquiring({ state: 'Failed', startedAt: '2026-12-12T09:00:00Z', finishedAt: '2026-12-12T09:46:00Z', step: 'boot-back', message });
+    const words = (over: Partial<Operation>, host: Partial<Host> = {}) => phaseWords(required({ lastOperation: { ...failed, ...over }, ...host }));
+    expect(words({}, { disks: disks('Undecided') })).toEqual({
+      text: 'the move to the rescue system failed',
+      tone: 'warning',
+      why: message,
+      place: 'rescue-system',
+    });
+    for (const over of [
+      { message: 'cancelled: the request was removed while acquire-rescue ran; cleanup: done' },
+      { startedAt: null, message: 'cancelled: the request was removed before the operation ran' },
+      { action: 'inspect' },
+      { state: 'Succeeded', message: 'done' },
+    ] as const) {
+      expect(words(over)).toMatchObject({ text: 'not in the rescue system', tone: 'info' });
+    }
+    // What a person decided about its disks, or that it is there, is still what counts.
+    expect(words({}, { disks: disks('KeepsData', { way: 'keep' }) })?.text).toBe('its data is to be kept');
+    expect(words({}, { rescue: rescue() })?.text).toBe('ready in the rescue system');
+  });
+
+  it('do not lead to the move there where its data is to be kept: that helps nothing', () => {
+    const keeps = { disks: disks('KeepsData', { way: 'keep' }) };
+    expect(phaseWords(required(keeps))).toEqual({
+      text: 'its data is to be kept',
+      tone: 'neutral',
+      why: 'why it is KeepsData',
+      place: 'disks-decision',
+    });
+    expect(phaseWords(required({ ...keeps, acquisition: acquisition('waiting', 'Before'), hardware: looked }))).toMatchObject({
+      text: 'looked at: take it or leave it alone',
+      place: 'next-step',
+    });
+    // Where the server is stays the first thing to know of these.
+    expect(text({ ...keeps, conditions, rescue: rescue({ state: 'NoAnswer' }) })).toBe('does not answer in the rescue system');
+    expect(text({ ...keeps, conditions, rescue: rescue() })).toBe('in the rescue system: its data is to be kept');
+    expect(phaseWords(required({ ...keeps, ipv4: '' }))?.text).toBe('cannot wait in the rescue system');
+  });
+
+  it('ask for a look first, and then to make it ready: being taken is not enough', () => {
+    const before = acquisition('waiting', 'Before');
+    expect(phaseWords(required({ acquisition: before }))).toMatchObject({ text: 'look at it first', place: 'next-step' });
+    expect(phaseWords(required({ acquisition: before, hardware: looked }))).toMatchObject({
+      text: 'looked at: make it ready or leave it alone',
+      place: 'next-step',
+    });
+    // meshi neither looks at one without an address nor moves it.
+    expect(phaseWords(required({ acquisition: before, ipv4: '' }))).toMatchObject({ text: 'cannot wait in the rescue system', place: 'next-step' });
+  });
+});
+
+describe('an Available host', () => {
+  const available = (over: Partial<Host>) => host({ phase: 'Available', power: 'on', ...over });
+
+  it.each([
+    ['of which nobody moved the server', { rescue: null }, 'runs its own system', '', 'Free for an install. It runs its own system until then'],
+    ['that is off', { rescue: null, power: 'off' }, 'is off', '', 'Free for an install. It is off'],
+    ['of which nobody knows whether it is on', { rescue: null, power: 'unknown' }, 'not in the rescue system', '', 'Free for an install. It does not wait in the rescue system'],
+    ['that left the rescue system', { rescue: rescue({ state: 'NotThere' }) }, 'runs its own system', 'rescue-system', 'Free for an install. It runs its own system until then'],
+    ['whose disks are empty', { rescue: null, disks: disks('Blank', { word: 'blank' }) }, 'not in the rescue system', '', 'Free for an install. It does not wait in the rescue system'],
+    ['that is acquired through the rescue system', { rescue: null, lastOperation: acquiring() }, 'being acquired through the rescue system', '', 'It is being acquired through the rescue system now'],
+    ['whose acquisition through the rescue system waits', { rescue: neverMoved({ before: 0 }), lastOperation: acquiring({ state: 'Pending', step: '' }) }, 'runs its own system', '', 'Free for an install. It runs its own system until then'],
+    [
+      'that is there and not ready',
+      { rescue: rescue({ state: 'NotThere', runs: 'Rescue' }) },
+      'in the rescue system, not ready',
+      'rescue-system',
+      'Free for an install. It does not wait in the rescue system, ready for one',
+    ],
+    [
+      'that may be there',
+      { rescue: rescue({ state: 'NotThere', runs: 'Unknown' }) },
+      'may be in the rescue system',
+      'rescue-system',
+      'Free for an install. It does not wait in the rescue system, ready for one',
+    ],
+  ] as const)('%s says what the server does, and is not green', (_, over, want, place, help) => {
+    expect(phaseWords(available(over))).toMatchObject({ text: want, place, tone: 'neutral' });
+    expect(availableHelp(available(over))).toBe(help);
+    expect(availableTone(available(over))).toBe('neutral');
+  });
+
+  it('is green where the server is ready, and says whom it is for', () => {
+    const ready = available({ rescue: rescue(), disks: disks('Decided', { waits: false }) });
+    expect(availableTone(ready)).toBeUndefined();
+    expect(availableHelp(ready)).toBe('Ready for an install: it waits in the rescue system');
+    expect(phaseWords(ready)).toMatchObject({ text: 'ready in the rescue system, not free for others', why: 'why it is Decided' });
+    expect(text({ phase: 'Available', rescue: rescue(), disks: disks('Freed') })).toBe('ready in the rescue system');
+    expect(availableTone(host({ phase: 'Pending' }))).toBeUndefined();
   });
 });
 

@@ -71,7 +71,8 @@ type Host struct {
 	// looked yet.
 	Disks *DisksSummary `json:"disks"`
 	// Rescue says whether the server waits in the provider's rescue system,
-	// or how it left it; null while nobody ever left it there.
+	// or why not; null while nobody ever moved it there or asked for that,
+	// where its account does not require it.
 	Rescue *HostRescue `json:"rescue"`
 	// Archive is the host's archive; null when it is not archived.
 	Archive *HostArchive `json:"archive"`
@@ -86,6 +87,9 @@ type Host struct {
 	HistoryAt  *time.Time  `json:"historyAt"`
 	Conditions []Condition `json:"conditions"`
 	CreatedAt  time.Time   `json:"createdAt"`
+
+	// waitsForMove says that Rescue.Before is to be filled in (Server.places).
+	waitsForMove bool
 }
 
 // HostArchive is a host's spec.archive.
@@ -103,11 +107,13 @@ type HostArchive struct {
 	SinceSource string  `json:"sinceSource"`
 }
 
-// HostRescue is a host's status.waiting, without the keys of the rescue
-// system and those of the server's own.
+// HostRescue is where a host's server is, seen from the provider's rescue
+// system: what its status.waiting says, without the keys of that system and
+// those of the server's own, and the move that is asked for or under way.
 type HostRescue struct {
-	// State is Ready, NoAnswer, NotThere or one a later meshi wrote, and
-	// Message what holds.
+	// State is Ready, Moving, NoAnswer or NotThere (v1alpha1.InRescueStates),
+	// and Message what holds. Where the host's account requires that its
+	// servers wait there, the condition InRescue says the same.
 	State   string `json:"state"`
 	Message string `json:"message"`
 	// Runs says of a server that is NotThere whether it may run a rescue system
@@ -125,6 +131,10 @@ type HostRescue struct {
 	// started into the rescue system; nil where nobody knows, and where that system
 	// may have run since.
 	Clean *bool `json:"clean"`
+	// Before is how many acquire-rescues of the account's hosts wait that
+	// start before this host's; null when this host has none that waits for
+	// its turn.
+	Before *int `json:"before"`
 }
 
 // HostHold is a host's spec.hold.
@@ -448,6 +458,7 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 		Acquisition:    newHostAcquisition(h),
 		Disks:          newDisksSummary(h),
 		Rescue:         newRescue(h),
+		waitsForMove:   v1alpha1.WaitsForMove(h),
 		Archive:        newArchive(h),
 		Hold:           newHold(h),
 		Conditions:     newConditions(st.Conditions),
@@ -469,16 +480,6 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 		out.Since = &since
 	}
 	return out
-}
-
-// newRescue converts a host's status.waiting; nil when its server was never
-// left in the rescue system.
-func newRescue(h *v1alpha1.MeshiHost) *HostRescue {
-	w := h.Status.Waiting
-	if w == nil {
-		return nil
-	}
-	return &HostRescue{State: string(w.State), Message: w.Message, Runs: string(w.Runs), Since: timePtr(&w.Since), ReadyAt: timePtr(w.ReadyAt), By: w.By, Clean: w.Clean}
 }
 
 // newHold converts a host's spec.hold; nil when nobody holds it.
@@ -563,9 +564,8 @@ func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDe
 }
 
 // NewAccount converts a MeshiAccount; defaultSyncInterval is the
-// manager's, for an account that sets none. The count of the hosts its
-// acquisition keeps from being Available is the caller's to fill in
-// (Server.accountAnswer).
+// manager's, for an account that sets none. What its hosts say is the
+// caller's to fill in (AccountAcquisition.count).
 func NewAccount(a *v1alpha1.MeshiAccount, defaultSyncInterval time.Duration) Account {
 	out := Account{
 		Namespace:         a.Namespace,
@@ -586,7 +586,7 @@ func NewAccount(a *v1alpha1.MeshiAccount, defaultSyncInterval time.Duration) Acc
 		Capabilities:      append([]string{}, a.Status.Capabilities...),
 		Conditions:        newConditions(a.Status.Conditions),
 		CreatedAt:         a.CreationTimestamp.UTC(),
-		Acquisition:       newAccountAcquisition(a),
+		Acquisition:       newAccountAcquisition(a, defaultSyncInterval),
 		KeysAtISP:         make([]KeyAtISP, 0, len(a.Status.KeysAtISP)),
 	}
 	for _, k := range a.Status.KeysAtISP {

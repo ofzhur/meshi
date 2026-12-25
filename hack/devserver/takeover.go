@@ -82,7 +82,7 @@ func seedTakeover(ctx context.Context, c client.Client, robotURL string) (ssh.Pu
 			Description:    "Servers that ran before meshi, one of them with the account's key (dev server)",
 			HostLabels:     map[string]string{"pool": "takeover"},
 			Inspection:     &v1alpha1.InspectionSpec{SSHKeyRef: &v1alpha1.SecretReference{Name: key.Name}, User: "root", Port: 22},
-			Acquisition:    &v1alpha1.AcquisitionSpec{Enabled: true},
+			Acquisition:    answered(true),
 		},
 	}
 	if err := c.Create(ctx, acct); err != nil {

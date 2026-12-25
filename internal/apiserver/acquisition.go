@@ -8,6 +8,8 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -75,8 +77,8 @@ type AcquisitionOverride struct {
 	Note string     `json:"note"`
 }
 
-// AccountAcquisition is an account's acquisition setting and how many of
-// its hosts it keeps from being Available.
+// AccountAcquisition is an account's acquisition setting and what its hosts
+// say of it. An account that does not set it has one that is off.
 type AccountAcquisition struct {
 	Enabled bool `json:"enabled"`
 	// EnabledSince is when a sync first found it on and went through;
@@ -86,11 +88,16 @@ type AccountAcquisition struct {
 	// Missing, that wait for an acquisition, are being acquired, failed
 	// it or are ruled out.
 	NotAcquired int `json:"notAcquired"`
+	// Rescue is what the provider's rescue system is to the account's hosts.
+	Rescue AccountRescue `json:"rescue"`
 }
 
 // acquisitionInput is the acquisition setting in a request.
 type acquisitionInput struct {
 	Enabled *bool `json:"enabled"`
+	// Rescue left out stays as it is (a new account: rescueForNewAccounts);
+	// null takes both of its settings away.
+	Rescue Optional[rescueInput] `json:"rescue"`
 }
 
 // checkAcquisition checks an acquisition setting a request gives.
@@ -100,10 +107,21 @@ func checkAcquisition(p *problems, in Optional[acquisitionInput]) {
 	}
 }
 
-// spec is the setting as spec.acquisition has it, for a value that
-// checkAcquisition passed (Enabled is set); the callers handle null.
-func (in *acquisitionInput) spec() *v1alpha1.AcquisitionSpec {
-	return &v1alpha1.AcquisitionSpec{Enabled: *in.Enabled}
+// apply is spec.acquisition after the request, from the account's before (nil
+// for none), for a value that checkAcquisition passed (Enabled is set); the
+// callers handle null.
+func (in *acquisitionInput) apply(old *v1alpha1.AcquisitionSpec) *v1alpha1.AcquisitionSpec {
+	out := &v1alpha1.AcquisitionSpec{Enabled: *in.Enabled}
+	if old != nil {
+		out.Rescue = old.Rescue.DeepCopy()
+	}
+	switch {
+	case in.Rescue.Null:
+		out.Rescue = nil
+	case in.Rescue.Set:
+		out.Rescue = in.Rescue.Value.apply(out.Rescue)
+	}
+	return out
 }
 
 // onOff is a setting in the audit log.
@@ -173,13 +191,10 @@ func newAcquisitionRecord(a *v1alpha1.HostAcquisition) *AcquisitionRecord {
 	return out
 }
 
-// newAccountAcquisition converts an account's acquisition, without the
-// count of its hosts; nil when the account does not set it.
-func newAccountAcquisition(a *v1alpha1.MeshiAccount) *AccountAcquisition {
-	if a.Spec.Acquisition == nil {
-		return nil
-	}
-	out := &AccountAcquisition{Enabled: a.Spec.Acquisition.Enabled}
+// newAccountAcquisition converts an account's acquisition, without what its
+// hosts say (count).
+func newAccountAcquisition(a *v1alpha1.MeshiAccount, defaultSyncInterval time.Duration) *AccountAcquisition {
+	out := &AccountAcquisition{Enabled: v1alpha1.AcquisitionEnabled(a), Rescue: newAccountRescue(a, defaultSyncInterval)}
 	if st := a.Status.Acquisition; st != nil && out.Enabled {
 		out.EnabledSince = timePtr(st.EnabledSince)
 	}
@@ -197,41 +212,64 @@ func countsNotAcquired(h *v1alpha1.MeshiHost) bool {
 	return phase != v1alpha1.HostArchived && phase != v1alpha1.HostMissing
 }
 
-// notAcquired counts the hosts their acquisition keeps from being
-// Available, by account.
-func notAcquired(hosts []v1alpha1.MeshiHost) map[types.NamespacedName]int {
-	out := map[types.NamespacedName]int{}
+// byAccount are hosts by their account, each account's in the order of their
+// names.
+func byAccount(hosts []v1alpha1.MeshiHost) map[types.NamespacedName][]*v1alpha1.MeshiHost {
+	out := map[types.NamespacedName][]*v1alpha1.MeshiHost{}
 	for i := range hosts {
-		if h := &hosts[i]; countsNotAcquired(h) {
-			out[types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}]++
-		}
+		h := &hosts[i]
+		key := types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}
+		out[key] = append(out[key], h)
+	}
+	for _, of := range out {
+		slices.SortFunc(of, func(a, b *v1alpha1.MeshiHost) int { return strings.Compare(a.Name, b.Name) })
 	}
 	return out
 }
 
-// accountAnswer is an account as the API answers it: NewAccount, with the
-// hosts its acquisition keeps from being Available counted from the
-// cache.
-func (s *Server) accountAnswer(ctx context.Context, a *v1alpha1.MeshiAccount) (Account, error) {
-	out := NewAccount(a, s.opts.DefaultSyncInterval)
-	if out.Acquisition == nil {
-		return out, nil
+// count fills in what the account's hosts say: how many their acquisition
+// keeps from being Available, and where their servers are. key is the
+// fingerprint of the account's key, where that is known (keyNow).
+func (out *AccountAcquisition) count(hosts []*v1alpha1.MeshiHost, key string, known bool) {
+	for _, h := range hosts {
+		if countsNotAcquired(h) {
+			out.NotAcquired++
+		}
+		out.Rescue.count(h, key, known)
 	}
+}
+
+// accountAnswer is an account as the API answers it: NewAccount, with what its
+// hosts say, from the cache.
+func (s *Server) accountAnswer(ctx context.Context, a *v1alpha1.MeshiAccount) (Account, error) {
+	return s.accountWith(ctx, a, nil)
+}
+
+// accountWith is accountAnswer; ssh, when set, is how the answer shows the
+// account's key (a request that wrote or changed it, which nobody has read
+// since).
+func (s *Server) accountWith(ctx context.Context, a *v1alpha1.MeshiAccount, ssh func() *AccountSSH) (Account, error) {
+	out := NewAccount(a, s.opts.DefaultSyncInterval)
+	if ssh != nil {
+		out.SSH = ssh()
+	}
+	key, known := keyNow(a, out.SSH)
 	var hosts v1alpha1.MeshiHostList
 	// read only, and an account may have many hosts
 	if err := s.opts.Client.List(ctx, &hosts, client.InNamespace(a.Namespace), client.UnsafeDisableDeepCopy); err != nil {
 		return Account{}, fmt.Errorf("listing the meshihosts of %s: %w", accountRef(a.Namespace, a.Name), err)
 	}
-	out.Acquisition.NotAcquired = notAcquired(hosts.Items)[client.ObjectKeyFromObject(a)]
+	out.Acquisition.count(byAccount(hosts.Items)[client.ObjectKeyFromObject(a)], key, known)
 	return out, nil
 }
 
 // checkKeyInUse refuses a change of an account's SSH key while an
-// acquire-rescue or an install of one of its hosts is requested or under
-// way: the rescue system is armed with that key, and no other gets in;
-// an install gives the new system's administrator its public half. The
-// hosts are read from the cache; a request written at this moment slips
-// through, and its operation then fails and cleans up.
+// acquire-rescue of one of its hosts is under way, or an install is, or is
+// requested: the rescue system is armed with that key, and no other gets in;
+// an install gives the new system's administrator its public half. A move
+// that waits for its turn, perhaps for hours, reads the key when it starts.
+// The hosts are read from the cache; an operation that starts at this moment
+// slips through, and then fails and cleans up.
 func (s *Server) checkKeyInUse(ctx context.Context, acct *v1alpha1.MeshiAccount) error {
 	var hosts v1alpha1.MeshiHostList
 	if err := s.opts.Client.List(ctx, &hosts, client.InNamespace(acct.Namespace), client.UnsafeDisableDeepCopy); err != nil {
@@ -239,7 +277,7 @@ func (s *Server) checkKeyInUse(ctx context.Context, acct *v1alpha1.MeshiAccount)
 	}
 	for i := range hosts.Items {
 		h := &hosts.Items[i]
-		if h.Spec.AccountRef.Name != acct.Name {
+		if h.Spec.AccountRef.Name != acct.Name || v1alpha1.WaitsForMove(h) {
 			continue
 		}
 		if action := stepsUnderWay(h); action == v1alpha1.ActionAcquireRescue || action == v1alpha1.ActionInstall {

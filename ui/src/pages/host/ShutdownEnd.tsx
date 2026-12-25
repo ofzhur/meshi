@@ -6,6 +6,7 @@ import { ExternalLink } from 'lucide-react';
 import type { HostDetail, Operation } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { isWatched, SHUTDOWN_HELP, shutdownEnd, type ShutdownEnd as End } from '../../lib/shutdown';
+import { rescueRequired } from '../../lib/waiting';
 import { RescueLook } from './DisksPanel';
 
 const HEADINGS: Record<End, string> = {
@@ -33,7 +34,8 @@ const ADVICE: Record<End, string[]> = {
 /**
  * Below an acquisition through the rescue system for which the server did not
  * go off: what holds, and what to do. The button that tries again takes
- * hosts.operate and hosts.update. While meshi still watches the server, it says
+ * hosts.operate and hosts.update, and has the server stay in the rescue system
+ * where its account wants it there. While meshi still watches the server, it says
  * that shutting it down now does not help.
  */
 export function ShutdownEnd({ host, op }: { host: HostDetail; op: Operation }) {
@@ -60,7 +62,7 @@ export function ShutdownEnd({ host, op }: { host: HostDetail; op: Operation }) {
         ))}
       </ul>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        {mayTry && <RescueLook host={host} label="Try again…" help="" inline />}
+        {mayTry && <RescueLook host={host} label="Try again…" help="" inline makeReady={rescueRequired(host)} />}
         <a
           href={SHUTDOWN_HELP}
           target="_blank"

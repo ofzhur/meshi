@@ -40,6 +40,7 @@ import { installCancelLabel, installCancelSentence, installKeeps, writtenBefore 
 import { LOGIN_HELP, LOGIN_MISSING, loginProblem, loginText, noLoginText, removeLoginProblem } from '../../lib/login';
 import { useMultiNamespace } from '../../lib/namespace';
 import { ispPriceText } from '../../lib/price';
+import { busyProblem } from '../../lib/power';
 import { groupPTRs } from '../../lib/rdns';
 import { shutdownCancelSentence } from '../../lib/shutdown';
 import { ACTION_LABEL, isCancellable, isOperationActive, stepLabel, stepsActive, stepText } from '../../lib/status';
@@ -333,9 +334,6 @@ function HardwareBody({ hw, kind }: { hw: Hardware; kind: string }) {
   );
 }
 
-/** Why the reverse DNS buttons are off while an operation runs, as the host's action buttons are. */
-const OPERATION_RUNNING = 'An operation is running on this host';
-
 /**
  * The reverse DNS name of an address under it, and for those who may set
  * it a pencil that opens the dialog. notRead: meshi has not read the
@@ -346,13 +344,14 @@ function PTRLine({
   name,
   notRead = false,
   onEdit,
-  busy = false,
+  busy,
 }: {
   address: string;
   name: string | undefined;
   notRead?: boolean;
   onEdit?: () => void;
-  busy?: boolean;
+  /** Why the buttons are off while another operation waits or runs. */
+  busy?: string | undefined;
 }) {
   return (
     <span className="flex flex-wrap items-center gap-1 text-xs text-muted" data-testid="ptr" data-address={address}>
@@ -365,7 +364,7 @@ function PTRLine({
         <span className="text-subtle">none</span>
       )}
       {onEdit && (
-        <EditButton label={`Edit the reverse DNS of ${address}`} onClick={onEdit} disabledReason={busy ? OPERATION_RUNNING : undefined} />
+        <EditButton label={`Edit the reverse DNS of ${address}`} onClick={onEdit} disabledReason={busy} />
       )}
     </span>
   );
@@ -379,7 +378,7 @@ function AddressValue({
   notRead = false,
   onEdit,
   onAdd,
-  busy = false,
+  busy,
 }: {
   value: string;
   what: string;
@@ -387,7 +386,8 @@ function AddressValue({
   notRead?: boolean;
   onEdit?: (address: string) => void;
   onAdd?: () => void;
-  busy?: boolean;
+  /** Why the buttons are off while another operation waits or runs. */
+  busy?: string | undefined;
 }) {
   return (
     <div className="grid gap-0.5">
@@ -415,8 +415,8 @@ function AddressValue({
             size="sm"
             variant="ghost"
             className="-ml-2"
-            disabled={busy}
-            title={busy ? OPERATION_RUNNING : undefined}
+            disabled={busy !== undefined}
+            title={busy}
             onClick={onAdd}
           >
             Add a reverse DNS entry
@@ -452,7 +452,7 @@ export function OverviewPanel({
   const notRead = host.reverseDNS.length === 0;
   // As the host's action buttons: off while an operation runs (the API
   // would refuse the request).
-  const busy = isOperationActive(host.lastOperation?.state);
+  const busy = busyProblem(host);
   const onEdit = canSetRDNS ? (address: string) => setRDNS(address) : undefined;
   return (
     <Panel title="Server" data-testid="overview-panel">

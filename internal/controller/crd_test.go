@@ -109,6 +109,34 @@ func TestAccountHostLabelsValidation(t *testing.T) {
 	}
 }
 
+// TestAccountRescueValidation: an account requires that its servers wait in
+// the rescue system only while acquisition is on; the question may be open.
+func TestAccountRescueValidation(t *testing.T) {
+	s := needSuite(t)
+	ns := s.namespace(t)
+	for _, tt := range []struct {
+		acquisition map[string]any
+		why         string
+	}{
+		{map[string]any{"enabled": true, "rescue": map[string]any{"required": true, "trustFirstHostKey": true}}, ""},
+		{map[string]any{"enabled": true, "rescue": map[string]any{"trustFirstHostKey": true}}, ""},
+		{map[string]any{"enabled": true, "rescue": map[string]any{}}, ""},
+		{map[string]any{"enabled": false, "rescue": map[string]any{"required": false}}, ""},
+		{map[string]any{"rescue": map[string]any{"trustFirstHostKey": true}}, ""},
+		{map[string]any{"rescue": map[string]any{"required": true}}, "rescue.required needs enabled: a host is acquired before it is Available"},
+		{map[string]any{"enabled": false, "rescue": map[string]any{"required": true}}, "rescue.required needs enabled: a host is acquired before it is Available"},
+		{map[string]any{"enabled": true, "rescue": map[string]any{"required": "yes"}}, "required"},
+	} {
+		err := s.dryRun(accountObject(ns, "robot-main", accountSpec(func(spec map[string]any) { spec["acquisition"] = tt.acquisition })))
+		if tt.why == "" && err != nil {
+			t.Errorf("acquisition %v refused: %v", tt.acquisition, err)
+		}
+		if tt.why != "" && (err == nil || !strings.Contains(err.Error(), tt.why)) {
+			t.Errorf("acquisition %v: %v, want %q", tt.acquisition, err, tt.why)
+		}
+	}
+}
+
 // TestSpecRequired: neither kind is taken without a spec.
 func TestSpecRequired(t *testing.T) {
 	s := needSuite(t)

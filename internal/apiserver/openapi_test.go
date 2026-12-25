@@ -390,6 +390,7 @@ func TestOpenAPISchemas(t *testing.T) {
 		"AcquisitionCheck":    AcquisitionCheck{},
 		"AcquisitionOverride": AcquisitionOverride{},
 		"AccountAcquisition":  AccountAcquisition{},
+		"AccountRescue":       AccountRescue{},
 		"KeyAtISP":            KeyAtISP{},
 	} {
 		if props, got := schemaProperties(t, raw, name), jsonFields(t, v); !slices.Equal(sorted(props), sorted(got)) {
@@ -475,6 +476,8 @@ func TestOpenAPISchemas(t *testing.T) {
 		"HostKeyRequest":  hostKeyRequest{},
 
 		"AcquisitionInput": acquisitionInput{},
+		"RescueInput":      rescueInput{},
+		"NewSSHKey":        newKeyRequest{},
 	} {
 		props := schemaProperties(t, raw, name)
 		got := jsonFields(t, v)

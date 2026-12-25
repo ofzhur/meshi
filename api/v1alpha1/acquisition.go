@@ -14,6 +14,8 @@ import (
 
 // AcquisitionSpec says whether meshi examines an account's hosts before
 // they are Available.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.rescue) || !has(self.rescue.required) || !self.rescue.required || (has(self.enabled) && self.enabled)",message="rescue.required needs enabled: a host is acquired before it is Available"
 type AcquisitionSpec struct {
 	// Enabled has each host of the account examined before it is Available:
 	// meshi logs in to it over SSH, with the settings of Inspection, reads
@@ -26,6 +28,12 @@ type AcquisitionSpec struct {
 	// Available once its details were read.
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
+
+	// Rescue says whether a host is Available only while its server waits in
+	// the ISP's rescue system, and which host key of that system meshi
+	// trusts. Absent: nobody answered yet, and nothing of it holds.
+	// +optional
+	Rescue *RescueSpec `json:"rescue,omitempty"`
 }
 
 // AccountAcquisitionStatus is where an account's acquisition is.
@@ -288,8 +296,8 @@ func RescueProblem(h *MeshiHost, acct *MeshiAccount) string {
 	switch {
 	case in == nil || in.SSHKeyRef == nil:
 		return "acquire-rescue needs the account's SSH key: meshi arms the rescue system with it; a password does not open one"
-	case acct.Spec.Type == ProviderHetznerCloud && !in.PasswordToNewHostKey:
-		return newHostKeyProblem(in)
+	case acct.Spec.Type == ProviderHetznerCloud && !TrustsFirstHostKey(acct):
+		return newHostKeyProblem
 	case h.Status.Addresses.IPv4 == "":
 		return "acquire-rescue needs an IPv4 address to reach the rescue system at, and the server has none"
 	}
@@ -297,17 +305,11 @@ func RescueProblem(h *MeshiHost, acct *MeshiAccount) string {
 }
 
 // newHostKeyProblem is why meshi does not enter the rescue system of a
-// Hetzner Cloud account with these SSH settings: they do not trust the
-// first host key it shows. It names the setting as the UI's checkbox does,
-// whose label says what it does to a password where there is one
-// (newHostKeyLabel in ui/src/lib/rescue.ts), and as the field.
-func newHostKeyProblem(in *InspectionSpec) string {
-	label := "Trust a rescue system's first host key"
-	if in.PasswordRef != nil {
-		label = "Send the password to a new host key"
-	}
-	return `Hetzner Cloud reports no host key for its rescue system: turn on "` + label + `" in the account's SSH settings (spec.inspection.passwordToNewHostKey)`
-}
+// Hetzner Cloud account that does not trust the first host key it shows
+// (TrustsFirstHostKey). It names the setting that does only that, as the
+// UI's checkbox does and as the field; spec.inspection.passwordToNewHostKey
+// allows it too, but lets the account's password go to such a key as well.
+const newHostKeyProblem = `Hetzner Cloud reports no host key for its rescue system: turn on "Trust a rescue system's first host key" in the account's settings (spec.acquisition.rescue.trustFirstHostKey)`
 
 // CheckAcquisitionNote checks the note of an accept and returns it
 // trimmed: text of 1 to MaxAcquisitionNote bytes.

@@ -92,7 +92,38 @@ spec:
                       the host), to those that come later by itself. Off: a host is
                       Available once its details were read.
                     type: boolean
+                  rescue:
+                    description: |-
+                      Rescue says whether a host is Available only while its server waits in
+                      the ISP's rescue system, and which host key of that system meshi
+                      trusts. Absent: nobody answered yet, and nothing of it holds.
+                    properties:
+                      required:
+                        description: |-
+                          Required has a host of the account be Available only while its server
+                          waits in the ISP's rescue system, ready for an install: its InRescue
+                          condition says so. Turning it on or off restarts no server. Turned on,
+                          the hosts whose servers run something else are Pending until somebody
+                          moves them (acquire-rescue with then=wait); turned off, the condition
+                          goes, and the servers stay where they are. false: Available means what
+                          it means without it. Absent: nobody answered yet, which is as false.
+                        type: boolean
+                      trustFirstHostKey:
+                        description: |-
+                          TrustFirstHostKey lets meshi trust the first host key that a rescue
+                          system shows which meshi started itself, where the ISP does not report
+                          its key (Hetzner Cloud): acquire-rescue and install need it there. The
+                          account's password goes nowhere because of it. The older setting
+                          passwordToNewHostKey of spec.inspection allows the same, and lets the
+                          password go to a new host key as well.
+                        type: boolean
+                    type: object
                 type: object
+                x-kubernetes-validations:
+                - message: 'rescue.required needs enabled: a host is acquired before
+                    it is Available'
+                  rule: '!has(self.rescue) || !has(self.rescue.required) || !self.rescue.required
+                    || (has(self.enabled) && self.enabled)'
               credentialsRef:
                 description: |-
                   CredentialsRef names the Secret, in the account's namespace, whose
@@ -174,8 +205,9 @@ spec:
                       connection gets the password. Off: such a server gets no password
                       (the key, when there is one, is still tried). It also lets meshi
                       trust the first host key a rescue system of Hetzner Cloud shows,
-                      which Hetzner Cloud does not report: acquire-rescue needs it there,
-                      and sends no password.
+                      which Hetzner Cloud does not report: acquire-rescue and install need
+                      it there, and send no password. The setting
+                      rescue.trustFirstHostKey of spec.acquisition allows that alone.
                     type: boolean
                   port:
                     default: 22

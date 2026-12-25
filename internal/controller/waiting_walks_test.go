@@ -23,6 +23,7 @@ import (
 	"github.com/ofzhur/ump/pkg/install/installtest"
 	"github.com/ofzhur/ump/pkg/provider"
 	"golang.org/x/crypto/ssh"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
@@ -36,10 +37,13 @@ import (
 // system there may ignore, restarts at the provider, looks, a new key of the
 // account, a system that ignores the request to shut down or is slow to, a meshi
 // that stops in between, and somebody who restarts the server at the ISP, or
-// switches it off or on there, while an operation runs. After each event it compares
-// what the server runs with what the host says and with what meshi was allowed to
-// do (the rules below). The other tests of a server that waits have an order of
-// events each; the walks are for the orders that nobody thought of.
+// switches it off or on there, while an operation runs. Meanwhile somebody turns the
+// account's setting that its servers wait there on and off. After each event it
+// compares what the server runs with what the host says and with what meshi was
+// allowed to do (the rules below). At the end of each walk somebody installs a new
+// system on the server, wherever it is by then. The other tests of a server that
+// waits have an order of events each; the walks are for the orders that nobody
+// thought of.
 //
 // A walk is made from its seed alone, the kind of server too: a failure names
 // the seed, lists the events, and can be repeated. MESHI_TEST_WALKS=300 walks
@@ -82,6 +86,9 @@ type walk struct {
 	// asked for a restart, at askedAt.
 	inVain  string
 	askedAt time.Time
+	// halfWritten is the host key of ump's rescue system that an install left the
+	// server in which may have written.
+	halfWritten string
 	// way is what the way to the server does (ways).
 	way *atomic.Int32
 	// refuse says that the ISP answers no request to restart the server as long as
@@ -103,8 +110,19 @@ type walk struct {
 	byISP  string
 	since  int
 	logins *loginsAfter
-	looked int
+	read   int
 	events []string
+	// setting draws the changes of the account's setting, apart from rng, so
+	// that they change no walk's other events; required is the setting.
+	setting  *rand.Rand
+	required bool
+	// unnoticed says that somebody did something to the server at the ISP, and that
+	// meshi could not see it since (sees).
+	unnoticed bool
+	// began is how much the ISP was asked for before the operation, and turnedDown
+	// says that it refuses one of the requests or more while the event goes on.
+	began      int
+	turnedDown bool
 }
 
 // TestWaitingWalks: whatever happens to a server that waited, in whatever order,
@@ -136,6 +154,7 @@ func TestWaitingWalks(t *testing.T) {
 					return
 				}
 			}
+			w.installs()
 		})
 	}
 }
@@ -145,9 +164,11 @@ func TestWaitingWalks(t *testing.T) {
 func (s *testSuite) walk(t *testing.T, seed uint64) *walk {
 	t.Helper()
 	w := &walk{
-		rng:   rand.New(rand.NewPCG(seed, 0)),
-		shut:  rand.New(rand.NewPCG(seed, 1)),
-		isp:   rand.New(rand.NewPCG(seed, 2)),
+		rng:     rand.New(rand.NewPCG(seed, 0)),
+		shut:    rand.New(rand.NewPCG(seed, 1)),
+		isp:     rand.New(rand.NewPCG(seed, 2)),
+		setting: rand.New(rand.NewPCG(seed, 3)),
+
 		known: seed/2%2 == 0,
 		own:   []string{letsIn, refusesKey, noAnswer}[seed/4%3],
 	}
@@ -194,7 +215,14 @@ func (s *testSuite) walk(t *testing.T, seed uint64) *walk {
 	}
 	w.way = d.ways()
 	w.logins = d.watchLogins()
-	w.events = []string{fmt.Sprintf("%s, a host key of its own system is recorded: %t, its own system %s, the account has a password: %t", typ, w.known, w.own, password)}
+	d.keepSurvey()
+	d.decideInstall(eraseWish)
+	if seed/12%2 == 0 {
+		w.changeSetting()
+	}
+	d.looked = w.expectInLine
+	d.once()
+	w.events = []string{fmt.Sprintf("%s, a host key of its own system is recorded: %t, its own system %s, the account has a password: %t, and requires the rescue system: %t", typ, w.known, w.own, password, w.required)}
 	return w
 }
 
@@ -206,6 +234,7 @@ func (w *walk) IntN(n int) int { return w.rng.IntN(n) }
 // step has the next event happen, and some time go by.
 func (w *walk) step() {
 	then := oneOf(w, v1alpha1.ThenWait, v1alpha1.ThenBack)
+	settled := w.changesSetting()
 	switch w.rng.IntN(24) {
 	case 0, 1:
 		w.operation("a move fails", func() { w.failsToMove(then) })
@@ -265,11 +294,14 @@ func (w *walk) step() {
 	case 17, 18:
 		action := oneOf(w, v1alpha1.ActionInspect, v1alpha1.ActionAcquire)
 		w.check(action)
+		w.unnoticed = w.unnoticed && w.own == noAnswer // (as for the loop)
 		h := w.note(action)
 		w.expectSaid(h)
 		w.expectSeen(h)
 	case 19:
 		n := w.loop().due(w.t)
+		// (one look without an answer says nothing yet)
+		w.unnoticed = w.unnoticed && (n == 0 || w.own == noAnswer)
 		w.expectSaid(w.note(fmt.Sprintf("the loop looks %d times", n)))
 	case 20, 21:
 		action := oneOf(w, v1alpha1.ActionInspect, v1alpha1.ActionAcquire)
@@ -286,6 +318,8 @@ func (w *walk) step() {
 		w.way.Store(wayOpen)
 		w.expectSaid(w.note(fmt.Sprintf("the loop looks %d times, and %s", n, how)))
 	}
+	settled()
+	w.expectPhase()
 	if w.rng.IntN(12) == 0 {
 		w.setKey(w.key.Namespace, false)
 		if w.own == letsIn {
@@ -298,6 +332,151 @@ func (w *walk) step() {
 	w.events = append(w.events, later.String()+" later")
 }
 
+// installs has somebody install a new system on the server, which may go through
+// or not, release the host where that left it held, and have the server wait in
+// the rescue system once more. It comes after a walk's events, and changes none.
+func (w *walk) installs() {
+	w.t.Helper()
+	settled, what := w.changesSetting(), "an install"
+	if how := oneOf(w, installtest.Succeed, installtest.Succeed, installtest.Refuse, installtest.Fail); how != installtest.Succeed {
+		installerEnds(how)(w.rescueHost)
+		what += ", and the installer ends with " + string(how)
+	}
+	w.operation(what, func() { w.installAgain(); w.run("") })
+	settled()
+	w.expectPhase()
+	w.clock.Add(time.Minute)
+	if w.host().Spec.Hold != nil && !w.t.Failed() {
+		settled = w.changesSetting()
+		disks := oneOf(w, v1alpha1.ReleaseAsk, v1alpha1.ReleaseFree)
+		w.ask(v1alpha1.ActionRelease, map[string]string{v1alpha1.ParamDisks: disks})
+		w.run("")
+		w.note("a release, disks " + disks)
+		settled()
+		w.expectPhase()
+		w.clock.Add(time.Minute)
+	}
+	if !w.t.Failed() {
+		w.operation("a move to wait there", func() { w.move(v1alpha1.ThenWait); w.run("") })
+		w.once()
+		w.expectPhase()
+	}
+}
+
+// changeSetting has somebody turn the setting on or off that the account's
+// servers wait in the rescue system.
+func (w *walk) changeSetting() {
+	w.t.Helper()
+	w.required = !w.required
+	required := w.required
+	w.s.changeAccount(w.t, w.key.Namespace, "rescue", func(a *v1alpha1.MeshiAccount) {
+		a.Spec.Acquisition = &v1alpha1.AcquisitionSpec{Enabled: true, Rescue: &v1alpha1.RescueSpec{Required: &required}}
+	})
+	w.events = append(w.events, fmt.Sprintf("the account requires the rescue system: %t", required))
+}
+
+// changesSetting has somebody change the setting in some of the events: before
+// it, or while meshi is about to write the host the first time in it. What it
+// returns runs after the event: the look at the host that the manager's watch
+// of the accounts brings.
+func (w *walk) changesSetting() (settled func()) {
+	w.t.Helper()
+	switch w.setting.IntN(8) {
+	case 0:
+		w.changeSetting()
+		w.once()
+	case 1:
+		w.beforeWrite = w.changeSetting
+		return func() {
+			if w.beforeWrite != nil {
+				w.beforeWrite = nil
+				w.changeSetting()
+			}
+			w.once()
+		}
+	}
+	return func() {}
+}
+
+// expectInLine checks, after each look of the host controller, also in the middle
+// of an operation, that no write forgot the phase or the condition InRescue, and
+// what the queue of the moves takes from the host: a move counts from its start
+// on, not while it waits; and one that has no place any more only watches a server
+// that meshi neither reset nor started since it asked it to shut down.
+func (w *walk) expectInLine() {
+	w.t.Helper()
+	const rule = "what every write keeps in line"
+	h := w.host()
+	if want := v1alpha1.ComputePhase(h); h.Status.Phase != want {
+		w.bad(rule, "the host is %s, and is to be %s: %+v", h.Status.Phase, want, h.Status.LastOperation)
+	}
+	state, why := v1alpha1.RescueState(h)
+	if c := v1alpha1.InRescueCondition(h); c != nil && (c.Reason != state || c.Message != why) {
+		w.bad(rule, "the condition says %s, %q, and the host %s, %q: %+v", c.Reason, c.Message, state, why, h.Status.LastOperation)
+	}
+	now, op := w.clock.Now(), h.Status.LastOperation
+	counted := movesOf(h, now.Add(time.Second), now)
+	if v1alpha1.Moving(h) {
+		if _, ok := counted[op.ID]; !ok && now.Sub(op.StartedAt.Time) < moveHour {
+			w.bad(rule, "the queue does not count a move that is under way: %+v", op)
+		}
+		// (a request that the ISP refuses does nothing, and is among those that it was
+		// asked for)
+		watched := onlyWatched(op) && !w.turnedDown
+		for _, did := range w.asked()[w.began:] {
+			if what, _, _ := strings.Cut(did, ": "); watched && what != pressed && !strings.HasSuffix(what, bySomebody) {
+				w.bad(rule, "a move has no place in the queue any more, and meshi did more than ask the server to shut down: %q", did)
+			}
+		}
+	} else if req := v1alpha1.MoveAsked(h); req != nil {
+		if _, ok := counted[req.ID]; ok {
+			w.bad(rule, "the queue counts a move that waits: %+v", op)
+		}
+	}
+}
+
+// expectPhase checks the condition InRescue and the phase, whatever happened
+// before.
+//
+// The rules: a host of an account that does not require the rescue system has no
+// condition, and the phase that it had before there was the setting. One that is
+// held is Held in every account. Of any other account it is Available where the
+// host says that its server waits there ready, and nothing else keeps it, and only
+// there; and then the server runs that very
+// rescue system, unless somebody restarted it at its provider and meshi could
+// not see that yet: the loop looks every 10 minutes.
+func (w *walk) expectPhase() {
+	w.t.Helper()
+	const rule = "whether the host is Available"
+	h := w.host()
+	c, phase, said := v1alpha1.InRescueCondition(h), h.Status.Phase, h.Status.Waiting
+	if !w.required {
+		if want := v1alpha1.PhaseWithoutRescue(h); c != nil || phase != want {
+			w.bad(rule, "%s with the condition %+v of an account that does not require it, want %s", phase, c, want)
+		}
+		return
+	}
+	if c == nil {
+		w.bad(rule, "%s without a condition of an account that requires the rescue system", phase)
+		return
+	}
+	free := v1alpha1.DisksFreeCondition(h)
+	ready := said.State == v1alpha1.WaitingReady
+	want := v1alpha1.HostPending
+	switch {
+	case h.Spec.Hold != nil:
+		want = v1alpha1.HostHeld
+	case ready && !v1alpha1.AwaitsAcquisition(h) && free != nil && slices.Contains([]string{v1alpha1.DisksFreeBlank, v1alpha1.DisksFreeFreed, v1alpha1.DisksFreeDecided}, free.Reason):
+		want = v1alpha1.HostAvailable
+	}
+	if phase != want || c.Reason != string(said.State) || (c.Status == metav1.ConditionTrue) != ready {
+		w.bad(rule, "%s, and the condition says %s, %s; the host says that its server is %s, and its disks are %+v; want %s", phase, c.Status, c.Reason, said.State, free, want)
+	}
+	if ready && !w.unnoticed && !w.inPinned(said) {
+		w.bad(rule, "%s, and the server runs %s, not the rescue system that it waited in", phase, w.runs())
+	}
+}
+
 // broken breaks the way to the server, and says how.
 func (w *walk) broken() string {
 	if how := oneOf(w, waySilent, wayNoKey); how == waySilent {
@@ -308,10 +487,13 @@ func (w *walk) broken() string {
 	return "something takes the connections and shows no host key"
 }
 
-// runs is the system that the server runs, once it booted or shut down.
+// runs is the system that the server runs, once it booted or shut down. One whose
+// disks an installer left half-written does not come up from them: it goes on
+// booting.
 func (w *walk) runs() string {
-	for end := time.Now().Add(waitTimeout); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-		if s := w.srv.System(); s != installtest.SystemBooting && s != installtest.SystemStopping {
+	for start := time.Now(); time.Since(start) < waitTimeout; time.Sleep(5 * time.Millisecond) {
+		s := w.srv.System()
+		if s != installtest.SystemBooting && s != installtest.SystemStopping || s == installtest.SystemBooting && w.halfWritten != "" && time.Since(start) > time.Second {
 			return s
 		}
 	}
@@ -323,11 +505,24 @@ func inMemory(system string) bool {
 	return system == installtest.SystemRescue || system == installtest.SystemImage
 }
 
-// runningIn is the host key of the rescue system that the server runs; "" where
-// it runs none. Each start of one makes a new key.
+// onDisks says whether the server runs its own system: the one that it had, or
+// the one that an install put on its disks.
+func onDisks(system string) bool {
+	return system == installtest.SystemRunning || system == installtest.SystemInstalled
+}
+
+// runningIn is the host key of the rescue system that the server runs, once it
+// booted or shut down; "" where it runs none. Each start of one makes a new key.
 func (w *walk) runningIn() string {
-	if runs := w.runs(); inMemory(runs) {
-		return ssh.FingerprintSHA256(w.srv.HostKeys(runs)[0])
+	w.runs()
+	return w.rescueHost.runningIn()
+}
+
+// runningIn is the host key of the rescue system that the server runs; "" where
+// it runs none.
+func (d *rescueHost) runningIn() string {
+	if runs := d.srv.System(); inMemory(runs) {
+		return ssh.FingerprintSHA256(d.srv.HostKeys(runs)[0])
 	}
 	return ""
 }
@@ -400,7 +595,7 @@ func (w *walk) refused(times int) {
 	if w.rng.IntN(2) == 0 {
 		f.Status, f.Code = http.StatusBadGateway, ""
 	}
-	w.refuse = times == 0
+	w.refuse, w.turnedDown = times == 0, true
 	w.fail(f)
 }
 
@@ -421,7 +616,7 @@ func (w *walk) asBefore() {
 	w.stopped, w.stopEffect, w.stopRecord, w.atEffect = false, "", nil, nil
 	w.srv.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = false })
 	w.srv.Cut(0)
-	w.hard, w.slow, w.downAt, w.refuse, w.deaf, w.silent = false, 0, time.Time{}, false, false, false
+	w.hard, w.slow, w.downAt, w.refuse, w.turnedDown, w.deaf, w.silent = false, 0, time.Time{}, false, false, false, false
 	w.ignoreButton(false)
 	if w.typ == cloudType {
 		w.cloud.ClearFailures()
@@ -442,7 +637,9 @@ func (w *walk) asBefore() {
 // went off stays off where the ISP starts it for no request.
 // The host, or the operation, says so then:
 // Unknown for a server that was off, which no later failure starts either, and
-// Leaving for one that was in use, which the next one brings back.
+// Leaving for one that was in use, which the next one brings back. An install that
+// fails once it may have written leaves the server where it is, and one that goes
+// through leaves it in the new system.
 //
 // The other rule: it does not reset the server's own running system, or switch it
 // off hard, unless whoever asked for the operation allowed that, a person decided
@@ -460,10 +657,11 @@ func (w *walk) operation(what string, do func()) {
 		w.meddle()
 	}
 	may, asked := w.hard || w.nothingToLose(), len(w.asked())
+	w.began = asked
 	before := w.runs()
 	w.wasIn = w.runningIn()
 	hidden := w.wasIn != "" && w.wasIn == w.unseen
-	wasInUse := w.inUse || before == installtest.SystemRunning && w.visible()
+	wasInUse := w.inUse || onDisks(before) && w.visible()
 	if w.rng.IntN(3) == 0 {
 		after := 1 + w.rng.IntN(22)
 		w.mu.Lock()
@@ -471,39 +669,54 @@ func (w *walk) operation(what string, do func()) {
 		w.mu.Unlock()
 		what += fmt.Sprintf(", and meshi stops after its write %d", after)
 	}
+	sees := w.sees()
 	do()
 	w.between = nil
 	if w.byISP != "" {
 		what += fmt.Sprintf(", and somebody %s at the ISP meanwhile, %d looks before the end", w.byISP, w.since)
 	}
-	if w.byISP != "" && (w.since < 2 || w.silent) {
+	unseen := w.byISP != "" && (w.since < 2 || w.silent)
+	if unseen {
 		w.unseen = w.runningIn()
 	}
 	ignores, refuses, deaf := false, w.refuse, w.deaf
 	w.srv.Configure(func(o *installtest.Options) { ignores = o.ResetDoesNotTake })
 	w.asBefore()
+	sees()
+	w.unnoticed = w.unnoticed || unseen
 	h := w.note(what)
-	may = may || w.nothingToLose()
+	after, op, said := w.runs(), h.Status.LastOperation, h.Status.Waiting
+	installs := op.Action == v1alpha1.ActionInstall
+	// (an install resets what runs by the decision that it was given; one that went
+	// through or may have written has used that up, and holds the host)
+	took := installs && h.Spec.Hold != nil && h.Spec.Hold.OperationID == op.ID
+	may = may || took || w.nothingToLose()
 	for _, did := range w.asked()[asked:] {
 		cut, ran, _ := strings.Cut(did, ": ")
-		if _, others := strings.CutSuffix(cut, bySomebody); others || ran != installtest.SystemRunning || cut == pressed || cut == started {
+		if _, others := strings.CutSuffix(cut, bySomebody); others || !onDisks(ran) || cut == pressed || cut == started {
 			continue
 		}
 		if !may {
 			w.bad("what an operation cuts off", "%s, and nobody allowed that", did)
 		}
 	}
-	after, op, said := w.runs(), h.Status.LastOperation, h.Status.Waiting
 	stays := func(runs v1alpha1.WaitingRuns) bool {
 		return (w.typ == cloudType || ignores || deaf && before == installtest.SystemOff) && inMemory(after) && said.Runs == runs && said.OperationID == op.ID
 	}
-	if op.State == v1alpha1.OperationFailed {
+	wrote := took && op.State == v1alpha1.OperationFailed
+	if installs && w.byISP == "" && ((op.State == v1alpha1.OperationSucceeded) != (after == installtest.SystemInstalled) || wrote && after != installtest.SystemImage) {
+		w.bad(rule, "the install ended %s, and the server runs %s", op.State, after)
+	}
+	if wrote {
+		w.halfWritten = w.runningIn()
+	}
+	if op.State == v1alpha1.OperationFailed && !wrote {
 		switch {
 		case w.byISP != "", hidden:
-		case before != installtest.SystemRunning && after == installtest.SystemRunning && !wasInUse:
+		case !onDisks(before) && onDisks(after) && !wasInUse:
 			w.bad(rule, "it started the old system, and nobody asked for that")
-		case before == installtest.SystemRunning && after == installtest.SystemOff && refuses && strings.HasSuffix(op.Message, "; "+leftText(leftOff)):
-		case before == installtest.SystemRunning && after != installtest.SystemRunning && wasInUse && !stays(v1alpha1.WaitingRunsLeaving):
+		case onDisks(before) && after == installtest.SystemOff && refuses && strings.HasSuffix(op.Message, "; "+leftText(leftOff)):
+		case onDisks(before) && after != before && wasInUse && !stays(v1alpha1.WaitingRunsLeaving):
 			w.bad(rule, "the server's own system was in use, and it runs %s now", after)
 		case before == installtest.SystemOff && after != installtest.SystemOff && !stays(v1alpha1.WaitingRunsUnknown):
 			w.bad(rule, "the server was off, and it runs %s now", after)
@@ -516,8 +729,11 @@ func (w *walk) operation(what string, do func()) {
 		// (meshi knows it by the host keys that it had before the move, too)
 		w.inUse = wasInUse || op.State == v1alpha1.OperationSucceeded || !v1alpha1.MayBeInRescue(h)
 	default:
-		// (one that waits there again is not in use any more)
-		w.inUse = wasInUse && inMemory(after) && !v1alpha1.MayBeInRescue(h)
+		// (one that waits there again is not in use any more; and one that ran its
+		// own system was in use where the operation saw another host key than the
+		// rescue system's, although nobody can tell whose that is)
+		saw := before == installtest.SystemRunning && stays(v1alpha1.WaitingRunsLeaving)
+		w.inUse = (wasInUse || saw) && inMemory(after) && !v1alpha1.MayBeInRescue(h)
 	}
 	w.expectTold(op.Message, after)
 	if said.OperationID == op.ID {
@@ -656,10 +872,11 @@ func (w *walk) power(action string) {
 		effect = nonEmpty(effect, "reset")
 		w.stopped, w.stopEffect, w.atEffect = false, fmt.Sprintf("%s %d", effect, w.srv.Count(effect)+1), nil
 	}
-	asked := w.clock.Now()
+	asked, sees := w.clock.Now(), w.sees()
 	w.ask(action, nil)
 	w.run("")
 	w.asBefore()
+	sees()
 	h, after := w.note(action+", "+how), w.runs()
 	restart := false
 	switch action {
@@ -674,7 +891,9 @@ func (w *walk) power(action string) {
 		w.inUse = false
 	} else if restart {
 		w.inUse = true
-		if in := w.runningIn(); in != w.inVain || asked.Before(w.askedAt.Add(backLimit)) {
+		// (where the host says already that a restart before took it out of the
+		// rescue system it runs, that one goes on counting)
+		if in := w.runningIn(); in != w.inVain || asked.Before(w.askedAt.Add(backLimit)) || mayRunThere(was.Status.Waiting) {
 			w.inVain, w.askedAt = in, asked
 		}
 		if v1alpha1.MayBeInRescue(h) {
@@ -685,6 +904,21 @@ func (w *walk) power(action string) {
 		w.bad(rule, "nobody asked for the server's own system, and an operation that fails would start it")
 	}
 	w.expectSaid(h)
+}
+
+// sees starts to watch what meshi does to the server. What it returns says at
+// the end that meshi knows what the server runs, where it restarted the server
+// or logged in to a system that shows which one it is. An operation that the ISP
+// refuses before that leaves what the host said.
+func (w *walk) sees() func() {
+	targets, _ := w.logins.seen()
+	restarts := w.srv.Count("reset")
+	return func() {
+		now, _ := w.logins.seen()
+		if w.srv.Count("reset") > restarts || len(now) > len(targets) && w.visible() {
+			w.unnoticed = false
+		}
+	}
 }
 
 // atProvider is somebody who restarts the server at its provider, or switches it
@@ -698,6 +932,7 @@ func (w *walk) atProvider() {
 		does = oneOf(w.isp, resetsIt, cutsIt, cyclesIt)
 	}
 	w.atISP(does)
+	w.unnoticed = true
 	h := w.note("somebody " + w.byISP + " at the ISP")
 	w.inUse = w.asSaid(h)
 	w.expectSaid(h)
@@ -731,7 +966,7 @@ func (w *walk) did(what, ran string) {
 func (w *walk) ended() string {
 	how := pressed
 	for _, did := range w.asked() {
-		if cut, ran, _ := strings.Cut(did, ": "); ran == installtest.SystemRunning {
+		if cut, ran, _ := strings.Cut(did, ": "); onDisks(ran) {
 			how = strings.TrimSuffix(cut, bySomebody)
 		}
 	}
@@ -748,20 +983,34 @@ func (w *walk) ended() string {
 // nothing came of it. A system that refuses the login counts as another one from
 // then on, and gets the password where the account allows that. And where somebody
 // restarted the server at the ISP into the rescue system that an operation had armed,
-// as that ended or while nothing answered it, the host says what held before. How
-// the system on the disks ended is only said of a server that is in the rescue
-// system as far as anybody saw.
+// as that ended or while nothing answered it, the host says what held before. After
+// an install that may have written the host says that, and its operation where the
+// server is. A later operation whose reset does nothing takes that rescue system for
+// the server's own system in its message, as it answers with the key from before, and
+// leaves it alone. Why an operation failed tells of the time before its cleanup: where
+// somebody restarted the server at the ISP meanwhile, only what the message says from
+// there on is about the server now. How the system on the disks ended is only said of a
+// server that is in the rescue system as far as anybody saw.
 func (w *walk) expectSaid(h *v1alpha1.MeshiHost) {
 	w.t.Helper()
-	op, said, in := h.Status.LastOperation, h.Status.Waiting, w.runningIn()
-	counts := in != "" && (in == w.inVain && !w.clock.Now().Before(w.askedAt.Add(backLimit)) || in == w.unseen)
-	if in != "" && !counts {
-		if !mayRunThere(said) {
+	op, said := h.Status.LastOperation, h.Status.Waiting
+	// inRescue says whether the server is in the rescue system in at a time, and
+	// does not count as one that left it, or that nobody at meshi saw there
+	inRescue := func(in string, at time.Time) bool {
+		return in != "" && in != w.unseen && (in != w.inVain || at.Before(w.askedAt.Add(backLimit)))
+	}
+	in := w.runningIn()
+	if inRescue(in, w.clock.Now()) {
+		if !mayRunThere(said) && !(w.runs() == installtest.SystemImage && strings.Contains(said.Message, "half-written")) {
 			w.bad("what the host says", "%q, and the server runs a rescue system", said.Message)
 		}
-		for _, message := range []string{said.Message, op.Message} {
+		ended := op.Message
+		if _, left, cleaned := strings.Cut(ended, "; cleanup"); cleaned && w.byISP != "" {
+			ended = left
+		}
+		for _, message := range []string{said.Message, ended} {
 			for _, own := range []string{startedOwn, "own system answers", "own system runs again", "the server's own system runs"} {
-				if strings.Contains(message, own) {
+				if strings.Contains(message, own) && (in != w.halfWritten || message != ended) {
 					w.bad("what the host says", "%q, and the server runs a rescue system", message)
 				}
 			}
@@ -772,22 +1021,24 @@ func (w *walk) expectSaid(h *v1alpha1.MeshiHost) {
 	case said.Clean == nil:
 	case !v1alpha1.StillInRescue(h) || h.Status.Power == v1alpha1.PowerOff:
 		w.bad("how the server's own system ended", "the host says that it shut down: %t, and does not know that the server is in the rescue system since", *said.Clean)
-	case runs != installtest.SystemRunning && how != wasUnseen && *said.Clean != (how == pressed):
+	case !onDisks(runs) && how != wasUnseen && *said.Clean != (how == pressed):
 		w.bad("how the server's own system ended", "the host says that it shut down: %t, and it ended by %s", *said.Clean, how)
 	}
 	if in != "" && slices.Contains(said.OwnKeys, in) {
 		w.bad("which host keys are the server's own", "%q, and the rescue system that runs there has one of them", said.OwnKeys)
 	}
-	if key := h.Status.Inspection.HostKey; key != "" && !slices.ContainsFunc(w.srv.HostKeys(installtest.SystemRunning), func(k ssh.PublicKey) bool { return ssh.FingerprintSHA256(k) == key }) {
+	own := slices.Concat(w.srv.HostKeys(installtest.SystemRunning), w.srv.HostKeys(installtest.SystemInstalled))
+	if key := h.Status.Inspection.HostKey; key != "" && !slices.ContainsFunc(own, func(k ssh.PublicKey) bool { return ssh.FingerprintSHA256(k) == key }) {
 		w.bad("which host key is recorded", "%s is none of the server's own system", key)
 	}
 	targets, _ := w.logins.seen()
-	for _, to := range targets[w.looked:] {
-		if in != "" && !counts && to.Password != "" && to.PasswordToNewHostKey && to.KnownHostKey == "" && to.PasswordHeld == "" {
-			w.bad("where the password goes", "to a new host key, and the server runs a rescue system")
+	ran, at := w.logins.where()
+	for i, to := range targets[w.read:] {
+		if i += w.read; inRescue(ran[i], at[i]) && to.Password != "" && to.PasswordToNewHostKey && to.KnownHostKey == "" && to.PasswordHeld == "" {
+			w.bad("where the password goes", "to a new host key, and the server ran a rescue system")
 		}
 	}
-	w.looked = len(targets)
+	w.read = len(targets)
 }
 
 // told is what a message says of how an operation left the server, and what the
@@ -810,7 +1061,7 @@ var told = map[string]func(runs string) bool{
 }
 
 func isOffNow(runs string) bool { return runs == installtest.SystemOff }
-func isOwnNow(runs string) bool { return runs == installtest.SystemRunning }
+func isOwnNow(runs string) bool { return onDisks(runs) }
 func isOnNow(runs string) bool  { return runs != installtest.SystemOff }
 
 // expectTold checks what a message says of the server right after the operation: not

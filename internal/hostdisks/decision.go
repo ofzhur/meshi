@@ -138,6 +138,10 @@ type Verdict struct {
 	At  *metav1.Time
 	// Expires is when the decision runs out; nil when it does not, or has.
 	Expires *time.Time
+	// Again is when to judge at the latest once more: when it runs out, or
+	// would if meshi did not find the server ready in the rescue system again
+	// until then. nil when time changes nothing.
+	Again *time.Time
 	// Words say what the decision does (Describe); empty without one.
 	Words string
 }
@@ -152,6 +156,8 @@ type Verdict struct {
 // A decision of the way keep that an install used is for that install alone:
 // once it went through, the decision is about a system that is gone; until
 // then neither its age nor what a look finds takes it back (Unfinished).
+// Nor does the age of any decision while meshi sees the server ready in the
+// ISP's rescue system (Ends).
 func Free(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) Verdict {
 	looked, word := false, disks.NotLooked
 	var kept *v1alpha1.DiskDecision
@@ -166,13 +172,22 @@ func Free(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) Verd
 			}
 		}
 	}
-	if kept != nil && Unfinished(h, d) != nil {
+	var next *time.Time
+	switch {
+	case kept == nil:
+	case Unfinished(h, d) != nil:
 		if kept = kept.DeepCopy(); !overAndDone(check) {
 			check = nil
 		}
 		kept.Expires = nil
+	default:
+		next = again(h, kept, now)
+		end := Ends(h, kept, now)
+		kept = kept.DeepCopy()
+		kept.Expires = end
 	}
 	v := judge(looked, word, kept, check, now)
+	v.Again = next
 	if v.Way == disks.WayKeep && installedWith(h, kept) {
 		v.State, v.Status, v.Reason = v1alpha1.DecisionChanged, metav1.ConditionFalse, v1alpha1.DisksFreeChanged
 		v.Message = v1alpha1.Title(h) + " was installed with this decision already: look at it and decide again"

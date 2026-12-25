@@ -15,6 +15,7 @@ import { formatDiskSize, plural } from './format';
 import { heldRefusal, holderText } from './hold';
 import { PROJECT_URL } from './project';
 import { newHostKeyProblem } from './rescue';
+import { busyProblem } from './power';
 import { isOperationActive } from './status';
 
 /** The steps of install, as the host controller names them. */
@@ -228,7 +229,8 @@ export function clockTime(at: string | null): string {
  */
 export function installProblem(host: HostDetail, account: Account | undefined, canWriteAccount: boolean): string | null {
   const caps = host.accountCapabilities;
-  if (isOperationActive(host.lastOperation?.state)) return 'An operation is running on this host';
+  const busy = busyProblem(host);
+  if (busy) return busy;
   if (host.phase === 'Claimed') return 'Never on a claimed host, also not with force';
   if (host.phase === 'Missing') return 'The account does not list the server';
   // held after an install it can be installed again

@@ -186,6 +186,71 @@ func TestShutDownGoesOffAgain(t *testing.T) {
 	}
 }
 
+// TestShutDownWaitedOnce: a server waited in the rescue system once, and somebody
+// had it start from its disks again. The next move shuts it down and leaves it off:
+// the provider takes no start for as long as meshi asks for it, or the server goes
+// off each time that it starts. Its host says so, and not what held before.
+func TestShutDownWaitedOnce(t *testing.T) {
+	s := needSuite(t)
+	for _, typ := range bothTypes {
+		for name, tc := range map[string]struct {
+			required bool
+			leave    func(*rescueHost)
+			says     string
+		}{
+			"no start is taken": {true, func(d *rescueHost) {
+				answer := refusals["no"][typ]
+				d.refuses = func(int) *fakeAnswer {
+					if call := d.calls[len(d.calls)-1]; strings.HasPrefix(call, "POST /reset/") || strings.HasSuffix(call, "/actions/poweron") {
+						return &answer
+					}
+					return nil
+				}
+			}, "failed"},
+			"it goes off again": {false, func(d *rescueHost) {
+				starts := d.srv.Count("power-on")
+				d.looked = func() {
+					if d.srv.Count("power-on") > starts {
+						starts++
+						d.awaitBoot()
+						d.srv.PowerOff()
+					}
+				}
+				d.removeRequest()
+			}, "was cancelled"},
+		} {
+			t.Run(string(typ)+", "+name, func(t *testing.T) {
+				t.Parallel()
+				d := s.rescueHost(t, rescueSetup{typ: typ, account: func(a *v1alpha1.MeshiAccount) { a.Spec.Acquisition = requires(tc.required) }})
+				d.waiting()
+				d.move(v1alpha1.ThenBack)
+				if w := d.run("").Status.Waiting; w.Message != "admin started it from its disks" {
+					t.Fatalf("the host says %+v", w)
+				}
+				d.clock.Add(time.Hour)
+				req := d.move(v1alpha1.ThenWait)
+				d.until("the server is off", func(h *v1alpha1.MeshiHost) bool { return recordOf(h).isOff() })
+				tc.leave(d)
+				h := d.run("")
+				d.looked = nil
+				d.expectServer(installtest.SystemOff)
+				d.expectTruth(h)
+				op, w := h.Status.LastOperation, h.Status.Waiting
+				if op.State != v1alpha1.OperationFailed || !strings.HasSuffix(op.Message, "; "+leftText(leftOff)) {
+					t.Errorf("ended %s: %s", op.State, op.Message)
+				}
+				says := "a restart into the rescue system that admin asked for " + tc.says + ", and it is off: switch it on, or try again"
+				if w.State != v1alpha1.WaitingNotThere || w.Message != says || w.Runs != "" || w.OperationID != req.ID {
+					t.Errorf("the host says %+v, want %q", w, says)
+				}
+				if tc.required {
+					d.expectState(v1alpha1.InRescueNotThere, says)
+				}
+			})
+		}
+	}
+}
+
 // cleansUp has somebody cancel a move right after the request to shut down, whose
 // server runs on for now, and goes on until the cleanup is at that step.
 func (d *rescueHost) cleansUp(then, step string) {

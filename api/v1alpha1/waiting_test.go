@@ -11,7 +11,7 @@ import "testing"
 // where nobody knows which system it runs, unless somebody asked for its own. An
 // install that keeps the data is refused while the server is there, and a state
 // or a word of a later meshi stands in nobody's way. None of them has a word in
-// the host's phase.
+// the phase of a host whose account does not require the rescue system.
 func TestWaitsInRescue(t *testing.T) {
 	const keeps = " in the rescue system, and an install that keeps the data starts from the system on its disks: start it from its disks first"
 	for _, tt := range []struct {

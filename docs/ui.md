@@ -291,6 +291,22 @@ The hosts page (`/`) is the inventory: every server of the accounts in
 the chosen namespace but the archived ones. The count at the top right says how many hosts
 there are, or how many match the filters (`Matching: 7 hosts`).
 
+Above the table the page may ask **what `Available` is to mean** in an account.
+It asks once for each account that nobody has answered for, and only people
+who may change that account: `In this account Available does not mean that a
+server is ready for an install: it may run its own system, or be off.`
+
+- **Have them wait in the rescue system…** opens the account's dialog at
+  [the box for it](#editing-an-account). Nothing changes before you save.
+- **Leave it as it is** changes no host, and the question is gone. Where
+  somebody else has answered meanwhile, their answer stays, and the UI says
+  so. The focus goes on to the next question, or to the heading of the page.
+
+It asks about three accounts at most, and says how many more there are on
+the [accounts page](#accounts), where each account's card asks too
+([servers that wait in the rescue
+system](accounts.md#servers-that-wait-in-the-rescue-system)).
+
 ### Summary cards
 
 - **Hosts**: how many, how many are on, off or of unknown power, and a
@@ -303,7 +319,12 @@ there are, or how many match the filters (`Matching: 7 hosts`).
   their disks` counts the hosts whose disks somebody is to [decide
   about](hosts.md#what-happens-to-a-servers-disks), and leads to them.
   `Missing` hosts are not counted, but the list shows them too, with
-  their phase.
+  their phase. `Rescue system: 9 ready, 1 moving, 2 not there` counts the
+  servers that somebody moved to the ISP's rescue system, and those whose
+  account wants them there; each number leads to its hosts. Of the
+  `Available` hosts the bar has only those in green whose servers [are ready
+  there](#available-in-two-forms). The count is green where all of them are,
+  and hovering over it says how many.
 - **Capacity**: cores, threads, memory and disk of the hosts that are
   neither archived nor `Missing`.
 - **Monthly cost**: the prices of the hosts that are neither archived
@@ -332,7 +353,7 @@ columns:
 
 | Column | Shows |
 |---|---|
-| Phase | `Pending`, `Available`, `Maintenance`, `Held`, `Claimed` or `Missing`; on a [held host](hosts.md#held-hosts-and-release), also one that is `Missing`, hover over it to see who holds it and why; beside it, on a host that waits, [what it waits for](#the-words-beside-the-phase); archived hosts are on the [archive](#the-archive) |
+| Phase | `Pending`, `Available` ([in two forms](#available-in-two-forms)), `Maintenance`, `Held`, `Claimed` or `Missing`; on a [held host](hosts.md#held-hosts-and-release), also one that is `Missing`, hover over it to see who holds it and why; beside it [what the host waits for, or what its server runs](#the-words-beside-the-phase); archived hosts are on the [archive](#the-archive) |
 | Power | `on`, `off` or `unknown` |
 | Account | the host's account |
 | Provider | the ISP and its product, `Hetzner Robot` or `Hetzner Cloud`, after the ISP's mark: its initial in a plain badge, `H` for Hetzner |
@@ -356,6 +377,18 @@ columns:
   page** (25, 50, 100 or 250; 50 at first, kept in this browser) and
   the arrows to the previous and next page.
 
+### Available, in two forms
+
+`Available` is green only where the server is ready for an install right
+now: it [waits in the ISP's rescue
+system](#a-server-that-waits-in-the-rescue-system). It is grey for every
+other host, whose server runs its own system, has empty disks or is off.
+Both may be installed on. The words beside the phase say which it is.
+
+An account can want [all its servers in the rescue
+system](accounts.md#servers-that-wait-in-the-rescue-system). Its hosts are
+`Pending` in place of the grey `Available`.
+
 ### The words beside the phase
 
 A host that waits for something says so in a few words beside its phase,
@@ -366,14 +399,21 @@ step.
 | Words | What the host waits for | They lead to |
 |---|---|---|
 | `reading its details` | meshi has not read the server's details at the ISP yet. You do nothing | |
+| `moving to the rescue system` | Somebody asked that its server wait there, and it is on its way | the panel **Rescue system** |
+| `waits to move to the rescue system: it is next`, `...: 2 moves are before it` | The same, and the move waits for [its turn](hosts.md#one-move-after-another) | the panel **Rescue system** |
 | `look at it first` | The server [was there before](concepts.md#servers-that-were-there-before) its account's acquisition was turned on, and nobody has looked at it | [the next step](#servers-that-were-there-before) |
-| `looked at: take it or leave it alone` | The same, and somebody has looked at it | [the next step](#servers-that-were-there-before) |
+| `looked at: take it or leave it alone`; `looked at: make it ready or leave it alone` where the account wants its servers in the rescue system, unless its data is to be kept | The same, and somebody has looked at it | [the next step](#servers-that-were-there-before) |
 | `waiting for acquisition`, `acquiring`, `acquisition failed`, `ruled out` | Its [acquisition](hosts.md#acquisition) | the panel **Acquisition** |
 | `does not answer in the rescue system` | Its server was left in the ISP's rescue system, and [nothing answers there](#a-server-that-waits-in-the-rescue-system) | the panel **Rescue system** |
+| `the move to the rescue system failed` | Beside `Pending`, where its account wants its server there: the last move failed. Hover over the words for why | the panel **Rescue system** |
+| `not in the rescue system` | Beside `Pending`: its account wants its server there, and somebody is to [make it ready](#a-server-that-waits-in-the-rescue-system). Not said of a server whose data is to be kept: that does not help it | the panel **Rescue system** |
+| `cannot wait in the rescue system` | The same, and the server has no IPv4 address: leave it alone | the panel **Rescue system** |
 | `decide about its disks` | Somebody is to [decide about its disks](hosts.md#what-happens-to-a-servers-disks) | the panel **What happens to its disks** |
 | `its data is to be kept` | A decision [keeps its data](hosts.md#keeping-the-data), so the server is for nobody else | the panel **What happens to its disks** |
 | `decided, not free for others` | Somebody decided about its disks, but not that others may use the server | the panel **What happens to its disks** |
-| `ready in the rescue system` | An install: its server [waits in the ISP's rescue system](#a-server-that-waits-in-the-rescue-system) | the panel **Rescue system** |
+| `ready in the rescue system`; `ready in the rescue system, not free for others` where somebody decided for an install of their own only | An install: its server [waits in the ISP's rescue system](#a-server-that-waits-in-the-rescue-system) | the panel **Rescue system** |
+| `runs its own system`, `is off`, `not in the rescue system`, `being acquired through the rescue system` | Nothing. Beside `Available` they say what its server does | the panel **Rescue system**, where the server was moved there before |
+| `in the rescue system, not ready`, `may be in the rescue system` | Nothing, beside `Available`: its server was left there and is not ready, or nobody knows which system runs | the panel **Rescue system** |
 
 A host shows one of them, the first in this order that applies. Where its
 server is ready in the rescue system and one of the three about the disks
@@ -396,10 +436,14 @@ The bar above the table narrows the list. Everything combines.
   or description. Press `/` to jump into it (when no other field has the
   focus), Escape to clear it.
 - **Account**, **Provider**, **Location**, **Phase**, **Power**,
-  **Acquisition** and **Disks** each choose one value, or all. **Disks**
+  **Acquisition**, **Disks** and **Rescue system** each choose one value,
+  or all. **Disks**
   goes by [what is on them](hosts.md#what-is-on-the-disks): `has data`,
   `cannot tell`, `old system only`, `looks empty` or `not looked at`,
-  and `waits for a decision about its disks`.
+  and `waits for a decision about its disks`. **Rescue system** goes by
+  where the server is: `ready`, `moving`, `does not answer` or `not there,
+  though it was or should be`. A server that nobody ever moved there, and
+  whose account does not want it there, has none of them.
   **Provider** offers
   every provider meshi supports and any other its hosts have, by name
   (`Hetzner Cloud`, `Hetzner Robot`); the page's address keeps the
@@ -432,6 +476,7 @@ address. A link opens the same view, and the browser's Back, or
 | `power` | `power=off` | comma-separated for several |
 | `acquisition` | `acquisition=waiting,ruledOut` | comma-separated for several: `waiting`, `inProgress`, `failed`, `ruledOut`, `acquired`, `overridden`, `grandfathered`, `notRequired` |
 | `disks` | `disks=has-data,cannot-tell` | comma-separated for several: `has-data`, `cannot-tell`, `old-system`, `blank`, `not-looked`, and `decide` for the hosts that wait for a decision about their disks |
+| `rescue` | `rescue=Ready` | comma-separated for several: `Ready`, `Moving`, `NoAnswer`, `NotThere` |
 | `selector` | `selector=role%3Dworker` | a label selector, URL-encoded |
 | `sort` | `sort=-memory` | column IDs, `-` for descending, comma-separated: `account,-memory` |
 | `page` | `page=2` | from 1; none for the first page |
@@ -550,10 +595,15 @@ page says what comes next and has the buttons for it:
    server's own login](#a-servers-own-login).
 2. `This server was there before, and has been looked at: take it or
    leave it alone.` **Acquire** takes it: meshi logs in once more and
-   checks the hardware.
+   checks the hardware. Where the account wants its servers in the [rescue
+   system](#a-server-that-waits-in-the-rescue-system), **Make ready for an
+   install…** stands in its place and takes the server as well, unless its
+   data is to be kept.
 
 A server without an IPv4 address meshi cannot look at. There **Accept…**
-is the button of both steps.
+is the button of both steps. It is not there where the account wants its
+servers in the rescue system: such a server cannot wait there, and is left
+alone.
 
 **Leave alone…** is there in both steps. It opens the dialog of **⋮ →
 Leave this server alone…** ([held hosts](#held-hosts)).
@@ -583,7 +633,7 @@ right ask meshi for an [operation](hosts.md#operations):
 | **⋮ → Reset…** | always | yes, and you type the host's object name |
 | **⋮ → Acquire through rescue…** | with `hosts.update` too; off, with the reason, on a claimed host, on a server [left alone](#held-hosts) and where the rescue system would not let meshi in | yes, and you type the host's object name |
 | **⋮ → Install OS…** | with `hosts.install` too; off, with the reason, where the API would refuse the install | a dialog of up to three pages; the last one wants the host's object name typed ([installing a system](#installing-a-system)) |
-| **⋮ → Open the account's SSH settings…** | with `accounts.write` too, where one of the two items above is off because a Hetzner Cloud account does not trust a rescue system's first host key | no; it opens [the account's dialog](#editing-an-account) at that checkbox |
+| **⋮ → Open the account's settings…** | with `accounts.write` too, where one of the two items above is off because a Hetzner Cloud account does not trust a rescue system's first host key | no; it opens [the account's dialog](#editing-an-account) at that checkbox |
 
 **Acquire** and **Accept…** are in the [Acquisition
 panel](#the-panels).
@@ -613,9 +663,8 @@ panel](#the-panels).
   a missing host, when the provider has no rescue system meshi can
   start, when the account has no SSH key, when the server has no IPv4
   address, and when a Hetzner Cloud account has the checkbox **Trust a
-  rescue system's first host key** off (with a password, **Send the
-  password to a new host key**). The reason names the checkbox, and
-  **Open the account's SSH settings…** below leads to it. Without
+  rescue system's first host key** off. The reason names the checkbox, and
+  **Open the account's settings…** below leads to it. Without
   `accounts.write` in the namespace the reason says that an admin can
   turn it on.
 - On a claimed host every power action asks, and offers **Force it**.
@@ -627,7 +676,9 @@ panel](#the-panels).
   system](#a-server-that-waits-in-the-rescue-system), the dialogs that
   switch it off or restart it say that it leaves that.
 - The buttons are off while the host's last operation is pending or
-  running (`An operation is running on this host`), and the power
+  running (`An operation is running on this host`; where it is a move that
+  has not begun, `A move to the rescue system waits for its turn: cancel it
+  first`), and the power
   buttons when the account's provider cannot switch power. Hover over
   a button to see why, or what it does.
 - When the API refuses a request, the dialog stays open with the
@@ -751,9 +802,8 @@ on a claimed or a missing host, on a server somebody left alone, where
 the host's details are not read yet or it is not acquired, where the
 provider has no rescue system meshi can start, on a paused account,
 where the account has no SSH key, where a Hetzner Cloud account has
-the checkbox **Trust a rescue system's first host key** off (with a
-password, **Send the password to a new host key**), and where the
-server has no IPv4 address. For the checkbox, **Open the account's SSH
+the checkbox **Trust a rescue system's first host key** off, and where the
+server has no IPv4 address. For the checkbox, **Open the account's
 settings…** below leads to it. A server with data that nobody decided
 about is not a reason: the dialog asks.
 
@@ -889,8 +939,10 @@ A server can wait in the ISP's rescue system until somebody installs on
 it, with nothing of its own running ([what that
 means](hosts.md#a-server-that-waits-in-the-rescue-system)). To move one
 there, choose **⋮ → Acquire through rescue…** and, under **Afterwards**,
-**Leave it in the rescue system, ready for an install**. The dialog says
-what that means:
+**Leave it in the rescue system, ready for an install**. **Make ready for
+an install…** opens the same dialog with that chosen: it is in the panel
+**Rescue system**, which also a host has whose server never was there, where
+its account wants it there. The dialog says what that means:
 
 - Its own system does not run then.
 - Whoever has the account's key gets in as root; password logins are off.
@@ -902,8 +954,21 @@ hardware. It says how the server stands:
 | Badge | The panel says |
 |---|---|
 | `ready` | since when it is ready for an install, and who asked for it; that an install starts from there, without a restart before it; that whoever has the account's key gets in; and that it starts from its disks after a restart |
+| `lets the old key in` | the same server after the account got [another key](accounts.md#another-key-while-servers-wait), until meshi's next look: the old key gets in, and the new one does not. **Make ready again…** stands in the place of **Install OS…** |
 | `does not answer` | what may be the reason, and since when. meshi goes on checking, and says `ready` again once the server answers |
-| `not there` | how it left the rescue system, such as `it restarted: its own system runs again` or `anna reset it: it starts from its disks`, and when; or why it is not ready there; or that nobody knows which system runs, and what to do |
+| `moving` | that it is on its way there, since when and who asked for it; or that the move waits for its turn, how many of the account are before it, and [what for](hosts.md#one-move-after-another): `it is next: 1 move an hour, as Robot allows 200 requests an hour ...; the next starts at 14:05 UTC at the earliest`. **Cancel…** in the line of the last operation withdraws one that waits |
+| `not there` | how it left the rescue system, such as `it restarted: its own system runs again` or `anna reset it: it starts from its disks`, and when; or why it is not ready there; or that nobody knows which system runs, and what to do; or that nobody moved it there yet, or that the last move did not go through |
+
+Where the account wants its servers there and the host is `Pending` for
+that, the panel says so: `The host is Available only while its server waits
+there: its account says so.`
+
+Where somebody decided to [keep the server's
+data](hosts.md#keeping-the-data), the panel says that the install for that
+starts from the system on its disks, not from the rescue system, that the host
+is not `Available` there, and what to do: install without moving the server
+there, or start it from its disks first where it is there already. The dialog
+says the same before the move, in every account.
 
 While the server is `ready` or `does not answer`, the panel also says how its
 old system ended: `Its old system was shut down cleanly: the server was off
@@ -915,7 +980,12 @@ these.
 meshi checks every 10 minutes while the server is `ready` or `does not
 answer`. The panel also says when meshi last got in, to about half an
 hour. It says so when meshi does not check: while the account is paused,
-on a `Missing` or an archived host, and once the server is `not there`.
+on a `Missing` or an archived host, and once the server is `not there`. One
+that [may still let an older key
+in](accounts.md#another-key-while-servers-wait) is looked at every 10
+minutes all the same, without a login, until another system runs there. So is
+one that only the account's key is missing for: it is `ready` again within 10
+minutes once the account has the key again that the rescue system lets in.
 
 The buttons of the panel:
 
@@ -923,10 +993,17 @@ The buttons of the panel:
   system](#installing-a-system). The install [starts from
   there](hosts.md#an-install-on-a-server-that-waits). While the button is
   off, the reason stands below the buttons.
+- **Make ready for an install…**, on a server that does not wait there,
+  moves it there; **Make ready again…** where a rescue system may run on it
+  that nobody made ready, or that lets only an older key in. The dialog says
+  so where somebody is to decide about the server's disks as well before its
+  host is `Available`. It is not there for a claimed or held host. While the
+  account cannot do that, the button is off, and the reason stands below
+  with the way to the account's settings.
 - **Check again** has meshi log in now, as **Inspect** does. A server that
   is `not there` becomes `ready` when it is there after all, but not in a
-  rescue system that nobody made ready: that takes **Acquire through
-  rescue…**. Where nothing answers, meshi asks the ISP whether the server is
+  rescue system that nobody made ready: that takes **Make ready
+  again…**. Where nothing answers, meshi asks the ISP whether the server is
   on, and the panel says when it is off.
 - **Start from its disks…** resets the server, and its old system starts
   again. It asks first, and you type the host's object name. It is there
@@ -937,9 +1014,11 @@ The buttons of the panel:
   that failed does not have it: use **Reset…** there.
 
 **Check again** and **Start from its disks…** need `hosts.operate`, on a
-claimed host the second one `hosts.force` too, and **Install OS…** needs
-`hosts.install` too. Everybody else reads how the server stands. All
-three are off while an operation runs. An archived host has none.
+claimed host the second one `hosts.force` too; **Make ready for an
+install…** needs `hosts.update` too, and **Install OS…** `hosts.install`.
+Everybody else reads how the server stands. All of them are off while an
+operation runs, and while a move waits for its turn (`A move to the rescue
+system waits for its turn: cancel it first`). An archived host has none.
 
 What else is different while a server waits, is in a rescue system that is
 not ready, or may be in one, as nobody knows which system it runs (the
@@ -1076,9 +1155,11 @@ neither button.
   `hosts.operate` and `hosts.update`) is there for a host that waits,
   failed or is ruled out: the host then counts as acquired as it is. It
   asks for a **Note** that says why (at most 256 bytes), which the
-  host's history and the audit log keep. For a server that [was there
-  before](#servers-that-were-there-before) the panel says that meshi logs
-  in only when somebody asks. While an acquisition runs, the
+  host's history and the audit log keep. Where the account wants its
+  servers in the rescue system the dialog says that this does not make the
+  host `Available`: its server has to be made ready there. For a server that
+  [was there before](#servers-that-were-there-before) the panel
+  says that meshi logs in only when somebody asks. While an acquisition runs, the
   panel says `Benihime is logged in over SSH, reads the hardware, checks
   the disks and looks at what is on them. This takes up to four
   minutes.`; for one through the rescue system it says that the server
@@ -1086,8 +1167,8 @@ neither button.
   it was asked for, and that this takes several minutes, and up to 15 more
   where its system is slow to shut down.
 - **Rescue system**, on a host whose server was left in the ISP's rescue
-  system: [whether it still waits
-  there](#a-server-that-waits-in-the-rescue-system), and what you can do
+  system, is moved there, or is wanted there by its account: [whether it
+  waits there](#a-server-that-waits-in-the-rescue-system), and what you can do
   with it.
 - **Disks of** the host's title:
   [what is on the server's disks](hosts.md#what-is-on-the-disks), as the
@@ -1349,12 +1430,22 @@ namespace. A card shows:
   leads to those its [acquisition](accounts.md#acquisition) keeps from
   being `Available`, counted as on the [summary
   cards](#summary-cards)), **Last sync**, **Interval** and **Last attempt**;
+- **In the rescue system**: how many of the account's servers are `ready`,
+  `moving`, `do not answer` or are `not there`, each a link to those hosts;
+  where the account wants all of them there, also what keeps them from it,
+  and how many are moved in an hour at most
+  ([why](accounts.md#how-many-moves-an-hour)). In yellow, the servers that
+  may still let [an old key](accounts.md#another-key-while-servers-wait) of
+  the account in;
+- the question [what `Available` is to mean](#the-hosts-page), while nobody
+  has answered it;
 - **Can**: the provider's capabilities, such as `describe` and `power`;
 - **Labels**: the host labels the account puts on its hosts;
 - the Secret with the credentials, and the SSH inspection settings:
   the user, the port, how meshi logs in (`key`, `password` or `key and
-  password`) and whether it inspects by itself, and whether the
-  account's acquisition is on;
+  password`) and whether it inspects by itself, whether the
+  account's acquisition is on, and whether its servers are to wait in the
+  rescue system;
 - with SSH inspection on, the [SSH key](#the-ssh-key), and its name at
   the ISP.
 
@@ -1420,8 +1511,10 @@ knows the old key at the ISP, the confirmation also says its name there:
 it stays, and you remove it once nothing uses it. A server that you
 ordered with the old key and that is not there yet will not let meshi
 in: wait for it before you make a new key, or acquire it through the
-rescue system later. There is no way to see or download the private
-half.
+rescue system later. While servers of the account are in the rescue system,
+the confirmation names them: they [go on letting the old key
+in](accounts.md#another-key-while-servers-wait) until they restart. There
+is no way to see or download the private half.
 
 ### The key at the ISP
 
@@ -1500,6 +1593,17 @@ Then **Next**, and fill in the account:
   ([acquisition](accounts.md#acquisition)). Without inspection settings
   the hosts wait until someone accepts them, or enters [a
   login](#a-servers-own-login) for each, and the dialog says so.
+- **Available means: waits in the rescue system, ready for an install**:
+  off. Ticked, each server is `Available` only once somebody moved it to
+  the ISP's rescue system, and while it waits there ([what
+  follows](accounts.md#servers-that-wait-in-the-rescue-system)). It turns
+  acquisition on, so **Acquire hosts before they are Available** is gone
+  then. In grey, with the reason, for an account without a key.
+- **Trust a rescue system's first host key**, on a Hetzner Cloud account
+  with a key: off. meshi needs it to use the rescue system there
+  ([why](accounts.md#a-rescue-systems-first-host-key)). It is on, and stays
+  so, where the box about `Available` is ticked, or where the password goes
+  to new host keys.
 
 **Add account** creates it. The account appears at once; its hosts
 follow with the first sync. A setting the API refuses is marked at its
@@ -1529,24 +1633,36 @@ and host labels (the list replaces the account's labels), and:
   Before you save a change that deletes or replaces a key meshi made
   (**No key (password only)**, a pasted key, an existing Secret, or
   **Remove**), the dialog says so: servers that hold it no longer let
-  meshi in by key.
+  meshi in by key. It also names the servers that wait in the rescue system:
+  they [go on letting the key in](accounts.md#another-key-while-servers-wait)
+  that they were started with. For a key that you give it says `If that is
+  another key than the new one`, as it cannot compare the two.
 - **Acquire hosts before they are Available**: turned on, the hosts that
   are `Available` stay so and the others wait. meshi does not log in to
   the servers that are there by itself: a person [takes each one or leaves
   it alone](#servers-that-were-there-before). It acquires those that come
   later by itself. Turned off, the hosts that waited, failed or were
   ruled out become `Available` ([acquisition](accounts.md#acquisition)).
+- **Available means: waits in the rescue system, ready for an install**:
+  before you save, the dialog says what happens, such as `Nothing restarts
+  now. 3 hosts that are Available become Pending until someone makes them
+  ready.` Turned off, nothing restarts either: servers that wait stay in
+  the rescue system. It is in grey where the account cannot do it, with the
+  reason: no key, or an ISP without a rescue system or power control.
+- **Trust a rescue system's first host key**, on a Hetzner Cloud account
+  with a key, as in the add dialog.
 
 Only what you changed is sent.
 
 The dialog has an address: `/accounts?edit=default/cloud-main` opens it
 for an account, for those who may write it, once the page has read the
 accounts: the form holds the settings as they are now. With
-`&setting=new-host-key` it opens at the checkbox for [a new host
-key](#inspection-settings): SSH inspection is on **Change**, the key and
-the password stay as they are, and the checkbox has the focus. It is not
-ticked: read the warning beside it, tick it, and **Save**. **⋮ → Open
-the account's SSH settings…** on a [host's page](#operations) leads there.
+`&setting=rescue` it opens at the box **Available means: waits in the
+rescue system, ready for an install**; the [question](#the-hosts-page)
+leads there. With `&setting=new-host-key` it opens at **Trust a rescue
+system's first host key**, where **⋮ → Open the account's settings…** on a
+[host's page](#operations) leads. The checkbox has the focus and is not
+ticked: read what stands beside it, tick it, and **Save**.
 Closing the dialog takes both out of the address.
 
 ### Inspection settings
@@ -1596,11 +1712,9 @@ and meshi then uses that one.
   key that a first login with the key recorded counts as known, so
   check it before you add a password to an account that has a key
   ([security](security.md#ssh-inspection)). On a Hetzner Cloud account
-  it also has meshi trust the first host key a rescue system shows,
-  which an acquisition through the rescue system and an installation
-  need there. With a key and no password the same checkbox is there as
-  **Trust a rescue system's first host key**, for Hetzner Cloud accounts
-  only.
+  it also allows what **Trust a rescue system's first host key** does,
+  [below in the dialog](#editing-an-account). That one alone lets the
+  password go nowhere.
 - **User** (default `root`) and **Port** (default `22`).
 - **Inspect automatically**: meshi inspects the account's hosts by
   itself, once each ([which ones](accounts.md#running-inspections)). Not

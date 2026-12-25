@@ -5,7 +5,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { AccountInspection, HostDetail } from '../../api/types';
-import { FAKE_KEYS, ONE_STEP } from '../../test/fixtures';
+import { acquisitionSetting, FAKE_KEYS, looked, ONE_STEP } from '../../test/fixtures';
 import { createMockState, mutations, syncAcquisition, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 
@@ -211,6 +211,57 @@ describe('a server that was there before', () => {
     expect(screen.getByTestId('phase-badge')).toHaveTextContent(/^Held$/);
     expect(screen.queryByTestId('next-step')).not.toBeInTheDocument();
     expect(screen.queryByTestId('phase-words')).not.toBeInTheDocument();
+  });
+});
+
+describe('a server that was there before, in an account that requires the rescue system', () => {
+  /** As thereBefore, where the account wants its servers in the rescue system. */
+  function wanted(name: string, change: Partial<HostDetail> = {}): MockState {
+    const state = thereBefore(name, change);
+    const h = hostIn(state, name);
+    const a = state.accounts.find((x) => x.name === h.account)!;
+    a.acquisition = acquisitionSetting({ enabled: true, enabledSince: '2026-12-10T10:00:00Z' }, { required: true });
+    syncAcquisition(state, 'default', h.account);
+    return state;
+  }
+
+  it('is looked at first there too, in the system it runs', async () => {
+    await openHost(ROBOT, { state: wanted(ROBOT) });
+    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^look at it first$/);
+    expect(step().getAllByRole('button').map((b) => b.textContent)).toEqual(['Inspect', 'Leave alone…']);
+  });
+
+  it('is made ready or left alone after the look: being taken is not enough', async () => {
+    const state = wanted(ROBOT);
+    Object.assign(hostIn(state, ROBOT), lookedAt(hostIn(state, ROBOT)));
+    const { user } = await openHost(ROBOT, { state });
+    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^looked at: make it ready or leave it alone$/);
+    expect(screen.getByTestId('next-step')).toHaveTextContent('meshi has it shut down and starts it there. Whatever runs on it stops, and its disks stay as they are.');
+    expect(step().getAllByRole('button').map((b) => b.textContent)).toEqual(['Make ready for an install…', 'Leave alone…']);
+    await waitFor(() => expect(step().getByRole('button', { name: 'Make ready for an install…' })).toBeEnabled());
+    await user.click(step().getByRole('button', { name: 'Make ready for an install…' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Make worker-07 ready for an install?' }));
+    await user.type(dialog.getByRole('textbox'), ROBOT);
+    await user.click(dialog.getByRole('button', { name: 'Make ready' }));
+    await waitFor(() => expect(mutations(state)[0]?.body).toEqual({ action: 'acquire-rescue', confirm: ROBOT, params: { then: 'wait' } }));
+  });
+
+  it('is taken as in every account where its data is to be kept: the install for that starts from the system it runs', async () => {
+    const state = wanted(ROBOT);
+    const h = hostIn(state, ROBOT);
+    const disks = { ...looked('keep').summary, free: { status: 'False' as const, reason: 'KeepsData', message: '' } };
+    Object.assign(h, lookedAt(h), { disks });
+    await openHost(ROBOT, { state });
+    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^looked at: take it or leave it alone$/);
+    expect(screen.getByTestId('next-step')).not.toHaveTextContent('meshi has it shut down');
+    expect(step().getAllByRole('button').map((b) => b.textContent)).toEqual(['Acquire', 'Leave alone…']);
+  });
+
+  it('can only be left alone without an IPv4 address: accepting it leads nowhere', async () => {
+    await openHost(CLOUD, { state: wanted(CLOUD, { ipv4: '' }) });
+    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^cannot wait in the rescue system$/);
+    expect(screen.getByTestId('next-step')).toHaveTextContent('this one is never Available while its account requires that: leave it alone.');
+    expect(step().getAllByRole('button').map((b) => b.textContent)).toEqual(['Leave alone…']);
   });
 });
 

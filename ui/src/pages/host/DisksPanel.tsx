@@ -33,9 +33,9 @@ import {
 import { formatDiskSize, formatNumber, plural } from '../../lib/format';
 import { hostTitle } from '../../lib/host';
 import { noLoginText } from '../../lib/login';
-import { BUSY } from '../../lib/power';
+import { busyProblem } from '../../lib/power';
 import { rescueProblem } from '../../lib/rescue';
-import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
+import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { cn } from '../../lib/util';
 import { ActionConfirm } from './HostActions';
 
@@ -137,14 +137,14 @@ function Reason({ host, reason, survey, canUpdate }: { host: HostDetail; reason:
 function LookButton({ host, again }: { host: HostDetail; again: boolean }) {
   const toast = useToast();
   const inspect = useHostAction();
-  const busy = isOperationActive(host.lastOperation?.state);
+  const busy = busyProblem(host);
   return (
     <Button
       size="sm"
       icon={<ScanSearch className="size-3.5" />}
-      disabled={busy || inspect.isPending}
+      disabled={busy !== undefined || inspect.isPending}
       loading={inspect.isPending}
-      title={busy ? BUSY : ACTION_HELP.inspect}
+      title={busy ?? ACTION_HELP.inspect}
       onClick={() =>
         inspect.mutate(
           { host, action: 'inspect' },
@@ -163,18 +163,21 @@ function LookButton({ host, again }: { host: HostDetail; again: boolean }) {
 /**
  * Looks at the disks through the ISP's rescue system, which restarts the
  * server: an acquire-rescue, with its dialog. help says so below the
- * button, or beside it (inline).
+ * button, or beside it (inline). makeReady: the dialog starts at the answer
+ * that the server stays there.
  */
 export function RescueLook({
   host,
   label = 'Look through the rescue system…',
   help = 'It restarts the server, and looks at every disk as root.',
   inline = false,
+  makeReady = false,
 }: {
   host: HostDetail;
   label?: string;
   help?: string;
   inline?: boolean;
+  makeReady?: boolean;
 }) {
   const { can } = useAuth();
   const toast = useToast();
@@ -184,7 +187,7 @@ export function RescueLook({
   const accounts = useAccounts(host.namespace);
   const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
   const action = 'acquire-rescue' as const;
-  const problem = isOperationActive(host.lastOperation?.state) ? BUSY : rescueProblem(host, account, can('accounts.write', host.namespace));
+  const problem = busyProblem(host) ?? rescueProblem(host, account, can('accounts.write', host.namespace));
   return (
     <div className={inline ? 'flex flex-wrap items-center gap-x-2 gap-y-1' : undefined}>
       <Button
@@ -206,6 +209,7 @@ export function RescueLook({
       {asking && (
         <ActionConfirm
           action={action}
+          makeReady={makeReady}
           host={host}
           busy={mutation.isPending}
           error={error}
