@@ -5,9 +5,7 @@
 package controller
 
 import (
-	"context"
 	"fmt"
-	"net"
 	"slices"
 	"strings"
 	"syscall"
@@ -229,14 +227,7 @@ func TestLeftNotTold(t *testing.T) {
 			if refuses {
 				why = syscall.ECONNREFUSED
 			}
-			d.through(func(way dialer) dialer {
-				return func(ctx context.Context, network, addr string) (net.Conn, error) {
-					if d.srv.System() == installtest.SystemRunning {
-						return nil, dialError(network, why)
-					}
-					return way(ctx, network, addr)
-				}
-			})
+			d.hides(func() bool { return d.srv.System() == installtest.SystemRunning }, why)
 			notTold(d)
 			d.moveHard(v1alpha1.ThenBack, true)
 			h := d.run("")

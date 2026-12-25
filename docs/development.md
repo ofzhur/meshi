@@ -422,12 +422,12 @@ $ cd ui && npm run dev
   in `ui/test-results/servers/`. [UI development](../ui/README.md#end-to-end-tests)
   has the details.
 - **Helm** (`make chart-check`): `helm lint`, `helm template` with each
-  value set in `charts/meshi/ci/` piped to kubeconform (`-strict`,
-  Kubernetes' schemas, and `MeshiAccount` against its CRD's schema made
-  by `hack/crdschema`), what each set must render, values the chart
-  must refuse, and the chart's CRDs equal to `config/crd/bases`. A new
-  value gets a line in a `ci/` set and, with `make chart-docs`, a row in
-  the chart's README.
+  value set in `charts/meshi/ci/` given to kubeconform
+  (`hack/kubeconform.sh`: `-strict`, Kubernetes' schemas, and
+  `MeshiAccount` against its CRD's schema made by `hack/crdschema`), what
+  each set must render, values the chart must refuse, and the chart's CRDs
+  equal to `config/crd/bases`. A new value gets a line in a `ci/` set and,
+  with `make chart-docs`, a row in the chart's README.
 - **kind** (`make kind-test`, `hack/kind-test.sh`): the image installed
   with the chart into a kind cluster (Kubernetes 1.34 by default,
   `KIND_NODE_IMAGE`), `helm test`, the API with and without the admin

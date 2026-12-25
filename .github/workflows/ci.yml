@@ -185,8 +185,7 @@ jobs:
         run: |
           make release-manifests
           make tool-kubeconform
-          kubeconform=$(command -v kubeconform || echo bin/kubeconform)
-          "$kubeconform" -strict -ignore-missing-schemas -summary -kubernetes-version 1.34.0 out/infrastructure-components.yaml
+          hack/kubeconform.sh out/infrastructure-components.yaml
 
   # make test, in jobs that run side by side: one for each part of each
   # store's tests, so that a failure in one hides none in another. A test is

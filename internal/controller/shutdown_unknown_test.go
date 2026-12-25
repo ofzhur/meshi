@@ -216,14 +216,7 @@ func TestShutDownRestartInVain(t *testing.T) {
 
 			var silent atomic.Bool
 			silent.Store(true)
-			d.through(func(way dialer) dialer {
-				return func(ctx context.Context, network, addr string) (net.Conn, error) {
-					if silent.Load() && d.srv.System() == installtest.SystemRescue {
-						return nil, dialError(network, syscall.EHOSTUNREACH)
-					}
-					return way(ctx, network, addr)
-				}
-			})
+			d.hides(func() bool { return silent.Load() && d.srv.System() == installtest.SystemRescue }, syscall.EHOSTUNREACH)
 			d.clock.Add(backLimit + time.Minute)
 			if w := d.check(v1alpha1.ActionInspect).Status.Waiting; w.State != v1alpha1.WaitingNotThere || w.Runs != "" ||
 				w.Message != "admin asked to reset it, and nothing answers in the rescue system any more" {

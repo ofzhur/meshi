@@ -13,8 +13,7 @@
 #   hack/chart-check.sh            # make chart-check
 #
 # HELM, KUBECONFORM and K8S_VERSION override the tools and the Kubernetes
-# version validated against. kubeconform reads the built-in kinds' schemas
-# from raw.githubusercontent.com.
+# version validated against. hack/kubeconform.sh runs kubeconform.
 
 set -euo pipefail
 
@@ -50,10 +49,8 @@ diff -r config/crd/bases "$CHART/files/crds" >/dev/null ||
 step "JSON schemas of the CRDs for kubeconform"
 go run ./hack/crdschema -out "$work/schemas" config/crd/bases/*.yaml
 
-# command: with KUBECONFORM=kubeconform, the function must not call itself.
 kubeconform() {
-	command "$KUBECONFORM" -strict -ignore-missing-schemas -summary \
-		-kubernetes-version "$K8S_VERSION" \
+	KUBECONFORM=$KUBECONFORM K8S_VERSION=$K8S_VERSION KUBECONFORM_CACHE=$work/cache hack/kubeconform.sh \
 		-schema-location default \
 		-schema-location "$work/schemas/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json" \
 		-schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{ .Group }}/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json' \

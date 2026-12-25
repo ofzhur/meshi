@@ -55,14 +55,7 @@ func (d *rescueHost) check(action string) *v1alpha1.MeshiHost {
 // behindFirewall has the server's own system answer nothing.
 func (d *rescueHost) behindFirewall() {
 	d.t.Helper()
-	d.through(func(way dialer) dialer {
-		return func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if d.srv.System() == installtest.SystemRunning {
-				return nil, dialError(network, syscall.ETIMEDOUT)
-			}
-			return way(ctx, network, addr)
-		}
-	})
+	d.hides(func() bool { return d.srv.System() == installtest.SystemRunning }, syscall.ETIMEDOUT)
 }
 
 // firstDialFails has the next connection to the server time out, and counts all.

@@ -7,7 +7,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -124,14 +123,9 @@ func TestShutDownOldWordStarts(t *testing.T) {
 			d := s.rescueHost(t, rescueSetup{typ: robotType})
 			d.late = 4 * time.Minute
 			d.stopEffect = "power-on 1"
-			d.through(func(way dialer) dialer {
-				return func(ctx context.Context, network, addr string) (net.Conn, error) {
-					if d.srv.System() == installtest.SystemRescue && !d.powerThen(d.clock.Now().Add(-d.late)) {
-						return nil, dialError(network, syscall.EHOSTUNREACH)
-					}
-					return way(ctx, network, addr)
-				}
-			})
+			d.hides(func() bool {
+				return d.srv.System() == installtest.SystemRescue && !d.powerThen(d.clock.Now().Add(-d.late))
+			}, syscall.EHOSTUNREACH)
 			d.move(then)
 			h := d.run("")
 			if !d.stopped {
