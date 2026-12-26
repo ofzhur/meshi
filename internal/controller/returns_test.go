@@ -92,7 +92,7 @@ func (d *rescueHost) expectReturn(h *v1alpha1.MeshiHost, req *v1alpha1.Operation
 	if req == nil {
 		d.t.Fatalf("nobody asked for a move: %+v", h.Status.Waiting)
 	}
-	if req.RequestedBy != "meshi" || req.Reason != "restarted" || req.Params[v1alpha1.ParamThen] != v1alpha1.ThenWait || len(req.Params) != 1 || !v1alpha1.ReturnAsked(h) || !v1alpha1.Returns(h) {
+	if req.RequestedBy != "meshi" || req.Reason != "restarted" || req.Params[v1alpha1.ParamThen] != v1alpha1.ThenWait || len(req.Params) != 1 || !v1alpha1.OwnMoveAsked(h) || !v1alpha1.Returns(h) {
 		d.t.Errorf("the request %+v", req)
 	}
 	if w := h.Status.Waiting; w.State != v1alpha1.WaitingNotThere || w.Message != ownRunsText || w.By != "" {
@@ -579,7 +579,7 @@ func TestReturnKeepsData(t *testing.T) {
 			d.expectSwitched(tc.switched...)
 			d.expectServer(installtest.SystemRunning)
 			op := h.Status.LastOperation
-			if tc.op == "" && v1alpha1.IsReturn(op.Action, op.RequestedBy) || tc.op != "" && (op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, fmt.Sprintf(tc.op, v1alpha1.Title(h)))) {
+			if tc.op == "" && v1alpha1.IsReturn(op.Action, op.RequestedBy, op.Reason) || tc.op != "" && (op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, fmt.Sprintf(tc.op, v1alpha1.Title(h)))) {
 				t.Errorf("the operation: %+v", op)
 			}
 			if req := v1alpha1.MoveAsked(h); req != nil {
@@ -1207,7 +1207,7 @@ func TestReturnSilentInLine(t *testing.T) {
 	// the first one answers, and waits for its turn then: meshi moves one at a time
 	silent.Store(false)
 	d.once()
-	if op := d.host().Status.LastOperation; op.State != v1alpha1.OperationPending || !strings.Contains(op.Message, "meshi moves one server of an account at a time back by itself, now ") {
+	if op := d.host().Status.LastOperation; op.State != v1alpha1.OperationPending || !strings.Contains(op.Message, "meshi moves one server of an account at a time by itself, now ") {
 		t.Errorf("the first server's operation: %+v", op)
 	}
 	if h := next.run(""); !v1alpha1.WaitsInRescue(h) {
@@ -1614,7 +1614,7 @@ func TestReturnTurns(t *testing.T) {
 		l.asks(name, own)
 		l.now = l.now.Add(time.Second)
 	}
-	const one = "meshi moves one server of an account at a time back by itself"
+	const one = "meshi moves one server of an account at a time by itself"
 	l.expect("own-1", "1 move of the account is before it: "+one)
 	l.expect("own-0", "")
 	l.expect("own-1", "it is the next move of the account: "+one+", now own-0")
@@ -1650,7 +1650,7 @@ func TestSilentHasNoPlaceInLine(t *testing.T) {
 		})
 		l.now = l.now.Add(time.Second)
 	}
-	const one = "meshi moves one server of an account at a time back by itself"
+	const one = "meshi moves one server of an account at a time by itself"
 	silent := func() {
 		l.expect("own-0", "")
 		l.q.leave(client.ObjectKeyFromObject(l.acct), "id-own-0")

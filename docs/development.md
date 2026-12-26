@@ -116,14 +116,15 @@ directory, as [`--database`](install.md#without-kubernetes) runs it, the
 fake Hetzner Robot and Cloud APIs of `internal/fakehetzner` with made-up
 servers, and a small copy of ump's storage of OS profiles
 (`internal/osprofile/osprofiletest`). It needs no cluster and no
-envtest. It seeds five accounts in the namespace `default`,
+envtest. It seeds six accounts in the namespace `default`,
 `robot-demo`, `cloud-demo`, `existing-demo` (whose servers have [logins
 of their own](#servers-with-a-login-of-their-own)), `takeover-demo`
-(whose servers [were there before](#servers-that-were-there-before)) and
+(whose servers [were there before](#servers-that-were-there-before)),
 `rescue-demo` (whose servers [start a rescue
-system](#servers-that-start-a-rescue-system)),
-syncing every minute (`rescue-demo` every hour), gives `cloud-demo` and `rescue-demo` a key that
-their first sync
+system](#servers-that-start-a-rescue-system)) and `new-servers-demo` (where you
+[order servers](#servers-that-arrive)),
+syncing every minute (`rescue-demo` every hour), gives `cloud-demo`, `rescue-demo` and
+`new-servers-demo` a key that their first sync
 [registers at their fakes](accounts.md#the-key-at-the-isp), leaves
 one server of `robot-demo` alone once it is listed (`nbg-backup-01`, so
 that there is a `Held` host to look at), records [an
@@ -185,9 +186,9 @@ The dev server embeds `ui/dist` as it was when it was compiled: build
 the UI first for the UI as it is now, or work on the UI with Vite's dev
 server ([Working on the UI](#working-on-the-ui)). SSH inspections and acquisitions run
 there only on the servers of `existing-demo`, `takeover-demo` and
-`rescue-demo`. The
+`rescue-demo`, and on those that you order in `new-servers-demo`. The
 addresses of all fake servers are documentation addresses: the dev server
-connects meshi to the SSH servers behind those of these three accounts and
+connects meshi to the SSH servers behind those of these four accounts and
 to nothing else, so any other address fails at once. The hosts of an
 account you add in the UI therefore stay `Pending`: their servers [were
 there before](concepts.md#servers-that-were-there-before), so meshi
@@ -283,6 +284,33 @@ and on, and which starts the rescue system where that is armed:
 
 The account's key is new in each run, and the servers are as before when you
 start the dev server again.
+
+### Servers that arrive
+
+The account `new-servers-demo` is there to try [new servers that meshi moves by
+itself](accounts.md#new-servers-by-themselves). It has a fake Cloud project of its own that
+takes orders, and one server at first, `app-old-01`, which was there before. The dev server
+writes that the list of its servers was closed an hour ago: otherwise you would wait 10
+minutes for that. The banner has the address of the project, and the command that orders a
+server:
+
+```console
+$ curl -H 'Authorization: Bearer dev-new-servers-token' -d '{"name":"app-01"}' http://127.0.0.1:<port>/servers
+```
+
+- The server comes with the next sync, which **Sync now** does at once. meshi acquires it,
+  sees that its system is new, and moves it: about a minute later its host is `Available`,
+  and its server waits in the rescue system. Nobody has to do anything.
+- To see it left to a person, order one with `"image":"snapshot"`: it has the system and
+  the data of another server, and the host says why meshi does not move it.
+- To stop the move, be quick: leave the server alone, or cancel the move on the host's page.
+- **Install OS…** works on the server that waits there, as in `rescue-demo`.
+- To see how the setting begins, delete the account and add one of your own for Hetzner
+  Cloud with the token `dev-new-servers-token`: the box is ticked there. The servers that you
+  order 10 minutes after its first sync are new ones. The key that meshi registers for the new
+  account gets into the servers that you order from then on.
+- 40 servers can be ordered in one run, and none is ever deleted. meshi starts no more than
+  one such move at a time.
 
 ### Sign-in in the dev stack
 
@@ -542,7 +570,12 @@ down, or are slow to: none may be cut off unless a person allowed that, or its
 disks were empty. Meanwhile somebody turns the account's setting on and off that
 its servers wait there, and the host's phase and its condition `InRescue` have to
 follow. In half of the walks somebody also resets the server, cuts its power or
-starts it at the provider while an operation runs. Each walk is made from a seed.
+starts it at the provider while an operation runs. In `TestWaitingWalksKeep` the data is
+[to be kept](hosts.md#keep-on-waiting). `TestWaitingWalksOfNewServers` does the
+same with servers that come to an account which has meshi [move its new
+ones](accounts.md#new-servers-by-themselves): among them are some that were there before, that
+somebody uses, or that are not what they seem, and meshi may touch none of those. In some
+walks somebody decides to keep the data of a new one. Each walk is made from a seed.
 A usual run takes a few fixed ones; `MESHI_TEST_WALKS=300` takes the seeds 1 to
 300, some 20 minutes with the race detector. A failure lists the events, and the
 command that walks them again.

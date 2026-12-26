@@ -754,7 +754,7 @@ func powerTakesOut(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time
 		// (it left the rescue system before: no entry of the history says so again)
 		w.Message, w.Since = cutBytes(asked, v1alpha1.MaxWaitingMessage), metav1.NewTime(now)
 		w.By, w.OperationID = cutBytes(op.RequestedBy, v1alpha1.MaxWaitingBy), cutBytes(op.ID, v1alpha1.MaxWaitingOperationID)
-		acquisitionRecord(h).Arrival = v1alpha1.ArrivalBefore
+		somebodys(h, op, now)
 	case !mayRunThere(w):
 	case op.Action == v1alpha1.ActionPowerOn && onAlready(h):
 	default:
@@ -763,8 +763,15 @@ func powerTakesOut(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time
 			runs = ""
 		}
 		takenOut(h, op, asked, runs, now)
-		acquisitionRecord(h).Arrival = v1alpha1.ArrivalBefore
+		somebodys(h, op, now)
 	}
+}
+
+// somebodys has meshi log in to a server only when somebody asks for that, from the
+// operation op on; a new one is none any more.
+func somebodys(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Time) {
+	leaveNew(h, askedForText(op), now)
+	acquisitionRecord(h).Arrival = v1alpha1.ArrivalBefore
 }
 
 // onAlready says whether a server that may still run a rescue system is on: one

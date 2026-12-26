@@ -7,6 +7,7 @@
 // "Servers that wait in the rescue system").
 
 import type { Account, AccountRescue, AcquisitionInput, Host, RescueState } from '../api/types';
+import { dayAndTime } from './decision';
 import { plural } from './format';
 import { providerLabel } from './providers';
 
@@ -22,6 +23,9 @@ export const RESCUE_FOR_NEW_ACCOUNTS = true;
 const UNTOLD: AccountRescue = {
   required: null,
   answered: true,
+  newServers: false,
+  newSince: null,
+  newProblem: '',
   trustFirstHostKey: false,
   problem: '',
   counts: { Ready: 0, Moving: 0, NoAnswer: 0, NotThere: 0 },
@@ -32,12 +36,29 @@ const UNTOLD: AccountRescue = {
 
 /** The setting, and where the account's servers are. */
 export function rescueOf(account: Pick<Account, 'acquisition'>): AccountRescue {
-  return account.acquisition?.rescue ?? UNTOLD;
+  // (an older meshi says nothing of new servers)
+  return { ...UNTOLD, ...account.acquisition?.rescue };
 }
 
 /** Whether the account's hosts are Available only while their servers wait in the rescue system. */
 export function requiresRescue(account: Pick<Account, 'acquisition'>): boolean {
   return rescueOf(account).required === true;
+}
+
+/** Whether meshi moves a new server of the account into the rescue system by itself. */
+export function takesNewServers(account: Pick<Account, 'acquisition'> | undefined): boolean {
+  return account !== undefined && requiresRescue(account) && rescueOf(account).newServers;
+}
+
+/** Which servers meshi moves there by itself in such an account: those that come after it knew the ones it has, or why none; '' where none waits there at all, and the account says why. */
+export function newServersText(account: Account, now?: number): string {
+  const { newSince, newProblem, problem } = rescueOf(account);
+  if (problem) return '';
+  if (account.paused) return 'The account is paused: a server that comes meanwhile waits for you.';
+  if (newProblem) return `meshi moves no new server there by itself: ${newProblem}.`;
+  if (newSince) return `meshi moves a new server there by itself: one that comes after ${dayAndTime(newSince, now)}.`;
+  const first = account.hosts === 0 ? ' The account has no server yet: the first ones wait for you.' : '';
+  return `meshi moves no new server there by itself yet: first it has to list the same servers twice, at least 10 minutes apart.${first}`;
 }
 
 /** Whether a host's server may run a rescue system that lets in the key the account had, and not the one it has now. */

@@ -137,10 +137,16 @@ func stay(ctx context.Context, s *stepRun) stepOutcome {
 			from = *op.StartedAt
 		}
 		next.SeenReady(h.Status.Waiting, from, metav1.NewTime(now))
+		if trip.own() && cp.Shut != nil {
+			next.OwnLogins = cp.Shut.OwnLogins
+		}
 		if was := h.Status.Waiting; was != nil && trip.returns() {
 			next.Returns = was.Returns // (a person's move begins anew)
 		}
 		changeWaiting(h, next, op, now)
+		if !trip.own() && cp.ranInBetween() {
+			leaveNew(h, leftRanAgain+v1alpha1.PersonText(op.RequestedBy)+" moved it", now)
+		}
 	}})
 	// A CRD older than meshi would drop status.waiting without a word, and the
 	// server would wait there with nobody who knows.
@@ -583,7 +589,7 @@ func (rec *rescueRecord) endWaited(h *v1alpha1.MeshiHost, op *v1alpha1.Operation
 		}
 	}
 	if went && op.Action == v1alpha1.ActionInstall {
-		w.OwnKeys = nil // that system is gone
+		w.OwnKeys, w.OwnLogins = nil, "" // that system is gone
 	}
 	if line := rec.leftIn(); runs != "" && line != "" && len(line) <= v1alpha1.MaxWaitingHostKey {
 		w.Address, w.HostKey, w.Key, w.ReadyAt, w.ReadyFrom = nonEmpty(rec.Rescue.Address, w.Address), line, key, nil, nil
@@ -640,6 +646,15 @@ func (rec *rescueRecord) leftInOwn() bool {
 	}
 	r := rec.Rescue.Rescue
 	return r != nil && len(r.HostKeyFingerprints) > 0 && provider.CheckHostKey(r.HostKeyFingerprints, key) == nil
+}
+
+// ranInBetween says whether the system on the disks of a server that was made ready
+// before may have run between that and the restart by this operation, which has a
+// shutRecord. A server that answers nothing counts as one that hangs in its rescue
+// system, unless it was off.
+func (rec *rescueRecord) ranInBetween() bool {
+	sh := rec.Shut
+	return rec.Waited == nil || sh == nil || rec.pressed() || len(sh.OwnKeys) > 0 || rec.wasOff() && !rec.ranThere()
 }
 
 // ranThere says whether the server showed the rescue system that it waited in

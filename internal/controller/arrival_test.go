@@ -634,7 +634,7 @@ func TestArrivalPartialListing(t *testing.T) {
 	g.setAcquisition(true)
 	sync := func() {
 		t.Helper()
-		if hosts, created, missing, errs := g.accounts.syncHosts(context.Background(), g.account(), nil, g.clock.Now(), false); len(hosts) != 1 || created+missing != 0 || errs != nil {
+		if hosts, created, missing, errs := g.accounts.syncHosts(context.Background(), g.account(), nil, g.clock.Now(), false, nil); len(hosts) != 1 || created+missing != 0 || errs != nil {
 			t.Fatalf("%d hosts, %d created, %d missing, %v", len(hosts), created, missing, errs)
 		}
 	}
@@ -649,7 +649,7 @@ func TestArrivalPartialListing(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.failStatus = cloudHost(101)
-	if _, _, _, errs := g.accounts.syncHosts(context.Background(), g.account(), nil, g.clock.Now(), false); len(errs) != 1 {
+	if _, _, _, errs := g.accounts.syncHosts(context.Background(), g.account(), nil, g.clock.Now(), false, nil); len(errs) != 1 {
 		t.Errorf("a mark that could not be written: %v", errs)
 	}
 	g.failStatus = ""

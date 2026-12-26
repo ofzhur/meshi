@@ -243,6 +243,8 @@ export interface AcquisitionForm {
   required: boolean;
   /** Examine the account's hosts before they are Available; it counts while required is off. */
   acquire: boolean;
+  /** meshi moves new servers there by itself; it counts with required only, and turning it on needs hosts.install. */
+  newServers: boolean;
   /** Trust the first host key of a rescue system; it counts where the ISP reports none, and goes with required there. */
   trust: boolean;
   /** Nobody touched the box for required: it is on where the account has a key, and the question stays open where not (asPreset). */
@@ -263,6 +265,11 @@ export function trustsByOldSetting(saved: AccountInspection | null): boolean {
   return saved !== null && saved.passwordToNewHostKey && !saved.passwordSet;
 }
 
+/** Whether meshi moves the account's new servers to the rescue system by itself once the form is saved: what the box for that shows. */
+export function takesNew(f: AcquisitionForm): boolean {
+  return f.required && f.newServers;
+}
+
 /** What the servers of an account lack to wait in the rescue system: isp is what its ISP cannot do (ispLacks). */
 export function rescueLacks(isp: string, withKey: boolean): string {
   return isp || (withKey ? '' : NO_KEY);
@@ -273,6 +280,11 @@ export function asPreset(f: AcquisitionForm, withKey: boolean): AcquisitionForm 
   return f.preset ? { ...f, required: withKey } : f;
 }
 
+/** The same for whoever may not have meshi take new servers: that says of disks that nobody saw yet that they may be erased. */
+export function asAllowed(f: AcquisitionForm, mayInstall: boolean): AcquisitionForm {
+  return mayInstall ? f : { ...f, newServers: false };
+}
+
 /** The same after somebody changed something in what the dialog showed. */
 export function changedPreset(shown: AcquisitionForm, next: AcquisitionForm): AcquisitionForm {
   return shown.preset && next.required === shown.required ? next : { ...next, preset: false };
@@ -281,7 +293,11 @@ export function changedPreset(shown: AcquisitionForm, next: AcquisitionForm): Ac
 /** The setting of a new account; undefined where the form could not ask. */
 function newRescue(f: AcquisitionForm, provider: string, withKey: boolean): RescueInput | undefined {
   if (!withKey) return undefined;
-  return { required: f.required, ...(rescueKeyUnreported(provider) && trustsFirst(f) ? { trustFirstHostKey: true } : {}) };
+  return {
+    required: f.required,
+    ...(takesNew(f) ? { newServers: true } : {}),
+    ...(rescueKeyUnreported(provider) && trustsFirst(f) ? { trustFirstHostKey: true } : {}),
+  };
 }
 
 export interface AddForm {
@@ -302,7 +318,9 @@ export interface AddForm {
 /**
  * An empty form; acquisition is how examining the hosts starts (info's
  * acquisitionDefault). Where that is off, so is having their servers wait in
- * the rescue system, which takes it along.
+ * the rescue system, which takes it along. Where they wait, new servers go there
+ * by themselves, unless somebody unticks that: only an account added here starts
+ * so.
  */
 export function newAddForm(type: ProviderType | undefined, namespace: string, acquisition = false): AddForm {
   return {
@@ -320,6 +338,7 @@ export function newAddForm(type: ProviderType | undefined, namespace: string, ac
     acquisition: {
       required: RESCUE_FOR_NEW_ACCOUNTS && acquisition,
       acquire: acquisition,
+      newServers: true,
       trust: false,
       preset: RESCUE_FOR_NEW_ACCOUNTS && acquisition,
     },
@@ -383,8 +402,8 @@ export function checkRescue(f: AcquisitionForm, lacks: string): Record<string, s
 /** The API's name of the setting, in its refusals. */
 export const REQUIRED_FIELD = 'acquisition.rescue.required';
 
-/** The create request of a checked form. */
-export function addFormBody(f: AddForm, type: ProviderType | undefined): AccountCreate {
+/** The create request of a checked form; mayInstall says that whoever adds the account holds hosts.install there. */
+export function addFormBody(f: AddForm, type: ProviderType | undefined, mayInstall = true): AccountCreate {
   const body: AccountCreate = { namespace: f.namespace.trim(), name: f.name.trim(), type: f.type };
   if (f.description.trim()) body.description = f.description.trim();
   if (f.syncInterval.trim()) body.syncInterval = f.syncInterval.trim();
@@ -405,7 +424,7 @@ export function addFormBody(f: AddForm, type: ProviderType | undefined): Account
   // Always as the form shows it: the server's defaults may change meanwhile,
   // and the question is not asked again.
   const key = withKey(f.inspection);
-  const acquisition = asPreset(f.acquisition, key);
+  const acquisition = asAllowed(asPreset(f.acquisition, key), mayInstall);
   const rescue = newRescue(acquisition, f.type, key);
   body.acquisition = { enabled: acquisition.required || acquisition.acquire, ...(rescue ? { rescue } : {}) };
   return body;
@@ -419,10 +438,11 @@ type SavedAccount = Pick<Account, 'type' | 'inspection' | 'acquisition'>;
  * the box for it on.
  */
 export function acquisitionFormOf(account: SavedAccount): AcquisitionForm {
-  const { required, trustFirstHostKey } = rescueOf(account);
+  const { required, newServers, trustFirstHostKey } = rescueOf(account);
   return {
     required: required === true,
     acquire: account.acquisition?.enabled ?? false,
+    newServers,
     trust: trustFirstHostKey || trustsByOldSetting(account.inspection),
   };
 }
@@ -445,6 +465,7 @@ export function acquisitionPatch(
   const out: Pick<AccountPatch, 'acquisition' | 'inspection'> = {};
   const rescue: RescueInput = {};
   if (f.required !== (saved.required === true)) rescue.required = f.required;
+  if (takesNew(f) !== saved.newServers) rescue.newServers = takesNew(f);
   if (rescueKeyUnreported(account.type)) {
     const trust = trustsFirst(f);
     const older = (next === undefined ? inspection : next)?.passwordToNewHostKey ?? false;

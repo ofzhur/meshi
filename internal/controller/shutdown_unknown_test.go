@@ -6,6 +6,8 @@ package controller
 
 import (
 	"context"
+	"crypto/elliptic"
+	"errors"
 	"fmt"
 	"net"
 	"reflect"
@@ -16,7 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ofzhur/ump/pkg/install"
 	"github.com/ofzhur/ump/pkg/install/installtest"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
@@ -367,6 +371,47 @@ func TestShutDownStartedElsewhere(t *testing.T) {
 					t.Errorf("the host says %+v", w)
 				}
 			})
+		}
+	}
+}
+
+// TestLookRunningAtTwoPorts: a system that meshi does not know shows the same host key at
+// port 22 and at the port of the server's own login, as Hetzner Cloud's rescue system
+// does at port 222. That does not make it the server's own, whose end would count as a
+// clean shutdown then. Whatever answers at that port alone is.
+func TestLookRunningAtTwoPorts(t *testing.T) {
+	const seen = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	_, stranger := serverWithCurve(t, elliptic.P256())
+	_, own := serverWithCurve(t, elliptic.P256())
+	refused := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("connection refused") }
+	for name, tc := range map[string]struct {
+		at22, at222 dialer
+		seen        string
+		waited      *v1alpha1.HostWaiting
+		want        runningSystem
+	}{
+		"one system at both":                           {at22: stranger, at222: stranger, seen: seen, want: runsOther},
+		"one at both, of a server that waited before":  {at22: stranger, at222: stranger, waited: &v1alpha1.HostWaiting{}, want: runsUnplaced},
+		"one at both, of a server nobody logged in to": {at22: stranger, at222: stranger, want: runsSystem},
+		"another at the port of its own":               {at22: stranger, at222: own, seen: seen, want: runsSystem},
+		"its own alone":                                {at22: refused, at222: own, seen: seen, want: runsSystem},
+		"nothing at the port of its own":               {at22: stranger, at222: refused, seen: seen, want: runsOther},
+	} {
+		h := &v1alpha1.MeshiHost{Spec: v1alpha1.MeshiHostSpec{Login: &v1alpha1.HostLogin{Auth: v1alpha1.LoginAccountKey, Port: 222}}}
+		h.Status.Addresses.IPv4, h.Status.Inspection = "192.0.2.10", &v1alpha1.InspectionStatus{HostKey: tc.seen}
+		dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if strings.HasSuffix(addr, ":222") {
+				return tc.at222(ctx, network, addr)
+			}
+			return tc.at22(ctx, network, addr)
+		}
+		trip := &rescueTrip{
+			s:      &stepRun{r: &HostReconciler{Options: Options{Dial: dial}}, host: h, account: &v1alpha1.MeshiAccount{}},
+			rec:    &rescueRecord{Waited: tc.waited, Rescue: &install.Checkpoint{}},
+			signer: func(context.Context) (ssh.Signer, error) { return nil, errors.New("no key") },
+		}
+		if keys, runs := trip.lookRunning(context.Background()); runs != tc.want || len(keys) == 0 {
+			t.Errorf("%s: %d with the keys %q, want %d", name, runs, keys, tc.want)
 		}
 	}
 }

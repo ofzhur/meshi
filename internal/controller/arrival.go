@@ -38,6 +38,10 @@ const (
 // say first whether its server was there before.
 const waitsForSync = "no sync has gone through since the account's acquisition was turned on"
 
+// waitsForNews is what a host waits for of an account that has meshi take its new
+// servers, until a sync says whether its server is one (known_servers.go).
+const waitsForNews = "no sync has said yet whether it is a new server"
+
 // switchedOn says whether a sync went through since the account's
 // acquisition was turned on. Until one did, every server the account lists
 // was there before.
@@ -53,8 +57,9 @@ func marksArrival(acct *v1alpha1.MeshiAccount) bool {
 
 // noteArrival records on a host that its server was there before, whatever
 // the host is: Available, acquired, held, archived, not listed at the moment.
-func noteArrival(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) {
+func noteArrival(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, now time.Time) {
 	if marksArrival(acct) {
+		leaveNew(h, leftAnewOn, now)
 		acquisitionRecord(h).Arrival = v1alpha1.ArrivalBefore
 	}
 }
@@ -107,7 +112,7 @@ func countLeftToPeople(hosts []*v1alpha1.MeshiHost) int {
 // strict: a CRD older than meshi would drop the field without a word, and
 // meshi would log in to the server by itself.
 func arrivalPatcher(p patcher, acct *v1alpha1.MeshiAccount) patcher {
-	if marksArrival(acct) {
+	if marksArrival(acct) || takesNew(acct) {
 		p.c = client.WithFieldValidation(p.c, client.FieldValidation(metav1.FieldValidationStrict))
 	}
 	return p
@@ -143,7 +148,12 @@ func beforeWaits(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 		return waitsForDetails
 	}
 	msg := "this server was there before: look at it, then take it or leave it alone"
-	if v1alpha1.LookedAt(h) {
+	switch left, looked := v1alpha1.ArrivalLeft(h), v1alpha1.LookedAt(h); {
+	case left != "" && looked:
+		msg = newLeftText + left + "; take it or leave it alone"
+	case left != "":
+		msg = newLeftText + left + "; look at it, then take it or leave it alone"
+	case looked:
 		msg = "this server was there before, and has been looked at: take it or leave it alone"
 	}
 	if lacks := lookLacks(h, acct); lacks != "" {

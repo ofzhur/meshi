@@ -396,10 +396,22 @@ spec:
                       Arrival is Before for a server that was there when a sync first found
                       the account's acquisition on: something may run on it that nobody told
                       meshi of, so meshi logs in to it only when somebody asks for that. It
-                      stays, also when the acquisition is turned off. Absent: the server came
-                      later, or a meshi without this field had seen it.
+                      stays, also when the acquisition is turned off. New: the server came since,
+                      to an account that has meshi take its new servers (rescue.newServers), and
+                      nothing says that anybody uses it. It becomes Before, for good, as soon as
+                      something does: it cannot prove that it is new, it has more than a fresh
+                      system, somebody took it, or an install wrote to it. In an account with
+                      that setting any other server that comes is Before too. Absent: the server
+                      came later, or a meshi without this field had seen it.
                     enum:
                     - Before
+                    - New
+                    type: string
+                  arrivalMessage:
+                    description: |-
+                      ArrivalMessage says why meshi leaves a server to a person that came while
+                      the account had it take new ones, in a few words without a full stop.
+                    maxLength: 512
                     type: string
                   at:
                     description: At is when it ended.
@@ -1457,8 +1469,9 @@ spec:
                     description: |-
                       Reason is why meshi asked for the operation by itself: restarted (the
                       server waited in the ISP's rescue system, restarted, and its old system
-                      ran again). Absent for whatever a person asked for, and for the
-                      operations of meshi's own that need no word.
+                      ran again) or new server (it came new, and the account has meshi take new
+                      servers). Absent for whatever a person asked for, and for the operations
+                      of meshi's own that need no word.
                     maxLength: 64
                     type: string
                   requestedAt:
@@ -1646,10 +1659,11 @@ spec:
                       Clean says whether the system on the server's disks shut down before the
                       move: true where the ISP said that the server was off after that system was
                       asked to, false where the server was reset, or its power cut, while it ran.
-                      Absent where nobody knows, as of a server that was off before the move, and
-                      once that system may have run since or the server was off since. A move of a
-                      server that waits already leaves it as it is where the server still shows
-                      the host key of that rescue system.
+                      Absent where nobody knows, as of a server that was off before the move, or one
+                      that the ISP handed over in the rescue system, and once that system may have
+                      run since or the server was off since. A move of a server that waits already
+                      leaves it as it is where the server still shows the host key of that rescue
+                      system.
                     type: boolean
                   hostKey:
                     description: |-
@@ -1691,6 +1705,14 @@ spec:
                     maxItems: 8
                     type: array
                     x-kubernetes-list-type: atomic
+                  ownLogins:
+                    description: |-
+                      OwnLogins stands for the logins over SSH that the log of that system had
+                      then: how many, and their hash. Only of a new server that meshi moved by
+                      itself, where it knew each of them as its own: meshi moves such a server
+                      back only while that log has no other.
+                    maxLength: 64
+                    type: string
                   readyAt:
                     description: |-
                       ReadyAt is when it last let meshi in there, to about half an hour:

@@ -215,9 +215,11 @@ func hostArch(h *v1alpha1.MeshiHost) string {
 
 // checkInstallDisks refuses an install whose decision about the disks is
 // not the one the person saw (params.decision): taken back, another one,
-// run out, changed since, or used by an operation that runs; and one that
-// keeps the data on a server that waits in the rescue system, where nothing says
-// that its old system shut down before (v1alpha1.WaitingKeepWhy). Without the
+// run out, changed since, or used by an operation that runs; one of the
+// account's rule for new servers while the server does not wait in the
+// rescue system; and one that keeps the data on a server that waits there,
+// where nothing says that its old system shut down before
+// (v1alpha1.WaitingKeepWhy). Without the
 // param only a server whose disks look empty, and that nobody decided
 // about, is installed on: the install makes the decision itself.
 func (s *Server) checkInstallDisks(ctx context.Context, h *v1alpha1.MeshiHost, params map[string]string) error {
@@ -227,11 +229,13 @@ func (s *Server) checkInstallDisks(ctx context.Context, h *v1alpha1.MeshiHost, p
 	}
 	now, title, want := s.now(), v1alpha1.Title(h), params[v1alpha1.ParamDecision]
 	var dec *v1alpha1.DiskDecision
-	if kept != nil {
+	if kept != nil && !hostdisks.Void(h, kept.Spec.Decision) {
 		dec = kept.Spec.Decision
 	}
 	v := hostdisks.Free(h, kept, now)
 	switch {
+	case hostdisks.Elsewhere(h, dec) && (want == "" || want == dec.Hash):
+		return errConflict("%s", v1alpha1.RuleElsewhereText(h))
 	case want == "" && dec != nil:
 		return errConflict("%s", v1alpha1.DecidedText(h, dec, now))
 	case want == "" && v.Reason != v1alpha1.DisksFreeBlank:

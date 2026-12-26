@@ -344,7 +344,7 @@ crds:
 # that exists in its namespace: `{name, namespace, type, existingSecret,
 # description, syncInterval, paused, hostLabels, inspection:
 # {existingSecret, existingPasswordSecret, passwordToNewHostKey, user, port,
-# auto, registerKey}, acquisition: {enabled, rescue: {required,
+# auto, registerKey}, acquisition: {enabled, rescue: {required, newServers,
 # trustFirstHostKey}}, keep}`. `type` is
 # `hetzner-robot` or `hetzner-cloud`; `namespace` defaults to the default
 # namespace; `keep: true` leaves the account (and its hosts) in place when
@@ -358,6 +358,12 @@ crds:
 # Pending until somebody moves them; it restarts none. A server that restarts
 # while it waits there is moved back by meshi, at most 3 times in 24 hours.
 # Without the value an account from here never requires it.
+# `acquisition.rescue.newServers: true`, which needs `required: true`, has
+# meshi move a new server there by itself: it restarts one that takes the
+# account's key and holds nothing but a fresh system, which may be erased
+# then. Do not order servers with that key that meshi is not to have
+# (docs/accounts.md, "New servers by themselves"). Without the value meshi
+# moves none, unless somebody turned it on in the UI.
 # `acquisition.rescue.trustFirstHostKey: true` trusts the first host key that
 # a Hetzner Cloud rescue system shows which meshi started: acquiring a host
 # through it, leaving it there and installing need that there, and no
@@ -395,6 +401,7 @@ accounts: []
 #     enabled: true
 #     rescue:
 #       required: false
+#       newServers: false
 # - name: cloud-main
 #   type: hetzner-cloud
 #   existingSecret: cloud-main-credentials

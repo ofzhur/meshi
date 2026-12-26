@@ -191,9 +191,11 @@ test('an account answers what Available is to mean: its servers are that only on
     const moved = (await read(request)).lastOperation;
     expect(moved).toMatchObject({ action: 'acquire-rescue', state: 'Succeeded' });
 
-    // The numbers lead to it.
+    // The numbers lead to it (new servers of another account may be ready too).
     await page.goto('/');
-    await page.getByTestId('rescue-counts').getByRole('link', { name: '1 ready' }).click();
+    await page.getByTestId('rescue-counts').getByRole('link', { name: /^[1-9]\d* ready$/ }).click();
+    await expect(page.getByRole('combobox', { name: 'Rescue system', exact: true })).toHaveValue('Ready');
+    await filterHosts(page, 'Account', RESCUE_ACCOUNT);
     await expect(page.getByTestId('host-row')).toHaveCount(1);
     await expect(page.getByRole('link', { name: SPARE.title })).toBeVisible();
 

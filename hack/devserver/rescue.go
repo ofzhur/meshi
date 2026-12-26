@@ -69,15 +69,15 @@ func answered(enabled bool) *v1alpha1.AcquisitionSpec {
 // server is to stay in, to turn its password logins off.
 const stayCommand = "sh -s -- stay"
 
-// rescueKey is the public half of the key that seed made for rescueAccount.
-func rescueKey(ctx context.Context, c client.Client) (ssh.PublicKey, error) {
+// accountKey is the public half of the key that seedKey made for an account.
+func accountKey(ctx context.Context, c client.Client, name string) (ssh.PublicKey, error) {
 	acct := &v1alpha1.MeshiAccount{}
-	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: rescueAccount}, acct); err != nil {
-		return nil, fmt.Errorf("reading account %s/%s: %w", namespace, rescueAccount, err)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, acct); err != nil {
+		return nil, fmt.Errorf("reading account %s/%s: %w", namespace, name, err)
 	}
 	signer, _, err := sshkey.Load(ctx, c, acct)
 	if err != nil {
-		return nil, fmt.Errorf("the key of account %s: %w", rescueAccount, err)
+		return nil, fmt.Errorf("the key of account %s: %w", name, err)
 	}
 	return signer.PublicKey(), nil
 }
@@ -99,7 +99,7 @@ func (s *sshServers) startRescue(robot *fakehetzner.Robot, accountKey ssh.Public
 		if err != nil {
 			return fmt.Errorf("starting what plays %s: %w", srv.name, err)
 		}
-		s.machines[addr] = m
+		s.add(addr, m)
 		if err := m.SetDisks(survey); err != nil {
 			return fmt.Errorf("the disks of %s: %w", srv.name, err)
 		}
@@ -133,6 +133,10 @@ func answers(facts string) func(*installtest.Command) (int, bool) {
 		case inspect.Command, inspect.AcquireCommand:
 			_, _ = io.Copy(io.Discard, c.Stdin)
 			_, _ = io.WriteString(c.Stdout, facts)
+			return 0, true
+		case inspect.AgeCommand:
+			// the systems of these servers were there before, and nobody asks them
+			_, _ = io.Copy(io.Discard, c.Stdin)
 			return 0, true
 		case stayCommand:
 			// it takes keys only anyway

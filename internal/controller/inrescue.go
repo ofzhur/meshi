@@ -38,11 +38,14 @@ type phaseWriter struct {
 	// account is the host's account as of the last read; nil when there is
 	// none.
 	account *v1alpha1.MeshiAccount
+	// isNew and left are what the host said of a new server before the write.
+	isNew bool
+	left  string
 }
 
 // phasesOf is the phaseWriter of a host.
 func phasesOf(reader client.Reader, h *v1alpha1.MeshiHost) *phaseWriter {
-	return &phaseWriter{reader: reader, key: accountOf(h)}
+	return &phaseWriter{reader: reader, key: accountOf(h), isNew: v1alpha1.CameNew(h), left: v1alpha1.ArrivalLeft(h)}
 }
 
 // with is p for a write that says what the host's phase is (setPhase). The
@@ -69,11 +72,23 @@ func (w *phaseWriter) read(ctx context.Context) error {
 }
 
 // setPhase brings the host's condition InRescue and its phase in line, inside
-// the mutate of a write (with); see setPhase.
+// the mutate of a write (with); see setPhase. A new server that is somebody's by now
+// is none any more (arrivalOver).
 func (w *phaseWriter) setPhase(h *v1alpha1.MeshiHost, now time.Time) phaseChange {
 	notLookedAt(h, now)
+	if why := arrivalOver(h, w.account, now); why != "" {
+		leaveNew(h, why, now)
+		if w.account != nil && acquiredReason(h) == v1alpha1.AcquiredWaiting && v1alpha1.AcquisitionEnabled(w.account) {
+			setAcquired(h, v1alpha1.AcquiredWaiting, beforeWaits(h, w.account), now)
+		}
+	}
 	syncInRescue(h, w.account, now)
-	return setPhase(h, now)
+	c := setPhase(h, now)
+	c.came = v1alpha1.CameNew(h) && !w.isNew
+	if left := v1alpha1.ArrivalLeft(h); left != w.left {
+		c.left = left
+	}
+	return c
 }
 
 // What status.waiting says of a server that waited in the rescue system, from
@@ -107,11 +122,11 @@ func notLookedAt(h *v1alpha1.MeshiHost, now time.Time) {
 }
 
 // inLine says whether a host's condition InRescue is what the account as last
-// read makes of it.
-func (w *phaseWriter) inLine(h *v1alpha1.MeshiHost) bool {
+// read makes of it, and that its server is no new one any more where it is none.
+func (w *phaseWriter) inLine(h *v1alpha1.MeshiHost, now time.Time) bool {
 	next := h.DeepCopy()
 	syncInRescue(next, w.account, time.Time{})
-	return reflect.DeepEqual(next.Status.Conditions, h.Status.Conditions)
+	return arrivalOver(h, w.account, now) == "" && reflect.DeepEqual(next.Status.Conditions, h.Status.Conditions)
 }
 
 // syncInRescue writes a host's condition InRescue: whether its server waits

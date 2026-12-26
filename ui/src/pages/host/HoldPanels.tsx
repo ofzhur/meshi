@@ -14,8 +14,8 @@ import { Card } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { afterRelease, holdLine, releasedHold } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
+import { endsOwnMove } from '../../lib/newServers';
 import { busyProblem } from '../../lib/power';
-import { endsReturn } from '../../lib/returns';
 import { ACTION_HELP } from '../../lib/status';
 
 /** Leaves a server alone: nothing is installed on it until someone releases it. */
@@ -27,7 +27,7 @@ export function HoldDialog({ host, onClose }: { host: HostDetail; onClose: () =>
   return (
     <HoldNoteDialog
       title={`Leave ${hostTitle(host)} alone?`}
-      description={[ACTION_HELP.hold, endsReturn(host, 'hold')].filter(Boolean).join(' ')}
+      description={[ACTION_HELP.hold, endsOwnMove(host, 'hold')].filter(Boolean).join(' ')}
       confirmLabel="Leave it alone"
       busy={hold.isPending}
       error={err && !noteError ? errorMessage(err) : null}

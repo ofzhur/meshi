@@ -7,6 +7,7 @@
 
 import type { HistoryEntry, Host, HostAction, HostDetail } from '../api/types';
 import { formatDate } from './format';
+import { holderText } from './hold';
 import { ACTION_LABEL } from './status';
 
 /** The longest reason the API takes, in characters. */
@@ -83,6 +84,18 @@ export function describeEntry(e: HistoryEntry): { text: string; detail: string; 
       return { text: `In the rescue system${e.by ? `, asked by ${e.by}` : ''}`, detail: e.message, failed: false };
     case 'LeftRescue':
       return { text: `Left the rescue system${e.by ? `, asked by ${e.by}` : ''}`, detail: e.message, failed: false };
+    // The message says what the decision allows, and what is lost by it.
+    case 'DisksDecided':
+      return {
+        text: e.by === 'meshi' ? "Decided about its disks, by the account's rule for new servers: it may be erased" : `Decided about its disks${e.by ? ` by ${holderText(e.by)}` : ''}`,
+        detail: e.message,
+        failed: false,
+      };
+    case 'DisksDecisionRemoved':
+      return { text: 'The decision about its disks was taken back', detail: e.message, failed: false };
+    // The message says that meshi moves it by itself, or why it does not.
+    case 'NewServer':
+      return { text: 'New server', detail: e.message, failed: false };
   }
   // A type of a later meshi.
   return { text: e.type, detail: e.message, failed: false };

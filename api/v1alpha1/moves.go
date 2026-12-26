@@ -17,11 +17,11 @@ import (
 
 // MaxMovesAtOnce is how many acquire-rescues of one account's hosts run at a
 // time, those included that clean up, unless they only watch a server that did
-// not shut down. MaxReturnsAtOnce is how many of them may be moves that meshi
-// asked for by itself (IsReturn).
+// not shut down. MaxOwnMovesAtOnce is how many of them may be moves that meshi
+// asked for by itself (IsOwnMove): back, or of new servers.
 const (
-	MaxMovesAtOnce   = 3
-	MaxReturnsAtOnce = 1
+	MaxMovesAtOnce    = 3
+	MaxOwnMovesAtOnce = 1
 )
 
 // The requests of a Hetzner Robot account in an hour. (A Hetzner Cloud
@@ -96,29 +96,48 @@ func WaitsForMove(h *MeshiHost) bool {
 	return MoveAsked(h) != nil && !StepsActive(h) && h.Spec.Archive == nil && h.DeletionTimestamp.IsZero()
 }
 
+// MoveRank is where a move stands in the line of its account: those that people
+// asked for before the moves back, and those before the moves of new servers.
+type MoveRank int
+
+const (
+	MoveOfPerson MoveRank = iota
+	MoveBack
+	MoveOfNewServer
+)
+
+// RankOf is the rank of a move, by its request.
+func RankOf(req *OperationRequest) MoveRank {
+	switch {
+	case !IsOwnMove(req.Action, req.RequestedBy):
+		return MoveOfPerson
+	case req.Reason == ReasonNewServer:
+		return MoveOfNewServer
+	}
+	return MoveBack
+}
+
 // MovesInLine are the hosts of an account whose acquire-rescue waits for its
-// turn, the next one first: those that people asked for before those of meshi's
-// own (IsReturn), in the order in which they were asked for, and by name where that
-// is the same. hosts may have those of other accounts.
+// turn, the next one first: by their rank (MoveRank), in the order in which they were
+// asked for, and by name where that is the same. hosts may have those of other
+// accounts.
 func MovesInLine(hosts []MeshiHost, namespace, account string) []*MeshiHost {
 	type move struct {
 		host *MeshiHost
 		at   time.Time
-		own  bool
+		rank MoveRank
 	}
 	var line []move
 	for i := range hosts {
 		h := &hosts[i]
 		if h.Namespace == namespace && h.Spec.AccountRef.Name == account && WaitsForMove(h) {
-			line = append(line, move{host: h, at: MoveAsked(h).RequestedAt, own: ReturnAsked(h)})
+			req := MoveAsked(h)
+			line = append(line, move{host: h, at: req.RequestedAt, rank: RankOf(req)})
 		}
 	}
 	slices.SortFunc(line, func(a, b move) int {
-		if a.own != b.own {
-			if a.own {
-				return 1
-			}
-			return -1
+		if a.rank != b.rank {
+			return cmp.Compare(a.rank, b.rank)
 		}
 		// a request that does not say when goes last
 		if a.at.IsZero() != b.at.IsZero() {

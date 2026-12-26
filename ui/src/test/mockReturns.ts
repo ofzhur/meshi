@@ -7,8 +7,10 @@
  * meshi moves back by itself, for the mock API (mockApi.ts).
  */
 import type { AccountAcquisition, AcquisitionInput, HostDetail, HostRescue, Operation } from '../api/types';
-import { isReturn } from '../lib/returns';
+import { isNewServerMove } from '../lib/newServers';
+import { isOwnMove } from '../lib/returns';
 import { ONE_STEP } from './fixtures';
+import { newMoveSays } from './mockNewServers';
 import { rescueThen } from './mockRescue';
 
 const RUNS = 'it restarted: its own system runs again';
@@ -21,7 +23,8 @@ const MOVES = {
 
 /** What the host says of a move by its request, or by its operation once that runs. */
 export function moveSays(op: Operation, words: string): string {
-  return isReturn(op) ? MOVES[op.state === 'Pending' ? 'waits' : 'runs'] : words;
+  if (isNewServerMove(op)) return newMoveSays(op);
+  return isOwnMove(op) ? MOVES[op.state === 'Pending' ? 'waits' : 'runs'] : words;
 }
 
 /**
@@ -42,11 +45,11 @@ export function restartedAt(state: { operationRequests: Record<string, Operation
 
 const TAKES_PLACE: Operation['action'][] = ['acquire-rescue', 'install', 'power-on', 'power-off', 'power-off-hard', 'reboot', 'reset'];
 
-/** As the API's takesReturnsPlace and underWay: whether what waits on a host stands in the way of an action. */
+/** As the API's takesOwnsPlace and underWay: whether what waits on a host stands in the way of an action. */
 export function standsInTheWay(waiting: Operation | undefined, action: Operation['action']): waiting is Operation {
   if (!waiting) return false;
-  const returns = isReturn(waiting) && waiting.state === 'Pending';
-  return !returns || !(TAKES_PLACE.includes(action) || action === 'hold' || action === 'release');
+  const own = isOwnMove(waiting) && waiting.state === 'Pending';
+  return !own || !(TAKES_PLACE.includes(action) || action === 'hold' || action === 'release');
 }
 
 /** As the API's requiredByDefault: a new account that does not say whether its servers are to wait has them wait, where it has a key. */

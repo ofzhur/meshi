@@ -42,6 +42,7 @@ import { useMultiNamespace } from '../../lib/namespace';
 import { ispPriceText } from '../../lib/price';
 import { busyProblem } from '../../lib/power';
 import { groupPTRs } from '../../lib/rdns';
+import { CANCELLED_NEW_SERVER, isNewServerMove } from '../../lib/newServers';
 import { CANCELLED_RETURN, isReturn } from '../../lib/returns';
 import { shutdownCancelSentence } from '../../lib/shutdown';
 import { ACTION_LABEL, isCancellable, isOperationActive, stepLabel, stepsActive, stepText } from '../../lib/status';
@@ -796,7 +797,8 @@ export function OperationStrip({
       <OperationBadge op={op} />
       <span className="text-muted">
         requested by {op.requestedBy || 'unknown'}
-        {op.reason === 'restarted' && ', as the server restarted while it waited,'} <RelativeTime time={op.requestedAt} />
+        {op.reason === 'restarted' && ', as the server restarted while it waited,'}
+        {isNewServerMove(op) && ', as the server is a new one,'} <RelativeTime time={op.requestedAt} />
       </span>
       {took && <span className="text-muted">took {took}</span>}
       {step && (
@@ -911,6 +913,7 @@ function CancelOperationDialog({
         </>
       )}
       {isReturn(op) && <p data-testid="cancel-return">{CANCELLED_RETURN}</p>}
+      {isNewServerMove(op) && <p data-testid="cancel-new-server">{CANCELLED_NEW_SERVER}</p>}
       {changed && (
         <p data-testid="cancel-changed" className="text-amber-700 dark:text-amber-300">
           {changed}

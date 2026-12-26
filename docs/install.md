@@ -598,6 +598,30 @@ system](accounts.md#servers-that-wait-in-the-rescue-system):
 - While the upgrade runs, the older meshi may still answer a request. It
   refuses the setting (`400`), and nothing is changed: send it again.
 
+Upgrading from v0.1.0-rc.5 or older to the release where meshi moves an account's [new
+servers](accounts.md#new-servers-by-themselves) into the rescue system by itself:
+
+- **Nothing happens by itself after the upgrade that did not before.** No account that is
+  there has the setting, and meshi turns it on for none. An account that the API, git, the
+  chart or kubectl makes has it only where it is written there. Only the UI's dialog for a
+  new account has the box ticked, for people who may install.
+- **Where a person turns it on**, the servers that are there at that moment are not new, and
+  never will be. A server that comes later, takes the account's key and holds nothing but
+  a fresh system is restarted into the rescue system. So order no server with that key that
+  meshi is not to have. To every other server that comes to such an account meshi logs in
+  only when somebody asks for it.
+- **Scripts** that read hosts may find `New` in `acquisition.arrival` now, the decision of
+  the account's rule with the source `Policy`, and operations with the reason `new server`.
+- **Without Kubernetes** the database gets a new format with the first start, and
+  v0.1.0-rc.5 opens it no more. meshi puts a copy beside it first, whose name begins with
+  `meshi.db.for-v0.1.0-rc.5-` after an update from that release ([update and go
+  back](#update-and-go-back)).
+- **To go back to v0.1.0-rc.5 on Kubernetes**, do the three steps of *New servers and `helm
+  rollback`* [below](#crds-and-new-fields) first. That release does not know a new server:
+  one that waits in the rescue system would stay `Available` there, as if a person had
+  decided that its disks may be erased. Without Kubernetes you go back to the copy: a server
+  that came since is listed again, and a person decides about it.
+
 Read the release notes for changes to values. `helm rollback` returns to
 an earlier release, CRDs included; meshi's objects stay, except fields
 the older CRDs lack, which go at a host's next write ([CRDs and new
@@ -643,7 +667,11 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   Kubernetes drops it, and the account is as one without it. No server is [moved
   back](hosts.md#when-a-server-that-waits-restarts) after a restart: the move ends
   `Failed` with such a message about `status.waiting.returns`, before it touches the
-  server. A whole CRD that is missing is different: the release with [OS
+  server. With the CRDs of v0.1.0-rc.5 it is so for
+  [`acquisition.rescue.newServers`](accounts.md#new-servers-by-themselves) alone: the API and
+  the UI answer `500`, and the UI also as it adds an account, unless **Take new servers with this key
+  by itself** is not ticked; from the chart's values or with kubectl, Kubernetes drops
+  it. A whole CRD that is missing is different: the release with [OS
   profiles](profiles.md) added the kind `MeshiOSProfile`, and without
   its CRD meshi stops two minutes after each start, with `failed to wait
   for meshiosprofile caches to sync` in its log. The release that looks at
@@ -855,6 +883,28 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   $ kubectl get macct -A -o json | jq -r '.items[] | select(.spec.inspection.registerKey)
       | "\(.metadata.namespace)/\(.metadata.name)"'
   ```
+- **New servers and `helm rollback`**: the release with [new servers that move by
+  themselves](accounts.md#new-servers-by-themselves) added `newServers` to the account's
+  `spec.acquisition.rescue`, `status.acquisition.known` to MeshiAccount, and to MeshiHost
+  the value `New` of `status.acquisition.arrival`, `arrivalMessage` and
+  `status.waiting.ownLogins`. A release before it
+  takes a move of a new server that waits for its turn for one like any other, and the
+  decision of the account's rule for one that holds whatever becomes of the server. So
+  before you roll back:
+
+  1. Turn the setting off for the accounts that have it. Every new server that is not in
+     the rescue system yet is left to a person then, and its decision goes.
+  2. Let moves that began end.
+  3. Leave the hosts that this still lists alone (`hold`), and release them. That ends the
+     rule's decision about their disks. Their servers go on waiting in the rescue system.
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[] | select(.status.acquisition.arrival == "New")
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+
+  The next upgrade does not bring the setting back: turn it on again then. meshi begins its
+  list of the account's servers anew, and the ones that are there are not new.
 - **OS profiles and `helm rollback`**: a rollback to a release before
   them takes nothing away. The CRD `MeshiOSProfile` is kept
   (`crds.keep`), and so are your profiles; the older meshi does not look
@@ -1710,7 +1760,9 @@ it starts, and [moves none back](hosts.md#when-a-server-that-waits-restarts) tha
 does not find waiting: such a host is `Pending`, and a person decides. A copy of
 `meshi.db` that you put in place by hand, a machine that is set back to a snapshot
 without its memory, and a restored Kubernetes cluster or PostgreSQL database are as safe
-there: meshi moves back only servers that it has seen wait since it was started. A
+there: meshi moves back only servers that it has seen wait since it was started, and takes
+only a server for [new](accounts.md#new-servers-by-themselves) that it has seen come since
+then. A
 snapshot with the machine's memory holds what meshi had seen as well: pause the accounts
 before you go back to one, or restart meshi right after it. Do not let the
 old meshi and the restored one run at the same time, as [two with one ISP
@@ -1803,7 +1855,7 @@ What you have then is the state from right before the update:
   the rescue system](accounts.md#servers-that-wait-in-the-rescue-system), the
   hosts that were `Pending` for that alone are `Available` again as soon as it
   starts, whatever their servers run. Leave those alone after it that nobody
-  is to use.
+  is to use. It moves no [new server](accounts.md#new-servers-by-themselves) either.
 - **The servers are as they are**, and meshi finds them again. It does not
   know what the newer version has done with them. So let installs end, or
   cancel them and wait for their cleanup, before you go back, and [start

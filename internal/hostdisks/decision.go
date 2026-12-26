@@ -158,6 +158,9 @@ type Verdict struct {
 // then neither its age nor what a look finds takes it back (Unfinished).
 // Nor does the age of any decision while meshi sees the server ready in the
 // ISP's rescue system (Ends).
+//
+// The decision of the account's rule for new servers counts only while the
+// server is a new one (Void): without that, nobody decided.
 func Free(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) Verdict {
 	looked, word := false, disks.NotLooked
 	var kept *v1alpha1.DiskDecision
@@ -171,6 +174,9 @@ func Free(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) Verd
 				looked, word = true, s.Word()
 			}
 		}
+	}
+	if Void(h, kept) {
+		kept = nil
 	}
 	var next *time.Time
 	switch {
@@ -199,6 +205,31 @@ func Free(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) Verd
 		v.Message = v1alpha1.Title(h) + " was installed with this decision already: look at it and decide again"
 	}
 	return v
+}
+
+// Void says of a stored decision whether it is that of the account's rule for new
+// servers, and the server is none any more: somebody took it, or it could not prove
+// that it is one. A person decides then.
+func Void(h *v1alpha1.MeshiHost, kept *v1alpha1.DiskDecision) bool {
+	return kept != nil && kept.Source == v1alpha1.DecisionByPolicy && !v1alpha1.CameNew(h)
+}
+
+// Elsewhere says of a stored decision whether it is that of the account's rule for
+// new servers, and the server does not wait in the rescue system: what ran on it since
+// is not in the look that the rule went by, and nobody saw that before an install. A
+// person decides then.
+func Elsewhere(h *v1alpha1.MeshiHost, kept *v1alpha1.DiskDecision) bool {
+	return kept != nil && kept.Source == v1alpha1.DecisionByPolicy && !v1alpha1.WaitsInRescue(h)
+}
+
+// Undecided is what a host's condition DisksFree says where nobody decided, by the
+// word that its status.disks has.
+func Undecided(h *v1alpha1.MeshiHost) Verdict {
+	d := h.Status.Disks
+	if d == nil || d.Word == v1alpha1.DisksNotLooked {
+		return judge(false, disks.NotLooked, nil, nil, time.Time{})
+	}
+	return judge(true, WordOf(d.Word), nil, nil, time.Time{})
 }
 
 // judge is Free with what it read.
@@ -265,6 +296,8 @@ func judge(looked bool, word string, kept *v1alpha1.DiskDecision, check *v1alpha
 	case keeps:
 		// also where somebody wrote free beside it with kubectl
 		return set(metav1.ConditionFalse, v1alpha1.DisksFreeKeepsData, "its data is to be kept: it can be installed, not claimed")
+	case kept.Free && v1alpha1.DecidedByRule(kept):
+		return set(metav1.ConditionTrue, v1alpha1.DisksFreePolicy, "free by the account's rule for new servers: what the last look found may be erased")
 	case kept.Free:
 		return set(metav1.ConditionTrue, v1alpha1.DisksFreeFreed, fmt.Sprintf("%s said on %s that its disks may be erased", who, v1alpha1.DayText(kept.At.Time, now)))
 	}

@@ -38,6 +38,8 @@ export async function filterHosts(page: Page, filter: 'Account' | 'Provider' | '
   const param = filter === 'Rescue system' ? 'rescue' : filter.toLowerCase();
   await page.getByRole('combobox', { name: filter, exact: true }).selectOption(value);
   await expect(page).toHaveURL(new RegExp(`[?&]${param}=${encodeURIComponent(value)}`));
+  // The URL changes a moment before the page asks with it: the box shows what the page asks with.
+  await expect(page.getByRole('combobox', { name: filter, exact: true })).toHaveValue(value);
   await settled(page);
 }
 

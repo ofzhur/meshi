@@ -685,9 +685,11 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 	if info, _ := lookupAction(in.Action); info.HostOnly {
 		return s.checkHostOnlyAction(h, in.Action)
 	}
-	if v, ok := openRequest(h); ok && !takesReturnsPlace(h, in.Action) {
+	if v, ok := openRequest(h); ok && !takesOwnsPlace(h, in.Action) {
 		switch {
-		case v1alpha1.ReturnAsked(h):
+		case v1alpha1.TakesNew(h):
+			return errConflict("%s is a new server, and meshi moves it to the rescue system by itself: cancel that, or wait for it (%s)", hostRef(h.Namespace, h.Name), requestName(v))
+		case v1alpha1.OwnMoveAsked(h):
 			return errConflict("%s restarted while it waited in the rescue system, and meshi moves it back there: cancel that, or wait for it (%s)", hostRef(h.Namespace, h.Name), requestName(v))
 		case v1alpha1.WaitsForMove(h):
 			return errConflict("%s has %s that waits for its turn and has not started: withdraw it, then ask again", hostRef(h.Namespace, h.Name), requestName(v))
@@ -862,11 +864,11 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// takesReturnsPlace says whether an action takes the place of the move back that
-// meshi asked for by itself, and that has not started: whoever asks for something
+// takesOwnsPlace says whether an action takes the place of the move that meshi asked
+// for by itself, and that has not started: whoever asks for something
 // that decides what the server runs does not have to cancel that first.
-func takesReturnsPlace(h *v1alpha1.MeshiHost, action string) bool {
-	return v1alpha1.ReturnAsked(h) && (action == v1alpha1.ActionAcquireRescue || action == v1alpha1.ActionInstall || v1alpha1.IsPowerAction(action))
+func takesOwnsPlace(h *v1alpha1.MeshiHost, action string) bool {
+	return v1alpha1.OwnMoveAsked(h) && (action == v1alpha1.ActionAcquireRescue || action == v1alpha1.ActionInstall || v1alpha1.IsPowerAction(action))
 }
 
 // cleaningUp refuses what must wait while an operation of several steps

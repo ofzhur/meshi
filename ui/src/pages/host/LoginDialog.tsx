@@ -17,6 +17,7 @@ import { Spinner } from '../../components/ui/Spinner';
 import { useToast } from '../../components/ui/toast-context';
 import { hostTitle } from '../../lib/host';
 import { actionAfterLogin, keyTypeName } from '../../lib/login';
+import { endsNewServer } from '../../lib/newServers';
 import { ACTION_LABEL } from '../../lib/status';
 import { inSight } from '../../lib/util';
 import { mayBeInRescue, rescueUnknown } from '../../lib/waiting';
@@ -172,7 +173,7 @@ export function LoginDialog({ host, canOperate, onClose }: { host: HostDetail; c
           <span className="block font-mono text-xs break-words">
             {host.account}, server {host.serverID}
           </span>
-          <span className="mt-1 block">meshi logs in to this server with it. The account&apos;s SSH settings do not count for it then.</span>
+          <span className="mt-1 block">meshi logs in to this server with it. The account&apos;s SSH settings do not count for it then. {endsNewServer(host, 'login')}</span>
         </>
       }
       onSubmit={submit}

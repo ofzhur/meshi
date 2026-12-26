@@ -17,6 +17,7 @@ import { formatDateTime } from '../../lib/format';
 import { holderText } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
 import { installProblem } from '../../lib/install';
+import { movesNewServer, newServerComes } from '../../lib/newServers';
 import { busyProblem, powerProblem } from '../../lib/power';
 import { mayLetOldKeyIn, readyForOldKey } from '../../lib/rescueSetting';
 import { afterRestart, movesBack, returnDecided, returnUndecided, returnWaits } from '../../lib/returns';
@@ -39,6 +40,7 @@ import { ActionConfirm } from './HostActions';
 import { InstallDialog } from './InstallDialog';
 import { MakeReady } from './MakeReady';
 import { LeaveAlone, MovesBackButtons, MovesBackSaid } from './MovesBack';
+import { NewServerSaid } from './NewServerSaid';
 
 /**
  * A server that somebody left in the ISP's rescue system, or that its account
@@ -82,6 +84,8 @@ export function RescuePanel({
       <div className="space-y-3 text-sm">
         {movesBack(host) ? (
           <MovesBackSaid host={host} canCancel={mayOperate && canUpdate} />
+        ) : movesNewServer(host) || newServerComes(host) ? (
+          <NewServerSaid host={host} canCancel={mayOperate && canUpdate} />
         ) : (
           <Said
             host={host}
@@ -285,7 +289,8 @@ function Buttons({
   const canMakeReady =
     canUpdate &&
     (oldKey || host.rescue?.state !== 'Ready') &&
-    !moves(host) &&
+    // (a move that somebody asks for takes the place of that of a new server)
+    (!moves(host) || newServerComes(host)) &&
     host.ipv4 !== '' &&
     ['Pending', 'Available', 'Maintenance'].includes(host.phase);
   const offersInstall = canInstall && waits && !oldKey;
@@ -344,7 +349,7 @@ function Buttons({
           </Button>
         )}
         {canMakeReady && <MakeReady host={host} canWriteAccount={canWriteAccount} />}
-        {canUpdate && returnUndecided(host) && <LeaveAlone host={host} />}
+        {canUpdate && (returnUndecided(host) || newServerComes(host)) && <LeaveAlone host={host} />}
         {canUpdate && movesBack(host) && returnWaits(host) && <MovesBackButtons host={host} account={account} canWriteAccount={canWriteAccount} />}
       </div>
       {offersInstall && installReason && !busy && (

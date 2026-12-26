@@ -21,9 +21,11 @@ import (
 // empty disks or an old system only does not count, as nobody knows whether
 // that is what is there. Neither do disks that looked empty, with a decision
 // about them or without, nor a look from before an install: a system that runs
-// there was not seen.
+// there was not seen. Nor does the decision of the account's rule for new servers:
+// nobody said that such a server may be cut off, and one that ignores the
+// shutdown may be in use since.
 func NothingToLose(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) bool {
-	if d == nil || d.Spec.Decision == nil {
+	if d == nil || d.Spec.Decision == nil || d.Spec.Decision.Source == v1alpha1.DecisionByPolicy {
 		return false
 	}
 	dec, err := ReadDecision(d.Spec.Decision)

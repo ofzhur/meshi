@@ -185,16 +185,16 @@ const (
 	// (like). meshi writes none yet.
 	DecisionLikeOther DecisionSource = "Same"
 	// DecisionByPolicy: the account's rule for new servers decided
-	// (policy). meshi writes none yet.
+	// (policy).
 	DecisionByPolicy DecisionSource = "Policy"
 	// DecisionByRelease: a person released the server and said that its
 	// disks may be erased (the action release, disks free).
 	DecisionByRelease DecisionSource = "Release"
 )
 
-// DiskDecision is what a person decided about a server's disks: ump's
-// decision, a list of what may be lost and what must stay. It starts
-// nothing.
+// DiskDecision is what a person, or the account's rule for new servers,
+// decided about a server's disks: ump's decision, a list of what may be lost
+// and what must stay. It starts nothing.
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.like) || self.source == 'Same'",message="like is only for a decision made the same as for another server (source Same)"
 // +kubebuilder:validation:XValidation:rule="!has(self.policy) || self.source == 'Policy'",message="policy is only for a decision of the account's rule (source Policy)"
@@ -225,7 +225,8 @@ type DiskDecision struct {
 	// +optional
 	Like string `json:"like,omitempty"`
 	// Policy is the id of the account's rule that decided (source
-	// Policy).
+	// Policy): newServers. It counts only while the server is a new one
+	// (status.acquisition.arrival of its host).
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	Policy string `json:"policy,omitempty"`
@@ -305,12 +306,14 @@ type DiskCheck struct {
 	Plan string `json:"plan,omitempty"`
 }
 
-// MeshiHostDisksSpec is what a person decided about the server's disks.
+// MeshiHostDisksSpec is what was decided about the server's disks.
 type MeshiHostDisksSpec struct {
 	// Decision is what may happen to the disks; absent while nobody
-	// decided. The API writes it for a person with the right to install;
-	// meshi writes one by itself only for an install that a person asked
-	// for on a server whose disks look empty, and takes away the one an
+	// decided. The API writes it for a person with the right to install.
+	// meshi writes one by itself for an install that a person asked for on a
+	// server whose disks look empty, and, where nobody decided, for a new
+	// server with nothing but a fresh system on its disks, where the account
+	// has meshi take those (rescue.newServers). It takes away the one an
 	// install used once it looked afterwards.
 	// +optional
 	Decision *DiskDecision `json:"decision,omitempty"`

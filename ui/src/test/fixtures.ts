@@ -538,6 +538,9 @@ export function accountRescue(r: Partial<AccountRescue> = {}): AccountRescue {
   return {
     required: null,
     answered: typeof r.required === 'boolean',
+    newServers: false,
+    newSince: null,
+    newProblem: '',
     trustFirstHostKey: false,
     problem: '',
     counts: { Ready: 0, Moving: 0, NoAnswer: 0, NotThere: 0 },

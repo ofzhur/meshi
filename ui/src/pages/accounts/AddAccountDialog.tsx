@@ -22,6 +22,7 @@ import { providerLabel } from '../../lib/providers';
 import { cn } from '../../lib/util';
 import {
   addFormBody,
+  asAllowed,
   asPreset,
   changedPreset,
   checkAddForm,
@@ -31,6 +32,7 @@ import {
   newAddForm,
   passwordGoesOut,
   startNamespace,
+  takesNew,
   withKey,
   writableNamespaces,
   type AddForm,
@@ -48,7 +50,7 @@ export function AddAccountDialog({ open, onClose, namespace }: { open: boolean; 
 
 function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespace: string }) {
   const id = useId();
-  const { info, namespacesWith } = useAuth();
+  const { can, info, namespacesWith } = useAuth();
   // With one namespace in use, new accounts go to it (the default one, or
   // the one the principal may write in) without asking.
   const multi = useMultiNamespace();
@@ -62,6 +64,7 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
   const [general, setGeneral] = useState<string | null>(null);
 
   const type = types.data?.find((t) => t.name === form.type);
+  const mayInstall = can('hosts.install', form.namespace.trim());
   const set = (patch: Partial<AddForm>) => setForm((f) => ({ ...f, ...patch }));
 
   const chooseType = (t: ProviderType) => set({ type: t.name, credentials: defaultCredentials(t) });
@@ -80,7 +83,7 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
     // Without the namespace field, its problem is said above the form.
     setGeneral(!multi && problems.namespace ? `namespace ${ns}: ${problems.namespace}` : null);
     if (Object.keys(problems).length > 0) return;
-    create.mutate(addFormBody(form, type), {
+    create.mutate(addFormBody(form, type, mayInstall), {
       onSuccess: (acct) => {
         toast.success('Account added', `${multi ? `${acct.namespace}/` : ''}${acct.name}: the first sync starts now.`);
         onClose();
@@ -111,7 +114,7 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
 
   const title = step === 'type' ? 'Add an ISP account' : `Add a ${type ? providerLabel(type.name) : ''} account`;
   const namespaces = writableNamespaces(grant, info);
-  const acquisition = asPreset(form.acquisition, withKey(form.inspection));
+  const acquisition = asAllowed(asPreset(form.acquisition, withKey(form.inspection)), mayInstall);
 
   return (
     <Dialog
@@ -136,6 +139,14 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
           </>
         ) : (
           <>
+            {withKey(form.inspection) && takesNew(acquisition) && (
+              <p className="w-full text-xs text-muted" data-testid="add-takes-new">
+                meshi will restart new servers with this key into the rescue system by itself.{' '}
+                <button type="button" className="cursor-pointer text-accent-text hover:underline" onClick={() => document.getElementById(`${id}-new-servers`)?.focus()}>
+                  Show the setting
+                </button>
+              </p>
+            )}
             <Button className="mr-auto" variant="ghost" onClick={() => setStep('type')} disabled={create.isPending} icon={<ArrowLeft className="size-4" />}>
               Back
             </Button>
@@ -298,6 +309,8 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
               withKey={withKey(form.inspection)}
               hasSSH={form.inspection.enabled}
               passwordGoesOut={form.inspection.enabled && passwordGoesOut(form.inspection)}
+              mayInstall={mayInstall}
+              newServersId={`${id}-new-servers`}
               errors={errors}
             />
           </section>

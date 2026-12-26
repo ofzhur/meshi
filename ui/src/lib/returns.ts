@@ -19,15 +19,24 @@ const OWN_RUNS = 'it restarted: its own system runs again';
 /** Who the operations are requested by that meshi asks for by itself. */
 const MESHI = 'meshi';
 
-/** Whether an operation is a move back that meshi asked for by itself, as v1alpha1.IsReturn. */
-export function isReturn(op: Pick<Operation, 'action' | 'requestedBy'> | null): boolean {
+/** Whether an operation is a move that meshi asked for by itself, as v1alpha1.IsOwnMove: back, or of a new server (newServers.ts). */
+export function isOwnMove(op: Pick<Operation, 'action' | 'requestedBy'> | null): boolean {
   return op?.action === 'acquire-rescue' && op.requestedBy === MESHI;
 }
 
+/** Whether such a move is asked for and has not started, as v1alpha1.OwnMoveAsked: what somebody asks for takes its place. */
+export function ownMoveWaits({ lastOperation: op }: Pick<Host, 'lastOperation'>): boolean {
+  return isOwnMove(op) && op?.state === 'Pending';
+}
+
+/** Whether an operation is a move back that meshi asked for by itself, as v1alpha1.IsReturn. */
+export function isReturn(op: Pick<Operation, 'action' | 'requestedBy' | 'reason'> | null): boolean {
+  return isOwnMove(op) && op?.reason !== 'new server';
+}
+
 /**
- * Whether such a move is asked for and has not started, as
- * v1alpha1.ReturnAsked: a move, a power action, an install or a hold that
- * somebody asks for takes its place.
+ * Whether such a move back is asked for and has not started: a move, a power
+ * action, an install or a hold that somebody asks for takes its place.
  */
 export function returnWaits({ lastOperation: op }: Pick<Host, 'lastOperation'>): boolean {
   return isReturn(op) && op?.state === 'Pending';
@@ -38,9 +47,9 @@ function movedBack({ rescue }: Pick<Host, 'rescue'>, now: number): number {
   return (rescue?.returns ?? []).filter((at) => now - Date.parse(at) < RETURNS_WITHIN_HOURS * 3600_000).length;
 }
 
-/** What a server that waits does after a restart, and what meshi does then: nothing where somebody has the server, or asked for the restart. */
+/** What a server that waits does after a restart, and what meshi does then: nothing where somebody has the server, or asked for the restart. A new one has to prove again that nobody has used it (beginNewAgain in internal/controller/returns.go). */
 export function afterRestart(
-  host: Pick<Host, 'conditions' | 'phase' | 'rescue' | 'disks'>,
+  host: Pick<Host, 'acquisition' | 'conditions' | 'phase' | 'rescue' | 'disks'>,
   account: Pick<Account, 'paused'> | undefined,
   now: number = Date.now(),
 ): string {
@@ -54,7 +63,8 @@ export function afterRestart(
   }
   const times = movedBack(host, now);
   if (times >= MAX_RETURNS) return `${starts}. meshi moved it back ${MAX_RETURNS} times within ${RETURNS_WITHIN_HOURS} hours: the next time you decide.`;
-  return `${starts}. Where nobody asked meshi for that restart, meshi moves it back, at most ${MAX_RETURNS} times a day${times ? ` (${times} so far)` : ''}.`;
+  const proves = host.acquisition.arrival === 'New' ? ', and its log proves that nobody has logged in since' : '';
+  return `${starts}. Where nobody asked meshi for that restart${proves}, meshi moves it back, at most ${MAX_RETURNS} times a day${times ? ` (${times} so far)` : ''}.`;
 }
 
 /** Whether a server restarted while it waited, and meshi has yet to say whether it moves it back. */

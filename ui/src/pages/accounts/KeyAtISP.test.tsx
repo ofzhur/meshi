@@ -7,7 +7,7 @@ import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { qk } from '../../api/keys';
-import type { Account, AccountInspection, SSHKeyAtISP } from '../../api/types';
+import type { Account, AccountInspection, AccountRescue, SSHKeyAtISP } from '../../api/types';
 import { acquisitionSetting, FAKE_KEYS, fakeKeyAtISP, fakeKeyName, fakeSSH } from '../../test/fixtures';
 import { createMockState, mutations, syncKeyAtISP, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
@@ -113,6 +113,19 @@ describe("the account's key at the ISP, on the card", () => {
     expect(atISP(card('robot-main'))).toHaveTextContent(
       'Choose it when you order a server: meshi then logs in and acquires it by itself. The host is Pending after that until someone makes the server ready in the rescue system.',
     );
+  });
+
+  it.each<[string, Partial<AccountRescue>, string, Partial<Account>?]>([
+    ['it takes new servers now', { newSince: '2026-12-10T10:20:00Z' }, 'Choose it when you order a server for meshi: a new one with a fresh system is restarted into the rescue system by itself, and that system may be erased then. '],
+    ['its list is open still', {}, 'Choose it when you order a server for meshi. For now a server that comes waits for you; once meshi takes new servers, a new one with a fresh system is restarted into the rescue system by itself, and that system may be erased then. '],
+    ['its servers cannot wait there', { newSince: '2026-12-10T10:20:00Z' }, 'Choose it when you order a server for meshi. For now a server that comes waits for you; ', { capabilities: ['inventory', 'describe', 'rescue'] }],
+  ])('says what becomes of a server where meshi takes new ones by itself: %s', async (_, setting, text, account = {}) => {
+    const acquisition = acquisitionSetting({ enabled: true, enabledSince: '2026-12-10T10:00:00Z' }, { required: true, newServers: true, ...setting });
+    await openAccounts({ state: withKey({ account: { ...account, acquisition } }) });
+    const block = atISP(card('robot-main'));
+    expect(block).toHaveTextContent(text);
+    expect(block).toHaveTextContent(/Do not order servers with this key that meshi is not to have\.$/);
+    expect(block).not.toHaveTextContent('Choose it when you order a server:');
   });
 
   it('says why the ISP does not have the key', async () => {

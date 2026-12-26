@@ -68,16 +68,16 @@ func (r *HostReconciler) freshHost(ctx context.Context, key types.NamespacedName
 // its first step and the request's params and force, in one write, unless
 // the request was withdrawn or replaced meanwhile or the host archived;
 // then its first step runs. A host claimed meanwhile is refused as in run,
-// on the copy the write is locked to. So is a move back that is not meshi's to
-// make any more (notBack); one that begins counts, however it ends.
+// on the copy the write is locked to. So is a move of meshi's own that is not its to
+// make any more (ownMoveStays); a move back that begins counts, however it ends.
 func (r *HostReconciler) startSteps(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest, info v1alpha1.ActionInfo) (ctrl.Result, error) {
 	started := metav1.NewTime(r.now())
 	var change phaseChange
 	began := false
 	var refused error
 	phases := phasesOf(r.Client, h)
-	back, stays := v1alpha1.IsReturn(opReq.Action, opReq.RequestedBy), ""
-	if back {
+	own, back, stays := v1alpha1.IsOwnMove(opReq.Action, opReq.RequestedBy), v1alpha1.IsReturn(opReq.Action, opReq.RequestedBy, opReq.Reason), ""
+	if own {
 		phases = phasesOf(r.APIReader, h) // (the account as it is now)
 	}
 	err := patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
@@ -85,10 +85,12 @@ func (r *HostReconciler) startSteps(ctx context.Context, h *v1alpha1.MeshiHost, 
 		if h.Annotations[v1alpha1.AnnotationOperation] != value || isArchived(h) || v1alpha1.StepsActive(h) {
 			return
 		}
-		if back {
-			if stays = r.notBack(h, phases.account, opReq.ID, started.Time); stays != "" {
+		if own {
+			if stays = r.ownMoveStays(h, phases.account, opReq.Reason, opReq.ID, started.Time); stays != "" {
 				return
 			}
+		}
+		if back {
 			h.Status.Waiting.BeginReturn(started)
 		}
 		if refused = hostRefuses(h, opReq, info, started.Time); refused != nil {
@@ -114,7 +116,7 @@ func (r *HostReconciler) startSteps(ctx context.Context, h *v1alpha1.MeshiHost, 
 		return r.finish(ctx, h, value, opReq, nil, failed(refused))
 	}
 	if stays != "" {
-		return r.endReturn(ctx, h, value, opReq, failed(errors.New(stays)))
+		return r.endOwn(ctx, h, value, opReq, failed(errors.New(stays)))
 	}
 	if back && began {
 		r.Options.returns.begins(client.ObjectKeyFromObject(h), started.Time)
@@ -185,7 +187,7 @@ func (r *HostReconciler) keepPhase(ctx context.Context, h *v1alpha1.MeshiHost) e
 	if err := phases.read(ctx); err != nil {
 		return err
 	}
-	if v1alpha1.ComputePhase(h) == h.Status.Phase && h.Status.ObservedGeneration == h.Generation && phases.inLine(h) {
+	if v1alpha1.ComputePhase(h) == h.Status.Phase && h.Status.ObservedGeneration == h.Generation && phases.inLine(h, r.now()) {
 		return nil
 	}
 	var change phaseChange
@@ -250,8 +252,8 @@ func (r *HostReconciler) runForwardStep(ctx context.Context, h *v1alpha1.MeshiHo
 	}
 
 	s := &stepRun{r: r, host: h, account: acct, id: op.ID, action: action, step: step, resumed: resumed}
-	if v1alpha1.IsReturn(action, op.RequestedBy) {
-		s.guard, s.accounts = r.returnGuard(ctx, op.ID), r.APIReader
+	if v1alpha1.IsOwnMove(action, op.RequestedBy) {
+		s.guard, s.accounts = r.ownGuard(ctx, op.Reason, op.ID), r.APIReader
 	}
 	limit := sc.limitOf(op, limits.Timeout())
 	stepCtx, cancel := context.WithTimeout(ctx, limit)
@@ -795,6 +797,9 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 		return ctrl.Result{RequeueAfter: stepRequeue}, nil
 	}
 	r.Options.cleanups.forget(client.ObjectKeyFromObject(h))
+	if state == v1alpha1.OperationFailed && v1alpha1.IsNewServerMove(ended.Action, ended.RequestedBy, ended.Reason) {
+		r.Options.moves.newFailed(accountOf(h), now.Time)
+	}
 	if w := h.Status.Waiting; acquiring && w != nil && w.State == v1alpha1.WaitingReady && w.OperationID == id {
 		r.Options.returns.moved(h, now.Time)
 	} else if acquiring {

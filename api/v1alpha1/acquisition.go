@@ -24,8 +24,9 @@ type AcquisitionSpec struct {
 	// disks as well. Hosts that are Available when it is turned on stay
 	// Available; the others wait. To the servers that are there then meshi
 	// logs in only when somebody asks for it (status.acquisition.arrival of
-	// the host), to those that come later by itself. Off: a host is
-	// Available once its details were read.
+	// the host), to those that come later by itself (with rescue.newServers
+	// only to those that may be new). Off: a host is Available once its
+	// details were read.
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
 
@@ -43,6 +44,12 @@ type AccountAcquisitionStatus struct {
 	// acquisition waits for one. Absent while acquisition is off.
 	// +optional
 	EnabledSince *metav1.Time `json:"enabledSince,omitempty"`
+
+	// Known is the list of the servers that the account ever had since meshi
+	// was to take its new ones (rescue.newServers): it says which server is
+	// new. Absent while that setting is off.
+	// +optional
+	Known *KnownServers `json:"known,omitempty"`
 }
 
 // Reasons of the Acquired condition of a MeshiHost. With the first four
@@ -71,9 +78,15 @@ const (
 	AcquiredRuledOut = "RuledOut"
 )
 
-// ArrivalBefore (HostAcquisition.Arrival): the server was there when a sync
-// first found its account's acquisition on.
-const ArrivalBefore = "Before"
+// What HostAcquisition.Arrival says.
+const (
+	// ArrivalBefore: the server was there when a sync first found its
+	// account's acquisition on, or it is, or was, somebody's.
+	ArrivalBefore = "Before"
+	// ArrivalNew: the server came since, to an account that has meshi take its
+	// new servers (newservers.go).
+	ArrivalNew = "New"
+)
 
 // Results of an acquisition (HostAcquisition.Result).
 const (
@@ -119,11 +132,21 @@ type HostAcquisition struct {
 	// Arrival is Before for a server that was there when a sync first found
 	// the account's acquisition on: something may run on it that nobody told
 	// meshi of, so meshi logs in to it only when somebody asks for that. It
-	// stays, also when the acquisition is turned off. Absent: the server came
-	// later, or a meshi without this field had seen it.
-	// +kubebuilder:validation:Enum=Before
+	// stays, also when the acquisition is turned off. New: the server came since,
+	// to an account that has meshi take its new servers (rescue.newServers), and
+	// nothing says that anybody uses it. It becomes Before, for good, as soon as
+	// something does: it cannot prove that it is new, it has more than a fresh
+	// system, somebody took it, or an install wrote to it. In an account with
+	// that setting any other server that comes is Before too. Absent: the server
+	// came later, or a meshi without this field had seen it.
+	// +kubebuilder:validation:Enum=Before;New
 	// +optional
 	Arrival string `json:"arrival,omitempty"`
+	// ArrivalMessage says why meshi leaves a server to a person that came while
+	// the account had it take new ones, in a few words without a full stop.
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	ArrivalMessage string `json:"arrivalMessage,omitempty"`
 
 	// Expected is the hardware the provider names: its memory and its
 	// disks, as the provider's catalog or API has them, never mixed with
@@ -234,7 +257,7 @@ func AwaitsAcquisition(h *MeshiHost) bool {
 }
 
 // WasThereBefore says whether a host's server was there when its account's
-// acquisition was turned on (HostAcquisition.Arrival).
+// acquisition was turned on, or is somebody's (HostAcquisition.Arrival).
 func WasThereBefore(h *MeshiHost) bool {
 	return h.Status.Acquisition != nil && h.Status.Acquisition.Arrival == ArrivalBefore
 }

@@ -24,7 +24,7 @@ import { isSystemLabel, validateLabelKey, validateLabelValue } from '../../lib/l
 import { moveWaits } from '../../lib/makeReady';
 import { useMultiNamespace } from '../../lib/namespace';
 import { busyProblem } from '../../lib/power';
-import { selectionEndsReturns } from '../../lib/returns';
+import { selectionEndsNewServers, selectionEndsOwnMoves } from '../../lib/newServers';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { settleAll } from '../../lib/util';
 import { movesToRescue, neverThere, selectionLeavesRescue } from '../../lib/waiting';
@@ -32,6 +32,7 @@ import { skippedNote, splitByNamespace } from './permissions';
 
 type Pending =
   | { kind: 'power'; action: HostAction }
+  | { kind: 'maintenance' }
   | { kind: 'hold' }
   | { kind: 'withdraw' }
   | { kind: 'add-label' }
@@ -159,6 +160,9 @@ export function BulkActions({
 
   const patchAll = (what: string, patch: HostPatch, onFailed?: (message: string) => void) =>
     run(what, update.allowed, updateNotes, (h) => api.patchHost(h.namespace, h.name, patch), onFailed);
+  const maintenanceOn = () => patchAll('Maintenance on', { maintenance: true });
+  // It is asked about only where it ends something that meshi would do.
+  const endsNew = selectionEndsNewServers(update.allowed, 'maintenance');
   const openDialog = (kind: 'add-label' | 'remove-label' | 'hold') => {
     setDialogError(null);
     setPending({ kind });
@@ -211,7 +215,7 @@ export function BulkActions({
       <span className="mx-1 h-4 w-px bg-border-strong" aria-hidden />
       {update.allowed.length > 0 && (
         <>
-          <Button size="sm" icon={<Wrench className="size-3.5" />} disabled={busy} onClick={() => void patchAll('Maintenance on', { maintenance: true })}>
+          <Button size="sm" icon={<Wrench className="size-3.5" />} disabled={busy} onClick={() => (endsNew ? setPending({ kind: 'maintenance' }) : void maintenanceOn())}>
             Maintenance on
           </Button>
           <Button size="sm" disabled={busy} onClick={() => void patchAll('Maintenance off', { maintenance: false })}>
@@ -306,6 +310,25 @@ export function BulkActions({
             void powerAll(pending.action, force).then(() => setPending(null));
           }}
         />
+      )}
+      {pending?.kind === 'maintenance' && (
+        <ConfirmDialog
+          open
+          onClose={() => setPending(null)}
+          onConfirm={() => void maintenanceOn().then(() => setPending(null))}
+          busy={busy}
+          title={`Maintenance on for ${plural(update.allowed.length, 'host')}?`}
+          confirmLabel="Maintenance on"
+        >
+          <p>A host in maintenance is not given to clusters.</p>
+          {endsNew && (
+            <p className="font-medium" data-testid="ends-new-servers">
+              {endsNew}
+            </p>
+          )}
+          <HostNames hosts={update.allowed} />
+          <SkippedNotes notes={updateNotes} />
+        </ConfirmDialog>
       )}
       {pending?.kind === 'hold' && (
         <HoldNoteDialog
@@ -432,9 +455,9 @@ function HeldSentences({ hosts }: { hosts: Host[] }) {
   );
 }
 
-/** That meshi does not move servers of the selection back to the rescue system by itself then. */
+/** That meshi does not move servers of the selection to the rescue system by itself then, back or as new ones. */
 function EndsReturns({ hosts, action }: { hosts: Host[]; action: HostAction | 'withdraw' }) {
-  const text = selectionEndsReturns(hosts, action);
+  const text = selectionEndsOwnMoves(hosts, action);
   return text ? (
     <p className="font-medium" data-testid="ends-returns">
       {text}

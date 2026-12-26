@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 
 	"github.com/ofzhur/ump/pkg/install/installtest"
@@ -97,7 +98,9 @@ type sshServers struct {
 	at map[string]*inspecttest.Server
 	// known are the addresses in at, without the port.
 	known map[netip.Addr]bool
-	// machines play the rescueServers, by address.
+	// machines play the rescueServers and the servers that somebody orders in the
+	// project of arrivalAccount, by address; mu guards them.
+	mu       sync.Mutex
 	machines map[netip.Addr]*installtest.Machine
 	// keyFile is a file with a private key that each of the existingServers
 	// takes for its user besides the password; a new key each time.
@@ -161,6 +164,20 @@ func (s *sshServers) start(srv existingServer, port int, facts string) (*inspect
 	return sshd, nil
 }
 
+// add puts a machine behind an address.
+func (s *sshServers) add(addr netip.Addr, m *installtest.Machine) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.machines[addr] = m
+}
+
+// machine is what plays the server at an address; nil without one.
+func (s *sshServers) machine(addr netip.Addr) *installtest.Machine {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.machines[addr]
+}
+
 // close stops the servers.
 func (s *sshServers) close() error {
 	var errs []error
@@ -169,6 +186,8 @@ func (s *sshServers) close() error {
 			errs = append(errs, fmt.Errorf("stopping the SSH server for %s: %w", addr, err))
 		}
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for addr, m := range s.machines {
 		if err := m.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("stopping what plays the server at %s: %w", addr, err))
@@ -187,7 +206,7 @@ func (s *sshServers) dial(ctx context.Context, network, addr string) (net.Conn, 
 	}
 	refused := &net.OpError{Op: "dial", Net: network, Err: os.NewSyscallError("connect", syscall.EHOSTUNREACH)}
 	if to, err := netip.ParseAddrPort(addr); err == nil {
-		if m := s.machines[to.Addr()]; m != nil {
+		if m := s.machine(to.Addr()); m != nil {
 			return m.Dial(ctx, network, addr)
 		}
 		refused.Addr = net.TCPAddrFromAddrPort(to)

@@ -72,7 +72,11 @@ func (l *line) turn(name string) moveTurn {
 	if err := l.c.Get(context.Background(), types.NamespacedName{Namespace: "ns", Name: name}, h); err != nil {
 		h = &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name}} // (not there yet)
 	}
-	got, err := l.q.turn(context.Background(), l.c, Options{}.withDefaults(nil), l.acct, h, "id-"+name, v1alpha1.ReturnAsked(h), l.now)
+	rank := v1alpha1.MoveOfPerson
+	if req := v1alpha1.MoveAsked(h); req != nil {
+		rank = v1alpha1.RankOf(req)
+	}
+	got, err := l.q.turn(context.Background(), l.c, Options{}.withDefaults(nil), l.acct, h, "id-"+name, rank, l.now)
 	if err != nil {
 		l.t.Fatal(err)
 	}

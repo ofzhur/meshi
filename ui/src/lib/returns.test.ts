@@ -13,6 +13,9 @@ const op = (o: Partial<Operation> = {}): Operation => ({
   ...ONE_STEP, id: '7q2t9k3x1m5a8', action: 'acquire-rescue', state: 'Pending', message: '', requestedBy: 'meshi', reason: 'restarted',
   requestedAt: '2026-12-12T03:10:00Z', startedAt: null, finishedAt: null, ...o,
 });
+/** A host whose server was there before, or that says nothing of it; and a new one. */
+const THERE: Host['acquisition'] = { state: 'acquired', message: '', arrival: '', arrivalMessage: '' };
+const NEW: Host['acquisition'] = { ...THERE, arrival: 'New' };
 const host = (o: Partial<Operation> | null, r: Partial<HostRescue> = {}): Pick<Host, 'rescue' | 'lastOperation'> => ({
   lastOperation: o && op(o),
   rescue: rescue({ state: 'Moving', by: 'meshi', ...r }),
@@ -21,18 +24,22 @@ const host = (o: Partial<Operation> | null, r: Partial<HostRescue> = {}): Pick<H
 describe('a server that waits', () => {
   it('is moved back after a restart where its account wants it there, and nobody took it', () => {
     const own = 'After a restart it starts from its disks.';
-    const waits = { disks: null, conditions: REQUIRED, phase: 'Available' as const, rescue: rescue({ ownSystemKnown: true }) };
+    const waits = { acquisition: THERE, disks: null, conditions: REQUIRED, phase: 'Available' as const, rescue: rescue({ ownSystemKnown: true }) };
     const back = `${own} Where nobody asked meshi for that restart, meshi moves it back, at most 3 times a day`;
     expect(afterRestart(waits, { paused: false }, NOW)).toBe(`${back}.`);
     expect(afterRestart({ ...waits, phase: 'Held' }, undefined, NOW)).toBe(own);
     expect(afterRestart({ ...waits, conditions: [] }, undefined, NOW)).toBe(own);
+    // A new one has to prove again that nobody has used it: meshi leaves any other to a person.
+    const proved = `${own} Where nobody asked meshi for that restart, and its log proves that nobody has logged in since, meshi moves it back, at most 3 times a day`;
+    expect(afterRestart({ ...waits, acquisition: NEW }, undefined, NOW)).toBe(`${proved}.`);
+    expect(afterRestart({ ...waits, acquisition: NEW }, { paused: true }, NOW)).toMatch(/does not move it back while its account is paused\.$/);
     // An older meshi does not say whether it knows the server's own system.
     expect(afterRestart({ ...waits, rescue: rescue() }, undefined, NOW)).toBe(`${back}.`);
   });
 
   it('is not moved back in the words where meshi would not do it', () => {
     const own = 'After a restart it starts from its disks';
-    const waits = (r: Partial<HostRescue>) => ({ disks: null, conditions: REQUIRED, phase: 'Available' as const, rescue: rescue({ ownSystemKnown: true, ...r }) });
+    const waits = (r: Partial<HostRescue>) => ({ acquisition: THERE, disks: null, conditions: REQUIRED, phase: 'Available' as const, rescue: rescue({ ownSystemKnown: true, ...r }) });
     expect(afterRestart(waits({}), { paused: true }, NOW)).toBe(`${own}, and meshi does not move it back while its account is paused.`);
     expect(afterRestart(waits({ ownSystemKnown: false }), undefined, NOW)).toBe(
       `${own}, and meshi does not move it back: it did not see the host keys of that system as it shut the server down.`,

@@ -152,13 +152,21 @@ type HostWaiting struct {
 	// +listType=atomic
 	// +optional
 	OwnKeys []string `json:"ownKeys,omitempty"`
+	// OwnLogins stands for the logins over SSH that the log of that system had
+	// then: how many, and their hash. Only of a new server that meshi moved by
+	// itself, where it knew each of them as its own: meshi moves such a server
+	// back only while that log has no other.
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	OwnLogins string `json:"ownLogins,omitempty"`
 	// Clean says whether the system on the server's disks shut down before the
 	// move: true where the ISP said that the server was off after that system was
 	// asked to, false where the server was reset, or its power cut, while it ran.
-	// Absent where nobody knows, as of a server that was off before the move, and
-	// once that system may have run since or the server was off since. A move of a
-	// server that waits already leaves it as it is where the server still shows
-	// the host key of that rescue system.
+	// Absent where nobody knows, as of a server that was off before the move, or one
+	// that the ISP handed over in the rescue system, and once that system may have
+	// run since or the server was off since. A move of a server that waits already
+	// leaves it as it is where the server still shows the host key of that rescue
+	// system.
 	// +optional
 	Clean *bool `json:"clean,omitempty"`
 	// WentOff says of a server that is NotThere that it went off in the rescue

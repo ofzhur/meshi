@@ -178,6 +178,7 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if err := r.Get(ctx, req.NamespacedName, &cached); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.Options.returns.drop(req.NamespacedName)
+			r.Options.newcomers.drop(req.NamespacedName)
 			r.admitLeft(ctx, req.NamespacedName)
 			return ctrl.Result{}, r.forgetDisks(ctx, req.NamespacedName)
 		}
@@ -286,8 +287,9 @@ func repeatable(action string) bool {
 // disks too (noteDisks), and asks to run again when that runs out. A host
 // that waits for its acquisition gets the message of what it waits for now:
 // a login of its own may be there since the last sync. What a login left
-// behind goes last (tidyLogin), so that a Secret meshi may not read or delete
-// holds up nothing else.
+// behind goes after that (tidyLogin), so that a Secret meshi may not read or delete
+// holds up nothing else but what comes last: how meshi goes on with a new server
+// (syncNew).
 func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (ctrl.Result, error) {
 	if isArchived(h) && accountOwned(h) {
 		if err := r.disown(ctx, h); err != nil {
@@ -357,7 +359,12 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 	if err := r.tidyLogin(ctx, h); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: due(h, disks, r.now())}, nil
+	again := due(h, disks, r.now())
+	next, err := r.syncNew(ctx, h, disks)
+	if next > 0 && (again == 0 || next < again) {
+		again = next
+	}
+	return ctrl.Result{RequeueAfter: again}, err
 }
 
 // disown removes an archived host's owner references to its account.
@@ -397,8 +404,8 @@ func (r *HostReconciler) reject(ctx context.Context, h *v1alpha1.MeshiHost, valu
 // run runs an operation request: Pending while the account is paused (an
 // acquire meshi asked for itself ends, as it is not due then), else
 // Running, then Succeeded or Failed. An acquire-rescue waits for its turn
-// (moveQueue); one that meshi asked for itself, for a server that restarted,
-// ends once it is not meshi's to make any more (returns.go). An action of one
+// (moveQueue); one that meshi asked for itself, for a server that restarted or a new
+// one, ends once it is not meshi's to make any more (returns.go). An action of one
 // step runs in one go, within its step's limit; one of several steps runs its
 // first step and goes on step by step (startSteps). An acquire meshi asked for
 // itself runs only while it is still due on the copy its Running is
@@ -413,8 +420,8 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 			"the host is archived: meshi runs no operations on archived hosts; restore it first")))
 	}
 	info, _ := lookupAction(opReq.Action)
-	back := v1alpha1.IsReturn(opReq.Action, opReq.RequestedBy)
-	if !back && takesServer(info, opReq.Action) {
+	own := v1alpha1.IsOwnMove(opReq.Action, opReq.RequestedBy)
+	if !own && takesServer(info, opReq.Action) {
 		r.Options.returns.forget(client.ObjectKeyFromObject(h), v1alpha1.PersonText(opReq.RequestedBy)+" asked for "+opReq.Action, r.now())
 	}
 	var acct v1alpha1.MeshiAccount
@@ -427,16 +434,16 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 			return ctrl.Result{}, fmt.Errorf("reading meshiaccount %s: %w", acctKey, err)
 		}
 	}
-	if back {
-		why := r.notBack(h, &acct, opReq.ID, r.now())
+	if own {
+		why := r.ownMoveStays(h, &acct, opReq.Reason, opReq.ID, r.now())
 		if why == "" {
 			var err error
-			if why, err = r.kept(ctx, h); err != nil {
+			if why, err = r.ownDecision(ctx, h, opReq.Reason); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
 		if why != "" {
-			return r.endReturn(ctx, h, value, opReq, failed(errors.New(why)))
+			return r.endOwn(ctx, h, value, opReq, failed(errors.New(why)))
 		}
 	}
 	if acct.Spec.Paused {
@@ -454,11 +461,11 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		return r.finish(ctx, h, value, opReq, nil, failed(err))
 	}
 	if opReq.Action == v1alpha1.ActionAcquireRescue {
-		// (a move back whose server answered nothing looks at it before it asks for
-		// a turn again, and any other once it has one)
-		looked := back && r.Options.moves.isPutOff(opReq.ID)
+		// (a move of meshi's own whose server answered nothing looks at it before it
+		// asks for a turn again, and any other once it has one)
+		looked := own && r.Options.moves.isPutOff(opReq.ID)
 		if looked {
-			if out := r.beginReturn(ctx, h, &acct); out != nil {
+			if out := r.begin(ctx, h, &acct, opReq); out != nil {
 				return r.putsOff(ctx, h, value, opReq, *out)
 			}
 			r.Options.moves.answers(opReq.ID)
@@ -476,8 +483,8 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 				r.Options.moves.leave(client.ObjectKeyFromObject(&acct), opReq.ID)
 			}
 		}()
-		if back && !looked {
-			if out := r.beginReturn(ctx, h, &acct); out != nil {
+		if own && !looked {
+			if out := r.begin(ctx, h, &acct, opReq); out != nil {
 				return r.putsOff(ctx, h, value, opReq, *out)
 			}
 		}
@@ -547,6 +554,9 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 	limit := oneStepLimit(info, opReq.Action)
 	if h.Status.Waiting != nil {
 		limit += waitingLimit // the look before it (readServer)
+	}
+	if v1alpha1.CameNew(h) {
+		limit += newLoginLimit
 	}
 	opCtx, cancel := context.WithTimeout(ctx, limit)
 	out := r.do(opCtx, h, &acct, opReq)
@@ -791,6 +801,16 @@ type login struct {
 	// (logIn). own says that the host's own login read it.
 	hostKey string
 	own     bool
+	// shown is the host key that the server showed, whichever system runs there, and
+	// byKey says that the account's key let meshi in, without any password. age is
+	// what the system said of its age, of a new server only (new_servers.go); others
+	// that its log has another login than meshi's own, and logins stands for those
+	// (inspect.Age.Others).
+	shown  string
+	byKey  bool
+	age    *inspect.Age
+	others bool
+	logins string
 	// inRescue says that the server was read in the rescue system that it was
 	// left in (readInRescue).
 	inRescue bool
@@ -856,7 +876,7 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 	if err != nil {
 		return nil, err
 	}
-	target.Folders = opReq.Params[v1alpha1.ParamFolders] == "true"
+	target.Folders, target.Age = opReq.Params[v1alpha1.ParamFolders] == "true", v1alpha1.CameNew(h)
 	res, err := r.Options.Inspect(ctx, target)
 	if err != nil {
 		if target.Password == "" && errors.Is(err, inspect.ErrKeyRefused) {
@@ -875,6 +895,10 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 	in := &login{
 		hw: hw, readings: res.Readings, hostKey: res.HostKey, own: h.Spec.Login != nil, summary: oneLine(hardwareSummary(hw)), at: now,
 		disks: r.keepLook(ctx, h, opReq.ID, res.Disks, machineUUID(hw)),
+		shown: res.HostKey, byKey: res.ByKey, age: res.Age,
+	}
+	if in.age != nil {
+		in.others, in.logins = r.otherLogins(h, in.age)
 	}
 	switch {
 	case in.readings.InMemory:

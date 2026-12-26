@@ -179,7 +179,7 @@ acquisition is off.
 
 | Field | Type | Default | Validation | Description |
 |---|---|---|---|---|
-| `enabled` | boolean | `false` | | Have each host of the account examined before it is `Available`: meshi logs in to it over SSH, with the settings of `spec.inspection`, reads its hardware and the health of its disks (read-only commands) and compares it with what the provider says. It looks at [what is on the disks](hosts.md#what-is-on-the-disks) as well. Hosts that are `Available` when it is turned on stay so; the others wait. To the servers that are there then meshi logs in only when somebody asks for it (`status.acquisition.arrival`), to those that come later by itself. Off: a host is `Available` once its details were read. |
+| `enabled` | boolean | `false` | | Have each host of the account examined before it is `Available`: meshi logs in to it over SSH, with the settings of `spec.inspection`, reads its hardware and the health of its disks (read-only commands) and compares it with what the provider says. It looks at [what is on the disks](hosts.md#what-is-on-the-disks) as well. Hosts that are `Available` when it is turned on stay so; the others wait. To the servers that are there then meshi logs in only when somebody asks for it (`status.acquisition.arrival`), to those that come later by itself (with `rescue.newServers` only to those that may be new). Off: a host is `Available` once its details were read. |
 | `rescue` | [AccountRescueSpec](#accountrescuespec) | none | | What the ISP's rescue system is to the account's hosts. Absent: nobody has answered yet, and nothing of it holds. |
 
 ### AccountRescueSpec
@@ -187,13 +187,14 @@ acquisition is off.
 `spec.acquisition.rescue` of a `MeshiAccount` ([servers that wait in the
 rescue system](accounts.md#servers-that-wait-in-the-rescue-system)). The
 API sets `required` for a new account that does not say, where its acquisition is on
-and it has an SSH key, and the UI's dialog starts with it. meshi sets neither field of
-an account that is there, nor of one written with kubectl, in git or in the chart's
-values.
+and it has an SSH key, and the UI's dialog starts with it and with `newServers`. meshi sets
+no field of an account that is there, nor of one written with kubectl, in git or in the
+chart's values.
 
 | Field | Type | Default | Validation | Description |
 |---|---|---|---|---|
 | `required` | boolean | none, which is as `false` | Kubernetes refuses `true` without `acquisition.enabled`: `rescue.required needs enabled: a host is acquired before it is Available`. The API also refuses it for an account whose servers cannot wait there | Have a host be `Available` only while its server waits in the ISP's rescue system, ready for an install (condition `InRescue`). Turning it on or off restarts no server. On, the hosts whose servers do not wait there are `Pending` until somebody moves them (`acquire-rescue` with `then=wait`), and a server that restarts while it waits there is [moved back by meshi](hosts.md#when-a-server-that-waits-restarts), at most 3 times in 24 hours. Absent, the UI asks. |
+| `newServers` | boolean | `false` | Kubernetes refuses `true` without `required`: `rescue.newServers needs rescue.required: a new server is moved to wait in the rescue system`. In the API, turning it on needs `hosts.install` as well | Have meshi move [new servers](accounts.md#new-servers-by-themselves) of the account into the rescue system by itself: it restarts a server that came while it was watching, that takes the account's key, whose system proves that it is new, and that has nothing else on its disks. That system may be erased then. Turning it on or off restarts no server. |
 | `trustFirstHostKey` | boolean | `false` | | Trust the first host key that a rescue system shows which meshi started, where the ISP does not report it (Hetzner Cloud): `acquire-rescue` and `install` need it there. No password goes anywhere because of it. `inspection.passwordToNewHostKey` allows the same. |
 
 ### MeshiAccount status
@@ -209,7 +210,7 @@ values.
 | `hosts` | integer | The number of servers the last successful listing found. |
 | `capabilities` | list of strings | What ump says the account's provider can do: `inventory`, `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`. meshi checks `describe` before a `refresh`, `power` before a power action, `rescue` and `power` before an `acquire-rescue` or an `install`, and `rdns` before a `set-rdns`, and reads the reverse DNS at a `refresh` only with `rdns`. |
 | `ssh` | [AccountSSH](#accountssh) | The public half of the key `spec.inspection.sshKeyRef` names, or why meshi cannot use it. Absent without `sshKeyRef`. |
-| `acquisition` | object | `enabledSince` (time): when a sync first found acquisition on and brought every listed host in line with it; from then on a host without an acquisition waits for one, and a server that is new counts as one that came later. Absent while acquisition is off, and until such a sync went through. |
+| `acquisition` | object | `enabledSince` (time): when a sync first found acquisition on and brought every listed host in line with it; from then on a host without an acquisition waits for one, and a server that is new counts as one that came later. Absent while acquisition is off, and until such a sync went through. `known` ([KnownServers](#knownservers)): the servers that the account ever had since meshi takes its new ones. Absent while `rescue.newServers` is off. |
 | `keysAtISP` | list of [KeyAtISP](#keyatisp) | The public keys meshi registered at the ISP, oldest first, at most 16; the oldest go. |
 
 ### KeyAtISP
@@ -261,6 +262,23 @@ without it.
 |---|---|---|---|
 | `name` | string | at most 512 characters | The name that the ISP has for the key: the one meshi gave it, or a person. It is the MD5 fingerprint for a key without a name. Empty when the ISP does not have the key. |
 | `message` | string | at most 1024 characters | Why the key could not be looked for or registered; empty when the ISP has the key. With a `name` beside it, the name is the last that meshi knows of: from an earlier sync, or from `keysAtISP`. The messages, and what to do, are in [troubleshooting](troubleshooting.md#the-key-is-not-at-the-isp). |
+
+### KnownServers
+
+`status.acquisition.known` of a `MeshiAccount` with
+[`rescue.newServers`](#accountrescuespec): by it a sync tells which server of the account
+may be [new](accounts.md#new-servers-by-themselves). It is begun anew when the setting is
+turned on, and when the credentials change. Numbers are only added to it. It alone makes
+no server new: meshi has to have seen that one come itself.
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `secret` | string | at most 128 characters | Which credentials the list is of: the UID of their Secret and its version. |
+| `ids` | list of strings | at most 2000, of at most 32 characters | The ISP's numbers of the servers, sorted. |
+| `listing` | string | at most 64 characters | While the list is open: a hash of the servers that the last listing had. Empty after one that was not complete or had none. |
+| `seenAt` | time | | While the list is open: when a listing had these servers first. |
+| `closedAt` | time | | When the list was closed: by the second listing in a row with the same servers, at least 10 minutes after the first. A server is new only where it came since. Absent while it is open. |
+| `message` | string | at most 512 characters | Why no server that comes is new, though the list is closed: the account had more than 2000 servers. |
 
 ### MeshiAccount conditions
 
@@ -663,6 +681,7 @@ run of them keeps its first entry, even when the message changes;
 | `DisksRunOut` | the host controller | the decision became older than 30 days |
 | `DisksDecisionRemoved` | the host controller | the decision was taken back, or a release with `disks` `ask` took it away |
 | `Installed` | the host controller | an install went through; `by` is who asked, `message` the system, the hostname, the profile and the new system's host key (`Debian GNU/Linux 13 as web-01.example.com, profile published/debian-13; host key SHA256:…`) |
+| `NewServer` | either | the server came [new](hosts.md#a-new-server-that-meshi-moves-there-by-itself) to an account whose new servers meshi takes by itself, or meshi leaves it to a person: `message` says which, and why |
 | `InRescue` | the host controller | the server waits in the ISP's rescue system: an `acquire-rescue` left it there (`by` is who asked, `ready in the rescue system`), it answers nothing any more, or it answers again or was found there (without `by`). The same one is not added twice within a day |
 | `LeftRescue` | the host controller | the server waits there no more: `by` is who took it out, empty where a check found another system there; `message` is that of [`status.waiting`](#hostwaiting) at that moment |
 
@@ -808,7 +827,7 @@ A DetailField:
 | `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused (but a `hold` or a `release` runs, and an `acquire` meshi asked for by itself ends, `skipped: the account is paused`), and a `refresh`, power or `set-rdns` operation that hit the provider's rate limit (or an `acquire` that had to ask the provider for the hardware) runs again 5 minutes later; the message says which. `Running`: running; an operation of several steps stays `Running` from its first step to its end, between its steps, while a step waits (also for the rate limit) and through its cleanup. `Succeeded`, `Failed`: done; `Failed` also for a request that was cancelled (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)), and for an operation of several steps that cleaned up. |
 | `message` | string | | What happened; the error when it failed. |
 | `requestedBy` | string | | Who asked: the name of the person or token that asked through the API (`user:alice`, `user:github-octocat`, `token:admin`, `proxy:alice@example.com` in auth mode `none` behind a proxy that names people, `anonymous` without one), `meshi` for the requests meshi makes by itself, or the note of a request written with kubectl. Hosts operated before this version show the role alone (`admin`). |
-| `reason` | string | at most 64 characters | Why meshi asked for it by itself: `restarted`, for a server that waited in the rescue system, restarted, and is [moved back](hosts.md#when-a-server-that-waits-restarts). Absent for any other operation. |
+| `reason` | string | at most 64 characters | Why meshi asked for a move by itself: `restarted`, for a server that waited in the rescue system, restarted, and is [moved back](hosts.md#when-a-server-that-waits-restarts); `new server`, for [one of those](hosts.md#a-new-server-that-meshi-moves-there-by-itself). Absent for any other operation. |
 | `requestedAt` | time | | When it was asked for. |
 | `startedAt` | time | | When it started. |
 | `finishedAt` | time | | When it finished. |
@@ -865,7 +884,8 @@ what to do.
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
-| `arrival` | string | `Before` | `Before` when the server was there as a sync first found the account's acquisition on. meshi then logs in to it only when somebody asks for it: it neither acquires it by itself, nor inspects it by itself until somebody has looked at it ([servers that were there before](concepts.md#servers-that-were-there-before)). It stays for as long as the host does. Absent for a server that came later, for one of an account without acquisition, and for the hosts of an account whose acquisition was on before meshi had the field. |
+| `arrival` | string | `Before` or `New` | `Before` when the server was there as a sync first found the account's acquisition on. meshi then logs in to it only when somebody asks for it: it neither acquires it by itself, nor inspects it by itself until somebody has looked at it ([servers that were there before](concepts.md#servers-that-were-there-before)). It stays for as long as the host does. `New` when the server came since, to an account with [`rescue.newServers`](#accountrescuespec), and nothing says that anybody uses it: meshi [moves it into the rescue system](hosts.md#a-new-server-that-meshi-moves-there-by-itself) by itself. It becomes `Before`, for good, as soon as something does. In such an account every other server is `Before`, too. Absent for a server that came later to any other account, for one of an account without acquisition, and for the hosts of an account whose acquisition was on before meshi had the field. |
+| `arrivalMessage` | string | at most 512 characters | Why meshi left a server to a person that came while the account had it take new ones. |
 | `expected` | [HostHardware](#hosthardware) | | What the provider's catalog or API says the server has: `source`, `memory`, `disks` and `collectedAt` only, never mixed with what a login found. Every `refresh` whose provider knows the hardware writes it. |
 | `result` | string | `Acquired`, `RuledOut` or `Failed` | How the last acquisition that ended went. |
 | `message` | string | at most 1024 characters | Why. |
@@ -911,7 +931,8 @@ the account's key.
 | `readyAt` | time | | When it last let meshi in, to about half an hour: meshi asks every 10 minutes and writes it down less often. Absent for a rescue system that nobody made ready. |
 | `readyFrom` | time | | Since when meshi has found it ready there again and again, never more than 30 days apart: when the move began, or the look that found it so first. A decision about the disks that held then holds until 30 days after `readyAt`. |
 | `ownKeys` | list of strings | at most 8, each at most 64 characters | The SHA256 fingerprints of the host keys of the system on the server's disks, read without a login right before it was asked to shut down. A server that shows one of them again runs that system. Absent where nothing answered then. |
-| `clean` | boolean | | How the system on the server's disks ended before the move into the rescue system. `true`: it shut down, and the ISP said that the server was off. `false`: meshi cut it off while it ran. Absent where nobody knows, as of a server that was off before, or one that showed another host key than its own and did not let meshi in, and once the server left the rescue system or was off since. The move of a server that waits already, or went off there, leaves `ownKeys` as the first one wrote them, unless its own system ran in between; `clean` stays only where the server still shows `hostKey`. An install that keeps the data [starts there](hosts.md#keep-on-waiting) only with `true`; where it finds a file system that the old system did not unmount cleanly, it writes `false`. |
+| `ownLogins` | string | at most 64 characters | Of a [new server](hosts.md#a-new-server-that-meshi-moves-there-by-itself) that meshi moved by itself: the logins over SSH that the log of that system had then, as their number and a hash. All of them were meshi's own. meshi moves the server back after a restart only while that log has no other login. Absent for any other server, and once somebody else moved it. |
+| `clean` | boolean | | How the system on the server's disks ended before the move into the rescue system. `true`: it shut down, and the ISP said that the server was off. `false`: meshi cut it off while it ran. Absent where nobody knows, as of a server that was off before, one that the ISP handed over in the rescue system, or one that showed another host key than its own and did not let meshi in, and once the server left the rescue system or was off since. The move of a server that waits already, or went off there, leaves `ownKeys` as the first one wrote them, unless its own system ran in between; `clean` stays only where the server still shows `hostKey`. An install that keeps the data [starts there](hosts.md#keep-on-waiting) only with `true`; where it finds a file system that the old system did not unmount cleanly, it writes `false`. |
 | `wentOff` | boolean | | The server went off in the rescue system, and nobody was seen to start it since. Absent for any other. |
 | `returns` | list of times | at most 3 | When meshi began to [move the server back](hosts.md#when-a-server-that-waits-restarts) by itself after a restart, the oldest first, however these moves ended. With three within 24 hours it begins no other. Somebody's own move there empties the list. |
 
@@ -938,11 +959,12 @@ the account's key.
 | `Acquired` | `False` | `Failed` | the last `acquire` or `acquire-rescue` ended before it could say anything of the server: an error, its time limit, an interruption, a cancel. The message is the operation's |
 | `Acquired` | `False` | `RuledOut` | the last `acquire` or `acquire-rescue` found something wrong; the message names what was found and what was expected |
 | `InRescue` | `True` | `Ready` | the server waits in the rescue system, and let meshi in when meshi last looked |
-| `InRescue` | `False` | `Moving` | an `acquire-rescue` that leaves the server there is under way (`it is on its way to the rescue system`), or asked for (`a move to the rescue system is asked for, and waits for its turn`). Of a server that meshi [moves back](hosts.md#when-a-server-that-waits-restarts): `it restarted, and its own system ran again: meshi moves it back to the rescue system`, or `it restarted, and its own system runs again: meshi moves it back, and the move waits for its turn` |
+| `InRescue` | `False` | `Moving` | an `acquire-rescue` that leaves the server there is under way (`it is on its way to the rescue system`), or asked for (`a move to the rescue system is asked for, and waits for its turn`). Of a server that meshi [moves back](hosts.md#when-a-server-that-waits-restarts): `it restarted, and its own system ran again: meshi moves it back to the rescue system`, or `it restarted, and its own system runs again: meshi moves it back, and the move waits for its turn`. Of a [new one](hosts.md#a-new-server-that-meshi-moves-there-by-itself): `a new server: meshi moves it there by itself, and the move waits for its turn`, or `a new server: meshi restarts it into the rescue system` |
 | `InRescue` | `False` | `NoAnswer` | it waited there, and nothing answers now: `nothing answers there: it may be off, or out of meshi's reach` |
-| `InRescue` | `False` | `NotThere` | it does not wait there: `nobody moved it to the rescue system yet`, `the last move to the rescue system did not go through: the host's history says why`, or the message of [`status.waiting`](#hostwaiting), such as `it restarted: its own system runs again; meshi does not move it back: its host was in maintenance`; or it has no IPv4 address and cannot |
+| `InRescue` | `False` | `NotThere` | it does not wait there: `nobody moved it to the rescue system yet`, `a new server: meshi moves it there by itself`, `a new server that meshi left to a person: there is more on its disks than a fresh system`, `the last move to the rescue system did not go through: the host's history says why`, or the message of [`status.waiting`](#hostwaiting), such as `it restarted: its own system runs again; meshi does not move it back: its host was in maintenance`; or it has no IPv4 address and cannot |
 | `DisksFree` | `True` | `Blank` | the disks look empty, and nobody decided: `its disks look empty` |
 | `DisksFree` | `True` | `Freed` | a person decided that the disks may be erased, by others too: `anna said on 17 Dec that its disks may be erased` |
+| `DisksFree` | `True` | `Policy` | the account's rule for [new servers](hosts.md#a-new-server-that-meshi-moves-there-by-itself) decided that, and the server still is one: `free by the account's rule for new servers: what the last look found may be erased` |
 | `DisksFree` | `False` | `Undecided` | there is something on the disks and nobody decided (`there is something on its disks: decide what happens to it`), or the decision cannot be read, with why |
 | `DisksFree` | `False` | `Decided` | a person decided for an installation of their own: `decided by anna: ready to install` |
 | `DisksFree` | `False` | `KeepsData` | a person decided for an installation of their own that keeps data on a disk it writes to ([keeping the data](hosts.md#keeping-the-data)): `its data is to be kept: it can be installed, not claimed`. Of a server in the rescue system the message says whether [an install can start there](hosts.md#keep-on-waiting): `...: it can be installed from the rescue system that it waits in, not claimed`, or `..., and an install cannot start in the rescue system: ...` with why, and what to do |
@@ -1074,11 +1096,11 @@ status:
 
 | Field | Type | Description |
 |---|---|---|
-| `decision` | [DiskDecision](#diskdecision) | What may happen to the disks; absent while nobody decided. The API writes it for a person with the right to install. meshi writes one by itself only for an install that a person asked for on a server whose disks look empty (blank disks only, `source` `Person`, `by` who asked), and takes away the one an install used once it looked at the new system. |
+| `decision` | [DiskDecision](#diskdecision) | What may happen to the disks; absent while nobody decided. The API writes it for a person with the right to install. meshi writes one by itself in two cases: for an install that a person asked for on a server whose disks look empty (blank disks only, `source` `Person`, `by` who asked), and, where nobody decided, for a [new server](hosts.md#a-new-server-that-meshi-moves-there-by-itself) with nothing but a fresh system on its disks (`source` `Policy`, `by` `meshi`). It takes away the one an install used once it looked at the new system, and that of a new server once it is none any more. |
 
 #### DiskDecision
 
-What a person decided: ump's decision, a list of what may be lost and
+What a person, or an account's rule, decided: ump's decision, a list of what may be lost and
 what must stay. It starts nothing. The typed name and the rule for
 `free` are the API's: whoever writes the object directly can allow the
 loss of anything ([security](security.md#deciding-about-the-disks)).
@@ -1089,10 +1111,10 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 | `hash` | string | required; 64 hexadecimal digits | ump's hash of the decision: the API takes one only when it is the one the person saw. |
 | `survey` | string | 64 hexadecimal digits | The hash of the survey it was made from; absent for a decision without a look. |
 | `free` | boolean | | Others, and later clusters, may use the server without another question: condition `DisksFree` is `True` while the decision holds. The API refuses it for a decision that leaves data on a disk it writes to. |
-| `source` | string | required; `Person`, `Same`, `Policy` or `Release` | Who or what decided: a person; a person, the same as for another server (`like`); the account's rule (`policy`); a release with `disks` `free`. meshi writes `Person` and `Release` today. |
+| `source` | string | required; `Person`, `Same`, `Policy` or `Release` | Who or what decided: a person; a person, the same as for another server (`like`); the account's rule (`policy`); a release with `disks` `free`. meshi writes `Person`, `Policy` and `Release` today. |
 | `like` | string | at most 253 characters; only with `Same` | The host whose decision this one is the same as. |
-| `policy` | string | at most 64 characters; only with `Policy` | The id of the account's rule that decided. |
-| `by` | string | at most 256 characters | Who decided: the principal's name (`user:anna`). |
+| `policy` | string | at most 64 characters; only with `Policy` | The id of the account's rule that decided: `newServers`. Such a decision counts only while `status.acquisition.arrival` of the host is `New`, and for an install only while the server waits in the rescue system. |
+| `by` | string | at most 256 characters | Who decided: the principal's name (`user:anna`), `meshi` for the rule. |
 | `at` | time | required | When. |
 | `expires` | time | | When it runs out: 30 days after `at` where something known is lost (ump's `Loses`); absent otherwise. While meshi sees the server [ready in the rescue system](hosts.md#a-server-that-waits-in-the-rescue-system) it does not run out, and after that not before 30 days have gone since it last did (`readyAt`, while `status.waiting` of the host has it); but a decision that has run out stays so. |
 | `note` | string | at most 256 characters, no control characters | Why, in the words of whoever decided. Everybody who reads the inventory reads it. |
@@ -1869,8 +1891,9 @@ IPv4 address. It starts at most three `acquire-rescue` of an account at a
 time, and on Hetzner Robot [only as many in an
 hour](accounts.md#how-many-moves-an-hour) as its limit of requests leaves
 room for; the others stay `Pending` until their turn comes. One that meshi asked for
-itself comes after all others, and restarts a server only where [all that it takes for
-that](hosts.md#when-a-server-that-waits-restarts) holds. For an `install` it checks the same, the profile, the
+itself comes after all others, and restarts a server only where all that it takes for
+that holds ([back after a restart](hosts.md#when-a-server-that-waits-restarts), [a new
+server](hosts.md#a-new-server-that-meshi-moves-there-by-itself)). For an `install` it checks the same, the profile, the
 decision about the disks against the request's `decision`, that a server in
 the rescue system whose data is to stay [shut its old system down
 before](hosts.md#keep-on-waiting), and the disks against the decision twice, the second time right before the first
@@ -2015,6 +2038,8 @@ its objects. The sync worker reports as
 | `MeshiAccount` | `HostsMissing` | Warning | servers are no longer listed; archived hosts do not count |
 | `MeshiAccount` | `KeyRegistered` | Normal | a sync registered the account's key at the ISP; the note has its name and its SHA256 fingerprint |
 | `MeshiAccount` | `KeyNotRegistered` | Warning | a sync could not look for the account's key at the ISP or could not register it, for a reason that is new; the note says it, as `status.ssh.atISP` does |
+| `MeshiHost` | `NewServer` | Normal | a server came that meshi [moves into the rescue system by itself](hosts.md#a-new-server-that-meshi-moves-there-by-itself), once it proves that it is new |
+| `MeshiHost` | `NewServerLeft` | Normal | meshi leaves such a server to a person; the note says why |
 | `MeshiHost` | `NotListed` | Warning | the account's listing no longer has the server; not for an archived host |
 | `MeshiHost` | `Archived` | Normal | the host was archived; the note says by whom and why |
 | `MeshiHost` | `Restored` | Normal | the host was restored from the archive; the note says its phase |
@@ -2456,11 +2481,11 @@ commands have no address as `source` and no `requestID`.
 | `bootstrap.expired` | it expired unused |
 | `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; CSRF refusals at most 10 per address and minute, then a count |
 | `account.key.registered` | a sync registered the public half of an account's key at the ISP (actor `meshi:account-controller`, kind `System`); the account is the `target`, and `details` has its `type`, the key's `name` at the ISP and its `fingerprintSHA256`. A key that the ISP had already, and a try that failed, make none, nor does a key that an `acquire-rescue` or an `install` registers |
-| `api.write` | a write to accounts, hosts and OS profiles, done or not: method, path, target, status. An allowed check of a profile (`?dryRun=true`) writes nothing and leaves none, and a profile's event never holds its YAML. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For a host's own login, what the request does to it (`login`: `set`, `replaced`, `removed`), and for one that is set `loginAuth`, `loginUser`, `loginPort` and `hostKey` (a fingerprint), never the password or the key. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); for `acquisition.rescue`, `rescueRequired` (`on`, `off`, `not answered`) and `trustFirstHostKey` (`on`, `off`), for a patch only what it changed, with `rescueRequiredBefore` and `trustFirstHostKeyBefore`; `force` (`true`) for another key while servers of the account still let the old one in; for the registration of its key at the ISP, `registerKey` (`on`, `off`), when the account is created with inspection settings and when a patch changes it; and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
-| `disks.decided` | a person saved a decision about a server's disks through the API, or a release with `disks=free` wrote one (the actor `meshi:host-controller`, with `operationID` and `requestedBy` in `details`); `details` has `way`, `allow`, `source`, `free`, `hash`, how many things are lost (`lost`), how much they hold (`lostUsed`, bytes) and up to 20 of their names (`lostNames`, then `and 14 more`); never a folder's name, never the note |
-| `disks.decision-removed` | a person took a decision back through the API, or a release with `disks=ask` did (as above); `details` as for `disks.decided`, of the decision taken back |
+| `api.write` | a write to accounts, hosts and OS profiles, done or not: method, path, target, status. An allowed check of a profile (`?dryRun=true`) writes nothing and leaves none, and a profile's event never holds its YAML. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For a host's own login, what the request does to it (`login`: `set`, `replaced`, `removed`), and for one that is set `loginAuth`, `loginUser`, `loginPort` and `hostKey` (a fingerprint), never the password or the key. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); for `acquisition.rescue`, `rescueRequired` (`on`, `off`, `not answered`), `trustFirstHostKey` and `newServers` (`on`, `off`), for a patch only what it changed, with `rescueRequiredBefore`, `trustFirstHostKeyBefore` and `newServersBefore`; `force` (`true`) for another key while servers of the account still let the old one in; for the registration of its key at the ISP, `registerKey` (`on`, `off`), when the account is created with inspection settings and when a patch changes it; and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
+| `disks.decided` | a person saved a decision about a server's disks through the API, or a release with `disks=free` wrote one (the actor `meshi:host-controller`, with `operationID` and `requestedBy` in `details`), or the account's rule for new servers did (that actor, `requestedBy` `meshi`, `reason` `new server`); `details` has `way`, `allow`, `source`, `free`, `hash`, how many things are lost (`lost`), how much they hold (`lostUsed`, bytes) and up to 20 of their names (`lostNames`, then `and 14 more`); never a folder's name, never the note |
+| `disks.decision-removed` | a person took a decision back through the API, or a release with `disks=ask` did (as above), or the server of a decision by the account's rule is no new one any more (as above); `details` as for `disks.decided`, of the decision taken back |
 | `api.read` | a read, with `audit.reads: true` only |
-| `operation.succeeded` | an operation on a host went through; recorded by the host controller (actor `meshi:host-controller`, kind `System`) when the host's history gets the entry, so not for meshi's own `refresh` and `inspect`, nor for an `acquire` of its own that was no longer due. `details` has as `reason` why meshi asked for a move by itself (`restarted`), and for an `acquire-rescue`, whichever way it ended, `then` (`back` or `wait`) and `hard` (`true` or `false`), also where the request did not name them, and `clean` where meshi knows how the server's own system ended before the rescue system started: `true` where it shut down, `false` where it was cut off |
+| `operation.succeeded` | an operation on a host went through; recorded by the host controller (actor `meshi:host-controller`, kind `System`) when the host's history gets the entry, so not for meshi's own `refresh` and `inspect`, nor for an `acquire` of its own that was no longer due. `details` has as `reason` why meshi asked for a move by itself (`restarted`, `new server`), and for an `acquire-rescue`, whichever way it ended, `then` (`back` or `wait`) and `hard` (`true` or `false`), also where the request did not name them, and `clean` where meshi knows how the server's own system ended before the rescue system started: `true` where it shut down, `false` where it was cut off |
 | `operation.failed` | an operation failed, was refused or was interrupted; for meshi's own requests, only the first of failures that repeat |
 | `operation.cancelled` | an operation was cancelled, or a waiting request withdrawn |
 | `secret.set` | `meshi secret set` wrote a value into a Secret; `details` has the `key`, and as `change` what it did, never the value |
@@ -2562,7 +2587,7 @@ own.
 | `meshi_auth_provider_ready` | gauge | `provider` | 1 when an identity provider is ready, 0 while its button shows Unavailable |
 | `meshi_auth_provider_client_secret_expiry_timestamp_seconds` | gauge | `provider` | when the client secret expires (`clientSecretExpires`, the end of that day in UTC); absent when not set |
 | `meshi_hosts_disks` | gauge | `word` (`has-data`, `cannot-tell`, `old-system`, `blank`, `not-looked`) | hosts, not archived, by what is on their disks; counted from the cache when Prometheus asks |
-| `meshi_hosts_disks_free` | gauge | `reason` (`Blank`, `Freed`, `Undecided`, `Decided`, `KeepsData`, `Changed`, `RunOut`, `NotLooked`) | hosts, not archived, by the reason of their condition `DisksFree`; `Undecided`, `Changed` and `RunOut` wait for a person |
+| `meshi_hosts_disks_free` | gauge | `reason` (`Blank`, `Freed`, `Policy`, `Undecided`, `Decided`, `KeepsData`, `Changed`, `RunOut`, `NotLooked`) | hosts, not archived, by the reason of their condition `DisksFree`; `Undecided`, `Changed` and `RunOut` wait for a person |
 | `meshi_hosts_rescue` | gauge | `state` (`Ready`, `Moving`, `NoAnswer`, `NotThere`) | hosts, neither archived nor `Missing`, by [where their servers are, seen from the ISP's rescue system](hosts.md#what-the-host-says): all of the accounts that require it, and of the others those that somebody moved there or asked to move |
 
 With `--database` there are these too:

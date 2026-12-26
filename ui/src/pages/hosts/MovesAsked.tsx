@@ -13,6 +13,7 @@ import { Dialog } from '../../components/ui/Dialog';
 import { plural } from '../../lib/format';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { askForMoves, moveWaits, outcomeNow, type Move, type MoveOutcome } from '../../lib/makeReady';
+import { newServerComes } from '../../lib/newServers';
 import { returnUndecided, returnWaits } from '../../lib/returns';
 import { stepText } from '../../lib/status';
 import { cn, objectKey, settleAll } from '../../lib/util';
@@ -202,7 +203,9 @@ function whatHappened(outcome: MoveOutcome, host: Host, before: Host): { text: s
       return { text: 'Not asked for: it stays as it is.' };
     case 'withdrawn':
       return {
-        text: `Asked for and withdrawn: it stays as it is.${returnWaits(before) || returnUndecided(before) ? ' meshi does not move it back by itself any more.' : ''}`,
+        text: `Asked for and withdrawn: it stays as it is.${
+          returnWaits(before) || returnUndecided(before) ? ' meshi does not move it back by itself any more.' : newServerComes(before) ? ' meshi does not move it there by itself any more.' : ''
+        }`,
       };
     case 'refused':
       return { text: outcome.why, bad: true };

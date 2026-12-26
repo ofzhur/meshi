@@ -69,6 +69,9 @@ describe('which servers of a selection can be moved to the rescue system', () =>
     ['one that waits for its turn', { rescue: rescue({ state: 'Moving', before: 3 }) }, 'It waits for its turn to move there already: 3 moves are before it'],
     ['one that restarted, and whose move back by meshi waits', { rescue: rescue({ state: 'Moving', before: 3 }), lastOperation: op({ requestedBy: 'meshi' }) }, ''],
     ['one that meshi moves back now', { rescue: rescue({ state: 'Moving' }), lastOperation: op({ requestedBy: 'meshi', state: 'Running' }) }, 'It is on its way there already'],
+    ['a new one that meshi moves by itself', { acquisition: { ...worker.acquisition, arrival: 'New' } }, 'It is a new server, and meshi moves it there by itself'],
+    ['a new one whose move waits', { acquisition: { ...worker.acquisition, arrival: 'New' }, rescue: rescue({ state: 'Moving', before: 3 }), lastOperation: op({ requestedBy: 'meshi', reason: 'new server' }) }, 'It is a new server, and meshi moves it there by itself'],
+    ['a new one that meshi left to a person', { acquisition: { ...worker.acquisition, arrival: 'Before', arrivalMessage: 'its clock is off' } }, ''],
     ['one whose data is to be kept', { disks: keeps }, ''],
     ['one whose data is to be kept, and that is off', { disks: keeps, power: 'off' }, ''],
     [

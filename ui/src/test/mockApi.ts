@@ -32,11 +32,14 @@ import { decisionWay } from '../lib/decision';
 import { checkHoldNote, heldRefusal, heldText, holdDay, holderText } from '../lib/hold';
 import { compareHosts, hostTitle } from '../lib/host';
 import { checkPTRName } from '../lib/rdns';
-import { isReturn } from '../lib/returns';
+import { isNewServerMove, newServerComes } from '../lib/newServers';
+import { ruleHoldsOn } from '../lib/waiting';
+import { isOwnMove } from '../lib/returns';
 import { ACTION_PERMISSION, isOperationActive, stepsActive } from '../lib/status';
 import { accounts, acquisitionRecord, FAKE_KEYS, fakeSSH, hosts, info, ONE_STEP, providerTypes } from './fixtures';
 import {
   moveFailed,
+  newServersRefusal,
   nextAcquisition,
   oldKeyRefusal,
   requiredRefusal,
@@ -65,6 +68,7 @@ import { installed, installParamProblems, installParams, installRefusal, newHost
 import { createMockLogins, dropLogin, knownKey, loginHandlers, noLogin, type MockLogins } from './mockLogin';
 import { createMockProfiles, profileHandlers, type MockProfiles } from './mockProfiles';
 import { noteRescue, rescueParamProblems, rescueThen } from './mockRescue';
+import { leftToPerson } from './mockNewServers';
 import { standsInTheWay, withDefault } from './mockReturns';
 
 export { ADMIN_TOKEN, VIEWER_TOKEN, type RecordedRequest } from './mockAuth';
@@ -321,7 +325,7 @@ function decisionRefusal(h: HostDetail): Response | null {
   if (h.archive) return apiError(409, 'conflict', `${title} is archived: restore it first`);
   if (h.consumer) return apiError(409, 'conflict', `${title} is claimed by ${h.consumer.kind.toLowerCase()} ${h.consumer.namespace}/${h.consumer.name}: what is on it is the cluster's`);
   const op = h.lastOperation;
-  if (op && (op.state === 'Running' || (op.state === 'Pending' && !isReturn(op)))) return apiError(409, 'conflict', `an operation is under way on ${title}: cancel it first`);
+  if (op && (op.state === 'Running' || (op.state === 'Pending' && !isOwnMove(op)))) return apiError(409, 'conflict', `an operation is under way on ${title}: cancel it first`);
   return null;
 }
 
@@ -406,7 +410,7 @@ function toHost(h: HostDetail) {
 /** As installableFrom: with a decision that keeps the data and replaces the system alone, where its old system shut down before. */
 function installableThere({ disks, rescue }: HostDetail): boolean {
   const reason = disks?.free?.reason ?? '';
-  return ['Blank', 'Freed', 'Decided'].includes(reason) || (reason === 'KeepsData' && (disks?.way !== 'keep' || rescue?.clean === true));
+  return ['Blank', 'Freed', 'Policy', 'Decided'].includes(reason) || (reason === 'KeepsData' && (disks?.way !== 'keep' || rescue?.clean === true));
 }
 
 /** As ComputePhase: the first that applies, Archived first. */
@@ -715,7 +719,7 @@ export function handlers(state: MockState) {
     });
   /** The operation that is requested of a host, waits, runs or cleans up. */
   const busyWith = (h: HostDetail): Operation | null =>
-    [state.operationRequests[`${h.namespace}/${h.name}`], h.lastOperation].find((op) => op && isOperationActive(op.state) && !(isReturn(op) && op.state === 'Pending')) ?? null;
+    [state.operationRequests[`${h.namespace}/${h.name}`], h.lastOperation].find((op) => op && isOperationActive(op.state) && !(isOwnMove(op) && op.state === 'Pending')) ?? null;
 
   return [
     ...authHandlers(state.auth, recordRequest),
@@ -870,7 +874,10 @@ export function handlers(state: MockState) {
       next.decision.survey = next.survey?.hash ?? '';
       next.resourceVersion = String(Number(next.resourceVersion || '0') + 1);
       state.disks[key] = next;
-      if (!state.decisionUnnoted) noteDisks(h, next);
+      if (!state.decisionUnnoted) {
+        noteDisks(h, next);
+        leftToPerson(state, h, `${holderText(caller.principal.name)} decided about its disks`);
+      }
       h.phase = phaseOf(h);
       return HttpResponse.json(disksAnswer(h, next, true));
     }),
@@ -892,7 +899,10 @@ export function handlers(state: MockState) {
       if (kept.resourceVersion !== rv) return apiError(409, 'conflict', seenOther(h, kept, false));
       const next = { ...structuredClone(kept), decision: null, resourceVersion: String(Number(kept.resourceVersion || '0') + 1) };
       state.disks[key] = next;
-      if (!state.decisionUnnoted) noteDisks(h, next);
+      if (!state.decisionUnnoted) {
+        noteDisks(h, next);
+        leftToPerson(state, h, 'somebody took the decision about its disks back');
+      }
       h.phase = phaseOf(h);
       return HttpResponse.json(disksAnswer(h, next, callerCan(caller, 'hosts.install', h.namespace)));
     }),
@@ -921,6 +931,7 @@ export function handlers(state: MockState) {
         return apiError(409, 'conflict', `meshihost ${h.namespace}/${h.name} is archived: maintenance does not apply to it; restore it first`);
       }
       if (body.maintenance !== undefined) h.maintenance = body.maintenance;
+      if (body.maintenance && newServerComes(h)) leftToPerson(state, h, 'its host was in maintenance');
       if (body.description !== undefined) h.description = body.description;
       // As the API: the price set by hand wins over the ISP's; without
       // one, the ISP's counts. The same for since and firstSeen's date.
@@ -964,7 +975,7 @@ export function handlers(state: MockState) {
       const held = heldRefusal(h);
       if (held) return apiError(409, 'conflict', held);
       const waiting = state.operationRequests[key];
-      if (waiting && !isReturn(waiting)) return apiError(409, 'conflict', `meshihost ${key} has a ${waiting.action} request (id ${waiting.id}) that is not done yet; wait for it`);
+      if (waiting && !isOwnMove(waiting)) return apiError(409, 'conflict', `meshihost ${key} has a ${waiting.action} request (id ${waiting.id}) that is not done yet; wait for it`);
       const busy = cleaningUp(h);
       if (busy) return busy;
       const at = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString().replace('.000Z', 'Z');
@@ -1069,8 +1080,10 @@ export function handlers(state: MockState) {
         return apiError(
           409,
           'conflict',
-          isReturn(waiting)
-            ? `meshihost ${key} restarted while it waited in the rescue system, and meshi moves it back there: cancel that, or wait for it (${what})`
+          isOwnMove(waiting)
+            ? isNewServerMove(waiting)
+              ? `meshihost ${key} is a new server, and meshi moves it to the rescue system by itself: cancel that, or wait for it (${what})`
+              : `meshihost ${key} restarted while it waited in the rescue system, and meshi moves it back there: cancel that, or wait for it (${what})`
             : waiting.action === 'acquire-rescue' && h.lastOperation?.id !== waiting.id
               ? `meshihost ${key} has ${what} that waits for its turn and has not started: withdraw it, then ask again`
               : `meshihost ${key} has ${what} that is not done yet; wait for it`,
@@ -1138,6 +1151,10 @@ export function handlers(state: MockState) {
         installParams.set(op, { profile, profileSource: profileSource === 'own' ? 'own' : 'published', hostname, ...(decision ? { decision } : {}) });
       }
       state.operationRequests[key] = op;
+      // As the host controller: a new server is somebody's as soon as somebody uses it, but
+      // not one that is moved from the rescue system into a fresh one, unless it is off.
+      const stays = ruleHoldsOn(h) && rescueThen.get(op) === 'wait';
+      if (!stays && !['refresh', 'inspect', 'acquire'].includes(op.action)) leftToPerson(state, h, `${holderText(op.requestedBy)} asked for ${op.action}`);
       return HttpResponse.json({ operation: op }, { status: 202 });
     }),
 
@@ -1168,6 +1185,7 @@ export function handlers(state: MockState) {
       }
       const answer = structuredClone(last ?? req);
       delete state.operationRequests[key];
+      if (isNewServerMove(req)) leftToPerson(state, h, `somebody ${last ? 'cancelled' : 'withdrew'} the move that meshi had asked for`);
       // As the host controller then: an operation of several steps stops
       // after its step and cleans up (here in one step).
       if (last && stepsActive(last)) {
@@ -1250,7 +1268,7 @@ export function handlers(state: MockState) {
         conditions: [],
         createdAt: new Date().toISOString(),
       };
-      const refused = requiredRefusal(null, acct, true);
+      const refused = newServersRefusal(null, acct, () => need(caller, 'hosts.install', ns)) ?? requiredRefusal(null, acct, true);
       if (refused) return refused;
       state.accounts.push(acct);
       state.accounts.sort((a, b) => (a.namespace + '/' + a.name).localeCompare(b.namespace + '/' + b.name));
@@ -1275,6 +1293,7 @@ export function handlers(state: MockState) {
       const after = { ...a, acquisition, inspection: body.inspection === undefined ? a.inspection : (inspection?.inspection ?? null) };
       const refused =
         (newKey ? keyInUse(state, a) : null) ??
+        newServersRefusal(a, after, () => need(caller, 'hosts.install', a.namespace)) ??
         requiredRefusal(a, after, body.acquisition?.rescue?.required === true) ??
         (newKey ? oldKeyRefusal(state, a, body.force === true) : null);
       if (refused) return refused;

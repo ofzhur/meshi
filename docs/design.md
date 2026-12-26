@@ -59,9 +59,11 @@ how people sign in and what they may do.
   changes no server and adds at most the account's public key at the ISP
   ([the key at the ISP](#the-key-at-the-isp)); an SSH
   inspection only reads; a server boots into a rescue system only when a
-  person asked for that, or when it had waited there and restarted, in an
-  account that has its servers wait there ([back after a
-  restart](#back-after-a-restart)).
+  person asked for that, or in an account that has its servers wait there: when
+  it had waited there and restarted ([back after a
+  restart](#back-after-a-restart)), or, where the account says so, when it is new,
+  holds nothing but a fresh system, and nobody has used it ([new
+  servers](#new-servers)).
 
 ## Objects
 
@@ -86,8 +88,9 @@ port, `auto`, `registerKey`) and `acquisition` (`enabled`: the hosts are
 acquired before they are `Available`, [below](#acquisition); `rescue`,
 with `required`: they are `Available` only while their servers [wait in
 the rescue system](#available-means-waits-in-the-rescue-system), which CEL
-refuses without `enabled`, and with `trustFirstHostKey`). Both CRDs
-require `spec`.
+refuses without `enabled`, with `newServers`: meshi moves [new
+servers](#new-servers) there by itself, which CEL refuses without
+`required`, and with `trustFirstHostKey`). Both CRDs require `spec`.
 
 Status: conditions `Ready` (credentials read, provider built, and the
 provider took the credentials: a listing refused with HTTP 401 makes it
@@ -99,7 +102,9 @@ can do), `ssh` (the public half of the key `sshKeyRef` names, its
 fingerprints, whether meshi made it, or why meshi cannot use it; never
 the private half; and `atISP`, what the last sync found of this key at
 the ISP), `acquisition.enabledSince` (when a sync first brought
-every listed host in line with `spec.acquisition`), `keysAtISP` (the
+every listed host in line with `spec.acquisition`),
+`acquisition.known` (the servers that the account ever had, in an account that has
+meshi move its [new](#new-servers) ones), `keysAtISP` (the
 public keys meshi registered at the ISP, the last `MaxKeysAtISP` = 16;
 the sync worker and the host controller write it). The annotation
 `meshi.zhurko.de/ssh-key` (`generated SHA256:...` or `given
@@ -197,7 +202,8 @@ What meshi saw on the disks of a host's server
 through on, with the host's name and the host as its controller owner;
 the API makes one with a decision without a look, for a host that has
 none. `spec.decision` is a person's decision about the disks
-([hosts](hosts.md#what-happens-to-a-servers-disks)): `text`, ump's
+([hosts](hosts.md#what-happens-to-a-servers-disks)), or that of the account's rule
+for [new servers](#new-servers): `text`, ump's
 decision as JSON, at most 64 KiB, its `hash`, the `survey` hash it was
 made from, `free`, `source` (`Person`, `Same`, `Policy` or `Release`),
 `like`, `policy`, `by`, `at`, `expires`, `note` and `usedBy`.
@@ -987,7 +993,8 @@ is in `internal/controller/arrival.go`.
   before the sync's write. `enabledSince` comes only after a sync that
   wrote every host, so none is left out: from then on a host that is new
   has no mark. Nothing takes the mark away, and nothing sets it later, but
-  for acquisition turned off and on.
+  for acquisition turned off and on. An account that has meshi move its [new
+  servers](#new-servers) marks each host: `New`, or `Before`.
 - **An account that is deleted and made again** under the same name has
   its first sync while Kubernetes may still have hosts of the one before.
   They go a moment later, and hosts made after `enabledSince` would have
@@ -1121,7 +1128,7 @@ from inside.
 |---|---|---|
 | `check` | 1 minute | runs again: it only reads |
 | `arm-rescue` | 2 minutes | by ump's checkpoint: an arm that may have gone out is not sent again |
-| `shut-down` | 2 minutes; it looks again every 15 seconds until 15 minutes after the press, or 5 where the server may be reset | by its own record: the button is not pressed again |
+| `shut-down` | 2 minutes, or 5 for a move that meshi began by itself, which may [have to prove something first](#new-servers); it looks again every 15 seconds until 15 minutes after the press, or 5 where the server may be reset | by its own record: the button is not pressed again |
 | `enter-rescue` | 4 minutes; it looks again every 15 seconds until 15 minutes after the start, or until [the server's own system](#the-servers-own-system-answers) answers | by ump's checkpoint: what may have gone out is not sent again |
 | `collect` | 6 minutes 30 seconds, of which the look at the disks has 3 minutes 15 seconds | runs again: it only reads |
 | `leave-rescue` | 1 minute | runs again: it disarms what is still armed |
@@ -1746,7 +1753,8 @@ as `Acquired` has it for the acquisition. The code is in
 
 A server that waits and restarts runs its old system. Where the account requires that
 its servers wait, meshi moves it back ([hosts](hosts.md#when-a-server-that-waits-restarts)).
-It is the only restart that nobody asks for, so its rules go before its comfort: where
+Besides that of a [new server](#new-servers) it is the only restart that nobody asks for,
+so its rules go before its comfort: where
 anything is open, the server runs on. The code is in `internal/controller/returns.go`, and
 what a move back is (`IsReturn`), how often it may be (`MaxReturns`) and which of them
 count in `api/v1alpha1/returns.go`.
@@ -1781,10 +1789,10 @@ count in `api/v1alpha1/returns.go`.
   the namespace with the same ISP and the same server, and ends the move where there is
   one. Accounts of other namespaces are not compared: their people may not learn of each
   other.
-- **The rules are asked four times** (`notBack`): in the look that finds the restart; on
-  the copy of the host that the request is written to; on the copy that the move's
+- **The rules are asked four times** (`notBack`, `ownMoveStays`): in the look that
+  finds the restart; on the copy of the host that the request is written to; on the copy that the move's
   start is written to, read from the API server and not from the cache; and with every
-  record until the server was asked to shut down (`returnGuard`). After that only
+  record until the server was asked to shut down (`ownGuard`). After that only
   somebody who takes the server stops it, until it starts into the rescue system. Each
   is a write that is locked to the version it read: who was first wins, and meshi reads
   again.
@@ -1828,6 +1836,160 @@ count in `api/v1alpha1/returns.go`.
   given back and moved, and meshi restarted in between, and compare what the ISP was asked
   for with these rules.
 
+### New servers
+
+An account can have meshi move its new servers into the rescue system by itself
+(`rescue.newServers`, [accounts](accounts.md#new-servers-by-themselves)). As with a move
+back, nobody asks for the restart, so a server runs on wherever anything is open. Here
+the old system is not one that meshi knows: somebody may use it whom nobody told of meshi.
+So being new is something to prove, in two steps, and each answer but the one is `Before`
+for good. The code is in `internal/controller/known_servers.go` (which server may be new),
+`new_servers.go` (the proof, the rule, the move), `internal/inspect/age.go` (the question to
+the system) and `api/v1alpha1/newservers.go` (the limits).
+
+- **The list.** `status.acquisition.known` has the ISP's numbers of all servers that the
+  account ever had since the setting is on, `ids`, and the `secret` that it was listed with
+  (UID and version). `syncKnown` brings it in line with each listing before any host hears
+  of that listing: a meshi that stopped in between would take a server for new again that
+  somebody removed since. The list is read from the API server, not the cache. Numbers are
+  only added. While it is open, `listing` is a hash of what the last complete listing had,
+  and `seenAt` when that came first; `closes` closes it at the second one in a row,
+  `KnownClosesAfter` later. A listing with no server, or one that left some out, begins the
+  row anew. It is begun anew with other credentials, as another token may be another
+  project's, and goes with the setting.
+- **Its size.** At most `MaxKnownServers` (2000) numbers of `MaxKnownID` (32) bytes, so at
+  most about 70 KB in the account's status. An account that ever had more has no new servers any more
+  (`message`): what is left out of the list could not be told from a new one.
+- **What this process saw.** The list says which numbers are known, but not that it still
+  means anything: a restored database or cluster knows nothing of the servers that came
+  since. So `newcomers` keeps in memory when this meshi last listed an account in full, and
+  which servers it then saw come. Without that note no server is new, and a new one that
+  another meshi saw come is left to a person at the next sync, unless it was asked to shut
+  down already. The price: a server that comes while meshi is restarted or updated waits
+  for a person.
+- **Which one may be new** (`notFresh`): the list is closed, the listing is complete, at most
+  `MaxNewServers` (25) unknown servers came with it, no more than 7 days passed since the
+  last sync that went through, and the clock did not go back. Its number had no host yet,
+  and no other account of this meshi with the same ISP has it, in any namespace (the reason
+  on the host names neither). `mark` writes `arrival` `New` with the first write of the host, and `Before` with `arrivalMessage` for one that came and is not.
+  Hosts of such an account without a mark get `Before`.
+- **The question** (`Target.Age`) is asked by the acquisition, in a session of its own on
+  the same connection, so that it is the same server that is looked at. It reads the times
+  at which the SSH host keys and `/etc/machine-id` were written, the uptime and the clock,
+  the fingerprints of the host keys, ump's record of an install, and what shows that
+  somebody used the system: the log of the logins, a shell's history, cloud-init user data, a
+  TCP port on which something else than SSH answers. On the disks a history counts whatever its age,
+  as a copy of another server's disks has one. In a system that runs from memory only one
+  that was written since the start does: Hetzner's rescue system comes with one of examples. The script says of each port whether the
+  SSH service that let meshi in holds it (`sshd=` for `port=`). A second one of those is a
+  change that somebody or an image made, so it counts on the disks; it does not in a system
+  that runs from memory, as Hetzner Cloud's rescue system listens on port 222 too. Ages are worked out by the server's own
+  clock, which may differ from meshi's by 10 minutes. Whatever is missing or not as
+  expected proves nothing.
+- **Who logged in.** `who` and `last` know of terminals only, and an Ansible or a `scp` has
+  none; some systems have neither any more. So the question reads systemd's journal: each
+  `Accepted` of sshd, and each session of `login` at the console. The journal has to begin
+  before the host keys were made, or with the system's first start (below), and to have the
+  very login that asks, by the address and
+  port in `SSH_CONNECTION`: a log that knows of that one would know of others. `newcomers`
+  keeps how many logins meshi has judged and their hash (`Age.Others`). So the next login has
+  to find exactly those and its own. One more, one less or another one is somebody's, and so is
+  one of meshi's own that broke off before it had read the log. No address, name or key that
+  the log has is kept. A log in memory begins at the last start: it proves nothing after a
+  restart. In a rescue system the log has to begin with its start (`Age.Tells`).
+- **A system that an installer made** (`fromFirstStart`). Hetzner Robot's installer unpacks the
+  system in the rescue system and makes its host keys and its machine-id there, some seconds or
+  minutes before the first start. So the journal begins after them. That alone proves nothing: a
+  journal in memory begins so after every restart. But nobody logs in to a system before it runs
+  for the first time, and two folders tell of that start. journald keeps its log on the disks
+  where `/var/log/journal` is, in a folder of the machine-id's name, which it makes as it first
+  writes there. So the first has to be older than the host keys: every start of this system
+  wrote to it. The second has to be from the start that the journal begins with, within
+  `logTakes` (2 minutes) of its first line: no start was before that one. Between the keys and that line
+  is at most `installTakes` (1 hour). When a folder was made is asked of the file system (`stat`,
+  `%W`); one that does not know it proves nothing. The same holds after a later restart, so a
+  move back can ask it again. What it does not tell is who ran the installer: the ISP, or
+  somebody by hand in the rescue system.
+- **The proof** (`provesNew`): the account's key alone let meshi in, as root, on a system
+  that runs from a disk; the host key of the connection is one of its files; and the oldest
+  of these files, and its last start, are younger than the last listing without the server,
+  and than `closedAt`. That is stricter than the closing of the list alone: a server that
+  was moved here from another account, or rebuilt long after the list was closed, was not
+  made while meshi was watching. The disks' word has to be `OldSystem`, and the
+  acquisition's checks have to pass.
+- **The rule's decision** (`decideByRule`) is made with ump from that very look, as a
+  person's with the way `erase` and the depth `listed`, with `source` `Policy`, `policy`
+  `newServers` and `by` `meshi`. It is only written where there is none. It has no end, but
+  counts only while the server is `New` (`hostdisks.Void`), and frees nothing that a later look
+  finds. `dropRule` takes it away once the server is none, unless an install took it. For an
+  install that a person asks for it counts only while the server waits, or did when it last
+  answered (`hostdisks.Elsewhere`): nobody uses the old system then. Outside the rescue
+  system only a move of meshi's own has that proved again. The host may not know yet that the
+  server restarted. So the install's record says that the rule decided (`installRecord.Rule`),
+  and the install ends as it finds the old system there: at the check, and again before it
+  arms a fresh rescue system for a server that did not answer at first.
+- **The move** is an `acquire-rescue` with `then=wait`, `requestedBy` `meshi` and the reason
+  `new server`, with the queue, the cancel, the cleanup and the history of any other. It has
+  its turn behind the moves of people and the moves back, one of meshi's own at a time.
+- **One function says whether it may be** (`ownMoveStays`), for this move and [the one
+  back](#back-after-a-restart): on the copy of the host that the request is written to, on
+  the one that the start is written to, and with each record until the server was asked to
+  shut down (`ownGuard`). It asks for the account (the setting, the pause), the host (hold,
+  maintenance, claim, archive, listed), what this process saw, and the decision itself. After
+  the shutdown went out the setting, the pause, maintenance and everybody who takes the server
+  still stop it, until the start into the rescue system goes out: the cleanup starts the
+  server from its disks.
+- **Right before the start** (`beginNew`) meshi logs in once more: the same proof, the same
+  host keys, another look at the disks, which is written and compared with the decision, and
+  the same server in no other account. One that answers nothing is asked again each minute
+  for 2 hours, and gives its turn away meanwhile.
+- **Right before the shutdown** (`provesStill`) it does all of that again. An ISP that refuses
+  requests for their number keeps a move at this step for up to an hour, and somebody may have
+  begun to use the server by then. Every run of the step that would press the power button asks
+  first, also the second press for a server that did not take the first one. Before that the
+  server has to show one of the proven host keys, without a login (`stillNew`). The press may
+  have to wait for one of the account's requests that go out at the same time. So the answer is
+  looked at once more as its turn comes (`AskOff`): where it is older than `proofHolds` (10
+  seconds), the button is not pressed, and the step begins anew. What is left is that time and
+  the request itself, which at Hetzner Robot is two: ump reads first whether the server can be
+  shut down.
+- **Moved back.** A new server that waited and restarted runs its old system, which somebody
+  may use. The rule freed it because nobody had. So the move back asks the same question as the
+  first one, at both places (`beginNewAgain`); only the age is not asked again.
+  `status.waiting.ownLogins` has what `newcomers` had: the logins of that log as the system was
+  shut down. It is on the host, as a server may wait for weeks. A server that proves nothing
+  is a person's.
+- **No reset.** The decision covers what was on the disks, but not that nobody works on the
+  server by now, and a system that ignores the power button may be busy with exactly that. So
+  `hostdisks.NothingToLose` does not count the rule's decision, and a server that does not
+  shut down within 15 minutes runs on. One that is off, or whose power the ISP does not
+  tell, is not touched.
+- **When it ends** (`arrivalOver`). Every write of a host's status asks it: a person who asks for
+  anything that uses the server, holds, claims or archives it, gives it a login of its own or
+  decides about its disks; maintenance, the pause, the setting; an operation of its own that
+  failed; an install that begins to write; 24 hours. Of a server that waits in the rescue
+  system the setting and the pause take nothing: its old system was shut down, and the rule
+  freed its disks. It ends there when it leaves the rescue system for good, and when a person
+  has it moved again after its old system may have run (`ranInBetween`, in the write of
+  `stay`): such a move asks no log.
+- **After a failure** the cleanup starts the server's fresh system again, the server is left
+  to a person, and the account's next move of a new server waits for an hour
+  (`newPause`), as what stood in the way may stand in the way of all of them. A cancel
+  counts as one, a move that never began does not.
+- **Handed over in the rescue system.** A server that runs from memory is asked the same
+  question, of which only the signs of use count: its `/etc/machine-id` is as old as the ISP's
+  image of that system, and so is the shell history that it comes with. With empty disks `waitsAlready` does what the
+  step `stay` does for a server that was moved: password logins go off, the host key is
+  pinned, and the host is `Ready`. It restarts nothing, so `status.waiting.clean` says nothing.
+- **An older CRD** would drop the list without a word, and each server would be unknown at
+  each sync. So it is written with strict field validation, and the sync ends there
+  (`errKnownUnknown`), before a host is written.
+- **The walks** (`new_servers_walks_test.go`) have servers come, be used, rebuilt, taken and
+  given back at any moment, listings that fail or lie, and meshi restarted in between, and
+  compare what the ISP was asked for with these rules. Those that wait then go through what
+  the other walks do with a server there, and in some somebody decides that its data is to be
+  kept.
+
 ### The queue of the moves
 
 An `acquire-rescue` restarts a server and takes 14 to 16 requests at the
@@ -1864,7 +2026,9 @@ the numbers in `api/v1alpha1/moves.go`):
   move's place anew for each answer (`MovesInLine`), and does not wait for
   that.
 - **The order** is that in which people asked, then the name; the moves that
-  [meshi asked for](#back-after-a-restart) come after all of them. It is worked
+  meshi asked for come after all of them, first those [back after a
+  restart](#back-after-a-restart), then those of [new servers](#new-servers), of which
+  none starts within an hour after one failed. It is worked
   out from the hosts each time, and nowhere stored.
 - **What counts.** The queue remembers the moves that this process started
   within the hour, as the cache may lack them for a moment. Those before it

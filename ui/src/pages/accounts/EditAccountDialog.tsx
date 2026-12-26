@@ -7,6 +7,7 @@ import { useId, useState } from 'react';
 import { ApiError, errorMessage } from '../../api/client';
 import { usePatchAccount, useProviderTypes } from '../../api/queries';
 import type { Account, AccountInspection, AccountPatch } from '../../api/types';
+import { useAuth } from '../../auth/auth-context';
 import { KeyValueEditor, type KeyValueRow } from '../../components/KeyValueEditor';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
@@ -16,7 +17,7 @@ import { useToast } from '../../components/ui/toast-context';
 import { compactGoDuration, formatGoDuration } from '../../lib/format';
 import { useMultiNamespace } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
-import { ispLacks } from '../../lib/rescueSetting';
+import { ispLacks, takesNewServers } from '../../lib/rescueSetting';
 import {
   acquisitionFormOf,
   acquisitionPatch,
@@ -76,6 +77,7 @@ export function EditAccountDialog({
 function EditAccount({ account, at, onClose }: { account: Account; at: 'rescue' | 'trust' | undefined; onClose: () => void }) {
   const id = useId();
   const toast = useToast();
+  const { can } = useAuth();
   const multi = useMultiNamespace();
   const types = useProviderTypes();
   const patch = usePatchAccount();
@@ -233,7 +235,10 @@ function EditAccount({ account, at, onClose }: { account: Account; at: 'rescue' 
                 {managedSecret ? (
                   <>
                     Replaces the data of the Secret <span className="font-mono">{account.credentialsSecret}</span>, or makes it again when it is gone.
-                    {acquires && ' Servers that only the new credentials list count as new: meshi logs in to them by itself.'}
+                    {acquires &&
+                      (takesNewServers(account)
+                        ? ' Servers that only the new credentials list are not new ones: each waits until somebody looks at it.'
+                        : ' Servers that only the new credentials list count as new: meshi logs in to them by itself.')}
                   </>
                 ) : (
                   <>
@@ -328,6 +333,7 @@ function EditAccount({ account, at, onClose }: { account: Account; at: 'rescue' 
             withKey={keyAfter}
             hasSSH={inspMode === 'change' || (inspMode === 'keep' && account.inspection !== null)}
             passwordGoesOut={goesOut}
+            mayInstall={can('hosts.install', account.namespace)}
             at={at}
             errors={errors}
           />

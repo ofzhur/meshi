@@ -403,8 +403,11 @@ step.
 | `waits to move to the rescue system: it is next`, `...: 2 moves are before it` | The same, and the move waits for [its turn](hosts.md#one-move-after-another) | the panel **Rescue system** |
 | `restarted, not moved back yet` | Its server waited there and restarted, and meshi decides within a minute or two whether it [moves it back](hosts.md#when-a-server-that-waits-restarts) | the panel **Rescue system** |
 | `restarted, moving back to the rescue system`, `restarted, waits to be moved back: it is next`, `...: 2 moves are before it` | Its server waited there and restarted, and [meshi moves it back](hosts.md#when-a-server-that-waits-restarts) by itself | the panel **Rescue system** |
+| `a new server, moving to the rescue system`, `a new server, waits to move to the rescue system: it is next`, `...: 2 moves are before it` | It is a [new server](hosts.md#a-new-server-that-meshi-moves-there-by-itself), and meshi moves it there by itself | the panel **Rescue system** |
 | `look at it first` | The server [was there before](concepts.md#servers-that-were-there-before) its account's acquisition was turned on, and nobody has looked at it | [the next step](#servers-that-were-there-before) |
 | `looked at: take it or leave it alone`; `looked at: make it ready or leave it alone` where the account wants its servers in the rescue system | The same, and somebody has looked at it | [the next step](#servers-that-were-there-before) |
+| `a new server: meshi makes it ready by itself` | The server came to an account that has meshi [take its new servers](accounts.md#new-servers-by-themselves). meshi has to log in first and see that it is one. You do nothing | the panel **Rescue system** |
+| `a new server, but off: switch it on at the ISP` | The same, and the server is off. meshi switches it on at no time; switched on with meshi it is yours | the panel **Rescue system** |
 | `waiting for acquisition`, `acquiring`, `acquisition failed`, `ruled out` | Its [acquisition](hosts.md#acquisition) | the panel **Acquisition** |
 | `does not answer in the rescue system` | Its server was left in the ISP's rescue system, and [nothing answers there](#a-server-that-waits-in-the-rescue-system) | the panel **Rescue system** |
 | `the move to the rescue system failed` | Beside `Pending`, where its account wants its server there: the last move failed. Hover over the words for why | the panel **Rescue system** |
@@ -473,7 +476,8 @@ the rescue system.` **Make them ready for an install…** lists these hosts,
 selects them all and opens [the dialog that moves
 them](#making-many-servers-ready). It restarts nothing before you confirm that
 dialog. The box is there for people who may move servers, while one of these
-servers can be moved. The account's card has the same line.
+servers can be moved. New servers that meshi moves there by itself are not counted: nobody
+has to do anything for those. The account's card has the same line.
 
 ### The address of a view
 
@@ -528,11 +532,11 @@ The bar runs each action on every selected host:
 
 | Action | What it does | Asks first |
 |---|---|---|
-| **Maintenance on**, **Maintenance off** | switches [maintenance](hosts.md#maintenance) | no |
+| **Maintenance on**, **Maintenance off** | switches [maintenance](hosts.md#maintenance) | no; only where on takes a [new server](hosts.md#a-new-server-that-meshi-moves-there-by-itself) out of meshi's hands, which the dialog says |
 | **Refresh** | the `refresh` operation | no |
 | **Acquire** | the `acquire` operation ([acquisition](hosts.md#acquisition)) | no |
 | **Make ready for an install…** | moves the servers [to the rescue system](#making-many-servers-ready), and leaves them there | a dialog with each server and what is on its disks; you type how many they are |
-| **Withdraw moves…** | takes back the moves there that [wait for their turn](hosts.md#one-move-after-another). It is there when one of the hosts has such a move. meshi does not ask again for one that it [asked for by itself](hosts.md#when-a-server-that-waits-restarts), and the dialog says how many these are | yes, with the list of hosts |
+| **Withdraw moves…** | takes back the moves there that [wait for their turn](hosts.md#one-move-after-another). It is there when one of the hosts has such a move. meshi does not ask again for one that it asked for by itself, [after a restart](hosts.md#when-a-server-that-waits-restarts) or for a [new server](hosts.md#a-new-server-that-meshi-moves-there-by-itself), and the dialog says how many these are | yes, with the list of hosts |
 | **Check again** | the `inspect` operation, on servers that wait in the rescue system or did: whether they are there. It is there when one of the hosts is such a one | no |
 | **Leave alone…** | the `hold` operation: the hosts are [held](hosts.md#held-hosts-and-release) until each is released | a dialog with the list of hosts, and one reason for all if you like |
 | **Labels → Add or set a label…** | sets one label to one value | a dialog with the key and value |
@@ -1061,6 +1065,31 @@ The dialogs of **Power on**, **Power off**, **Reboot**, **Reset…**, **Leave al
 the action takes the place of the one that waits, that meshi does not move the server
 back then where it has yet to decide, or not after a restart that you ask for.
 
+A [new server](hosts.md#a-new-server-that-meshi-moves-there-by-itself) that meshi moves
+there by itself has the panel too. At first it says `A new server: meshi moves it there by
+itself.`, and what the server has to prove before that. Of one that is off it says `A new
+server, but off.`: switch it on at the ISP. Once the move is asked for, it says
+`A new server: meshi moves it there by itself: 2 moves are before it.`, that meshi never
+resets it, and how to stop it. In the line of the last operation stands `requested by meshi,
+as the server is a new one`, and in the panel **What happens to its disks** `Decided by the
+account's rule for new servers`. There are two buttons, until the move begins:
+
+- **Make ready for an install…** asks for the same move in your name, which goes before those
+  that meshi asked for. You decide about its disks then.
+- **Leave alone…** opens the [dialog for that](#held-hosts), and the fresh system runs on.
+
+**Cancel…** in the line of the last operation has it run on, too, also once the move has
+begun: `meshi does not try it again with this server then`. The dialogs of the power actions,
+of **Install OS…**, of the reverse DNS, of the server's own login, of **Accept…** and of
+**Archive…** say it where they take the server out of meshi's hands. So do the maintenance
+switch and the panel about its disks. **Install OS…** also
+asks you to decide about the disks yourself while the server is not in the rescue system: the
+rule's decision [does not hold for an install](hosts.md#a-new-server-that-meshi-moves-there-by-itself)
+there. Where meshi
+leaves a new server to you, the panels **Rescue system** and **Acquisition** say why, such as
+`a new server that meshi left to a person: there is more on its disks than a fresh system`,
+and [the next step](#servers-that-were-there-before) is yours.
+
 Where somebody decided to [keep the server's data](hosts.md#keep-on-waiting), the panel
 and the dialog say before the move: `Its data is to be kept. It can be installed as it
 is, without a move to the rescue system. After the move an install can start from the
@@ -1551,7 +1580,11 @@ namespace. A card shows:
   `moving`, `do not answer` or are `not there`, each a link to those hosts;
   where the account wants all of them there, also what keeps them from it,
   and how many are moved in an hour at most
-  ([why](accounts.md#how-many-moves-an-hour)). In yellow, the servers that
+  ([why](accounts.md#how-many-moves-an-hour)). Where meshi moves [new servers there by
+  itself](accounts.md#new-servers-by-themselves), since when a server that comes is a new
+  one: `meshi moves a new server there by itself: one that comes after 26 Dec 09:14.`; or
+  that it has to list the same servers twice first, or that the account is paused. Such an
+  account has `New servers: made ready by meshi` beside its other settings. In yellow, the servers that
   may still let [an old key](accounts.md#another-key-while-servers-wait) of
   the account in;
 - the question [what `Available` is to mean](#the-hosts-page), while nobody
@@ -1561,8 +1594,8 @@ namespace. A card shows:
 - the Secret with the credentials, and the SSH inspection settings:
   the user, the port, how meshi logs in (`key`, `password` or `key and
   password`) and whether it inspects by itself, whether the
-  account's acquisition is on, and whether its servers are to wait in the
-  rescue system;
+  account's acquisition is on, whether its servers are to wait in the
+  rescue system, and whether meshi moves new ones there by itself;
 - with SSH inspection on, the [SSH key](#the-ssh-key), and its name at
   the ISP.
 
@@ -1661,6 +1694,7 @@ key:
 | The account | A server you order with the key |
 |---|---|
 | has acquisition on | meshi logs in and acquires it by itself, once the ISP lists it and says that it is on ([what comes then](accounts.md#from-a-new-account-to-available-hosts)) |
+| has meshi [take new servers](accounts.md#new-servers-by-themselves) | meshi restarts a new one with a fresh system into the rescue system by itself, and that system may be erased then. While the account's list of servers is still open, or its servers cannot wait there, a server waits for you |
 | has acquisition off | meshi can log in to it, and it is `Available` without a check. **Edit account** opens the settings |
 | logs in as another user than `root`, or on another port than 22 | the ISP puts the key on `root`, port 22: set [the login of that server](#a-servers-own-login) on its host's page |
 | is paused | nothing until it is resumed |
@@ -1719,10 +1753,18 @@ Then **Next**, and fill in the account:
   Available** is there only once you untick this one. In grey, off and with the reason,
   for an account without a key; nobody has answered for such an account, and the UI
   asks once it has hosts.
+- **Take new servers with this key by itself**, below that box while it is ticked: on.
+  meshi [restarts a new server into the rescue system by
+  itself](accounts.md#new-servers-by-themselves) `when it has the account's key and nothing
+  but a fresh system on its disks. That system may be erased then. Servers with data wait
+  for you.` The servers that are there now are not new ones. Beside **Add account** stands
+  `meshi will restart new servers with this key into the rescue system by itself.` as long as
+  the box is ticked, and **Show the setting** leads to it. It is off, and in grey, for
+  whoever does not hold `hosts.install` in the account's namespace.
 - **Trust a rescue system's first host key**, on a Hetzner Cloud account
   with a key. meshi needs it to use the rescue system there
   ([why](accounts.md#a-rescue-systems-first-host-key)). It is on, and stays
-  so, where the box about `Available` is ticked (`It goes with the box above.`),
+  so, where the box about `Available` is ticked (`It goes with the first box.`),
   or where the password goes to new host keys. Else it is off.
 
 **Add account** creates it. The account appears at once; its hosts
@@ -1744,7 +1786,7 @@ and host labels (the list replaces the account's labels), and:
   Secret instead ([rotating
   credentials](accounts.md#rotating-credentials)). With acquisition on,
   the dialog says that meshi logs in by itself to servers that only the
-  new credentials list.
+  new credentials list; where it takes the account's new servers, that these are none.
 - **SSH inspection**: **Keep**, **Change** or **Remove** the settings,
   or **Set up** for an account without them. The line above them says
   how the account logs in now (the key's Secret, and "a password" when
@@ -1770,6 +1812,10 @@ and host labels (the list replaces the account's labels), and:
   ready.` Turned off, nothing restarts either: servers that wait stay in
   the rescue system, and meshi moves none back after a restart. It is in grey where the account cannot do it, with the
   reason: no key, or an ISP without a rescue system or power control.
+- **Take new servers with this key by itself**, below it: as in the add dialog, and off for
+  an account that is there until somebody ticks it. Turned on, it says from when on a server
+  is a new one, and that meshi logs in by itself only to such ones then; turned off, that servers that wait in the rescue system stay there, and that
+  every other new one is left to you.
 - **Trust a rescue system's first host key**, on a Hetzner Cloud account
   with a key, as in the add dialog.
 

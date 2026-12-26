@@ -8,6 +8,7 @@
 import type { Host } from '../api/types';
 import type { Tone } from '../components/ui/tones';
 import { ACQUISITION_LABEL, ACQUISITION_TONE, isNotAcquired } from './acquisition';
+import { movesNewServer, newServerComes, newServerOff } from './newServers';
 import { movesBack, returnUndecided } from './returns';
 import { stepsActive } from './status';
 import { cannotKeepThere, movesToRescue, placeInLine, rescueRequired, rescueUnknown, showsRescuePanel, stillInRescue } from './waiting';
@@ -53,10 +54,17 @@ const BEFORE_TEXT = {
   decideRequired: 'looked at: make it ready or leave it alone',
 } as const;
 
+/** What is said of a new server that meshi moves to the rescue system by itself, before it asks for that: nobody has to do anything, unless it is off. */
+const newcomer = (host: Waiting, why: string): PhaseWords =>
+  newServerOff(host)
+    ? { text: 'a new server, but off: switch it on at the ISP', tone: 'info', why, place: RESCUE_PLACE }
+    : { text: 'a new server: meshi makes it ready by itself', tone: 'info', why, place: '' };
+
 /**
  * The one text beside a host's phase, the first that applies: that its details
  * are not read, that its server moves to the rescue system or waits for its
- * turn, what else keeps it Pending, that nothing answers in the rescue system
+ * turn, that it is a new one that meshi moves there by itself, what else keeps
+ * it Pending, that nothing answers in the rescue system
  * where its server waits, or that its account wants the server there and it is
  * not, or the move there failed, that somebody
  * is to decide about its disks, or that the server is ready there; of an
@@ -80,6 +88,7 @@ export function phaseWords(host: Waiting): PhaseWords | null {
     if (step && stuck) return { ...stuck, place: NEXT_STEP_PLACE };
     const toBeReady = required && step === 'decide';
     if (step) return { text: BEFORE_TEXT[toBeReady ? 'decideRequired' : step], tone: 'info', why: message, place: NEXT_STEP_PLACE };
+    if (state === 'waiting' && required && host.ipv4 && newServerComes(host)) return newcomer(host, message);
     if (isNotAcquired(state)) return { text: ACQUISITION_LABEL[state], tone: ACQUISITION_TONE[state], why: message, place: ACQUISITION_PLACE };
   }
   const ready = host.rescue?.state === 'Ready';
@@ -100,6 +109,7 @@ function rescueWords(host: Waiting): PhaseWords | null {
     case 'Moving': {
       const place = placeInLine(host);
       if (movesBack(host)) return words(place ? `restarted, waits to be moved back: ${place}` : 'restarted, moving back to the rescue system', 'accent');
+      if (movesNewServer(host)) return words(place ? `a new server, waits to move to the rescue system: ${place}` : 'a new server, moving to the rescue system', 'accent');
       return words(place ? `waits to move to the rescue system: ${place}` : 'moving to the rescue system', 'accent');
     }
     case 'NoAnswer':
@@ -114,6 +124,7 @@ function rescueWords(host: Waiting): PhaseWords | null {
   // The move needs an address: nothing that a person does there helps.
   if (!host.ipv4) return words('cannot wait in the rescue system', 'warning');
   if (returnUndecided(host)) return words('restarted, not moved back yet', 'info');
+  if (newServerComes(host)) return newcomer(host, rescue.message);
   const failed = host.moveFailed ?? '';
   return failed ? words('the move to the rescue system failed', 'warning', failed) : words('not in the rescue system', 'info');
 }

@@ -29,9 +29,15 @@ type HostAcquisition struct {
 	// Message says why.
 	Message string `json:"message"`
 	// Arrival is Before for a host whose server was there when its
-	// account's acquisition was turned on: meshi logs in to it only when
-	// somebody asks for it. "" for every other.
+	// account's acquisition was turned on, or that is, or was, somebody's:
+	// meshi logs in to it only when somebody asks for it. New for a server
+	// that came since to an account whose new servers meshi moves into the
+	// rescue system by itself (AccountRescue.NewServers), as long as nobody
+	// uses it. "" for every other.
 	Arrival string `json:"arrival"`
+	// ArrivalMessage says why meshi left a server to a person that came to such
+	// an account; "" for every other.
+	ArrivalMessage string `json:"arrivalMessage"`
 }
 
 // AcquisitionRecord is the record of a host's acquisitions
@@ -96,7 +102,7 @@ type AccountAcquisition struct {
 type acquisitionInput struct {
 	Enabled *bool `json:"enabled"`
 	// Rescue left out stays as it is (a new account: rescueForNewAccounts);
-	// null takes both of its settings away.
+	// null takes all of its settings away.
 	Rescue Optional[rescueInput] `json:"rescue"`
 }
 
@@ -154,7 +160,7 @@ var notAcquiredStates = []string{"waiting", "inProgress", "failed", "ruledOut"}
 func newHostAcquisition(h *v1alpha1.MeshiHost) HostAcquisition {
 	var a HostAcquisition
 	if h.Status.Acquisition != nil {
-		a.Arrival = h.Status.Acquisition.Arrival
+		a.Arrival, a.ArrivalMessage = h.Status.Acquisition.Arrival, v1alpha1.ArrivalLeft(h)
 	}
 	if c := v1alpha1.AcquiredCondition(h); c != nil {
 		a.State, a.Message = acquisitionStates[c.Reason], c.Message
@@ -163,10 +169,10 @@ func newHostAcquisition(h *v1alpha1.MeshiHost) HostAcquisition {
 }
 
 // newAcquisitionRecord converts a host's status.acquisition; nil without
-// one, and for one that says only when the server came (Arrival), which is
-// in the HostAcquisition.
+// one, and for one that says only when the server came, and why it was left to a
+// person, which is in the HostAcquisition.
 func newAcquisitionRecord(a *v1alpha1.HostAcquisition) *AcquisitionRecord {
-	if a == nil || reflect.DeepEqual(*a, v1alpha1.HostAcquisition{Arrival: a.Arrival}) {
+	if a == nil || reflect.DeepEqual(*a, v1alpha1.HostAcquisition{Arrival: a.Arrival, ArrivalMessage: a.ArrivalMessage}) {
 		return nil
 	}
 	out := &AcquisitionRecord{

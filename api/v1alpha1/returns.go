@@ -20,9 +20,14 @@ import (
 // by itself.
 const RequestedByMeshi = "meshi"
 
-// ReasonRestarted is the reason of a move that meshi asked for by itself, as a
-// server that waited in the rescue system restarted.
-const ReasonRestarted = "restarted"
+// The reasons of the moves that meshi asks for by itself.
+const (
+	// ReasonRestarted: a server that waited in the rescue system restarted, and is
+	// moved back.
+	ReasonRestarted = "restarted"
+	// ReasonNewServer: a new server is moved there (newservers.go).
+	ReasonNewServer = "new server"
+)
 
 const (
 	// MaxReturns is how often meshi moves a server back by itself within
@@ -65,18 +70,36 @@ func (w *HostWaiting) BeginReturn(at metav1.Time) {
 	}
 }
 
-// IsReturn says whether a request, or an operation, is a move that meshi asked
+// IsOwnMove says whether a request, or an operation, is a move that meshi asked
 // for by itself: nobody else did.
-func IsReturn(action, requestedBy string) bool {
+func IsOwnMove(action, requestedBy string) bool {
 	return action == ActionAcquireRescue && requestedBy == RequestedByMeshi
 }
 
-// ReturnAsked says whether a host has a move of meshi's own that is asked for and
+// IsReturn says whether it is a move back of a server that restarted: every own
+// move that is not for a new server.
+func IsReturn(action, requestedBy, reason string) bool {
+	return IsOwnMove(action, requestedBy) && reason != ReasonNewServer
+}
+
+// OwnMoveAsked says whether a host has a move of meshi's own that is asked for and
 // has not started. It stands in nobody's way: whoever asks for a move, a power
 // action, an install or a hold takes its place.
-func ReturnAsked(h *MeshiHost) bool {
+func OwnMoveAsked(h *MeshiHost) bool {
 	req := MoveAsked(h)
-	return req != nil && IsReturn(req.Action, req.RequestedBy) && WaitsForMove(h)
+	return req != nil && IsOwnMove(req.Action, req.RequestedBy) && WaitsForMove(h)
+}
+
+// ownMove is the reason of the move of meshi's own that is asked for on a host, or
+// under way there forward; ok is false without one.
+func ownMove(h *MeshiHost) (reason string, ok bool) {
+	if op := h.Status.LastOperation; MovesToRescue(h) {
+		return op.Reason, IsOwnMove(op.Action, op.RequestedBy)
+	}
+	if !OwnMoveAsked(h) {
+		return "", false
+	}
+	return MoveAsked(h).Reason, true
 }
 
 // ReturnOpen says of a host whether its server restarted while it waited, and
@@ -90,11 +113,9 @@ func ReturnOpen(h *MeshiHost, now time.Time) bool {
 		now.Sub(w.Since.Time) <= ReturnSeen && !OperationActive(h)
 }
 
-// Returns says whether a move of meshi's own is asked for on a host, or under way
-// there forward.
+// Returns says whether a move back of meshi's own is asked for on a host, or under
+// way there forward.
 func Returns(h *MeshiHost) bool {
-	if op := h.Status.LastOperation; MovesToRescue(h) {
-		return IsReturn(op.Action, op.RequestedBy)
-	}
-	return ReturnAsked(h)
+	reason, own := ownMove(h)
+	return own && reason != ReasonNewServer
 }

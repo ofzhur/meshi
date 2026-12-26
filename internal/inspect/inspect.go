@@ -412,6 +412,9 @@ type Target struct {
 	// deep on each system's root (ump's disks.Options.Folders), not only
 	// the known data folders.
 	Folders bool
+	// Age has the login ask the system how old it is, and whether anybody used it
+	// (Result.Age).
+	Age bool
 	// Dial opens the TCP connection; nil: a net.Dialer.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
@@ -444,6 +447,11 @@ type Result struct {
 	// Disks is what the look at the disks came to; nil when there was
 	// none (Collect makes none).
 	Disks *Look
+	// ByKey says that the target's key let meshi in: it was offered, and no
+	// password went to the server.
+	ByKey bool
+	// Age is what the system said of its age; nil where the target did not ask.
+	Age *Age
 }
 
 // ErrPasswordInAnswer is the error (errors.Is) of an inspection whose
@@ -456,7 +464,8 @@ var ErrPasswordInAnswer = errors.New("the server's answer holds the password; me
 // Script in the target's mode and parses its output, then looks at the
 // disks (LookAtDisks) on the same connection, within the mode's time
 // (Timeout, AcquireTimeout; or ctx's deadline when sooner). A look that
-// fails is no error: Result.Disks says why.
+// fails is no error: Result.Disks says why. Where the target asks for it, the
+// system's age comes last, within AgeTimeout more.
 // Nothing it returns holds a password that the server may know, the
 // target's or one of its OtherPasswords, as Run's errors and facts end up in
 // the host's status, its events and the logs. For a target with a password,
@@ -680,8 +689,12 @@ func run(whole context.Context, t Target) (*Result, error) {
 	if stop() {
 		_ = conn.SetDeadline(time.Time{})
 	}
-	look := LookAtDisks(whole, connection{client: client}, disks.Options{Folders: t.Folders}, t.passwords()...)
-	return &Result{Hardware: *hw, HostKey: seen, Readings: readings, Disks: look}, nil
+	res := &Result{Hardware: *hw, HostKey: seen, Readings: readings, ByKey: logins.keyTried && !logins.passwordSent}
+	res.Disks = LookAtDisks(whole, connection{client: client}, disks.Options{Folders: t.Folders}, t.passwords()...)
+	if t.Age {
+		res.Age = askAge(whole, connection{client: client}, port, readings.InMemory)
+	}
+	return res, nil
 }
 
 // Session runs commands on a server meshi is logged in to, each with its

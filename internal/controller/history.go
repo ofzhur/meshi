@@ -37,9 +37,13 @@ const (
 	maxReason = 64
 )
 
-// phaseChange is a change of a host's phase; zero when it did not change.
+// phaseChange is a change of a host's phase; zero when it did not change. came says
+// that the write found that its server is a new one, and left why it leaves such a
+// server to a person.
 type phaseChange struct {
 	from, to v1alpha1.HostPhase
+	came     bool
+	left     string
 }
 
 func (c phaseChange) archived() bool {
@@ -174,8 +178,15 @@ func operationEntry(opReq *v1alpha1.OperationRequest, state v1alpha1.OperationSt
 	}, true
 }
 
-// recordPhaseEvent records the Archived or Restored event of a change.
+// recordPhaseEvent records the Archived or Restored event of a change, and what it
+// says of a new server.
 func recordPhaseEvent(rec events.EventRecorder, h *v1alpha1.MeshiHost, c phaseChange) {
+	switch {
+	case c.came:
+		recordEvent(rec, h, nil, corev1.EventTypeNormal, EventNewServer, "Sync", "%s", newCameText)
+	case c.left != "":
+		recordEvent(rec, h, nil, corev1.EventTypeNormal, EventNewServerLeft, "Sync", "%s%s", newLeftText, c.left)
+	}
 	switch {
 	case c.archived():
 		by, reason := "someone", ""

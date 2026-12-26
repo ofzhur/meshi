@@ -188,6 +188,17 @@ for line in '    passwordToNewHostKey: false' '    registerKey: false'; do
 	has "$line" "$work/off.yaml" || fail "a value that is false: want \"$line\" in the account"
 done
 if grep -qx '  paused: .*' "$work/off.yaml"; then fail "paused=false: want no paused in the account"; fi
+# Whether meshi restarts new servers by itself is what the values say. Where they
+# say nothing the chart leaves it alone, and required=false turns it off, as the
+# CRD takes no newServers without it.
+has '      newServers: true' "$work/robot-main.yaml" || fail "full: want robot-main's newServers"
+if grep -q 'newServers' "$work/cloud-main.yaml"; then fail "full: want no newServers on cloud-main"; fi
+for required in true false; do
+	"$HELM" template "$RELEASE" "$CHART" -n "$NAMESPACE" "${KUBE_VERSION[@]}" "${API_VERSIONS[@]}" \
+		--set "$off,accounts[0].acquisition.enabled=true,accounts[0].acquisition.rescue.required=$required" >"$work/rescue-$required.yaml"
+done
+if grep -q '      newServers: ' "$work/rescue-true.yaml"; then fail "required=true: want no newServers where the values have none"; fi
+has '      newServers: false' "$work/rescue-false.yaml" || fail "required=false: want newServers: false"
 # robot-main has its hosts acquired; cloud-main does not say, so the chart
 # writes nothing, whatever the default for new accounts is.
 grep -A1 -x '  acquisition:' "$work/robot-main.yaml" | has '    enabled: true' - ||
@@ -325,6 +336,7 @@ refuse "/multiNamespace" --set multiNamespace=maybe
 refuse "/maxAutomaticOperationsPerAccount" --set maxAutomaticOperationsPerAccount=0
 refuse "/acquisition/enabledForNewAccounts" --set acquisition.enabledForNewAccounts=maybe
 refuse "/accounts/0/acquisition" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s' --set-json 'accounts[0].acquisition={}'
+refuse "/accounts/0/acquisition/rescue/newServers" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].acquisition.enabled=true,accounts[0].acquisition.rescue.required=true,accounts[0].acquisition.rescue.newServers=maybe'
 refuse "/ump/storage" --set ump.storage=ftp://storage.example.com
 refuse "/ump/storage" --set ump.storage=https://ops@storage.example.com/dl
 refuse "/ump/storage" --set 'ump.storage=https://ops:12345/x@storage.example.com/dl'

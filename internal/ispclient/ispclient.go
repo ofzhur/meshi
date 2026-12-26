@@ -118,6 +118,10 @@ type Account struct {
 	// Namespace and Name are the account's.
 	Namespace string
 	Name      string
+	// Credentials names the credentials that the provider was built with: the UID of
+	// their Secret and its version. Another Secret, and each change of it, has
+	// another.
+	Credentials string
 
 	uid           types.UID
 	generation    int64
@@ -241,9 +245,15 @@ func (c *Cache) Get(ctx context.Context, acct *v1alpha1.MeshiAccount) (*Account,
 	a := &Account{
 		Provider: p, Type: acct.Spec.Type, Namespace: acct.Namespace, Name: acct.Name,
 		uid: acct.UID, generation: acct.Generation, secretVersion: secret.ResourceVersion, slots: slots, kept: kept,
+		Credentials: CredentialsOf(&secret),
 	}
 	c.accounts[key] = a
 	return a, nil
+}
+
+// CredentialsOf names the credentials in a Secret (Account.Credentials).
+func CredentialsOf(sec *corev1.Secret) string {
+	return string(sec.UID) + "/" + sec.ResourceVersion
 }
 
 // CheckAccountSecret's errors.
