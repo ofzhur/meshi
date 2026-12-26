@@ -40,7 +40,7 @@ func TestWritesForDeletedAccount(t *testing.T) {
 			http.StatusConflict, CodeConflict, "its account robot-main is gone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := storeClient(t, &testenv.Environment{Store: testenv.SQLite, CRDDirectoryPaths: []string{crdDir}, ErrorIfCRDPathMissing: true})
+			c := storeClient(t, &testenv.Environment{Store: testenv.Database(), CRDDirectoryPaths: []string{crdDir}, ErrorIfCRDPathMissing: true})
 			acct := robotAccount(func(a *v1alpha1.MeshiAccount) {
 				a.UID, a.CreationTimestamp = "", metav1.Time{}
 				a.Spec.Inspection = &v1alpha1.InspectionSpec{PasswordRef: &v1alpha1.SecretReference{Name: "robot-main-ssh-password"}}

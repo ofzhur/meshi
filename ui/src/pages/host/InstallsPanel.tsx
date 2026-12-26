@@ -40,9 +40,11 @@ export function InstallsPanel({ host, canSetRDNS }: { host: HostDetail; canSetRD
     <Panel title="Installs" data-testid="installs-panel">
       {offer && latest && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md bg-accent-soft/50 px-3 py-2 text-sm" data-testid="installs-rdns">
-          <span>The new system is called {latest.hostname}.</span>
-          <Button size="sm" onClick={() => setPointing(true)}>
-            Point {host.ipv4}&apos;s reverse DNS to {latest.hostname}…
+          <span className="min-w-0 wrap-anywhere">The new system is called {latest.hostname}.</span>
+          <Button size="sm" className="max-w-full" onClick={() => setPointing(true)}>
+            <span className="truncate">
+              Point {host.ipv4}&apos;s reverse DNS to {latest.hostname}…
+            </span>
           </Button>
         </div>
       )}

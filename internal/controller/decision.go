@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
@@ -67,9 +68,11 @@ func (n *diskNews) apply(h *v1alpha1.MeshiHost, now time.Time) {
 // status.disks, and in the history a decision that was made or taken
 // back, that ran out, or that a look found changed (changed, from
 // checkLook; without it, the differences of the check that d keeps). d is
-// nil without a MeshiHostDisks. It may run more than once, on fresh
-// copies: what it records it records once.
+// nil without a MeshiHostDisks. A new server is left to a person where the decision
+// of the account's rule does not hold any more (leaveDecided). It may run more than
+// once, on fresh copies: what it records it records once.
 func noteDisks(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time, changed []string) {
+	leaveDecided(h, d, now)
 	v := hostdisks.Free(h, d, now)
 	setCondition(&h.Status.Conditions, v1alpha1.ConditionDisksFree, v.Status, v.Reason, v.Message, h.Generation, now)
 	prev := h.Status.Disks
@@ -184,15 +187,34 @@ func checkLook(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, before, survey
 	return check, nil
 }
 
-// due is when the host's decision runs out, from now; zero when it does
-// not, or has.
+// due is when the host's decision is to be judged again, from now: when it runs
+// out, or would if meshi did not see the server ready in the rescue system
+// until then (Verdict.Again); zero when it does not, or has.
 func due(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) time.Duration {
 	v := hostdisks.Free(h, d, now)
-	if v.Expires == nil {
+	if v.Again == nil {
 		return 0
 	}
 	// a second late, so that the reconcile finds it run out
-	return v.Expires.Sub(now) + time.Second
+	return v.Again.Sub(now) + time.Second
+}
+
+// keepsElsewhere lets a write of a host's status through that changes whether an
+// install can start in the rescue system that the server is in, where its data is
+// to be kept: the condition DisksFree says that (hostdisks.Free), and the loop that
+// looks at servers which wait, and the listing, write what they found without the
+// decision. While an operation is asked for, its own end brings the reconcile.
+func keepsElsewhere() predicate.Funcs {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		was, old := e.ObjectOld.(*v1alpha1.MeshiHost)
+		is, ok := e.ObjectNew.(*v1alpha1.MeshiHost)
+		if !old || !ok || is.Annotations[v1alpha1.AnnotationOperation] != "" {
+			return false
+		}
+		c := v1alpha1.DisksFreeCondition(is)
+		return c != nil && c.Reason == v1alpha1.DisksFreeKeepsData &&
+			(v1alpha1.StillInRescue(was) != v1alpha1.StillInRescue(is) || v1alpha1.WaitingKeepWhy(was, false) != v1alpha1.WaitingKeepWhy(is, false))
+	}}
 }
 
 // disksChanged asks for a reconcile of the host of a MeshiHostDisks whose
@@ -256,7 +278,7 @@ func (r *HostReconciler) decideOnRelease(ctx context.Context, h *v1alpha1.MeshiH
 			return d, nil
 		}
 		var gone *v1alpha1.DiskDecision
-		err := patchMeta(ctx, r.patcher(), d, true, func(d *v1alpha1.MeshiHostDisks) {
+		err := patchMeta(ctx, r.disksOf(h, opReq.ID), d, true, func(d *v1alpha1.MeshiHostDisks) {
 			gone = d.Spec.Decision.DeepCopy()
 			d.Spec.Decision = nil
 		})
@@ -300,7 +322,7 @@ func (r *HostReconciler) decideOnRelease(ctx context.Context, h *v1alpha1.MeshiH
 		By: cutBytes(opReq.RequestedBy, v1alpha1.MaxDecisionBy), At: metav1.NewTime(now), Expires: hostdisks.Expires(decision, now),
 	}
 	lookedAgain, keptSince := false, false
-	err = patchMeta(ctx, r.patcher(), d, true, func(d *v1alpha1.MeshiHostDisks) {
+	err = patchMeta(ctx, r.disksOf(h, opReq.ID), d, true, func(d *v1alpha1.MeshiHostDisks) {
 		// the decision is of the survey that was read: a look that came
 		// in between found what nobody saw; and a person may have decided
 		// in between to keep the data

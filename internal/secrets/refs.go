@@ -39,6 +39,11 @@ const (
 	ItemBootstrap = "auth/bootstrap"
 )
 
+// ItemTokens is the shared tokens of a meshi that has them in its own
+// database (token.Secret). In kubernetes it is the Secret meshi-api-tokens,
+// which the chart makes there under the same name, without the marks.
+const ItemTokens = "api/tokens"
+
 // UserItem is the item of a local user's credentials: password hash,
 // history, TOTP seed and recovery code hashes.
 func UserItem(uid types.UID) string { return "auth/users/" + string(uid) }

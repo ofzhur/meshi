@@ -113,6 +113,9 @@ them with `npx playwright install chromium` where none are present. The
 tests change the dev server's hosts, so they run one at a time.
 `e2e/login.spec.ts` logs in to the dev server's own SSH servers, with the
 logins in `e2e/env.ts`; each of its tests puts their hosts back.
+`e2e/phone.spec.ts`, and `e2e/auth-phone.spec.ts` with sign-in sessions,
+open the pages in a window of 390 pixels: none may scroll sideways, only a
+table in it. Add a new page there.
 
 That is the `token` suite, meshi as a quick start runs it. `E2E_SUITE`
 picks another:

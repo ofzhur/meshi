@@ -6,10 +6,14 @@ package manager
 
 import (
 	"context"
+	"io/fs"
 	"net"
 	"time"
 
+	"github.com/go-logr/logr"
+
 	"github.com/ofzhur/meshi/internal/auth/local/password"
+	"github.com/ofzhur/meshi/internal/sqlstore"
 )
 
 // Testing are settings for programs that run meshi's manager in their own
@@ -30,6 +34,19 @@ type Testing struct {
 	// Dial opens the connections to the servers: the host controller's
 	// logins, and the API's reading of a host key. nil is a net.Dialer.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// FasterElection divides the times of the leader election on a database
+	// that several processes have open; zero is one.
+	FasterElection int
+	// Exit is what a leader ends its process with when it has lost the lead,
+	// for several managers in one process; nil is os.Exit.
+	Exit func(code int)
+}
+
+// TestDatabase is the Database of a store that is open already. PostgreSQL has
+// no flag yet, so only tests run meshi on it. The socket for the commands is
+// beside path, where nothing has to be.
+func TestDatabase(store *sqlstore.Store, path string, log logr.Logger) *Database {
+	return &Database{store: store, log: log, path: path, keyFile: path + ".key", tokenFiles: map[string]fs.FileInfo{}}
 }
 
 // WithTesting returns o with the settings of t.
@@ -38,5 +55,7 @@ func (o Options) WithTesting(t Testing) Options {
 	o.authConfigInterval = t.AuthConfigInterval
 	o.passwordHash = t.PasswordHash
 	o.dial = t.Dial
+	o.fasterElection = t.FasterElection
+	o.exit = t.Exit
 	return o
 }

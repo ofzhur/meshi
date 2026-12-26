@@ -13,14 +13,17 @@ import { Button } from '../../components/ui/Button';
 import { Checkbox } from '../../components/ui/form';
 import { Menu, MenuItem, MenuSeparator } from '../../components/ui/Menu';
 import { useToast } from '../../components/ui/toast-context';
-import { mayBeRuledOut } from '../../lib/acquisition';
 import { heldText } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { installProblem } from '../../lib/install';
+import { busyProblem, claimedBy, POWER, powerProblem } from '../../lib/power';
 import { newHostKeyPath, newHostKeyProblem, rescueProblem } from '../../lib/rescue';
-import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
+import { endsOwnMove } from '../../lib/newServers';
+import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
+import { keepsFromDisksText, leavesRescue, rescueUnknown } from '../../lib/waiting';
 import { HoldDialog } from './HoldPanels';
 import { InstallDialog } from './InstallDialog';
+import { RescueDialog } from './RescueDialog';
 
 /** How an action is confirmed: not at all, with a dialog, or by typing the host's object name. */
 const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
@@ -31,7 +34,8 @@ const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
   reboot: 'dialog',
   'power-off-hard': 'type',
   reset: 'type',
-  'acquire-rescue': 'type',
+  // In a dialog of its own (RescueDialog.tsx), which asks for the name.
+  'acquire-rescue': 'none',
   // Asked for in the Acquisition panel, not here.
   acquire: 'none',
   accept: 'none',
@@ -44,13 +48,6 @@ const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
   install: 'none',
 };
 
-const POWER: HostAction[] = ['power-on', 'power-off', 'power-off-hard', 'reboot', 'reset'];
-
-/** Who claimed a host, for the sentences about force. */
-function claimedBy(host: HostDetail): string {
-  return host.consumer ? `${host.consumer.kind} ${host.consumer.namespace}/${host.consumer.name}` : 'a cluster';
-}
-
 /**
  * The operations of a host, for a principal with hosts.operate in its
  * namespace. canUpdate says whether they hold hosts.update there too,
@@ -58,7 +55,7 @@ function claimedBy(host: HostDetail): string {
  * system need, and canForce hosts.force: power actions on a claimed host
  * need it. canInstall says whether they hold hosts.install: installing an
  * operating system needs it. canWriteAccount says whether they hold
- * accounts.write: where the account's SSH settings keep the rescue system
+ * accounts.write: where a setting of the account keeps the rescue system
  * shut, the menu leads there.
  */
 export function HostActions({
@@ -81,24 +78,20 @@ export function HostActions({
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [holding, setHolding] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [moving, setMoving] = useState(false);
 
   const caps = host.accountCapabilities;
-  const active = isOperationActive(host.lastOperation?.state);
-  const canPower = caps.includes('power');
   const canDescribe = caps.length === 0 || caps.includes('describe');
   const claimed = host.phase === 'Claimed';
-  const busyReason = active ? 'An operation is running on this host' : undefined;
-  const forceReason =
-    claimed && !canForce
-      ? `Claimed by ${claimedBy(host)}: power actions need force, and force needs the permission hosts.force`
-      : undefined;
-  const powerReason = busyReason ?? (canPower ? forceReason : "The account's provider cannot switch power");
+  const busyReason = busyProblem(host);
+  const powerReason = powerProblem(host, canForce);
   const accounts = useAccounts(host.namespace);
   const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
   // Leaving a server alone asks nothing of it or its provider; a claimed
   // host is the cluster's, and a held one is left alone already.
   const offersHold = canUpdate && host.hold === null;
-  const holdReason = busyReason ?? (claimed ? `Claimed by ${claimedBy(host)}: what is on it is the cluster's` : undefined);
+  const holdBusy = busyProblem(host, true);
+  const holdReason = holdBusy ?? (claimed ? `Claimed by ${claimedBy(host)}: what is on it is the cluster's` : undefined);
   const menuReason = powerReason && (!offersHold || holdReason) ? powerReason : undefined;
   const rescueReason = canUpdate ? rescueProblem(host, account, canWriteAccount) : null;
   const installReason = canInstall ? installProblem(host, account, canWriteAccount) : null;
@@ -108,15 +101,17 @@ export function HostActions({
   const newHostKey = account ? newHostKeyProblem(account, canWriteAccount) : null;
   const leadsToSetting = canWriteAccount && newHostKey !== null && [rescueReason, installReason].includes(newHostKey);
 
+  const requested = (action: HostAction) =>
+    toast.success(`${ACTION_LABEL[action]} requested`, `${hostTitle(host)}: the operation runs in the background.`);
+
   /** Runs an action; one confirmed in a dialog reports a refusal there. */
   const run = (action: HostAction, force = false, inDialog = false) => {
     setConfirmError(null);
     mutation.mutate(
-      // The API checks the name that was typed for this one too.
-      { host, action, force, confirm: action === 'acquire-rescue' ? host.name : undefined },
+      { host, action, force },
       {
         onSuccess: () => {
-          toast.success(`${ACTION_LABEL[action]} requested`, `${hostTitle(host)}: the operation runs in the background.`);
+          requested(action);
           setConfirm(null);
         },
         onError: (err) => {
@@ -134,8 +129,11 @@ export function HostActions({
 
   const request = (action: HostAction) => {
     // A claimed host needs force for power actions, and whoever switches
-    // a held one reads first who left it alone: always ask then.
-    if (CONFIRM[action] === 'none' && !((claimed || host.hold) && POWER.includes(action))) run(action);
+    // a held one reads first who left it alone, or one that leaves the
+    // rescue system what starts then, or that meshi may move there by itself
+    // that it does not: always ask then.
+    if (CONFIRM[action] === 'none' && !((claimed || host.hold || leavesRescue(host, action) || endsOwnMove(host, action)) && POWER.includes(action)))
+      run(action);
     else ask(action);
   };
 
@@ -148,7 +146,7 @@ export function HostActions({
           size="sm"
           icon={<RefreshCw className="size-3.5" />}
           onClick={() => request('refresh')}
-          disabled={active || mutation.isPending}
+          disabled={busyReason !== undefined || mutation.isPending}
           loading={pending === 'refresh'}
           title={busyReason ?? ACTION_HELP.refresh}
         >
@@ -160,7 +158,7 @@ export function HostActions({
           size="sm"
           icon={<ScanSearch className="size-3.5" />}
           onClick={() => request('inspect')}
-          disabled={active || mutation.isPending}
+          disabled={busyReason !== undefined || mutation.isPending}
           loading={pending === 'inspect'}
           title={busyReason ?? ACTION_HELP.inspect}
         >
@@ -216,7 +214,7 @@ export function HostActions({
               icon={<Hand className="size-3.5" />}
               disabled={Boolean(holdReason)}
               title={holdReason}
-              hint={busyReason ? 'busy' : claimed ? 'claimed' : undefined}
+              hint={holdBusy ? 'busy' : claimed ? 'claimed' : undefined}
               onSelect={() => setHolding(true)}
             >
               Leave this server alone…
@@ -241,7 +239,7 @@ export function HostActions({
             danger
             icon={<LifeBuoy className="size-3.5" />}
             reason={rescueReason ?? undefined}
-            onSelect={() => ask('acquire-rescue')}
+            onSelect={() => setMoving(true)}
           >
             Acquire through rescue…
           </MenuItem>
@@ -258,13 +256,14 @@ export function HostActions({
         )}
         {leadsToSetting && (
           <MenuItem icon={<KeyRound className="size-3.5" />} onSelect={() => void navigate(newHostKeyPath(host))}>
-            Open the account&apos;s SSH settings…
+            Open the account&apos;s settings…
           </MenuItem>
         )}
       </Menu>
 
       {holding && <HoldDialog host={host} onClose={() => setHolding(false)} />}
       {installing && <InstallDialog host={host} onClose={() => setInstalling(false)} />}
+      {moving && <RescueDialog host={host} onClose={() => setMoving(false)} onRequested={() => requested('acquire-rescue')} />}
 
       {confirm && (
         <ActionConfirm
@@ -281,9 +280,14 @@ export function HostActions({
   );
 }
 
-/** Asks before an action: what it does to the server, and for the hardest ones the host's object name. */
+/**
+ * Asks before an action: what it does to the server, and for the hardest ones
+ * the host's object name. fromDisks is a reset of a server that is in the rescue
+ * system, or may be, asked for by what it does there.
+ */
 export function ActionConfirm({
   action,
+  fromDisks = false,
   host,
   busy,
   error,
@@ -292,6 +296,7 @@ export function ActionConfirm({
   onConfirm,
 }: {
   action: HostAction;
+  fromDisks?: boolean;
   host: HostDetail;
   busy: boolean;
   error: string | null;
@@ -303,6 +308,7 @@ export function ActionConfirm({
   const [force, setForce] = useState(false);
   const claimed = canForce && host.phase === 'Claimed' && POWER.includes(action);
   const hard = CONFIRM[action] === 'type';
+  const leaves = [fromDisks ? '' : leavesRescue(host, action, keepsFromDisksText(host)), endsOwnMove(host, action)].filter(Boolean).join(' ');
   return (
     <ConfirmDialog
       open
@@ -311,8 +317,8 @@ export function ActionConfirm({
       busy={busy}
       error={error}
       danger={action !== 'power-on'}
-      title={action === 'acquire-rescue' ? `Acquire ${hostTitle(host)} through the rescue system?` : `${ACTION_LABEL[action]} ${hostTitle(host)}?`}
-      confirmLabel={ACTION_LABEL[action]}
+      title={fromDisks ? `Start ${hostTitle(host)} from its disks?` : `${ACTION_LABEL[action]} ${hostTitle(host)}?`}
+      confirmLabel={fromDisks ? 'Start from its disks' : ACTION_LABEL[action]}
       typeToConfirm={hard ? host.name : undefined}
       typeToConfirmWhat="the host's object name"
     >
@@ -321,8 +327,24 @@ export function ActionConfirm({
           {heldText(host)}.{host.hold.note && <span className="font-normal"> “{host.hold.note}”</span>}
         </p>
       )}
-      <p>{ACTION_HELP[action]}</p>
-      {action === 'acquire-rescue' && <RescueSteps host={host} />}
+      {fromDisks && rescueUnknown(host) ? (
+        <p>
+          meshi does not know which system the server runs: it may be the rescue system. meshi resets it at once, and it starts from its
+          disks. If its own system runs already, that is not asked to shut down: stop your databases first.
+        </p>
+      ) : fromDisks ? (
+        <p>
+          The old system starts again. {keepsFromDisksText(host) || 'The server is not ready for an install then'}. meshi resets it at
+          once, and whatever runs in the rescue system stops.
+        </p>
+      ) : (
+        <p>{ACTION_HELP[action]}</p>
+      )}
+      {leaves && (
+        <p className="font-medium" data-testid="leaves-rescue">
+          {leaves}
+        </p>
+      )}
       <p className="text-xs text-muted">
         Server #{host.serverID} of account {host.account}
         {showsObjectName(host) && (
@@ -342,23 +364,5 @@ export function ActionConfirm({
         </label>
       )}
     </ConfirmDialog>
-  );
-}
-
-/** What an acquisition through the rescue system does to the server and at the ISP. */
-function RescueSteps({ host }: { host: HostDetail }) {
-  return (
-    <ul className="list-disc space-y-1.5 pl-4 text-xs text-muted" data-testid="rescue-steps">
-      <li>
-        Whatever runs on the server stops: meshi resets it into the rescue system, a hard reset, and resets it back to its
-        disks.
-      </li>
-      <li>A server that is off is switched on for it, and off again at the end.</li>
-      <li>meshi registers the account&apos;s SSH key at the ISP if it is not there. The key stays there.</li>
-      <li>A rescue system someone else armed is left alone: the operation fails.</li>
-      {mayBeRuledOut(host.acquisition.state) && (
-        <li>If it finds something wrong, the host is ruled out until an acquisition finds it in order or someone accepts it.</li>
-      )}
-    </ul>
   );
 }

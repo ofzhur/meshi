@@ -120,6 +120,9 @@ version() { [ "$(meshi version)" = "$1" ] || { meshi version; return 1; }; }
 
 ready() { curl -fsS -m 5 -o /dev/null http://127.0.0.1:8081/readyz; }
 
+# ready_for_all: the port of the UI says it too, to whoever asks.
+ready_for_all() { [ "$(curl -fsS -m 5 http://127.0.0.1:8080/readyz)" = ok ]; }
+
 # the_ui: its page, and a script that this loads.
 the_ui() {
 	curl -fsS -m 20 http://127.0.0.1:8080/ >/root/index.html || return 1

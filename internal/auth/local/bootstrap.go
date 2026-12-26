@@ -6,6 +6,7 @@ package local
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"slices"
@@ -29,6 +30,12 @@ import (
 // user: its implicit binding, and the expiry of its one-time password.
 const BootstrapInterval = time.Minute
 
+// AnnotationBootstrapAttempt is on the bootstrap user from the write that made
+// it, with a random value. By that a process knows the user again whose write
+// got no answer: one of the same name may be another replica's, or somebody
+// else's.
+const AnnotationBootstrapAttempt = authv1alpha1.Group + "/bootstrap-attempt"
+
 // bootstrapState is what a replica remembers of the bootstrap user.
 type bootstrapState struct {
 	mu sync.Mutex
@@ -39,6 +46,11 @@ type bootstrapState struct {
 	// notFresh is the bootstrap name for which the installation was found
 	// not fresh: it is not checked again until the name changes.
 	notFresh string
+	// half is the AnnotationBootstrapAttempt of the bootstrap user that this
+	// process began to make, "" once that one is whole. Before that it has no
+	// password that anybody was given, and as long as it is there meshi makes
+	// no other.
+	half string
 	// noted are the messages logged once, by key.
 	noted map[string]bool
 	// checked are the settings with which a Bootstrapper last ended its
@@ -63,6 +75,36 @@ func (b *bootstrapState) once(key string) bool {
 	}
 	b.noted[key] = true
 	return true
+}
+
+// attempt is the AnnotationBootstrapAttempt of the next bootstrap user: that of
+// the last one while it is not whole, as the write of that one may still be
+// under way.
+func (b *bootstrapState) attempt() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.half == "" {
+		b.half = rand.Text()
+	}
+	return b.half
+}
+
+// whole says that the user that this process began to make is whole.
+func (b *bootstrapState) whole() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.half = ""
+}
+
+// isHalf says whether u is the user that this process began to make and could
+// not delete again. One that somebody gave a password since is not.
+func (b *bootstrapState) isHalf(u *authv1alpha1.MeshiUser) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.half == "" || u.Annotations[AnnotationBootstrapAttempt] != b.half || !u.DeletionTimestamp.IsZero() || u.Spec != (authv1alpha1.MeshiUserSpec{Type: authv1alpha1.UserLocal}) {
+		return false
+	}
+	return u.Status.CreatedBy == "" && u.Status.Password == nil || u.Status.CreatedBy == CreatedByMeshi && u.Status.CredentialGeneration == 1
 }
 
 // isBootstrapUser says whether u is the bootstrap user: the local user of
@@ -163,6 +205,12 @@ func (s *Service) SyncBootstrap(ctx context.Context) error {
 		s.setBootstrap(name, "")
 		return s.makeBootstrap(ctx, set)
 	}
+	if s.boot.isHalf(u) {
+		s.setBootstrap(name, "")
+		s.log.Info("the bootstrap user could not be made whole; it is deleted, and made again at the next check", "user", name)
+		s.abandon(ctx, u, CreatedByMeshi)
+		return nil
+	}
 	if !s.isBootstrapUser(u, set) {
 		s.setBootstrap(name, "")
 		if u.DeletionTimestamp.IsZero() && s.boot.once("other:"+string(u.UID)) {
@@ -201,8 +249,11 @@ func (s *Service) makeBootstrap(ctx context.Context, set Settings) error {
 		return s.dropBootstrapSecret(ctx)
 	}
 	u := &authv1alpha1.MeshiUser{
-		ObjectMeta: metav1.ObjectMeta{Namespace: s.ns, Name: name, Finalizers: []string{authv1alpha1.FinalizerCredentials}},
-		Spec:       authv1alpha1.MeshiUserSpec{Type: authv1alpha1.UserLocal},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: s.ns, Name: name, Finalizers: []string{authv1alpha1.FinalizerCredentials},
+			Annotations: map[string]string{AnnotationBootstrapAttempt: s.boot.attempt()},
+		},
+		Spec: authv1alpha1.MeshiUserSpec{Type: authv1alpha1.UserLocal},
 	}
 	if err := s.client.Create(ctx, u); err != nil {
 		if apierrors.IsAlreadyExists(err) {
@@ -250,6 +301,7 @@ func (s *Service) makeBootstrap(ctx context.Context, set Settings) error {
 		s.abandon(ctx, done, CreatedByMeshi)
 		return fmt.Errorf("local: writing the bootstrap secret: %w", err)
 	}
+	s.boot.whole()
 	s.setBootstrap(name, done.UID)
 	where := "item " + secrets.ItemBootstrap
 	if s.backend == secrets.Kubernetes {

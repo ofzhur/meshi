@@ -114,6 +114,10 @@ accounts:
       registerKey: true
     acquisition:
       enabled: true
+      rescue:
+        required: true
+        newServers: true
+        trustFirstHostKey: false
     keep: true
   - name: cloud-main
     namespace: infra

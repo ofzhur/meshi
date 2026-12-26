@@ -312,7 +312,7 @@ describe('while meshi cannot check sign-ins (503 auth_unavailable)', () => {
     const before = accountReads();
 
     state.auth.unavailable = false;
-    await waitFor(() => expect(screen.queryByTestId('auth-unavailable')).not.toBeInTheDocument(), { timeout: 4000 });
+    await waitFor(() => expect(screen.queryByTestId('auth-unavailable')).not.toBeInTheDocument());
     expect(accountReads()).toBeGreaterThan(before);
     expect(state.auth.cookie).not.toBeNull();
     expect(await screen.findAllByTestId('account-card')).not.toHaveLength(0);
@@ -328,7 +328,7 @@ describe('while meshi cannot check sign-ins (503 auth_unavailable)', () => {
     expect(await screen.findByText('meshi cannot check sign-ins right now; retrying')).toBeInTheDocument();
     expect(screen.getByText(/Connecting to meshi/)).toBeInTheDocument();
     state.auth.unavailable = false;
-    await screen.findByRole('heading', { name: 'Hosts', level: 1 }, { timeout: 4000 });
+    await screen.findByRole('heading', { name: 'Hosts', level: 1 });
     expect(screen.queryByText('meshi cannot check sign-ins right now; retrying')).not.toBeInTheDocument();
   });
 });
