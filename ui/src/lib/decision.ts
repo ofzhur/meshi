@@ -22,6 +22,18 @@ export const BLIND_ALLOW: { allow: Exclude<DecisionAllow, 'listed'>; label: stri
   { allow: 'anything', label: 'whatever is on it. Everything is lost, and nobody will have seen it.' },
 ];
 
+/** The wish of a decision without a look. */
+export function blindWish(allow: Exclude<DecisionAllow, 'listed'>): DiskWish {
+  return { way: 'erase', allow };
+}
+
+/** Frees the disks for everybody, wherever a decision is made. */
+export const OTHERS_LABEL = 'Others may use this server without asking again';
+export const OTHERS_LABEL_MANY = 'Others may use these servers without asking again';
+
+/** Why somebody reads the choices and cannot make one (hosts.install). */
+export const DECIDING_NEEDS = 'Deciding needs the right to install.';
+
 /** The uses of a disk, as the choices name them. */
 export const USE_LABEL: Record<DiskUse, string> = { system: 'New system', leave: 'Leave as it is', erase: 'Erase' };
 

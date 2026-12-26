@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import type { HostFilters } from './types';
+import type { DiskWish, HostFilters } from './types';
 
 /** Query keys; the *All keys are prefixes matching every query of a kind. */
 export const qk = {
@@ -36,6 +36,9 @@ export const qk = {
   hostDisks: (namespace: string, name: string, version: string | null) => ['host-disks', namespace, name, version] as const,
   /** Whether a host's data can be kept while its system is replaced, by the copy of what is known of its disks (resourceVersion). */
   keepPlan: (namespace: string, name: string, resourceVersion: string) => ['keep-plan', namespace, name, resourceVersion] as const,
+  /** What a wish would do to a host's disks, by what is known of them (version); diskPlansOf is the prefix of all of a host. */
+  diskPlansOf: (namespace: string, name: string) => ['disk-plan', namespace, name] as const,
+  diskPlan: (namespace: string, name: string, version: string, wish: DiskWish) => ['disk-plan', namespace, name, version, wish] as const,
   /** The host key a host's server shows on a port. */
   serverKey: (namespace: string, name: string, port: number) => ['server-key', namespace, name, port] as const,
   accountsAll: ['accounts'] as const,

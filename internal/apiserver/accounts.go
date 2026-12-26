@@ -135,6 +135,9 @@ type accountPatch struct {
 	Credentials  Optional[map[string]string] `json:"credentials"`
 	Inspection   Optional[inspectionInput]   `json:"inspection"`
 	Acquisition  Optional[acquisitionInput]  `json:"acquisition"`
+	// Force lets another key in Inspection through while servers wait in the
+	// rescue system, which go on letting the old one in.
+	Force bool `json:"force"`
 }
 
 // credentialsSecretName is the name of the Secret the API makes for an
@@ -186,13 +189,12 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) erro
 	if err := listScope(r).list(r.Context(), s.opts.Client, &hosts, client.UnsafeDisableDeepCopy); err != nil {
 		return fmt.Errorf("listing meshihosts: %w", err)
 	}
-	waiting := notAcquired(hosts.Items)
+	of := byAccount(hosts.Items)
 	out := AccountList{Items: make([]Account, 0, len(list.Items))}
 	for i := range list.Items {
 		a := NewAccount(&list.Items[i], s.opts.DefaultSyncInterval)
-		if a.Acquisition != nil {
-			a.Acquisition.NotAcquired = waiting[types.NamespacedName{Namespace: a.Namespace, Name: a.Name}]
-		}
+		key, known := keyNow(&list.Items[i], a.SSH)
+		a.Acquisition.count(of[client.ObjectKeyFromObject(&list.Items[i])], key, known)
 		out.Items = append(out.Items, a)
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -617,6 +619,9 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	if err := p.err(); err != nil {
 		return err
 	}
+	if err := checkNewRequired(&in); err != nil {
+		return err
+	}
 	if in.ExistingSecret != "" {
 		if err := s.checkAccountSecret(r.Context(), &p, "existingSecret", in.Namespace, in.ExistingSecret); err != nil {
 			return err
@@ -641,37 +646,12 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 
 	ctx, cancel := writeContext(r)
 	defer cancel()
-	var created []*corev1.Secret
-	cleanup := func() {
-		for _, sec := range created {
-			if err := s.opts.Client.Delete(ctx, sec); err != nil && !apierrors.IsNotFound(err) {
-				s.opts.Log.Error(err, "removing the Secret of an account that was not created", "secret", sec.Namespace+"/"+sec.Name)
-			}
-		}
-	}
-	createSecret := func(sec *corev1.Secret) error {
-		if err := s.opts.Client.Create(ctx, sec); err != nil {
-			if apierrors.IsAlreadyExists(err) {
-				if sec.Name == sshPasswordSecretName(in.Name) {
-					return errConflict("%s already exists; delete it, or name it in the account's spec.inspection.passwordRef with kubectl", secretRef(sec.Namespace, sec.Name))
-				}
-				return errConflict("%s already exists; delete it, or name it as the existing Secret", secretRef(sec.Namespace, sec.Name))
-			}
-			return fmt.Errorf("creating %s: %w", secretRef(sec.Namespace, sec.Name), err)
-		}
-		created = append(created, sec)
-		return nil
-	}
+	added := &newAccount{s: s, key: types.NamespacedName{Namespace: in.Namespace, Name: in.Name}}
 
 	credName := in.ExistingSecret
 	if hasCreds {
 		credName = credentialsSecretName(in.Name)
-		sec := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: in.Namespace, Name: credName, Labels: managedLabels(in.Name)},
-			Type:       corev1.SecretTypeOpaque,
-			Data:       bytesMap(in.Credentials),
-		}
-		if err := createSecret(sec); err != nil {
+		if err := added.addSecret(ctx, credentialsSecret(in.Namespace, in.Name, in.Credentials)); err != nil {
 			return err
 		}
 	}
@@ -681,14 +661,12 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	if in.Inspection != nil {
 		var err error
 		if key, err = keyOf(in.Inspection, nil, in.Namespace, in.Name); err != nil {
-			cleanup()
-			return err
+			return added.undo(ctx, err)
 		}
 		keyName := in.Inspection.ExistingSecret
 		if key != nil {
 			keyName = sshSecretName(in.Name)
-			if err := createSecret(sshSecret(in.Namespace, keyName, in.Name, key.private)); err != nil {
-				cleanup()
+			if err := added.addSecret(ctx, sshSecret(in.Namespace, keyName, in.Name, key.private)); err != nil {
 				return err
 			}
 			annotations = map[string]string{v1alpha1.AnnotationSSHKey: key.annotation()}
@@ -696,8 +674,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 		var passwordName string
 		if password := in.Inspection.newPassword(); password != "" {
 			passwordName = sshPasswordSecretName(in.Name)
-			if err := createSecret(sshPasswordSecret(in.Namespace, passwordName, in.Name, password)); err != nil {
-				cleanup()
+			if err := added.addSecret(ctx, sshPasswordSecret(in.Namespace, passwordName, in.Name, password)); err != nil {
 				return err
 			}
 		}
@@ -712,9 +689,8 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	case in.Acquisition.Null:
 		acquisition = nil
 	case in.Acquisition.Set:
-		acquisition = in.Acquisition.Value.spec()
+		acquisition = in.Acquisition.Value.apply(nil)
 	}
-	setAuditDetails(w, map[string]string{"acquisition": onOff(acquisition != nil && acquisition.Enabled)})
 
 	acct := &v1alpha1.MeshiAccount{
 		ObjectMeta: metav1.ObjectMeta{Namespace: in.Namespace, Name: in.Name, Annotations: annotations},
@@ -729,31 +705,30 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 			Acquisition:    acquisition,
 		},
 	}
+	if acquisition != nil && !in.Acquisition.Value.answers() {
+		if asked, trusts := requiredByDefault(rescueForNewAccounts, acct), acquisition.Rescue; asked != nil {
+			asked.TrustFirstHostKey = trusts != nil && trusts.TrustFirstHostKey
+			acquisition.Rescue = asked
+		}
+	}
+	setAuditDetails(w, map[string]string{"acquisition": onOff(acquisition != nil && acquisition.Enabled)})
+	setAuditDetails(w, rescueAudit(nil, acct))
 	var opts []client.CreateOption
-	if registersKey(inspection) {
+	if registersKey(inspection) || rescueSpec(acct) != nil {
 		// Strict: a CRD older than meshi would drop the setting without a
-		// word, and no key would ever be at the ISP.
+		// word, and no key would ever be at the ISP, or a host be Available
+		// whose server runs a system of its own.
 		opts = append(opts, client.FieldValidation(metav1.FieldValidationStrict))
 	}
-	if err := s.opts.Client.Create(ctx, acct, opts...); err != nil {
-		cleanup()
-		switch {
-		case apierrors.IsAlreadyExists(err):
-			return errConflict("%s already exists", accountRef(in.Namespace, in.Name))
-		case registersKey(inspection) && unknownFields(err):
-			return errNoRegisterKey()
-		}
-		return fmt.Errorf("creating %s: %w", accountRef(in.Namespace, in.Name), err)
+	if err := added.create(ctx, acct, opts...); err != nil {
+		return err
 	}
-	for _, sec := range created {
-		if err := s.setOwner(ctx, sec, acct); err != nil {
-			if derr := s.opts.Client.Delete(ctx, acct); derr != nil && !apierrors.IsNotFound(derr) {
-				s.opts.Log.Error(derr, "removing an account whose Secrets could not be given to it", "account", acct.Namespace+"/"+acct.Name)
-			}
-			cleanup()
-			return fmt.Errorf("making %s the owner of %s: %w", accountRef(acct.Namespace, acct.Name), secretRef(sec.Namespace, sec.Name), err)
-		}
+	if err := added.own(ctx, acct); err != nil {
+		return err
 	}
+	// a write whose end had to be looked up may have taken all the time
+	ctx, answered := undoContext(ctx)
+	defer answered()
 	s.opts.Log.Info("account created", "account", acct.Namespace+"/"+acct.Name, "type", acct.Spec.Type, "by", principalOf(r))
 	if key != nil && key.generated {
 		s.opts.Log.Info("account SSH key generated", "account", acct.Namespace+"/"+acct.Name, "fingerprint", key.public.SHA256, "by", principalOf(r))
@@ -761,12 +736,13 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	if inspection != nil && inspection.PasswordRef != nil {
 		s.opts.Log.Info("account SSH password set", "account", acct.Namespace+"/"+acct.Name, "by", principalOf(r))
 	}
-	out, err := s.accountAnswer(ctx, acct)
+	var written func() *AccountSSH
+	if inspection != nil && inspection.SSHKeyRef != nil {
+		written = func() *AccountSSH { return s.answerSSH(ctx, acct, key) }
+	}
+	out, err := s.accountWith(ctx, acct, written)
 	if err != nil {
 		return err
-	}
-	if inspection != nil && inspection.SSHKeyRef != nil {
-		out.SSH = s.answerSSH(ctx, acct, key)
 	}
 	writeJSON(w, http.StatusCreated, out)
 	return nil
@@ -1026,6 +1002,35 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 			return err
 		}
 	}
+	// what the request makes of the settings that the servers' waiting needs,
+	// on a copy of the account
+	settings := func(a *v1alpha1.MeshiAccount) {
+		if in.Acquisition.Set {
+			var acquisition *v1alpha1.AcquisitionSpec
+			if in.Acquisition.HasValue() {
+				acquisition = in.Acquisition.Value.apply(a.Spec.Acquisition)
+			}
+			a.Spec.Acquisition = acquisition
+		}
+		if in.Inspection.Set {
+			a.Spec.Inspection = newInspection.DeepCopy()
+		}
+	}
+	asks := in.Acquisition.HasValue() && in.Acquisition.Value.requires()
+	after := acct.DeepCopy()
+	settings(after)
+	if err := checkRequired(acct, after, asks); err != nil {
+		return err
+	}
+	if in.Inspection.Set && (key != nil || newKey != oldKey) {
+		var next string
+		if inspectionKeyRef(after) != "" {
+			next, _ = keyNow(after, s.answerSSH(ctx, after, key))
+		}
+		if err := s.checkOldKeyOpens(ctx, w, acct, next, in.Force); err != nil {
+			return err
+		}
+	}
 
 	// Every Secret the request writes is checked before the first write:
 	// one meshi may not write refuses the request with nothing changed.
@@ -1061,14 +1066,16 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 			setAuditDetails(w, map[string]string{"registerKey": onOff(on)})
 		}
 	}
-	var acquisition *v1alpha1.AcquisitionSpec
-	if in.Acquisition.HasValue() {
-		acquisition = in.Acquisition.Value.spec()
-	}
 	if in.Acquisition.Set {
-		setAuditDetails(w, map[string]string{"acquisition": onOff(acquisition != nil && acquisition.Enabled)})
+		setAuditDetails(w, map[string]string{"acquisition": onOff(v1alpha1.AcquisitionEnabled(after))})
+		setAuditDetails(w, rescueAudit(acct, after))
 	}
 
+	if in.Acquisition.HasValue() && in.Acquisition.Value.Rescue.HasValue() {
+		if err := s.checkRescueSetting(ctx, acct, after.Spec.Acquisition); err != nil {
+			return err
+		}
+	}
 	if registersKey(newInspection) && !registersKey(oldInspection) {
 		if err := s.checkRegisterKey(ctx, acct, newInspection); err != nil {
 			return err
@@ -1096,11 +1103,24 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 	// request's own, or could not read it: that attempt changes nothing
 	var keyChanged bool
 	var keyErr error
+	// set by an attempt on an account that somebody changed meanwhile, so that
+	// the request's change would leave it one whose servers cannot wait
+	var lacks error
 	patched, err := s.patchAccount(ctx, acct, func(a *v1alpha1.MeshiAccount) {
+		lacks = nil
 		if key != nil {
 			if keyChanged, keyErr = s.keyChanged(ctx, a, keyWritten); keyChanged || keyErr != nil {
 				return
 			}
+		}
+		now := a.DeepCopy()
+		settings(now)
+		if lacks = checkRequired(a, now, asks); lacks != nil {
+			return
+		}
+		if in.Acquisition.Set {
+			// as it was when the write went out
+			setAuditDetails(w, rescueAudit(a, now))
 		}
 		if in.Description.Set {
 			a.Spec.Description = in.Description.Value
@@ -1115,7 +1135,7 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 			a.Spec.HostLabels = in.HostLabels.Value
 		}
 		if in.Acquisition.Set {
-			a.Spec.Acquisition = acquisition
+			a.Spec.Acquisition = now.Spec.Acquisition
 		}
 		if in.Credentials.HasValue() {
 			// They are in the Secret alone: this has a sync use them, which
@@ -1147,6 +1167,8 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 		return keyErr
 	case keyChanged:
 		return errKeyChanged(acct)
+	case lacks != nil:
+		return lacks
 	}
 	if in.Inspection.Set {
 		// Only the key and password Secrets the API makes go, and only
@@ -1167,14 +1189,15 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 			s.opts.Log.Info("account SSH key generated", "account", patched.Namespace+"/"+patched.Name, "fingerprint", key.public.SHA256, "by", principalOf(r))
 		}
 	}
-	out, err := s.accountAnswer(ctx, patched)
-	if err != nil {
-		return err
-	}
 	// A request that wrote or changed the key answers with that key, not
 	// the one the sync worker last read.
+	var written func() *AccountSSH
 	if newRef := inspectionKeyRef(patched); newRef != "" && (key != nil || (ii != nil && ii.ExistingSecret != "") || newRef != oldKey) {
-		out.SSH = s.answerSSH(ctx, patched, key)
+		written = func() *AccountSSH { return s.answerSSH(ctx, patched, key) }
+	}
+	out, err := s.accountWith(ctx, patched, written)
+	if err != nil {
+		return err
 	}
 	writeJSON(w, http.StatusOK, out)
 	return nil
@@ -1252,14 +1275,30 @@ func (s *Server) patchAccount(ctx context.Context, acct *v1alpha1.MeshiAccount, 
 	return cur, nil
 }
 
+// credentialsSecret is the Secret the API makes for an account's
+// credentials.
+func credentialsSecret(ns, account string, creds map[string]string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: credentialsSecretName(account), Labels: managedLabels(account)},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       bytesMap(creds),
+	}
+}
+
 // managedCredentials reads the account's credentials Secret, and
-// refuses (409) one that is not there or that meshi does not manage.
+// refuses (409) one that meshi does not manage. nil is one that has the
+// name of the API's own and is gone, such as with the lost key of a
+// database: new credentials make it again. One of another name, which is
+// somebody else's to make, is refused.
 func (s *Server) managedCredentials(ctx context.Context, acct *v1alpha1.MeshiAccount) (*corev1.Secret, error) {
 	key := types.NamespacedName{Namespace: acct.Namespace, Name: acct.Spec.CredentialsRef.Name}
 	var sec corev1.Secret
 	if err := s.reader.Get(ctx, key, &sec); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, errConflict("%s of %s is not there; meshi only replaces credentials it manages", secretRef(key.Namespace, key.Name), accountRef(acct.Namespace, acct.Name))
+			if key.Name == credentialsSecretName(acct.Name) {
+				return nil, nil
+			}
+			return nil, errConflict("%s uses the existing %s, which is not there; make that Secret with the new credentials", accountRef(acct.Namespace, acct.Name), secretRef(key.Namespace, key.Name))
 		}
 		return nil, fmt.Errorf("reading %s: %w", secretRef(key.Namespace, key.Name), err)
 	}
@@ -1270,8 +1309,8 @@ func (s *Server) managedCredentials(ctx context.Context, acct *v1alpha1.MeshiAcc
 }
 
 // rotateCredentials replaces the data of the account's managed
-// credentials Secret. Hidden settings (url), which the API does not
-// take, stay as whoever wrote the Secret set them.
+// credentials Secret, or makes it when it is gone. Hidden settings (url),
+// which the API does not take, stay as whoever wrote the Secret set them.
 func (s *Server) rotateCredentials(ctx context.Context, acct *v1alpha1.MeshiAccount, creds map[string]string) error {
 	key := types.NamespacedName{Namespace: acct.Namespace, Name: acct.Spec.CredentialsRef.Name}
 	t, _ := supportedType(string(acct.Spec.Type))
@@ -1279,6 +1318,13 @@ func (s *Server) rotateCredentials(ctx context.Context, acct *v1alpha1.MeshiAcco
 		sec, err := s.managedCredentials(ctx, acct)
 		if err != nil {
 			return err
+		}
+		if sec == nil {
+			if _, err := s.createOwned(ctx, acct, credentialsSecret(acct.Namespace, acct.Name, creds)); err != nil {
+				return err
+			}
+			s.opts.Log.Info("account credentials set, as their Secret was gone", "account", acct.Namespace+"/"+acct.Name, "secret", key.Name)
+			return nil
 		}
 		data := bytesMap(creds)
 		for _, f := range t.Fields {
@@ -1352,6 +1398,27 @@ func (s *Server) managedSecretThere(ctx context.Context, acct *v1alpha1.MeshiAcc
 	return true, nil
 }
 
+// createOwned makes a Secret like want that the account owns, and returns
+// its resourceVersion. When there is one of that name by now, the error is
+// a conflict: the caller looks again.
+func (s *Server) createOwned(ctx context.Context, acct *v1alpha1.MeshiAccount, want *corev1.Secret) (string, error) {
+	sec, ref := want.DeepCopy(), secretRef(want.Namespace, want.Name)
+	if err := controllerutil.SetOwnerReference(acct, sec, s.opts.Client.Scheme()); err != nil {
+		return "", fmt.Errorf("owning %s: %w", ref, err)
+	}
+	if err := s.opts.Client.Create(ctx, sec); err != nil {
+		switch {
+		case apierrors.IsAlreadyExists(err):
+			return "", apierrors.NewConflict(corev1.Resource("secrets"), want.Name, err)
+		case apierrors.IsNotFound(err):
+			// deleted meanwhile: nothing is made for an owner that is gone
+			return "", errNotFound("%s not found", accountRef(acct.Namespace, acct.Name))
+		}
+		return "", fmt.Errorf("creating %s: %w", ref, err)
+	}
+	return sec.ResourceVersion, nil
+}
+
 // putManagedSecret writes want's data into the Secret of its name that
 // the API manages for the account, or makes it, owned by the account,
 // and returns the Secret's resourceVersion after the write. A Secret of
@@ -1364,22 +1431,8 @@ func (s *Server) putManagedSecret(ctx context.Context, acct *v1alpha1.MeshiAccou
 		var sec corev1.Secret
 		err := s.reader.Get(ctx, nn, &sec)
 		if apierrors.IsNotFound(err) {
-			sec := want.DeepCopy()
-			if err := controllerutil.SetOwnerReference(acct, sec, s.opts.Client.Scheme()); err != nil {
-				return fmt.Errorf("owning %s: %w", secretRef(nn.Namespace, nn.Name), err)
-			}
-			if err := s.opts.Client.Create(ctx, sec); err != nil {
-				switch {
-				case apierrors.IsAlreadyExists(err):
-					return apierrors.NewConflict(corev1.Resource("secrets"), nn.Name, err)
-				case apierrors.IsNotFound(err):
-					// deleted meanwhile: nothing is made for an owner that is gone
-					return errNotFound("%s not found", accountRef(acct.Namespace, acct.Name))
-				}
-				return fmt.Errorf("creating %s: %w", secretRef(nn.Namespace, nn.Name), err)
-			}
-			written = sec.ResourceVersion
-			return nil
+			written, err = s.createOwned(ctx, acct, want)
+			return err
 		}
 		if err != nil {
 			return fmt.Errorf("reading %s: %w", secretRef(nn.Namespace, nn.Name), err)
@@ -1530,13 +1583,26 @@ func (s *Server) disownArchived(ctx context.Context, h *v1alpha1.MeshiHost) erro
 	return err
 }
 
+// newKeyRequest is the body of POST .../ssh-key, which may be left out.
+type newKeyRequest struct {
+	// Force makes a new key while servers wait in the rescue system, which go
+	// on letting the old one in.
+	Force bool `json:"force"`
+}
+
 // handleNewSSHKey makes a new key for an account and writes it into the
 // account's Secret <account>-ssh (made, owned by the account, when it is
 // not there), and points sshKeyRef at that Secret where it named none or
 // a Secret of the account's own (which stays as it is). Servers that
-// hold the key before keep it: meshi removes nothing from them.
+// hold the key before keep it: meshi removes nothing from them. While servers
+// wait in the rescue system, which go on letting that key in, the request has
+// to say force.
 func (s *Server) handleNewSSHKey(w http.ResponseWriter, r *http.Request) error {
 	ns, name := r.PathValue("namespace"), r.PathValue("name")
+	var in newKeyRequest
+	if err := decodeOptionalBody(w, r, &in); err != nil {
+		return err
+	}
 	acct, err := s.getAccount(r.Context(), ns, name)
 	if err != nil {
 		return err
@@ -1547,6 +1613,10 @@ func (s *Server) handleNewSSHKey(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := writeContext(r)
 	defer cancel()
 	if err := s.checkKeyInUse(ctx, acct); err != nil {
+		return err
+	}
+	// a key that is made now, which no server lets in yet
+	if err := s.checkOldKeyOpens(ctx, w, acct, "", in.Force); err != nil {
 		return err
 	}
 	secret := sshSecretName(acct.Name)
@@ -1601,11 +1671,10 @@ func (s *Server) handleNewSSHKey(w http.ResponseWriter, r *http.Request) error {
 		return errKeyChanged(patched)
 	}
 	s.opts.Log.Info("account SSH key "+change, "account", ns+"/"+name, "fingerprint", key.public.SHA256, "by", principalOf(r))
-	out, err := s.accountAnswer(ctx, patched)
+	out, err := s.accountWith(ctx, patched, func() *AccountSSH { return s.answerSSH(ctx, patched, key) })
 	if err != nil {
 		return err
 	}
-	out.SSH = s.answerSSH(ctx, patched, key)
 	writeJSON(w, http.StatusOK, out)
 	return nil
 }

@@ -37,7 +37,7 @@ func (r *record) setRevision(rev int64) {
 	r.object.SetResourceVersion(strconv.FormatInt(rev, 10))
 }
 
-// bound names the object for Keys.seal.
+// bound names the object for Key.seal.
 func (r *record) bound() []byte { return bound(r.kind.id(), r.namespace, r.name, r.uid) }
 
 func bound(kind, namespace, name, uid string) []byte {
@@ -65,7 +65,7 @@ func (e *damagedError) Unwrap() error { return e.cause }
 // encode is what the columns data and sealed keep of r: the object's JSON
 // without its resourceVersion and, for a kind with encrypted data, without
 // the data, which sealed has.
-func (s *Store) encode(r *record) (data string, sealed []byte, err error) {
+func (tx *writeTx) encode(r *record) (data string, sealed []byte, err error) {
 	o := maps.Clone(r.object.Object)
 	if meta, ok := o["metadata"].(map[string]any); ok {
 		meta = maps.Clone(meta)
@@ -78,7 +78,11 @@ func (s *Store) encode(r *record) (data string, sealed []byte, err error) {
 			if err != nil {
 				return "", nil, err
 			}
-			if sealed, err = s.keys.Load().seal(plain, r.bound()); err != nil {
+			key, err := tx.sealKey()
+			if err != nil {
+				return "", nil, err
+			}
+			if sealed, err = key.seal(plain, r.bound()); err != nil {
 				return "", nil, err
 			}
 		}
@@ -96,7 +100,10 @@ func (s *Store) decode(r *record, data, sealed []byte) error {
 		return &damagedError{object: r.String(), cause: err}
 	}
 	if sealed != nil {
-		plain, err := s.keys.Load().open(sealed, r.bound())
+		plain, err := s.keys.open(sealed, r.bound())
+		if missing := (*missingKeyError)(nil); errors.As(err, &missing) {
+			return err
+		}
 		if err != nil {
 			return &damagedError{object: r.String(), cause: err}
 		}
@@ -125,7 +132,12 @@ func unmarshalObject(b []byte, into *map[string]any) error {
 
 // query reads the objects of a kind for which the condition where holds.
 func (s *Store) query(ctx context.Context, db querier, k *kind, where string, args ...any) ([]*record, error) {
-	rows, err := db.QueryContext(ctx, `SELECT namespace, name, uid, created, rev, data, sealed FROM objects WHERE kind = ? AND `+where,
+	return s.queryColumns(ctx, db, k, `data, sealed`, where, args...)
+}
+
+// queryColumns is query with what to read as the columns data and sealed.
+func (s *Store) queryColumns(ctx context.Context, db querier, k *kind, columns, where string, args ...any) ([]*record, error) {
+	rows, err := db.QueryContext(ctx, `SELECT namespace, name, uid, created, rev, `+columns+` FROM objects WHERE kind = ? AND `+where,
 		append([]any{k.id()}, args...)...)
 	if err != nil {
 		return nil, err

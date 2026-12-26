@@ -43,9 +43,10 @@ The `Makefile` has the targets; `make help` lists them:
 
 ```sh
 make build         # bin/meshi, with the UI that ui/dist holds
-make test          # the Go tests, those that need a store on both: envtest and SQLite
+make test          # the Go tests, those that need a store on each: envtest, SQLite, and PostgreSQL where there is a server
 make test-envtest  # all Go tests, with envtest as the store
 make test-sqlite   # the Go tests that need a store, with SQLite as the store, without envtest
+make test-postgres # the same with PostgreSQL; MESHI_TEST_POSTGRES names a server for it
 make test-short    # the Go unit tests only, without envtest
 make envtest       # download kube-apiserver and etcd for envtest into bin/k8s
 make fmt           # gofmt the Go code
@@ -63,11 +64,12 @@ make compose-test  # run the files in deploy/compose with the image of your tree
 ```
 
 - **Go tests.** Unit tests live next to the code. The integration
-  tests run on two stores: a real kube-apiserver and etcd (envtest),
+  tests run on three stores: a real kube-apiserver and etcd (envtest),
   which `make test` downloads into `bin/k8s` on first use, setting
-  `KUBEBUILDER_ASSETS`, and SQLite, which needs nothing. Without
+  `KUBEBUILDER_ASSETS`, SQLite, which needs nothing, and PostgreSQL, for
+  which `MESHI_TEST_POSTGRES` names a server. Without
   `KUBEBUILDER_ASSETS`, or with `-short`, the envtest suites are
-  skipped ([two stores](docs/development.md#two-stores)).
+  skipped ([three stores](docs/development.md#three-stores)).
 - **No ISP accounts needed.** The Hetzner Robot and Cloud APIs are
   faked (`internal/fakehetzner`), and the SSH inspection's parsers are
   tested on recorded outputs. No test talks to a real ISP.
@@ -106,7 +108,7 @@ ui-test` for UI changes.
   title becomes the commit message: say what changed and why, in a
   sentence.
 - **New behaviour comes with a test**: a unit test next to the code,
-  an integration test on both stores for controller behaviour, a Vitest
+  an integration test on each store for controller behaviour, a Vitest
   test for a UI component, a Playwright test for a flow through the UI.
 - **Documentation changes with the code.** A change that users see
   updates its documentation in the same pull request: a new field in

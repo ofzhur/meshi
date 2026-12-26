@@ -7,7 +7,7 @@ import { CircleAlert, TriangleAlert } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError, errorMessage } from '../../api/client';
 import { useProfile } from '../../api/profiles';
-import { useHostAction, useHostDisks } from '../../api/queries';
+import { useAccounts, useHostAction, useHostDisks } from '../../api/queries';
 import type { DecisionAllow, DiskDecision, DiskSurvey, HostDetail, HostDisks, HostInstall, InstallParams, ProfileRef } from '../../api/types';
 import { ProfilePicker } from '../../components/ProfilePicker';
 import { Button } from '../../components/ui/Button';
@@ -22,6 +22,9 @@ import { holderText } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
 import { changedMeanwhile, checkHostname, defaultHostname, goneSummary, installLabel, staysNames, systemTitle, writtenBefore } from '../../lib/install';
 import { showsStaying } from '../../lib/keep';
+import { mayLetOldKeyIn } from '../../lib/rescueSetting';
+import { takesReturn } from '../../lib/returns';
+import { keepsThere, rescueUnknown, stillInRescue, waitsInRescue, whyNotKept, whyNotThere } from '../../lib/waiting';
 import { DecideForInstall, DecisionColumns, type InstallStep } from './DisksDecision';
 
 type Page = 'disks' | 'system' | 'confirm';
@@ -438,8 +441,8 @@ function SystemPage({
 }
 
 /**
- * What is gone and what stays, what happens now, and the host's name
- * typed. It notices when the decision changed while the dialog was open,
+ * What is gone and what stays, what happens now, or why that cannot be, and the
+ * host's name typed. It notices when the decision changed while the dialog was open,
  * and then installs nothing until somebody looks again.
  */
 function ConfirmPage({
@@ -468,11 +471,27 @@ function ConfirmPage({
   onInstall: () => void;
 }) {
   const id = useId();
+  const accounts = useAccounts(host.namespace);
+  const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
   const changed = changedMeanwhile(answer, chosen);
   const keeps = chosen?.way === 'keep';
-  const ok = typed === host.name && !changed;
-  // after an install that wrote, a check that stops this one brings no old system back
+  const inRescue = stillInRescue(host);
+  // an install goes on in the rescue system where the server waits, unless that
+  // lets only an older key of the account in; one that keeps the data where the
+  // old system is known to have shut down before
+  const letsIn = !mayLetOldKeyIn(host, account);
+  const why = keeps && inRescue ? whyNotKept(answer?.condition?.message) : '';
+  const fromThere = letsIn && (keeps ? keepsThere(host) && why === '' : waitsInRescue(host));
+  const cannotStart = keeps && inRescue && !fromThere;
+  // nobody knows whether it is in the rescue system: an install that keeps the
+  // data asks the server first, and goes on with the system on its disks only
+  const unknown = rescueUnknown(host);
+  const stays = inRescue || (unknown && !keeps);
+  const ok = typed === host.name && !changed && !cannotStart;
+  // after an install that wrote, a check that stops this one brings no old system back;
+  // nor does it on a server that is in the rescue system, or may be
   const before = writtenBefore(host, '', answer?.written);
+  const taken = takesReturn(host, 'install');
   return (
     <form
       noValidate
@@ -483,39 +502,82 @@ function ConfirmPage({
       }}
     >
       <GoneStays chosen={chosen} survey={answer?.survey ?? null} />
-      <div className="space-y-1.5" data-testid="install-steps">
-        <h3 className="font-medium">What happens now</h3>
-        <ol className="list-decimal space-y-1 pl-5">
-          <li>meshi looks at the disks again.</li>
-          {keeps ? (
-            <KeepShutdown before={before} />
-          ) : (
-            <li>The server restarts into a rescue system. What runs on it stops.</li>
+      {cannotStart && (
+        <p
+          role="alert"
+          className="flex items-start gap-2 rounded-md bg-amber-50 px-3 py-2 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200"
+          data-testid="install-waits"
+        >
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span>{cannotStartText(why || whyNotThere(host), letsIn)}</span>
+        </p>
+      )}
+      {!cannotStart && (
+        <div className="space-y-1.5" data-testid="install-steps">
+          <h3 className="font-medium">What happens now</h3>
+          <ol className="list-decimal space-y-1 pl-5">
+            <li>
+              {fromThere
+                ? `meshi looks at the disks again, in the rescue system where the server waits${keeps ? ', and whether something there uses them' : ''}.`
+                : 'meshi looks at the disks again.'}
+            </li>
+            {fromThere ? (
+              <li>
+                The install goes on from there: the server is not restarted before ump&apos;s rescue system runs.
+                {keeps && ' Its old system was shut down before the server was moved there.'}
+              </li>
+            ) : keeps ? (
+              <KeepShutdown before={before} />
+            ) : (
+              <li>{inRescue ? 'The server restarts into a fresh rescue system.' : 'The server restarts into a rescue system. What runs on it stops.'}</li>
+            )}
+            <li>
+              {chosen?.allow === 'anything'
+                ? 'There nothing on the disks stops it: whatever is on them is lost, and nobody will have seen it.'
+                : before
+                  ? 'There it is checked once more. An earlier install wrote to the disks already: if anything else would be lost, nothing more is written, and the server stays in the rescue system.'
+                  : chosen
+                    ? `There it is checked once more${keeps ? ', and so is what the installer says it would write' : ''}. If anything else would be lost, nothing is written and ${stays ? 'the server stays in the rescue system' : 'the old system starts again'}.`
+                    : `There it is checked once more. If its disks are not empty after all, nothing is written and the server ${stays ? 'stays in the rescue system' : 'starts as before'}.`}
+            </li>
+            <li>
+              <bdi>{system}</bdi> is installed{keeps && (chosen.keepRoot ? " beside the old system's files" : " in the old root's place")}, and the server starts it.
+              {keeps && ' What stays is mounted where the old system had it.'}
+            </li>
+          </ol>
+          <p>Afterwards the server is held until someone releases it.</p>
+          {fromThere && (
+            <p className="text-muted" data-testid="install-from-there">
+              {keeps
+                ? "If the server's own system runs again, meshi shuts it down first, as on any server that runs, and what runs on it stops. If something uses the disks in the rescue system, if nothing answers there for 2 minutes, or if anything else is not as it was, the install ends, and restarts nothing."
+                : "If nothing answers there for 2 minutes, or the server's own system runs again, or the rescue system does not let meshi in, the server restarts into a fresh one. If a system runs there that nobody knows, the install ends and restarts nothing."}
+            </p>
           )}
-          <li>
-            {chosen?.allow === 'anything'
-              ? 'There nothing on the disks stops it: whatever is on them is lost, and nobody will have seen it.'
-              : before
-                ? 'There it is checked once more. An earlier install wrote to the disks already: if anything else would be lost, nothing more is written, and the server stays in the rescue system.'
-                : chosen
-                  ? `There it is checked once more${keeps ? ', and so is what the installer says it would write' : ''}. If anything else would be lost, nothing is written and the old system starts again.`
-                  : 'There it is checked once more. If its disks are not empty after all, nothing is written and the server starts as before.'}
-          </li>
-          <li>
-            <bdi>{system}</bdi> is installed{keeps && (chosen.keepRoot ? " beside the old system's files" : " in the old root's place")}, and the server starts it.
-            {keeps && ' What stays is mounted where the old system had it.'}
-          </li>
-        </ol>
-        <p>Afterwards the server is held until someone releases it.</p>
-        <p className="text-muted">meshi registers the account&apos;s key at the ISP if it is not there, and replaces a rescue system someone else armed.</p>
-        {keeps ? (
-          <p className="font-medium" data-testid="install-keeps">
-            Stop your databases first: the shutdown ends them, ready or not. Keeping data is no backup.
+          <p className="text-muted">
+            {fromThere ? (keeps ? 'For a restart meshi' : 'For a fresh one meshi') : 'meshi'} registers the account&apos;s key at the ISP if it is not there, and replaces a
+            rescue system someone else armed.
           </p>
-        ) : (
-          chosen && <p className="font-medium">Stop your databases first: the restart ends them, ready or not.</p>
-        )}
-      </div>
+          {keeps ? (
+            <p className="font-medium" data-testid="install-keeps">
+              {fromThere ? 'Keeping data is no backup.' : 'Stop your databases first: the shutdown ends them, ready or not. Keeping data is no backup.'}
+            </p>
+          ) : (
+            chosen && !inRescue && <p className="font-medium">Stop your databases first: the restart ends them, ready or not.</p>
+          )}
+        </div>
+      )}
+      {taken && (
+        <p className="font-medium" data-testid="takes-return">
+          {taken}
+        </p>
+      )}
+      {unknown && (
+        <p className="font-medium" data-testid="install-may-wait">
+          {keeps
+            ? 'The server may be in the rescue system. If it is, the install ends before anything restarts, for nobody knows how its old system ended: start the server from its disks then, and install again.'
+            : 'The server may be in the rescue system. If the install fails, or somebody cancels it, meshi does not start the server from its disks.'}
+        </p>
+      )}
       {changed && (
         <div role="alert" className="rounded-md bg-amber-50 px-3 py-2 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200" data-testid="install-changed">
           <p className="flex items-start gap-2">
@@ -557,6 +619,12 @@ function ConfirmPage({
       </Footer>
     </form>
   );
+}
+
+/** Why an install that keeps the data cannot start in the rescue system that the server is in, and what to do, as the API refuses it. */
+function cannotStartText(why: string, letsIn: boolean): string {
+  const cannot = 'The server is in the rescue system, and an install that keeps its data cannot start there: ';
+  return why || letsIn ? `${cannot}${why}.` : `${cannot}that may let only an older key of the account in. Make it ready again, then install.`;
 }
 
 /**

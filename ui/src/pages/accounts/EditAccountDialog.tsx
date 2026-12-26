@@ -16,28 +16,35 @@ import { useToast } from '../../components/ui/toast-context';
 import { compactGoDuration, formatGoDuration } from '../../lib/format';
 import { useMultiNamespace } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
-import { rescueKeyUnreported } from '../../lib/rescue';
+import { ispLacks } from '../../lib/rescueSetting';
 import {
+  acquisitionFormOf,
+  acquisitionPatch,
   checkInspection,
   checkInterval,
+  checkRescue,
   inspectionFormOf,
   inspectionInput,
   labelsFromRows,
+  passwordGoesOut,
+  rescueLacks,
   rowsFromMap,
+  withKey,
+  type AcquisitionForm,
   type InspectionForm,
 } from './accountForm';
-import { AcquisitionField } from './AcquisitionField';
 import { CredentialFields, InspectionFields, RadioRow } from './fields';
+import { changesKey, givesKey, keyChangeFailed, useOldKeyServers } from './oldKeyServers';
+import { OldKeyWarning } from './OldKeyWarning';
+import { RescueFields } from './RescueFields';
 import { SSHKeyBlock } from './SSHKey';
 
 type InspectionMode = 'keep' | 'change' | 'remove';
 
 /** How the account logs in now, never the password: "root@:22 with the key in robot-main-ssh and a password". */
-function inspectionSummary(i: AccountInspection, provider: string): string {
+function inspectionSummary(i: AccountInspection): string {
   const ways = [i.sshKeySecret ? `the key in ${i.sshKeySecret}` : '', i.passwordSet ? 'a password' : ''].filter(Boolean);
-  let newKey = '';
-  if (i.passwordToNewHostKey && i.passwordSet) newKey = ', the password also to new host keys';
-  else if (i.passwordToNewHostKey && rescueKeyUnreported(provider)) newKey = ", a rescue system's first host key trusted";
+  const newKey = i.passwordToNewHostKey && i.passwordSet ? ', the password also to new host keys' : '';
   return `${i.user}@:${i.port} with ${ways.join(' and ') || 'no key or password'}${newKey}${i.auto ? ', automatic' : ''}`;
 }
 
@@ -49,24 +56,24 @@ function sameMap(a: Record<string, string>, b: Record<string, string>): boolean 
 /**
  * Edits an account. The account may change while the dialog is open (a
  * new SSH key): what it shows follows, the form keeps what was entered.
- * With atNewHostKey it opens at the checkbox that trusts a new host key,
- * where the account has SSH settings; ticking it stays with the person, who
- * reads the warning beside it.
+ * With at it opens at the checkbox that has servers wait in the rescue system,
+ * or at the one that trusts a rescue system's first host key; ticking it stays
+ * with the person, who reads what stands beside it.
  */
 export function EditAccountDialog({
   account,
-  atNewHostKey = false,
+  at,
   onClose,
 }: {
   account: Account | null;
-  atNewHostKey?: boolean;
+  at?: 'rescue' | 'trust' | undefined;
   onClose: () => void;
 }) {
   if (!account) return null;
-  return <EditAccount account={account} atNewHostKey={atNewHostKey && account.inspection !== null} onClose={onClose} />;
+  return <EditAccount account={account} at={at} onClose={onClose} />;
 }
 
-function EditAccount({ account, atNewHostKey, onClose }: { account: Account; atNewHostKey: boolean; onClose: () => void }) {
+function EditAccount({ account, at, onClose }: { account: Account; at: 'rescue' | 'trust' | undefined; onClose: () => void }) {
   const id = useId();
   const toast = useToast();
   const multi = useMultiNamespace();
@@ -83,12 +90,23 @@ function EditAccount({ account, atNewHostKey, onClose }: { account: Account; atN
   const [labels, setLabels] = useState<KeyValueRow[]>(() => rowsFromMap(account.hostLabels));
   const [rotate, setRotate] = useState(false);
   const [credentials, setCredentials] = useState<Record<string, string>>({});
-  const [inspMode, setInspMode] = useState<InspectionMode>(atNewHostKey ? 'change' : 'keep');
+  const [inspMode, setInspMode] = useState<InspectionMode>('keep');
   const [insp, setInsp] = useState<InspectionForm>(() => inspectionFormOf(account.inspection));
   const acquires = account.acquisition?.enabled ?? false;
-  const [acquire, setAcquire] = useState(acquires);
+  const [acquisition, setAcquisition] = useState<AcquisitionForm>(() => acquisitionFormOf(account));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [general, setGeneral] = useState<string | null>(null);
+
+  // The account's key and password once this is saved.
+  const keyAfter = inspMode === 'change' ? withKey(insp) : inspMode === 'keep' && Boolean(account.inspection?.sshKeySecret);
+  const goesOut =
+    inspMode === 'change'
+      ? passwordGoesOut(insp)
+      : inspMode === 'keep' && account.inspection !== null && account.inspection.passwordSet && account.inspection.passwordToNewHostKey;
+  const isp = ispLacks(account);
+  const nextInspection = inspMode === 'keep' ? undefined : inspMode === 'remove' ? null : inspectionInput(insp);
+  const otherKey = changesKey(account, nextInspection);
+  const oldKeyServers = useOldKeyServers(account, otherKey);
 
   const buildPatch = (): { patch: AccountPatch; problems: Record<string, string> } => {
     const p: AccountPatch = {};
@@ -114,12 +132,12 @@ function EditAccount({ account, atNewHostKey, onClose }: { account: Account; atN
       }
       p.credentials = creds;
     }
-    if (inspMode === 'remove') p.inspection = null;
-    if (inspMode === 'change') {
-      Object.assign(problems, checkInspection(insp));
-      p.inspection = inspectionInput(insp, account.type);
-    }
-    if (acquire !== acquires) p.acquisition = { enabled: acquire };
+    if (nextInspection !== undefined) p.inspection = nextInspection;
+    if (inspMode === 'change') Object.assign(problems, checkInspection(insp));
+    Object.assign(problems, checkRescue(acquisition, rescueLacks(isp, keyAfter)));
+    Object.assign(p, acquisitionPatch(acquisition, account, nextInspection, keyAfter));
+    // Only for servers that the dialog shows: whoever saves read of them.
+    if (otherKey && oldKeyServers.there.length > 0) p.force = true;
     return { patch: p, problems };
   };
 
@@ -150,7 +168,7 @@ function EditAccount({ account, atNewHostKey, onClose }: { account: Account; atN
             setErrors(err.fieldErrors);
             setGeneral('Some settings were not accepted; see the fields below.');
           } else {
-            setGeneral(errorMessage(err));
+            setGeneral(otherKey ? keyChangeFailed(err, oldKeyServers) : errorMessage(err));
           }
         },
       },
@@ -214,7 +232,7 @@ function EditAccount({ account, atNewHostKey, onClose }: { account: Account; atN
               <span className="block text-xs text-muted">
                 {managedSecret ? (
                   <>
-                    Replaces the data of the Secret <span className="font-mono">{account.credentialsSecret}</span>.
+                    Replaces the data of the Secret <span className="font-mono">{account.credentialsSecret}</span>, or makes it again when it is gone.
                     {acquires && ' Servers that only the new credentials list count as new: meshi logs in to them by itself.'}
                   </>
                 ) : (
@@ -235,7 +253,7 @@ function EditAccount({ account, atNewHostKey, onClose }: { account: Account; atN
         <section aria-label="SSH inspection" className="grid min-w-0 gap-3 rounded-lg border border-border p-3">
           <p className="text-sm font-medium">SSH inspection</p>
           <p className="-mt-2 text-xs text-muted" data-testid="inspection-now">
-            {account.inspection ? `Now: ${inspectionSummary(account.inspection, account.type)}.` : 'Not set up.'}
+            {account.inspection ? `Now: ${inspectionSummary(account.inspection)}.` : 'Not set up.'}
           </p>
           <SSHKeyBlock
             account={account}
@@ -278,7 +296,6 @@ function EditAccount({ account, atNewHostKey, onClose }: { account: Account; atN
               onChange={setInsp}
               errors={errors}
               showToggle={false}
-              focusNewHostKey={atNewHostKey}
               acquires={acquires}
             />
           )}
@@ -298,15 +315,21 @@ function EditAccount({ account, atNewHostKey, onClose }: { account: Account; atN
               </span>
             </p>
           )}
+          <OldKeyWarning servers={oldKeyServers} given={givesKey(nextInspection)} />
         </section>
 
         <section aria-label="Acquisition" className="rounded-lg border border-border p-3">
-          <AcquisitionField
-            checked={acquire}
-            onChange={setAcquire}
+          <RescueFields
+            provider={account.type}
+            value={acquisition}
+            onChange={setAcquisition}
+            account={account}
+            isp={isp}
+            withKey={keyAfter}
             hasSSH={inspMode === 'change' || (inspMode === 'keep' && account.inspection !== null)}
-            wasOn={acquires}
-            error={errors['acquisition.enabled'] ?? errors.acquisition}
+            passwordGoesOut={goesOut}
+            at={at}
+            errors={errors}
           />
         </section>
       </div>

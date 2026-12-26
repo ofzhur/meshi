@@ -81,9 +81,14 @@ func TestDatabaseErrors(t *testing.T) {
 	if late == nil || !strings.Contains(late.Error(), cfg.Host) {
 		t.Fatalf("the late request: %v", late)
 	}
-	for _, err := range []error{late, inprocess.Failure(http.StatusServiceUnavailable, "the disk is full"), inprocess.Failure(http.StatusInternalServerError, "x is damaged")} {
+	for err, want := range map[error]string{
+		late: inprocess.UnavailableMessage,
+		inprocess.Failure(http.StatusServiceUnavailable, "the disk is full"): inprocess.UnavailableMessage,
+		inprocess.Failure(http.StatusInternalServerError, "x is damaged"):    inprocess.UnavailableMessage,
+		inprocess.Unknown("no answer"):                                       inprocess.UnknownMessage,
+	} {
 		got := asAPIError(fmt.Errorf("changing meshiosprofile default/web: %w", err))
-		if got.Status != http.StatusServiceUnavailable || got.Code != CodeUnavailable || got.Message != inprocess.UnavailableMessage {
+		if got.Status != http.StatusServiceUnavailable || got.Code != CodeUnavailable || got.Message != want {
 			t.Errorf("asAPIError(%v) = %+v", err, got)
 		}
 	}

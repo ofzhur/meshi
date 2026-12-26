@@ -8,7 +8,8 @@ import { createContext, useContext, useEffect, useId, useMemo, useRef, useState,
 import { ApiError, errorMessage } from '../../api/client';
 import { useDiskDecision, useHostDisks, useKeepPlan } from '../../api/queries';
 import { useApi } from '../../auth/auth-context';
-import type { DiskDecision, DiskItem, DiskPlan, DiskPlanRequest, DiskSurvey, DiskUse, DiskWish, DiskWishKeep, HostDetail, HostDisks, SurveyDisk } from '../../api/types';
+import type { DiskDecision, DiskPlan, DiskPlanRequest, DiskSurvey, DiskUse, DiskWish, DiskWishKeep, HostDetail, HostDisks, SurveyDisk } from '../../api/types';
+import { GoneAndStays } from '../../components/GoneAndStays';
 import { Button } from '../../components/ui/Button';
 import { fieldAria } from '../../components/ui/field';
 import { Checkbox, Field, Input } from '../../components/ui/form';
@@ -16,6 +17,8 @@ import { Panel } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import {
   BLIND_ALLOW,
+  blindWish,
+  DECIDING_NEEDS,
   decisionLine,
   disksOfThing,
   eraseAllLine,
@@ -23,6 +26,7 @@ import {
   groupDisks,
   isGroupProblem,
   isUsed,
+  OTHERS_LABEL,
   preselected,
   preselectedUses,
   providerVolume,
@@ -39,6 +43,7 @@ import { hostTitle } from '../../lib/host';
 import { asksWhichSystem, KEEP_ALL, keepImpossible, keepPreselected } from '../../lib/keep';
 import { providerInfo } from '../../lib/providers';
 import { cn } from '../../lib/util';
+import { whyNotKept, whyNotThere } from '../../lib/waiting';
 import { HoldDialog } from './HoldPanels';
 import { KeepColumns } from './KeepColumns';
 import { KeepHelp, KeepProblems, KeepRootChoice, WhichSystem } from './KeepData';
@@ -161,11 +166,19 @@ export function DisksDecision({ host, canInstall, canUpdate, canHold }: { host: 
           {!leftAlone && (!decision || editing) && (host.disks !== null ? answer !== null : true) && (
             <Deciding host={host} answer={answer} canInstall={canInstall} canHold={canHold} onDone={() => setEditing(false)} editing={editing} />
           )}
-          {!canInstall && <p className="text-xs text-muted" data-testid="decision-read-only">Deciding needs the right to install.</p>}
+          {!canInstall && <p className="text-xs text-muted" data-testid="decision-read-only">{DECIDING_NEEDS}</p>}
         </div>
       </RefusedContext.Provider>
     </Panel>
   );
+}
+
+/** What a decision that keeps the data means for the server now, from the condition's message (hostdisks.Free). */
+function keptText(message: string | undefined): string {
+  const why = whyNotKept(message);
+  if (why) return `No cluster claims it: its data is to be kept. An install cannot start in the rescue system: ${why}.`;
+  const from = message?.includes('from the rescue system') ? ' from the rescue system that it waits in' : '';
+  return `It can be installed${from}, and no cluster claims it: its data is to be kept.`;
 }
 
 /** A saved decision, what it loses and keeps, and whether it still holds. */
@@ -198,7 +211,7 @@ function Decided({
           {decisionLine(d)}
         </p>
         {d.free && <p data-testid="decision-free">Others may use this server without asking again.</p>}
-        {reason === 'KeepsData' && <p data-testid="decision-keeps">It can be installed, and no cluster claims it: its data is to be kept.</p>}
+        {reason === 'KeepsData' && <p data-testid="decision-keeps">{keptText(answer.condition?.message)}</p>}
         {d.note && (
           <p className="break-words text-muted">
             <bdi>{d.note}</bdi>
@@ -458,7 +471,7 @@ function Chooser({
           disabled={!possible.data || keepImpossible(possible.data) !== ''}
           onChange={() => setChoice('keep')}
           label="Keep the data, replace the system"
-          help={<KeepHelp survey={survey} keep={keep} plan={possible.data ?? null} now={choice === 'keep' ? plan : null} error={first.error} />}
+          help={<KeepHelp survey={survey} keep={keep} plan={possible.data ?? null} now={choice === 'keep' ? plan : null} error={first.error} there={host.hold?.reason === 'Install' ? '' : whyNotThere(host)} />}
         />
         <Radio name={`${id}-choice`} checked={choice === 'disks'} onChange={() => setChoice('disks')} label="Choose disk by disk" />
         <Radio
@@ -679,45 +692,6 @@ function DiskByDisk({
   );
 }
 
-/** What goes and what stays: the "!" lines are data on a system's own root, the loss that people forget. */
-export function GoneAndStays({ gone, stays }: { gone: DiskItem[]; stays: DiskItem[] }) {
-  return (
-    <div className="grid gap-4 sm:grid-cols-2" data-testid="decision-columns">
-      <Items title="Gone" items={gone} testId="decision-gone" />
-      <Items title="Stays" items={stays} testId="decision-stays" />
-    </div>
-  );
-}
-
-function Items({ title, items, testId }: { title: string; items: DiskItem[]; testId: string }) {
-  return (
-    <div>
-      <h3 className="mb-1 text-[11px] font-semibold tracking-wide text-muted uppercase">{title}</h3>
-      <ul className="space-y-1" data-testid={testId}>
-        {items.length === 0 && <li className="text-muted">nothing</li>}
-        {items.map((it, i) => (
-          <li key={i} className="break-words">
-            <bdi className="font-mono text-xs">{it.name}</bdi>{' '}
-            {it.text && (
-              <>
-                <bdi>{it.text}</bdi>{' '}
-              </>
-            )}
-            <span className="text-xs text-muted">
-              {it.count > 0 ? '' : it.closed ? 'encrypted or locked: cannot tell' : [it.holds, it.used >= 0 ? `${formatDiskSize(it.used)} used` : ''].filter(Boolean).join(', ')}
-            </span>
-            {it.folders.map((f) => (
-              <span key={f} className="block text-xs text-rose-700 dark:text-rose-300" data-testid="decision-folder">
-                ! <bdi className="font-mono">{f}</bdi>, with that system
-              </span>
-            ))}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
 /** The plan of a wish, *Others may use this server*, the typed name where it is needed, and saving. */
 function PlanView({
   host,
@@ -861,7 +835,7 @@ function PlanView({
             {!step && onFree && (
               <label className="flex items-center gap-2">
                 <Checkbox checked={free} onChange={(e) => onFree(e.target.checked)} />
-                Others may use this server without asking again
+                {OTHERS_LABEL}
               </label>
             )}
             {plan?.needsName && (
@@ -891,7 +865,7 @@ function BlindForm({ host, answer, canInstall, onDone, onCancel }: { host: HostD
   const id = useId();
   const [allow, setAllow] = useState<(typeof BLIND_ALLOW)[number]['allow']>('ifBlank');
   const [free, setFree] = useState(false);
-  const wish: DiskWish = { way: 'erase', allow };
+  const wish = blindWish(allow);
   const { plan, stale, error } = usePlan(host, { ...wish, free }, answer?.resourceVersion ?? '');
   return (
     <div className="space-y-3 rounded-md border border-border px-3 py-2" data-testid="decision-blind">

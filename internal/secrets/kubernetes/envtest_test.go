@@ -99,7 +99,7 @@ func startSuite() (*envSuite, error) {
 	mapper := meta.NewDefaultRESTMapper(nil)
 	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
 	s.mapper = mapper
-	if env.Store == testenv.SQLite {
+	if env.Store != testenv.Kubernetes {
 		s.store, s.nobody = cfg, testenv.Forbidden(cfg)
 		return s, nil
 	}
@@ -228,7 +228,7 @@ func TestContractEnvtest(t *testing.T) {
 				return suite.newStore(t, suite.client(t, testenv.Unreachable(suite.store)), sys)
 			},
 		}
-		if suite.env.Store == testenv.SQLite {
+		if suite.env.Store != testenv.Kubernetes {
 			h.MakeOwner = suite.makeOwner
 		}
 		return h

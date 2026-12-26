@@ -56,6 +56,12 @@ func lookFailed(format string, args ...any) *Look {
 	return &Look{Reason: fmt.Sprintf(format, args...)}
 }
 
+// NotInMemory is why a look for a rescue system was refused (ump's
+// disks.ErrNotInMemory). Some of them, such as Hetzner Cloud's, do not show where
+// their root writes to: with one of the server's disks mounted beside it, ump
+// cannot tell that system from one on that disk.
+const NotInMemory = "nothing there says that its root is in memory, as that of a rescue system is; so it is also while one of the server's disks is mounted there, and nothing was looked at"
+
 // LookAtDisks looks at what is on a server's disks, in a session somebody
 // else logged in: ump's script runs there and writes nothing on the
 // disks. o.Rescue is only for a rescue system that meshi started itself:
@@ -82,7 +88,9 @@ func LookAtDisks(ctx context.Context, s Session, o disks.Options, passwords ...s
 	answer := out.bytes()
 	survey, err := disks.Parse(marker, answer)
 	switch {
-	case errors.Is(err, disks.ErrNotInMemory), errors.Is(err, disks.ErrNotLinux), errors.Is(err, disks.ErrInstallerRunning):
+	case errors.Is(err, disks.ErrNotInMemory):
+		return lookFailed(NotInMemory)
+	case errors.Is(err, disks.ErrNotLinux), errors.Is(err, disks.ErrInstallerRunning):
 		return lookFailed("%v", err)
 	case err != nil:
 		return lookFailed("its answer could not be read: %s", strings.TrimPrefix(err.Error(), "disks: "))

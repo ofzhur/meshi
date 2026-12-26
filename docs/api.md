@@ -147,7 +147,7 @@ A `401` carries `WWW-Authenticate: Bearer realm="meshi"`; a `429` and a
 | 422 | `invalid` (validation: the message names the field), `unknown_user`, `password_policy` |
 | 429 | `too_many_failures`, `too_many_streams` |
 | 500 | `internal` |
-| 503 | `unavailable` (this server has no event stream; ump's storage cannot be read; meshi's own database cannot be read or written; too much of one kind is asked for at once: `Retry-After` says when to try again), `auth_unavailable` |
+| 503 | `unavailable` (this server has no event stream; ump's storage cannot be read; meshi's own database cannot be read or written; nobody knows whether [an account](#accounts) was created; too much of one kind is asked for at once: `Retry-After` says when to try again), `auth_unavailable` |
 
 With a [database of its own](install.md#without-kubernetes), meshi
 answers a request that the database failed with `503 unavailable` and a
@@ -219,6 +219,7 @@ session routes); unknown JSON fields are `400`.
     "state": "Succeeded",
     "message": "",
     "requestedBy": "token:admin",
+    "reason": "",
     "requestedAt": "2026-12-12T10:01:00Z",
     "startedAt": "2026-12-12T10:01:01Z",
     "finishedAt": "2026-12-12T10:01:04Z",
@@ -235,6 +236,8 @@ session routes); unknown JSON fields are `400`.
             "decision": "None", "way": "", "by": "", "decidedAt": null, "gate": false,
             "free": {"status": "False", "reason": "Undecided", "message": "there is something on its disks: decide what happens to it"},
             "waits": true},
+  "rescue": null,
+  "moveFailed": "",
   "archive": null,
   "hold": null,
   "historyAt": "2026-12-12T10:01:04Z",
@@ -252,9 +255,9 @@ session routes); unknown JSON fields are `400`.
   accounts and change at the ISP. The UI names a host by `serverName`,
   or by `name` where `serverName` is empty.
 - `hardware`, `price`, `providerPrice`, `consumer`, `since`,
-  `lastOperation`, `disks`, `archive`, `hold`, the times other than
-  `createdAt` are `null` when unknown; strings are `""`, lists `[]`, maps `{}` (never
-  `null`).
+  `lastOperation`, `disks`, `rescue`, `archive`, `hold`, the times other
+  than `createdAt` are `null` when unknown; strings are `""`, lists `[]`,
+  maps `{}` (never `null`).
 - `price` is the price that counts: the one set by hand (`spec.price`,
   `source` `manual`) where there is one, else the provider's (`source`
   `provider`). `providerPrice` is the provider's alone, whichever wins.
@@ -275,6 +278,58 @@ session routes); unknown JSON fields are `400`.
   watches hosts reads the detail again when `historyAt` changes. Times
   are to the second: an entry recorded in the same second as the one
   before leaves `historyAt` as it was.
+- `rescue` says whether the server [waits in the ISP's rescue
+  system](hosts.md#a-server-that-waits-in-the-rescue-system), or why not.
+  It is `null` while nobody ever moved it there or asked for that, unless
+  its account [requires
+  it](accounts.md#servers-that-wait-in-the-rescue-system):
+
+  ```json
+  {"state": "Ready", "message": "ready in the rescue system", "runs": "",
+   "since": "2026-12-23T18:40:12Z", "readyAt": "2026-12-23T19:10:12Z", "by": "user:anna", "clean": true,
+   "returns": [], "before": null}
+  ```
+
+  `state` is `Ready` (it let meshi in when it was last asked), `Moving` (it
+  is on its way there, or somebody asked for that and the move waits for
+  its turn), `NoAnswer` (it waited there, and nothing answers now),
+  `NotThere` (it left the rescue system, is not ready there, or was never
+  moved there), or one a later release adds. A server that is `Ready` stays
+  so until its next move starts. `before` is how many moves of the account
+  [start before this host's](hosts.md#one-move-after-another), as an
+  `acquire-rescue` that waits for its turn; `null` where none waits.
+  `runs` says of a server that is `NotThere` whether it may run a rescue
+  system all the same: `Rescue` (one runs there, as far as meshi knows),
+  `Unknown` (nobody knows which system runs, and nobody asked for the
+  server's own one), `Leaving` (nobody has seen which system runs, but the
+  server is in use: somebody asked that it start from its disks, or an
+  operation on it failed), or one a later release adds;
+  `""` for any other server. Of one that is `Moving` it says what held
+  before, `Rescue` too where it waited there.
+  `message` says what holds, `since` since when the state
+  does, and `readyAt` when the rescue system last let meshi in, to about
+  half an hour (`null` for one that nobody made ready). `by` is who moved the
+  server there, or
+  took it out: `meshi` where that moves the server back after a restart, and `""`
+  where nobody asked for it, as after a power cut. `returns` are the times at which
+  meshi began to move the server [back by
+  itself](hosts.md#when-a-server-that-waits-restarts) since somebody moved it there,
+  at most the last three. `undecided` is `true` while meshi has yet to say whether it
+  moves a server back that restarted, for a minute or two; `message` says why not after
+  that, or a move is asked for. `ownSystemKnown` says whether meshi knows a host key of
+  the server's own system: it moves back no other. The
+  host's `phase` depends on it only where the account requires that its
+  servers wait there; `conditions` has `InRescue` then, with `state` as its
+  reason. `clean` says how the server's own system
+  ended before the move there: `true` when it shut down, `false` when meshi cut it
+  off while it ran, `null` where nobody knows, or once the server left the rescue
+  system or was off since
+  ([hosts](hosts.md#what-the-host-says)). The host keys and the rest of
+  [`status.waiting`](reference.md#hostwaiting) are not in the answer.
+- `moveFailed` is why the host's last `acquire-rescue` did not go through,
+  while its server does not wait in the rescue system, nobody asked for another
+  move, and no system was installed on it since. It is `""` for any other host,
+  for one that is archived or `Missing`, and where somebody cancelled the move.
 - `archive` is `null` unless the host is archived (`phase`
   `Archived`):
 
@@ -337,7 +392,8 @@ session routes); unknown JSON fields are `400`.
   (`None`, `Decided`, `Free`, `Changed` or `RunOut`), `way`, `by` and
   `decidedAt` are the decision's, `gate` says that the host is `Pending`
   until its disks are free (an acquisition set it, or an install that
-  kept the data; with the `way` `keep` it is `Pending` without it too),
+  kept the data; with the `way` `keep` it is `Pending` without it too, unless
+  its account has it wait in the rescue system and the install can start there),
   `free` is the host's condition `DisksFree` (`null` before meshi wrote
   one), and `waits` says that somebody is to decide: the condition says
   `Undecided`, `Changed` or `RunOut`, the host is neither claimed nor
@@ -492,7 +548,10 @@ two apart.
   "lastSyncError": "",
   "hosts": 12,
   "capabilities": ["inventory", "describe", "rename", "rdns", "power", "rescue", "hardware"],
-  "acquisition": {"enabled": true, "enabledSince": "2026-12-01T09:00:02Z", "notAcquired": 3},
+  "acquisition": {"enabled": true, "enabledSince": "2026-12-01T09:00:02Z", "notAcquired": 3,
+    "rescue": {"required": true, "answered": true, "trustFirstHostKey": false, "problem": "",
+               "counts": {"Ready": 9, "Moving": 1, "NoAnswer": 0, "NotThere": 2},
+               "openToOldKey": [], "movesAnHour": 5, "syncRequestsAnHour": 52}},
   "keysAtISP": [
     {"fingerprintMD5": "0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16",
      "fingerprintSHA256": "SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE",
@@ -531,11 +590,33 @@ two apart.
   present key: in the answer to a create and to a new key it is always
   `null`, and a patch keeps it only when the key stays the same.
 - `acquisition` is the account's [acquisition](accounts.md#acquisition)
-  setting; `null` when the account has none, which is off.
+  setting; an account that has none has `enabled` `false`.
   `enabledSince` is when a sync first brought every listed host in line
   with it, `null` before that and while it is off. `notAcquired` counts
   the account's hosts that are `waiting`, `inProgress`, `failed` or
   `ruledOut`, archived and `Missing` ones left out.
+- `acquisition.rescue` is what the ISP's rescue system is to the account's
+  hosts ([servers that wait in the rescue
+  system](accounts.md#servers-that-wait-in-the-rescue-system)):
+  - `required` says whether a host is `Available` only while its server
+    waits there. `null` is as `false`, and says that nobody has answered
+    yet; `answered` is `false` then.
+  - `trustFirstHostKey` says whether meshi trusts [a rescue system's first
+    host key](accounts.md#a-rescue-systems-first-host-key). It says nothing
+    of `inspection.passwordToNewHostKey`, which allows the same.
+  - `problem` says what keeps the account's servers from waiting there,
+    whether it is required or not; `""` when nothing is known to.
+  - `counts` are the hosts by the `state` of their `rescue`, archived and
+    `Missing` ones left out: every host where it is required, otherwise
+    those that somebody moved there or asked to move.
+  - `openToOldKey` are the names of the hosts, archived ones too, whose
+    servers [may still let an older key of the account
+    in](accounts.md#another-key-while-servers-wait), until meshi has seen
+    that they restarted.
+  - `movesAnHour` is how many moves of the account start in an hour at
+    most, and `syncRequestsAnHour` how many requests its syncs take in that
+    time, [which is why](accounts.md#how-many-moves-an-hour); both `null`
+    for Hetzner Cloud. With `0` no move starts until `syncInterval` is longer.
 - `keysAtISP` are the public keys meshi registered at the ISP, in a sync
   or for an `acquire-rescue` or an `install`, oldest first, at most 16;
   `[]` before the first. They stay at the ISP when the account gets
@@ -695,7 +776,9 @@ Any principal.
   "hosts": {"total": 20, "byPhase": {"Available": 15, "Pending": 1, "Maintenance": 1, "Held": 1, "Claimed": 0, "Missing": 2},
             "byProvider": {"hetzner-robot": 12, "hetzner-cloud": 8},
             "byLocation": {"fsn1-dc14": 5}, "byPower": {"on": 18, "off": 2, "unknown": 0},
-            "byAcquisition": {"waiting": 1, "inProgress": 0, "failed": 0, "ruledOut": 0}, "waitDecision": 1, "unpriced": 3,
+            "byAcquisition": {"waiting": 1, "inProgress": 0, "failed": 0, "ruledOut": 0}, "waitDecision": 1,
+            "byRescue": {"Ready": 9, "Moving": 1, "NoAnswer": 0, "NotThere": 2},
+            "availableReady": 8, "unpriced": 3,
             "archived": 4, "archivedListed": 1},
   "capacity": {"cores": 248, "threads": 456, "memoryBytes": 1236950581248, "diskBytes": 30786325577728},
   "monthlyCost": [{"currency": "EUR", "amount": 812.4}],
@@ -709,7 +792,11 @@ Archived hosts count in `hosts.archived` only: not in `total`,
 neither archived nor `Missing`, that their account's acquisition keeps
 from being `Available`; `hosts.waitDecision` those, neither archived
 nor `Missing`, that wait for a decision about their disks (the filter
-`disks=decide`). `hosts.archivedListed` is how many of them the
+`disks=decide`); `hosts.byRescue` those that have a `rescue`, neither
+archived nor `Missing`, by its `state` (the filter `rescue`);
+`hosts.availableReady` the `Available` ones whose servers wait in the ISP's
+rescue system, ready for an install.
+`hosts.archivedListed` is how many of them the
 ISP still lists (a cancelled Robot server until its term ends): the ISP
 may still bill them. Those of a deleted account do not count: nothing
 lists them any more. `capacity` and `monthlyCost` count the hosts that
@@ -717,8 +804,8 @@ are neither archived nor `Missing`. `monthlyCost` sums each host's price
 per currency, the one set by hand where there is one, else the
 provider's; hourly prices count as 730 hours. `hosts.unpriced` is the
 number of those hosts with no price at all (Robot states none). Every
-phase but `Archived`, every power key and the four keys of
-`byAcquisition` are present (zero when none). Needs `inventory.read`,
+phase but `Archived`, every power key and the four keys each of
+`byAcquisition` and `byRescue` are present (zero when none). Needs `inventory.read`,
 and counts the namespaces where the caller holds it (with `namespace`,
 that one; one the caller cannot read counts nothing).
 
@@ -732,7 +819,7 @@ that one; one the caller cannot read counts nothing).
 | `PATCH /api/v1/accounts/{namespace}/{name}` | `accounts.write` | AccountPatch | Account |
 | `DELETE /api/v1/accounts/{namespace}/{name}` | `accounts.write` | | `204`; its hosts go with it, archived ones stay; `409` when one is claimed or held, or while one of them, archived ones included, has an operation of several steps under way or requested |
 | `POST /api/v1/accounts/{namespace}/{name}/sync` | `accounts.sync` | | `202` Account; sets the sync-requested annotation |
-| `POST /api/v1/accounts/{namespace}/{name}/ssh-key` | `accounts.write` | | Account; a new SSH key meshi makes ([below](#a-new-ssh-key)) |
+| `POST /api/v1/accounts/{namespace}/{name}/ssh-key` | `accounts.write` | `{"force": false}`, optional | Account; a new SSH key meshi makes ([below](#a-new-ssh-key)) |
 
 AccountCreate:
 
@@ -748,7 +835,7 @@ AccountCreate:
   "credentials": {"login": "#ws+example", "password": "..."},
   "existingSecret": "",
   "inspection": {"sshPrivateKey": "-----BEGIN OPENSSH PRIVATE KEY-----...", "existingSecret": "", "password": "...", "passwordToNewHostKey": false, "user": "root", "port": 22, "auto": false, "registerKey": true},
-  "acquisition": {"enabled": true}
+  "acquisition": {"enabled": true, "rescue": {"required": false, "trustFirstHostKey": false}}
 }
 ```
 
@@ -766,6 +853,13 @@ AccountCreate:
   `<name>-credentials` (labeled `meshi.zhurko.de/managed-by: meshi` and
   `meshi.zhurko.de/account: <name>`, owned by the account), then the
   account.
+- When the account is not made, the Secrets of the request are deleted again.
+  When the store gives no answer to the write, meshi looks whether the account
+  is there, and answers `201` if it is. When it cannot tell, it deletes
+  nothing and answers `503`: `nobody knows whether meshiaccount <account>
+  was created: ...`. The message names the Secrets that may be left. Look for the
+  account before you send the request again
+  ([troubleshooting](troubleshooting.md#nobody-knows-whether-an-account-was-created)).
 - `inspection` is optional. The key, one of four ways:
   - `sshPrivateKey` left out or `""`, and no `existingSecret`: meshi
     makes an Ed25519 key and creates `<name>-ssh` with it (type
@@ -788,8 +882,7 @@ AccountCreate:
   `password`, labeled and owned as above); a Secret of that name is
   `409`. `passwordToNewHostKey: true` lets the password go to servers
   whose host key meshi has not recorded yet; on a Hetzner Cloud account
-  it also lets an `acquire-rescue` trust the first host key the rescue
-  system shows
+  it also allows what `acquisition.rescue.trustFirstHostKey` does
   ([accounts](accounts.md#a-password-instead-of-a-key-or-as-well)).
   `registerKey` has each sync register the public half of the key at the
   ISP ([the key at the ISP](accounts.md#the-key-at-the-isp)):
@@ -809,6 +902,27 @@ AccountCreate:
   is the server's default (`acquisitionDefault` of `GET /api/v1/info`);
   `null` writes no setting, which is off; `{}` is `422`
   (`acquisition.enabled: must be true or false`).
+- `acquisition.rescue` is optional. `required` `true` has a host be
+  `Available` only while its server [waits in the rescue
+  system](accounts.md#servers-that-wait-in-the-rescue-system), and meshi move a
+  server [back by itself](hosts.md#when-a-server-that-waits-restarts) that restarted
+  there. **Left out for a new account, it is `true`** where acquisition is on and the
+  account has an SSH key: send `false` for hosts that are `Available` whatever their
+  servers run. Without acquisition or a key the question stays open, and the UI asks
+  it; so it does with `null`.
+  `trustFirstHostKey` `true` has meshi trust [a rescue system's first host
+  key](accounts.md#a-rescue-systems-first-host-key). It is `false` where the request does not
+  have it: a new Hetzner Cloud account that is to have `required` by itself gets it all
+  the same, and the answer's `problem` says what is missing. `required` `true` in a
+  request for an account that cannot do it is `422`, with one of these after
+  `acquisition.rescue.required: `:
+
+  | Message | What is missing |
+  |---|---|
+  | `needs acquisition.enabled: a host is acquired before it is Available; send required: false to turn both off` | acquisition is off |
+  | `servers cannot wait in the rescue system: the account has no SSH key, and the rescue system lets nobody in without one` | a key: a password alone does not do |
+  | `Hetzner Cloud reports no host key for its rescue system: turn on "Trust a rescue system's first host key" in the account's settings (spec.acquisition.rescue.trustFirstHostKey)` | that setting, or `passwordToNewHostKey` |
+  | `servers cannot wait in the rescue system: <type> has no rescue system that meshi can start`, or `<type> has no power control` | an ISP that can do it |
 - An `existingSecret` or `inspection.existingSecret` that names one of
   meshi's own Secrets (label `meshi.zhurko.de/system-secret`: the
   keyring, the bootstrap password, users' credentials) is `422`. So is
@@ -834,18 +948,32 @@ AccountPatch: any of `description`, `paused` (`true` or `false`; `null`
 is `422`), `syncInterval` (`""` clears it), `hostLabels` (replaces the
 map), `credentials` (rotates: the managed Secret's data is replaced with
 what you send, which must hold every setting the account needs, checked
-as in create; a `url` set in the Secret with kubectl stays; the account
-syncs at once with the new ones; for an account on an existing Secret
-`409`), `inspection` (as in create, or
+as in create; a `url` set in the Secret with kubectl stays; the Secret
+`<name>-credentials` is made again when it is gone; the account syncs at
+once with the new ones; for an account on an existing Secret `409`), `inspection` (as in create, or
 `null` to remove it; the SSH Secrets the API made, `<name>-ssh` and
 `<name>-ssh-password`, are deleted with it, a Secret named with
 `existingSecret` or by kubectl never), `acquisition` (`{"enabled":
 true}` or `{"enabled": false}`; `null` removes the setting, which turns
-it off). An `inspection` for an account that has none yet takes the key
-as in create: left out, meshi makes one.
+it off), `force` (below). An `inspection` for an account that has none yet
+takes the key as in create: left out, meshi makes one.
+
+In a patch's `acquisition`, `rescue` left out stays as it is, and so does
+each of its two fields. `"rescue": null` removes both, which takes the
+answer back: the UI asks again. A patch after which the account would
+require the rescue system and lack what that needs is `422`, as in create:
+one that turns acquisition off and leaves `required` `true`, that removes
+the key, or that turns `trustFirstHostKey` off on Hetzner Cloud. Turning
+`required` on or off restarts no server; the hosts' phases follow at once,
+also on a paused account. Turned on, a server that waits in the rescue system
+already is moved back from then on when it restarts.
 
 A create, and a patch that names `acquisition`, record `acquisition:
-on` or `acquisition: off` in the `api.write` audit event. A create with
+on` or `acquisition: off` in the `api.write` audit event, and what the
+request made of the two settings: `rescueRequired` (`on`, `off` or `not
+answered`) and `trustFirstHostKey` (`on` or `off`), a patch only those
+that it changed, with `rescueRequiredBefore` and `trustFirstHostKeyBefore`.
+A create with
 `inspection`, and a patch that changes `registerKey`, record
 `registerKey: on` or `registerKey: off`.
 
@@ -857,7 +985,10 @@ the MeshiAccount CRD in the cluster (meshiaccounts.infrastructure.cluster.x-k8s.
 spec.inspection.registerKey; upgrade meshi's CRDs (docs/install.md), then try again, or send registerKey: false
 ```
 
-Nothing is stored then, no Secret either.
+Nothing is stored then, no Secret either. A request that gives
+`acquisition.rescue`, and one for a new account that would have `required` by itself,
+answer `500` there in the same way (`... does not know
+spec.acquisition.rescue; ... or send acquisition.rescue: null`).
 
 In a patch's `inspection` for an account that has inspection already, a
 key or a password left out (or `""`) is kept (meshi makes no key then:
@@ -886,11 +1017,21 @@ default/robot-main changed meanwhile; ask again`): the annotation names
 the key that went in last.
 
 A patch that changes the account's key, or takes it away (`inspection:
-null` too), is `409` while an `acquire-rescue` or an `install` of one
-of the account's hosts is requested or under way (`meshiaccount
+null` too), is `409` while an `acquire-rescue` of one of the account's hosts
+is under way, or an `install` is requested or under way (`meshiaccount
 default/robot-main has acquire-rescue under way on robot-main-2345678;
 wait for it or cancel it`): the rescue system is armed with the key, and
-an install gives its public half to the new system.
+an install gives its public half to the new system. An `acquire-rescue` that
+waits for its turn does not count. It is `409` as well
+while servers of the account are in a rescue system that was not started
+with the new key, and goes on letting the old key in (`2 servers of
+meshiaccount default/robot-main wait in the rescue system
+(robot-main-2345678, robot-main-2345679), and they go on letting the old
+key in as root until they restart: send force: true to change the key all
+the same`). With `"force": true` in the patch the key is changed, no
+server restarts, and the audit event has `force: true` ([another key while
+servers wait](accounts.md#another-key-while-servers-wait)). It does not
+help against the first of the two.
 
 Deleting an account deletes its hosts but the archived ones, so it is
 `409` while one of them is claimed (`consumerRef`) or held
@@ -901,8 +1042,8 @@ before).
 
 #### A new SSH key
 
-`POST /api/v1/accounts/{namespace}/{name}/ssh-key`, without a body,
-makes a new Ed25519 key for an account with inspection and writes it
+`POST /api/v1/accounts/{namespace}/{name}/ssh-key`, without a body or with
+`{"force": true}`, makes a new Ed25519 key for an account with inspection and writes it
 into `<name>-ssh`: the data of a Secret the API made is replaced, and a
 missing one is created, labeled and owned as above. `sshKeyRef` then
 names `<name>-ssh` and the annotation says `generated`. `registerKey`
@@ -920,7 +1061,9 @@ Account with the new key's `ssh`.
   account named the new one (`the SSH key of meshiaccount
   default/robot-main changed meanwhile; ask again`), which leaves the
   account as it was; and while an `acquire-rescue` or an `install` of
-  one of the account's hosts is requested or under way, as for a patch.
+  one of the account's hosts is requested or under way, or, without
+  `force`, while servers of the account are in a rescue system, as for a
+  patch.
 - `403` without `accounts.write` in the namespace, `404` for an account
   that is not there or that the caller may not read.
 - The audit event `api.write` records `sshKey: rotated` when the key
@@ -1011,7 +1154,7 @@ unavailable` when the storage cannot be read.
 
 | Method and path | Permission | Body | Answer |
 |---|---|---|---|
-| `GET /api/v1/hosts?namespace=&account=&phase=&provider=&location=&power=&acquisition=&disks=&q=&selector=` | `inventory.read` | | `{"items": [Host], "total": n}` |
+| `GET /api/v1/hosts?namespace=&account=&phase=&provider=&location=&power=&acquisition=&disks=&rescue=&q=&selector=` | `inventory.read` | | `{"items": [Host], "total": n}` |
 | `GET /api/v1/hosts/{namespace}/{name}` | `inventory.read` | | HostDetail |
 | `GET /api/v1/hosts/{namespace}/{name}/disks` | `inventory.read` | | [HostDisks](#what-is-on-the-disks) |
 | `POST /api/v1/hosts/{namespace}/{name}/disks/plan` | `inventory.read` | DiskWish | [DiskPlan](#deciding-about-the-disks) |
@@ -1028,13 +1171,17 @@ unavailable` when the storage cannot be read.
 | `DELETE /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | | HostDetail |
 
 Filters are exact matches and combine (AND); `phase`, `provider`,
-`location`, `power`, `acquisition` and `disks` take comma-separated lists;
+`location`, `power`, `acquisition`, `disks` and `rescue` take
+comma-separated lists;
 `acquisition` takes the states of a Host's `acquisition.state`
 (`?acquisition=waiting,inProgress,failed,ruledOut` lists the hosts that
 are not acquired), `disks` the words of its `disks.word`
 (`?disks=has-data,cannot-tell` lists the hosts with something to lose;
 a host nobody looked at counts as `not-looked`), and `decide` for the
-hosts that wait for a decision about their disks (`disks.waits`). The list leaves archived hosts out unless `phase`
+hosts that wait for a decision about their disks (`disks.waits`), and
+`rescue` the states of its `rescue.state` (`?rescue=Ready` lists the hosts
+whose servers wait in the rescue system), and `MoveFailed` for the hosts
+whose last move there did not go through (`moveFailed`). The list leaves archived hosts out unless `phase`
 names `Archived`: `?phase=Archived` lists the archive. `q` matches,
 case-insensitively, a substring of the name, server name, server ID,
 IPv4, IPv6, product, location, CPU model or description. `selector` is a
@@ -1124,6 +1271,9 @@ look found that went through. It only reads: `inspect`, `acquire`,
   know. `reason` says why the last look failed, or that meshi cannot
   read what it found. `resourceVersion` is the `MeshiHostDisks`'s, `""`
   without one.
+- `nothingToLose` is `true` while a decision holds that lets everything on the
+  disks go: `acquire-rescue` then resets the server when it does not shut down,
+  without `hard`. The UI asks for `hard` by it.
 - `stale` is `true` when the look is older than seven days.
 - `things` are what lies on the disks: partitions, arrays, volumes,
   containers, snapshots, and whole disks that hold something. `on`,
@@ -1195,7 +1345,7 @@ whether that system can be installed so (DiskPlan):
  "stays": [{"kind": "volume", "role": "data", "name": "data/pg", "...": "..."}],
  "problems": [], "warnings": [],
  "hash": "5a0c…", "loses": true, "lost": {"count": 3, "used": 13000000000},
- "kept": 5, "expires": "2027-01-19T10:00:00Z", "needsName": false}
+ "kept": 5, "expires": "2027-01-19T10:00:00Z", "needsName": false, "nothingToLose": false}
 ```
 
 - `problems` say why the wish cannot be fulfilled, each with the `field`
@@ -1220,8 +1370,12 @@ whether that system can be installed so (DiskPlan):
   and how much they hold, as far as that is known. `kept` is how many
   volumes and partitions with data stay. `expires` is when the
   decision would run out if it were saved now: 30 days where something
-  known is lost, else `null`. `needsName` says that saving it needs the
-  host's object name in `confirm`.
+  known is lost, else `null`. It is `null` as well while meshi sees the
+  server ready in the rescue system, or a move there is under way: [no
+  decision runs out then](hosts.md#when-a-decision-holds). `needsName` says
+  that saving it needs the host's object name in `confirm`. `nothingToLose`
+  says that everything on the disks may go once it is saved, as the same field
+  of `GET .../disks` says it of the decision that is kept.
 - A plan takes at most 5 seconds, and a replica makes at most 4 at a
   time; others wait for their turn within that time, else `503`.
 
@@ -1451,6 +1605,8 @@ Action:
 {"action": "set-rdns", "params": {"ip": "192.0.2.17", "name": "mail.example.com"}}
 {"action": "accept", "params": {"note": "hardware RAID, both drives are there"}}
 {"action": "acquire-rescue", "confirm": "robot-main-2345678"}
+{"action": "acquire-rescue", "params": {"then": "wait"}, "confirm": "robot-main-2345678"}
+{"action": "acquire-rescue", "params": {"then": "wait", "hard": "true"}, "confirm": "robot-main-2345678"}
 {"action": "hold", "params": {"note": "runs the old shop"}}
 {"action": "release"}
 {"action": "release", "params": {"disks": "free"}, "confirm": "robot-main-2345678"}
@@ -1464,7 +1620,8 @@ Action:
 `set-rdns`, `install`, `hold`, `release`
 ([what each does](hosts.md#what-each-action-does)). `params` are the
 action's parameters, strings by name; only `set-rdns`, `accept`,
-`hold`, `release`, `inspect` and `install` take any. `accept` takes:
+`hold`, `release`, `inspect`, `acquire-rescue` and `install` take any.
+`accept` takes:
 
 - `note`: why the host is taken as it is, one line of 1 to 256 bytes;
   spaces around it are dropped.
@@ -1490,6 +1647,22 @@ action's parameters, strings by name; only `set-rdns`, `accept`,
   system's root as well (the 64 largest), not only the known data
   folders, and needs `hosts.install`. Their names are shown only to
   people with that right.
+
+`acquire-rescue` takes:
+
+- `then`: where the server is left once it was read. `back` (the default)
+  starts it from its disks again, or switches it off again where it was
+  off. `wait` leaves it in the rescue system, ready for an install, until
+  somebody restarts it
+  ([hosts](hosts.md#a-server-that-waits-in-the-rescue-system)); the
+  host's `rescue` says so from then on. Any other value is `422`.
+- `hard`: `true` allows the reset of a server that does not shut down within 5
+  minutes, and at once of one whose power the ISP does not tell. What its system
+  has not written yet is lost. Left out, such a server runs on, and the operation
+  fails ([hosts](hosts.md#when-the-server-does-not-shut-down)). It has no effect
+  on a server that shuts down, nor on one that answers nothing, whose disks were
+  empty at the last look, and on which meshi began no install since: that is
+  reset at once in any case. Any other value is `422`, `false` too.
 
 `set-rdns` takes:
 
@@ -1518,12 +1691,14 @@ system](hosts.md#installing-an-operating-system)):
   A Hetzner Cloud token with Read permission cannot set entries: the
   operation fails with Hetzner's message.
 
-`confirm` is the host's name, for `acquire-rescue`: it restarts the
-server into the ISP's rescue system and back, and whatever runs on it
-stops ([what it does](hosts.md#acquiring-through-the-rescue-system));
-for `install`, which restarts it twice and writes a new system to its
-disks; and for a `release` with `disks` `free` where something may be
-lost.
+`confirm` is the host's name, for `acquire-rescue`: it has the server shut down
+and restarts it into the ISP's rescue system, with either `then`, and
+whatever runs on it stops ([what it
+does](hosts.md#acquiring-through-the-rescue-system));
+for `install`, which restarts it twice, or once where it [waits in the
+rescue system](hosts.md#an-install-on-a-server-that-waits), and writes a new
+system to its disks; and for a `release` with `disks` `free` where
+something may be lost.
 The other actions ignore it, and a request by annotation has none.
 
 `params` of `{}` or `null` are none. The API writes an
@@ -1546,13 +1721,23 @@ read: that event has only the method, path and status. It answers:
   or is not the host's name (`confirm: type the host's name to confirm
   (robot-main-2345678)`),
 - `422` for `params` the action does not take (any for an action other
-  than `set-rdns`, `accept`, `hold`, `release`, `inspect` and `install`,
-  or other names than theirs), a
+  than `set-rdns`, `accept`, `hold`, `release`, `inspect`,
+  `acquire-rescue` and `install`, or other names than theirs), a
   missing one, or one the action refuses (`params.name:
   "worker_1.example.com" is no host name: ...`), and for an `ip` that is
   not one of the host's public addresses,
 - `409` when the host has an operation request that is not done yet
-  (the annotation is there),
+  (the annotation is there). For an `acquire-rescue` that [waits for its
+  turn](hosts.md#one-move-after-another) the answer says that it can be
+  withdrawn (`meshihost default/robot-main-2345678 has an acquire-rescue
+  request (id ...) that waits for its turn and has not started: withdraw
+  it, then ask again`). A move back that [meshi asked for
+  itself](hosts.md#when-a-server-that-waits-restarts) and that waits is in nobody's way:
+  an `acquire-rescue`, a power action, an `install` and a `hold` take its place, and
+  an archive and a decision about the disks go through (one that keeps the data ends
+  the move back). For other actions the answer is
+  `... restarted while it waited in the rescue system, and meshi moves it back there:
+  cancel that, or wait for it`,
 - `409` while the host cleans up after an operation of several steps
   (`... is cleaning up after <action>; wait for it`),
 - `409` when the host is archived,
@@ -1568,8 +1753,8 @@ read: that event has only the method, path and status. It answers:
   server (`Missing`), and for `install` (`meshiaccount
   default/robot-main does not list the server of worker-07; install
   needs it listed`),
-- `409` for `install` on a host that is `Pending` for another reason
-  than its disks (`worker-07 is Pending: acquire or accept it first`),
+- `409` for `install` on a host that waits for its acquisition, failed it
+  or is ruled out (`worker-07 is Pending: acquire or accept it first`),
   or whose details nobody read yet (`worker-07 is Pending: its details
   are not read yet: refresh it first`),
 - `409` for `install` where the [decision about the
@@ -1583,6 +1768,12 @@ read: that event has only the method, path and status. It answers:
   holds (the message of `Changed` or `RunOut`), and one another install
   has taken (`an installation is under way on worker-07: cancel it
   first`),
+- `409` for `install` with a decision of the way `keep` while the server is
+  in the rescue system, unless it waits there and its old system [shut down
+  before](hosts.md#keep-on-waiting) (`rescue.clean` is `true`): `worker-07
+  waits in the rescue system, and an install that keeps its data cannot start
+  there: nobody knows whether its old system was shut down cleanly: ...`, and
+  what to do,
 - `409` for `accept` unless the host's acquisition is `waiting`,
   `failed` or `ruledOut` (`... needs no accept: it is acquired`),
 - `409` for `hold` on a claimed host (`worker-07 is claimed by
@@ -1597,8 +1788,9 @@ read: that event has only the method, path and status. It answers:
 - `409` when the host's account does not exist (`... is not there;
   nothing can run its operations`),
 - `422` for `acquire-rescue` and `install` when the account has no SSH
-  key, when it is a Hetzner Cloud account whose `passwordToNewHostKey`
-  is off, and when the host has no IPv4 address,
+  key, when it is a Hetzner Cloud account that does not [trust a rescue
+  system's first host key](accounts.md#a-rescue-systems-first-host-key),
+  and when the host has no IPv4 address,
 - `422` for an `install` whose profile cannot be installed on the
   host: one the storage does not publish or the namespace does not have,
   one that does not resolve, one for another architecture than the
@@ -1629,16 +1821,23 @@ Operation:
 
 ```json
 {"id": "6f1c0f3e9b2a4d1e", "action": "reboot", "state": "Pending", "message": "",
- "requestedBy": "token:admin", "requestedAt": "2026-12-12T10:01:00Z", "startedAt": null, "finishedAt": null,
+ "requestedBy": "token:admin", "reason": "", "requestedAt": "2026-12-12T10:01:00Z", "startedAt": null, "finishedAt": null,
  "step": "", "stepIndex": 0, "stepCount": 0, "progress": "", "cleanup": false}
 ```
+
+`requestedBy` is `meshi` for what meshi asked for by itself. `reason` says why it
+did: `restarted` for a server that waited in the rescue system, restarted, and is
+[moved back](hosts.md#when-a-server-that-waits-restarts); `""` for everything else.
+Later releases may add values.
 
 `step`, `stepIndex`, `stepCount`, `progress` and `cleanup` are for an
 operation of several steps, which `acquire-rescue` and `install` are. `step` is
 the step under way, forward or of its cleanup, or the one it ended at.
 While it runs, `stepIndex` is the step's place (from 1) among the
 action's steps, or among the cleanup's steps while `cleanup` is `true`,
-and `stepCount` how many there are; both are `0` otherwise. `progress`
+and `stepCount` how many there are; both are `0` otherwise. An
+`acquire-rescue` ends with `stay` or with `boot-back`, as its `then` says,
+and has seven steps either way. `progress`
 is its last progress line while it runs, empty once it ended. The
 checkpoint, the parameters and the started steps of
 `status.lastOperation` are not shown.
@@ -1652,10 +1851,16 @@ it as `Failed`. The host's `status.lastOperation` in Kubernetes has a
 request only once the controller takes it up. A `refresh`, power or
 `set-rdns` operation that hits the provider's rate limit, or an
 `acquire` that has to ask the provider for the hardware, goes back to
-`Pending` and runs again 5 minutes later. An operation of several steps stays
+`Pending` and runs again 5 minutes later. An `acquire-rescue` stays
+`Pending` until its turn comes among those of its account; its `message`
+says what it waits for ([one move after
+another](hosts.md#one-move-after-another)). An operation of several steps stays
 `Running` from its first step to its end, through its cleanup.
 
-`DELETE .../actions/{id}` cancels the operation of that ID: it removes
+`DELETE .../actions/{id}` cancels the operation of that ID. With
+`?waiting=true` it withdraws a request that waits, and nothing else: an
+operation that has begun meanwhile goes on (`409`, `acquire-rescue has begun,
+and goes on`). It removes
 the request from the annotation, with a patch locked to the host it
 read, after the action's own permission checks: `hosts.operate`, and
 `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and
@@ -1707,9 +1912,11 @@ no-store` and `X-Accel-Buffering: no` (nginx passes it on unbuffered). The first
 nothing between their last fetch and the stream is lost.
 
 An `account` event comes when the account changes, not when one of its
-hosts does: `acquisition.notAcquired` is the count at that moment, so a
-client that shows it reads the account again when a host's
-`acquisition.state` changes.
+hosts does: `acquisition.notAcquired` and `acquisition.rescue` have the
+counts of that moment, so a client that shows them reads the account again
+when a host's `acquisition.state` or `rescue.state` changes. In the same
+way a host's `rescue.before` is that of the moment, and changes without an
+event as other moves start.
 
 A stream carries the events of the namespaces where the caller holds
 `inventory.read`. The credentials and the permissions are checked again
@@ -2014,7 +2221,13 @@ give. It holds no token or secret.
 
 ## Other endpoints (no `/api/v1`, no authentication)
 
-- `GET /healthz`, `GET /readyz` on the API port too (`ok`).
+- `GET /healthz`: `200` with the text `ok`, as long as meshi runs.
+- `GET /readyz`: `200` with the text `ok` when this replica can serve
+  people, else `503` with the text `not ready`. It is for load balancers
+  and monitors, and says nothing more, whatever the query is. The answer
+  is up to one second old, and comes within 3 seconds
+  ([what it asks](reference.md#health-checks)). Paths below `/healthz` and
+  `/readyz` are `404`.
 - `/auth/login/{provider}` and `/auth/callback/{provider}`
   ([Sign-in](#sign-in)).
 - Anything else not under `/api/` serves the UI: a file of the build if

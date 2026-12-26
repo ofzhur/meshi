@@ -228,6 +228,24 @@ paths:
         (`acquisitionDefault` of `/api/v1/info`). The audit event `api.write`
         records `acquisition: on` or `acquisition: off`.
 
+        `acquisition.rescue` with `required` true has a host be `Available`
+        only while its server waits in the ISP's rescue system. It is refused
+        with 422 ('acquisition.rescue.required: ...'), with nothing written,
+        without `acquisition.enabled`, without an SSH key in `inspection`,
+        and for a Hetzner Cloud account that has neither
+        `trustFirstHostKey` nor `inspection.passwordToNewHostKey`.
+        `required` left out is true for an account whose acquisition is on and
+        that has an SSH key. `trustFirstHostKey` left out is false all the
+        same: the answer's `acquisition.rescue.problem` says then what a
+        Hetzner Cloud account lacks. With `required` false, and for any other
+        account, hosts are `Available` as soon as nothing is in the way of an
+        install; null leaves the question open, which is as false. The audit
+        event records `rescueRequired` (`on`, `off` or `not answered`) and
+        `trustFirstHostKey` (`on` or `off`) for an account that has one of
+        them. When the MeshiAccount CRD in the cluster
+        does not know the field, such a request is 500 and leaves nothing
+        behind.
+
         `inspection.registerKey` left out is on for settings with a key: the
         first sync that goes through registers its public half at the ISP.
         The audit event `api.write` records `registerKey: on` or
@@ -319,9 +337,11 @@ paths:
         that another write replaced in `<name>-ssh` before the account
         named it is 409 too, and the account stays as it was. So is a
         request that changes the account's key, or takes it away, while an
-        `acquire-rescue` of one of its hosts is requested or under way
-        ('<account> has acquire-rescue under way on <host>; wait for it or
-        cancel it'): the rescue system is armed with the key.
+        `acquire-rescue` of one of its hosts is under way, or an `install`
+        is requested or under way ('<account> has acquire-rescue under way
+        on <host>; wait for it or cancel it'): the rescue system is armed
+        with the key. An `acquire-rescue` that waits for its turn does not
+        count: it takes the key that the account has when it starts.
 
         `acquisition` with `enabled` true has the account's hosts acquired
         before they are `Available`: the next sync, which the change
@@ -333,6 +353,37 @@ paths:
         `enabled` false or `null` turns it off, and no host waits any more.
         The audit event `api.write` records `acquisition: on` or
         `acquisition: off`.
+
+        `acquisition.rescue` with `required` true has a host be `Available`
+        only while its server waits in the ISP's rescue system, ready for an
+        install. The change restarts no server and logs in to none: the hosts
+        whose servers do not wait there become `Pending`, with a condition
+        `InRescue` that says why, until somebody moves them (`acquire-rescue`
+        with `then` `wait`). `required` false takes the condition away, and
+        `Available` means what it meant before; the servers stay where they
+        are. What a request leaves out of `rescue` stays as it is, and so does
+        all of it when `rescue` is left out; `required` null takes the answer
+        back, and `rescue` null both settings. A request after which the
+        account would require what its servers cannot do is refused with 422
+        ('acquisition.rescue.required: ...'): one with `required` true, or
+        one that takes away the acquisition, the SSH key or, on Hetzner Cloud,
+        the trust in a rescue system's first host key. The causes are those of
+        `acquisition.rescue.problem`, and an ISP without a rescue system or
+        power control. The audit event records what the settings are and were
+        when a request changes them: `rescueRequired` and
+        `rescueRequiredBefore` (`on`, `off` or `not answered`),
+        `trustFirstHostKey` and `trustFirstHostKeyBefore` (`on` or `off`).
+        When the MeshiAccount CRD in the cluster does not know the field, a
+        request that sets it is 500 and changes nothing.
+
+        A request that changes the account's key, or takes it away, while
+        servers of the account wait in a rescue system that was not started
+        with the new key is 409 without `force` ('1 server of meshiaccount
+        default/robot-main waits in the rescue system (robot-main-1), and it
+        goes on letting the old key in as root until it restarts: send force:
+        true to change the key all the same'). With `force` the key changes, and `acquisition.rescue.openToOldKey`
+        names those servers until meshi has seen that each restarted, or it was
+        moved again.
 
         `inspection.registerKey` true has each sync register the public half
         of the account's key at the ISP when it is not there; the change
@@ -447,7 +498,7 @@ paths:
       tags: [accounts]
       summary: Make a new key for the account.
       description: |
-        No body. meshi generates an Ed25519 key and writes it into the
+        The body may be left out. meshi generates an Ed25519 key and writes it into the
         account's Secret `<name>-ssh` (created, owned by the account, when
         it is not there), sets the annotation `meshi.zhurko.de/ssh-key` to
         `generated SHA256:...`, and points `inspection.sshKeyRef` at
@@ -462,12 +513,28 @@ paths:
         a Secret `<name>-ssh` is there that meshi does not manage, and when
         another key went into `<name>-ssh` before the account named the
         new one (the account stays as it was), and while an `acquire-rescue`
-        of one of the account's hosts is requested or under way.
+        of one of the account's hosts is under way, or an `install` is
+        requested or under way.
+
+        While servers of the account wait in the rescue system it is 409 too,
+        unless the body says `force` ('2 servers of meshiaccount
+        default/robot-main wait in the rescue system (robot-main-1,
+        robot-main-2), and they go on letting the old key in as root until
+        they restart: send force: true to change the key all the same'):
+        meshi restarts none of them. `acquisition.rescue.openToOldKey` of the
+        account names them until meshi has seen that each restarted, or it was
+        moved again.
       x-meshi-permission: accounts.write
       security:
         - bearer: []
         - session: []
           csrf: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewSSHKey"
       responses:
         "200":
           description: The account with its new key.
@@ -475,6 +542,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Account"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -495,8 +564,8 @@ paths:
       description: |
         The hosts of the namespaces where the caller holds `inventory.read`.
         Filters are exact matches and combine (AND); `phase`, `provider`,
-        `location`, `power`, `acquisition` and `disks` take comma-separated
-        lists.
+        `location`, `power`, `acquisition`, `disks` and `rescue` take
+        comma-separated lists.
 
         The order is the UI's: by namespace, then by the server's name,
         ignoring case, then by the object's name. A host with an empty
@@ -551,6 +620,17 @@ paths:
           schema:
             type: string
           example: has-data,cannot-tell
+        - name: rescue
+          in: query
+          description: |
+            Where the servers are, seen from the provider's rescue system
+            (`rescue.state`), comma-separated: `Ready`, `Moving`, `NoAnswer`,
+            `NotThere`. A host whose `rescue` is null is in none of them.
+            `MoveFailed` is for the hosts whose last move there did not go
+            through (`moveFailed`), whatever else is said of them.
+          schema:
+            type: string
+          example: NoAnswer,NotThere
         - name: q
           in: query
           description: |
@@ -1107,15 +1187,50 @@ paths:
         `hosts.update`, `install` and `release` also `hosts.install`, and
         with `force` also `hosts.force` (403 otherwise).
 
-        `acquire-rescue` restarts the server, hard, into the provider's
-        rescue system and from its disks again afterwards: the request must
+        `acquire-rescue` arms the provider's rescue system, asks the system
+        that the server runs to shut down, with the provider's power button,
+        and starts the server into the rescue system once the provider says
+        that it is off. A server that is still on after 15 minutes runs on,
+        and the operation fails, unless `hard` allows its reset or the
+        decision about its disks lets everything on them go
+        (`nothingToLose` of its disks): it is reset after 5 minutes then. A
+        server that the provider does not tell the power of is refused
+        without one of these. One of which nobody knows which system it runs
+        (`rescue.runs` is `Unknown`) is taken for one that runs its own. One
+        that runs a rescue system has nothing to shut down, and is reset into
+        a fresh one at once. So is, without `hard`, a server that answers
+        nothing, whose disks were empty at the last look, and on which no
+        `install` began since: where somebody may have installed a system by
+        hand since, shut that down first. With `then` `back`, and without
+        `then`, it starts it from its disks again afterwards; with `then`
+        `wait` it leaves it there, with password logins turned off, ready for an
+        install (the host's `rescue`). The request must
         name the host in `confirm`, else it is refused with 422. It never
         runs on a claimed host or on one that somebody left alone, whatever
-        `force` says (409).
+        `force` says (409). An account's moves have a queue: at most 3 of its
+        servers are moved at a time, and of a Hetzner Robot account as many
+        an hour as `acquisition.rescue.movesAnHour` says. A move that waits
+        for its turn is a `Pending` operation whose `message` says what it
+        waits for, `rescue.before` of the host says how many moves start
+        before it, and it can be cancelled. No other action waits in the
+        queue.
+
+        Where the account requires the rescue system
+        (`acquisition.rescue.required`), meshi asks for an `acquire-rescue`
+        with `then` `wait` by itself for a server that waited there, restarted
+        and runs its old system again: `requestedBy` is `meshi`, and `reason`
+        is `restarted`. It goes behind everybody else's in the queue, at most
+        one of the 3 at a time is such a move, and a server is moved back at
+        most 3 times within 24 hours. While it waits for its turn, an
+        `acquire-rescue`, a power action, an `install` and a `hold` take its
+        place.
 
         `install` installs an operating system on the server: it writes
         the disks that the decision about them names (`decision`, its
-        hash), or, without one, only a server whose disks look empty. The
+        hash), or, without one, only a server whose disks look empty. A
+        server that waits in the rescue system (the host's `rescue` is
+        `Ready`) is installed from there, without a restart before ump's
+        rescue system runs. The
         request must name the host in `confirm` (422). Before anything is
         written, and without asking the ISP or the server, it is refused
         with 409 on a claimed host, whatever `force` says, on a host that
@@ -1127,9 +1242,15 @@ paths:
         decided what happens to it'), when the decision has changed or run
         out (the message of the condition `DisksFree`), when it is another
         than `decision` ('anna decided something else about ax41-05 2
-        minutes ago'), and when an installation that runs took it; with 422
+        minutes ago'), when an installation that runs took it, and, where the
+        decision keeps the data, while the server is in the rescue system,
+        unless it waits there and its old system shut down before
+        (`rescue.clean` is true): 'ax41-05 waits in the rescue system, and an
+        install that keeps its data cannot start there: nobody knows whether
+        its old system was shut down cleanly: ...', and what to do; with 422
         when the account has no SSH key, when it is of Hetzner Cloud and
-        its `inspection.passwordToNewHostKey` is off, when the host has no
+        neither `acquisition.rescue.trustFirstHostKey` nor
+        `inspection.passwordToNewHostKey` is on, when the host has no
         IPv4 address, for a profile that is not there, one whose
         architectures lack the server's, and one that ump's installer does
         not take (FreeBSD, ZFS layouts, no administrator), and,
@@ -1139,7 +1260,13 @@ paths:
         host whose hold is an earlier install's is installed again.
 
         Refused with 409 when the host has a
-        request that is not done yet, while it cleans up after an operation
+        request that is not done yet (of a move that waits for its turn:
+        '<host> has an acquire-rescue request (id <id>) that waits for its
+        turn and has not started: withdraw it, then ask again'; of one that
+        meshi asked for by itself: '<host> restarted while it waited in the
+        rescue system, and meshi moves it back there: cancel that, or wait for
+        it'), while it
+        cleans up after an operation
         of several steps ('<host> is cleaning up after <action>; wait for
         it'), for a power action on a claimed host without `force`, on an
         archived host, when the account is paused, for `accept` unless
@@ -1150,8 +1277,9 @@ paths:
         has no inspection settings (a key or a password for SSH), and the
         host has no login of its own'),
         for `acquire-rescue` when the account has no SSH key, when it is of
-        Hetzner Cloud and its `inspection.passwordToNewHostKey` is off, and
-        when the host has no IPv4 address,
+        Hetzner Cloud and neither `acquisition.rescue.trustFirstHostKey` nor
+        `inspection.passwordToNewHostKey` is on, and when the host has no
+        IPv4 address,
         for an action whose capability the account's provider lacks
         (`power` for the power actions, `describe` for `refresh`, `rdns`
         for `set-rdns`, `rescue` and `power` for `acquire-rescue`), for parameters the action does not take or lacks
@@ -1222,6 +1350,17 @@ paths:
       operationId: cancelOperation
       tags: [hosts]
       summary: Cancel an operation on a host.
+      parameters:
+        - name: waiting
+          in: query
+          description: |
+            `true` withdraws a request that waits (`Pending`) and nothing
+            else: an operation that has begun meanwhile goes on (409,
+            'acquire-rescue has begun, and goes on'). Any other value is
+            422.
+          schema:
+            type: string
+            enum: ["true"]
       description: |
         Removes the host's request of that ID from its
         `meshi.zhurko.de/operation` annotation, with a patch locked to the
@@ -1263,6 +1402,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
         "500":
           $ref: "#/components/responses/Internal"
   /api/v1/hosts/{namespace}/{name}/archive:
@@ -1289,7 +1430,8 @@ paths:
         empty whatever the Content-Type says.
 
         Refused with 409 when the host is archived already, is claimed or
-        held, has an operation request that is not done yet, or cleans up after
+        held, has an operation request that is not done yet (but not for a move
+        back that meshi asked for by itself and that waits), or cleans up after
         an operation of several steps; with 422 for a
         reason longer than 1024 characters. Written with field validation
         Strict: a MeshiHost CRD older than meshi is a 500 that names it.
@@ -3974,7 +4116,7 @@ components:
           type: string
     Operation:
       type: object
-      required: [id, action, state, message, requestedBy, requestedAt, startedAt, finishedAt, step, stepIndex, stepCount, progress, cleanup]
+      required: [id, action, state, message, requestedBy, reason, requestedAt, startedAt, finishedAt, step, stepIndex, stepCount, progress, cleanup]
       properties:
         id:
           type: string
@@ -3989,6 +4131,14 @@ components:
           type: string
         requestedBy:
           type: string
+        reason:
+          type: string
+          description: |
+            Why meshi asked for it by itself (`requestedBy` is `meshi` then).
+            `restarted`: the server waited in the rescue system and restarted,
+            and meshi moves it back. "" for what somebody asked for, and for an
+            `acquire`. Later releases may add values.
+          example: ""
         requestedAt:
           $ref: "#/components/schemas/NullableTime"
         startedAt:
@@ -4029,8 +4179,8 @@ components:
       additionalProperties: false
       description: |
         An action and, for `set-rdns`, `accept`, `install`, `hold`,
-        `release` and `inspect`, its parameters. The other actions take
-        none: `params` must then be left out, `null` or `{}`.
+        `release`, `inspect` and `acquire-rescue`, its parameters. The other
+        actions take none: `params` must then be left out, `null` or `{}`.
       properties:
         action:
           $ref: "#/components/schemas/ActionName"
@@ -4061,6 +4211,7 @@ components:
             - $ref: "#/components/schemas/HoldParams"
             - $ref: "#/components/schemas/ReleaseParams"
             - $ref: "#/components/schemas/InspectParams"
+            - $ref: "#/components/schemas/AcquireRescueParams"
             - type: object
               maxProperties: 0
             - type: "null"
@@ -4124,9 +4275,15 @@ components:
         restarts the server into the provider's rescue system and from
         there into ump's, compares the disks with the decision once more
         right before the first write, installs, starts the new system and
-        looks at its disks again. Needs `hosts.install` and an account
-        whose provider has the `rescue` and `power` capabilities. The host
-        stays `Held` until someone releases it.
+        looks at its disks again. Where the server waits in the provider's
+        rescue system already (the host's `rescue`), meshi looks at the disks
+        there and goes on from there, and does not restart the server before
+        ump's runs. It restarts one that is not there any more, and the
+        operation's progress says why; where a system runs there that nobody
+        knows, the install ends, and the server is not restarted. Needs
+        `hosts.install` and an account whose provider has the `rescue` and
+        `power` capabilities. The host stays `Held` until someone releases
+        it.
       properties:
         profile:
           type: string
@@ -4199,6 +4356,32 @@ components:
             Measures the folders two levels deep on each system's root, not
             only the known data folders. Needs `hosts.install`; only those
             who hold it see the names.
+    AcquireRescueParams:
+      type: object
+      additionalProperties: false
+      description: The parameters of `acquire-rescue`. Each may be left out.
+      properties:
+        then:
+          type: string
+          enum: [wait, back]
+          default: back
+          description: |
+            Where the server is left once its hardware and its disks were
+            read. `back` starts it from its disks again, or switches it off
+            again where it was off. `wait` leaves it in the rescue system,
+            ready for an install, for as long as nobody restarts it; password
+            logins are turned off there first, and a server that would still
+            take one is started from its disks again.
+          example: wait
+        hard:
+          type: string
+          enum: ["true"]
+          description: |
+            Resets the server when its system does not shut down within 5
+            minutes, and right away when the provider does not tell whether
+            it is on. What that system has not written yet is lost. Left
+            out, such a server runs on, and the operation fails.
+          example: "true"
     PTRRecord:
       type: object
       required: [address, name]
@@ -4214,7 +4397,7 @@ components:
       type: object
       required: [namespace, name, account, provider, serverID, serverName, kind, product, location, providerStatus, arch,
         ipv4, ipv6, power, phase, maintenance, description, labels, hardware, price, providerPrice, consumer, since,
-        sinceSource, firstSeen, lastSeen, removedAt, detailsUpdated, lastOperation, acquisition, disks, archive, hold,
+        sinceSource, firstSeen, lastSeen, removedAt, detailsUpdated, lastOperation, acquisition, disks, rescue, moveFailed, archive, hold,
         historyAt, conditions, createdAt]
       properties:
         namespace:
@@ -4331,6 +4514,27 @@ components:
           oneOf:
             - $ref: "#/components/schemas/DisksSummary"
             - type: "null"
+        rescue:
+          description: |
+            Where the server is, seen from the provider's rescue system:
+            whether it waits there, how it left it (`status.waiting`), or that
+            a move is asked for or under way. Where the host's account requires
+            that its servers wait there (`acquisition.rescue.required`), it is
+            never null, the condition `InRescue` says the same, and the host is
+            `Pending` while the state is not `Ready`. In any other account it is
+            null while nobody ever moved the server or asked for that, and it
+            says nothing of the host's `phase`.
+          oneOf:
+            - $ref: "#/components/schemas/HostRescue"
+            - type: "null"
+        moveFailed:
+          type: string
+          description: |
+            Why the host's last `acquire-rescue` did not go through, while its
+            server does not wait in the rescue system, nobody asked again and
+            no system was installed on it since. "" for any other host, for
+            one that is archived or `Missing`, and where somebody cancelled
+            the move.
         archive:
           description: The host's archive (`spec.archive`); null when it is not archived.
           oneOf:
@@ -4438,7 +4642,9 @@ components:
             ends well, and an install that keeps the data once it may have
             written; nothing unsets it. A host whose data somebody decided
             to keep (`way` `keep`) is `Pending` without it as well, until
-            that decision is taken back.
+            that decision is taken back, unless its account has its
+            servers wait in the rescue system and the install can start
+            there.
         free:
           description: The host's condition `DisksFree`; null where none was written yet.
           oneOf:
@@ -4467,7 +4673,7 @@ components:
           example: "there is something on its disks: decide what happens to it"
     HostDisks:
       type: object
-      required: [host, resourceVersion, survey, reason, decision, lastCheck, written, afterwards, condition]
+      required: [host, resourceVersion, survey, reason, decision, lastCheck, written, afterwards, condition, nothingToLose]
       properties:
         host:
           type: string
@@ -4510,6 +4716,14 @@ components:
             - type: "null"
         condition:
           $ref: "#/components/schemas/DisksFree"
+        nothingToLose:
+          type: boolean
+          description: |
+            The decision lets everything on the disks go: it erases what the
+            last look found, or whatever is on them, and holds now.
+            `acquire-rescue` then resets the server when its system does not
+            shut down, without `hard`.
+          example: false
     DisksWritten:
       type: object
       required: [operationID, at, disks]
@@ -4672,7 +4886,7 @@ components:
               description: The host's object name, where the plan says `needsName`.
     DiskPlan:
       type: object
-      required: [resourceVersion, disks, gone, stays, problems, warnings, hash, loses, lost, kept, expires, needsName]
+      required: [resourceVersion, disks, gone, stays, problems, warnings, hash, loses, lost, kept, expires, needsName, nothingToLose]
       properties:
         resourceVersion:
           type: string
@@ -4710,13 +4924,16 @@ components:
           type: integer
           description: How many volumes and partitions with data stay.
         expires:
-          description: When the decision would run out if it were saved now; null when it would not.
+          description: When the decision would run out if it were saved now; null when it would not, as while meshi sees the server ready in the rescue system, or a move there is under way.
           oneOf:
             - $ref: "#/components/schemas/Time"
             - type: "null"
         needsName:
           type: boolean
           description: Saving it needs the host's name in `confirm`.
+        nothingToLose:
+          type: boolean
+          description: Once it is saved, everything on the disks may go, as `nothingToLose` of the host's disks says it of the decision that is kept.
     PlanDisk:
       type: object
       required: [key, use, text]
@@ -4853,7 +5070,12 @@ components:
         at:
           $ref: "#/components/schemas/Time"
         expires:
-          description: When it runs out; null when it does not.
+          description: |
+            When it runs out; null when it does not, as while meshi sees the
+            server ready in the rescue system, or while an `acquire-rescue`
+            with `then` `wait` is under way that began before the end. Once
+            meshi does not see it ready there any more, 30 days after it last
+            did, or at the decision's own end where that is later.
           oneOf:
             - $ref: "#/components/schemas/Time"
             - type: "null"
@@ -5247,7 +5469,8 @@ components:
           description: |
             Where it read the hardware, or was to: in the system the server
             runs (`running`, an `acquire`) or in the provider's rescue system
-            (`rescue`, an `acquire-rescue`). "" without one, and for one from
+            (`rescue`, an `acquire-rescue`, or an `acquire` of a server that
+            waits there). "" without one, and for one from
             before meshi told the two apart.
         by:
           type: string
@@ -5339,6 +5562,125 @@ components:
         sinceSource:
           type: string
           enum: [manual, firstSeen, ""]
+    HostRescue:
+      type: object
+      required: [state, message, runs, since, readyAt, by, returns, undecided, ownSystemKnown, clean, before]
+      properties:
+        state:
+          type: string
+          pattern: "^[A-Z][A-Za-z]*$"
+          maxLength: 32
+          description: |
+            `Ready`: the server waits in the rescue system, and let meshi in
+            there when it was last asked; meshi asks every ten minutes. An
+            `install` starts from there, one that keeps the data only where
+            `clean` is true.
+            `Moving`: an `acquire-rescue` with `then` `wait` is under way, or
+            waits for its turn; a server that waits there already stays `Ready`
+            until its move starts.
+            `NoAnswer`: it waited there, and answers nothing now; meshi asks
+            on. Or meshi has not asked since the host was archived or
+            `Missing`. `NotThere`: it left the rescue system, or is not ready there
+            (`runs`), or nobody moved it; `message` says what is known, and an
+            `inspect` looks again. Later releases may add states.
+          example: Ready
+        message:
+          type: string
+          description: What holds, in a sentence without its full stop.
+          example: ready in the rescue system
+        runs:
+          type: string
+          pattern: "^([A-Z][A-Za-z]*)?$"
+          maxLength: 32
+          description: |
+            Of a server that is `NotThere`: whether it may run a rescue system
+            all the same. `Rescue`: it does, as far as meshi knows. It is the
+            one that it waited in, which lets in only the key that the account
+            had before, or the one that an operation left it in (the
+            provider's, or ump's after an `install`), and nobody made that
+            one ready. It goes with the next restart. `Unknown`:
+            nobody knows which system runs, and nobody asked for the server's
+            own one; an operation that fails, or that somebody cancels, does
+            not start it from its disks. `Leaving`: nobody has seen which
+            system runs, but the server is in use, as somebody asked that it
+            start from its disks, or an operation failed on one that had left
+            the rescue system.
+            Empty when it runs another system or is off, as `message` says,
+            and in the states `Ready` and `NoAnswer`. Of a server that is
+            `Moving`, what held before: `Rescue` too for one that waited
+            there. Later releases may add values.
+          example: ""
+        since:
+          description: |
+            Since when the state holds: of a server that is `Moving`, when the
+            move started or was asked for; null for one that nobody ever moved.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        readyAt:
+          description: |
+            When the rescue system last let meshi in, to about half an hour:
+            meshi asks more often than it writes that down. null for one that
+            nobody made ready.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        by:
+          type: string
+          description: |
+            Who moved the server there, or took it out, the principal's name
+            (`user:alice`, `token:admin`); `meshi` where meshi moves the server
+            back by itself, after it restarted; "" where nobody asked for it, as
+            after a power cut.
+          example: user:alice
+        returns:
+          type: array
+          maxItems: 3
+          description: |
+            When meshi began to move the server back by itself, the oldest
+            first: the last three times since somebody moved it there. It
+            does so at most three times within 24 hours, however these ended.
+          items:
+            $ref: "#/components/schemas/Time"
+          example: []
+        undecided:
+          type: boolean
+          description: |
+            Whether meshi has yet to say if it moves the server back: it
+            restarted while it waited, nobody asked for that, and its account
+            has its servers wait there. meshi looks at it within about a
+            minute then, unless the account is paused. After that a move of
+            meshi's own is asked for, or `message` says why there is none.
+          example: false
+        ownSystemKnown:
+          type: boolean
+          description: |
+            Whether meshi knows a host key of the server's own system, from
+            when that was shut down for the rescue system. meshi moves a
+            server back by itself only where it shows one of them.
+          example: true
+        clean:
+          type: [boolean, "null"]
+          description: |
+            How the server's own system went as the server was moved into the
+            rescue system. true: the provider said that the server was off
+            after that system was asked to shut down. false: the server was
+            reset, or its power cut, while it ran. null: nobody knows, as of a
+            server that was off before, or the server left that rescue system
+            or was off since. A move from there into a fresh one leaves it as
+            it is. An install that keeps the data starts in the rescue system
+            only where it is true.
+          example: true
+        before:
+          description: |
+            How many `acquire-rescue` operations of the account's hosts that
+            wait for their turn start before this host's: 0 for the next one.
+            Those that are under way do not count. null when this host has none
+            that waits for its turn.
+          oneOf:
+            - type: integer
+            - type: "null"
+          example: null
     HostHold:
       type: object
       required: [reason, operationID, by, at, note]
@@ -5390,7 +5732,9 @@ components:
           type: string
           description: |
             What happened: Discovered, Phase, Missing, Listed, Operation,
-            Archived, Restored or Installed (an install went through). Later
+            Archived, Restored, Installed (an install went through), InRescue
+            (the server waits in the rescue system, or whether it answers
+            there changed) or LeftRescue (it waits there no more). Later
             releases add types (Claimed and Released with clusters).
           example: Archived
         phase:
@@ -5744,9 +6088,10 @@ components:
           description: |
             Whether the password may go to a server whose host key no
             inspection has recorded yet (the first key it presents is
-            trusted). An `acquire-rescue` of a Hetzner Cloud server needs it:
-            it trusts the first host key the rescue system presents, and
-            sends no password.
+            trusted). An `acquire-rescue` or an `install` of a Hetzner Cloud
+            server needs it, or `acquisition.rescue.trustFirstHostKey`: it
+            trusts the first host key the rescue system presents, and sends
+            no password.
         user:
           type: string
         port:
@@ -5879,10 +6224,7 @@ components:
         createdAt:
           $ref: "#/components/schemas/Time"
         acquisition:
-          description: null when the account does not set it (off).
-          oneOf:
-            - $ref: "#/components/schemas/AccountAcquisition"
-            - type: "null"
+          $ref: "#/components/schemas/AccountAcquisition"
         keysAtISP:
           type: array
           maxItems: 16
@@ -5922,7 +6264,8 @@ components:
             - type: "null"
     AccountAcquisition:
       type: object
-      required: [enabled, enabledSince, notAcquired]
+      description: An account that does not set its acquisition has one that is off.
+      required: [enabled, enabledSince, notAcquired, rescue]
       properties:
         enabled:
           type: boolean
@@ -5940,6 +6283,76 @@ components:
           description: |
             The account's hosts, neither archived nor `Missing`, whose
             acquisition is `waiting`, `inProgress`, `failed` or `ruledOut`.
+        rescue:
+          $ref: "#/components/schemas/AccountRescue"
+    AccountRescue:
+      type: object
+      description: What the ISP's rescue system is to the account's hosts, the setting and what the hosts say.
+      required: [required, answered, trustFirstHostKey, problem, counts, openToOldKey, movesAnHour, syncRequestsAnHour]
+      properties:
+        required:
+          type: [boolean, "null"]
+          description: |
+            A host of the account is `Available` only while its server waits in
+            the ISP's rescue system, ready for an install. A server that waited
+            there, restarted and runs its old system again is moved back by
+            meshi itself, at most 3 times within 24 hours. null while nobody
+            answered the question, which is as false.
+        answered:
+          type: boolean
+          description: Whether somebody answered it (`required` is not null).
+        trustFirstHostKey:
+          type: boolean
+          description: |
+            Whether meshi trusts the first host key that a rescue system shows
+            which meshi started, where the ISP does not report it (Hetzner
+            Cloud). `inspection.passwordToNewHostKey` allows the same without
+            it.
+        problem:
+          type: string
+          description: |
+            What keeps the account's servers from waiting in the rescue system,
+            whether that is required or not; "" when nothing is known to.
+          example: ""
+        counts:
+          description: |
+            The account's hosts, neither archived nor `Missing`, by
+            `rescue.state`: `Ready`, `Moving`, `NoAnswer` and `NotThere`, each
+            of them also with 0. All of them where `required` is true, else
+            those that somebody moved or asked to move.
+          allOf:
+            - $ref: "#/components/schemas/Counts"
+        openToOldKey:
+          type: array
+          description: |
+            The names of the account's hosts whose servers may still run a
+            rescue system that lets another key in as root than the account has
+            now: the account got its key while they waited there, or after an
+            operation that failed had left them there. Not one whose install
+            failed once it may have written: its host is held, and says that the
+            server stays in the rescue system. Each goes from the list
+            when its server was reset or moved again, or when meshi has seen
+            that another system runs: it looks every ten minutes, but not at an
+            archived or `Missing` host, nor on a paused account. Empty also
+            while meshi has not read the account's key.
+          items:
+            type: string
+        movesAnHour:
+          type: [integer, "null"]
+          description: |
+            How many `acquire-rescue` operations of the account's hosts start
+            in an hour at most (Hetzner Robot, which allows 200 requests an
+            hour); null where the ISP's limit does not matter (Hetzner Cloud).
+            0 where the syncs leave fewer than 30 of these requests: Robot
+            might refuse the start of a server that meshi had shut down, so
+            that none starts until `syncInterval` is longer.
+            At most 3 run at a time, beside those that only watch a server
+            which did not shut down.
+          example: 5
+        syncRequestsAnHour:
+          type: [integer, "null"]
+          description: How many requests the account's syncs take at the ISP in an hour, by `syncInterval` and the number of servers; null where `movesAnHour` is.
+          example: 52
     AcquisitionInput:
       type: object
       required: [enabled]
@@ -5951,6 +6364,43 @@ components:
             Have the account's hosts acquired before they are `Available`:
             the servers that are there now when somebody asks for it, those
             that come later by meshi itself.
+        rescue:
+          description: |
+            Left out, it stays as it is (a new account: `required` is true where
+            acquisition is on and the account has an SSH key); null removes both
+            of its settings.
+          oneOf:
+            - $ref: "#/components/schemas/RescueInput"
+            - type: "null"
+    RescueInput:
+      type: object
+      additionalProperties: false
+      description: What is left out stays as it is.
+      properties:
+        required:
+          type: [boolean, "null"]
+          description: |
+            Have a host be `Available` only while its server waits in the ISP's
+            rescue system, and have meshi move a server back that restarted
+            there. It needs `enabled`, an SSH key of the account and an
+            ISP with a rescue system and power control, on Hetzner Cloud also
+            the trust in a rescue system's first host key (422 otherwise). null
+            takes the answer back.
+        trustFirstHostKey:
+          type: [boolean, "null"]
+          description: |
+            Trust the first host key that a rescue system shows which meshi
+            started, where the ISP does not report it (Hetzner Cloud):
+            `acquire-rescue` and `install` need it there. No password goes
+            anywhere because of it. null is false.
+    NewSSHKey:
+      type: object
+      additionalProperties: false
+      properties:
+        force:
+          type: boolean
+          default: false
+          description: Make a new key while servers wait in the rescue system, which go on letting the old one in as root until they restart.
     AccountList:
       type: object
       required: [items]
@@ -5992,8 +6442,10 @@ components:
             has recorded yet, trusting the first key it presents. Off, such a
             server gets no password (the key is still tried). Someone between
             meshi and the server at that first connection gets the password.
-            On Hetzner Cloud it also lets an `acquire-rescue` trust the first
-            host key the rescue system presents; no password goes there.
+            On Hetzner Cloud it also lets an `acquire-rescue` and an `install`
+            trust the first host key the rescue system presents; no password
+            goes there. `acquisition.rescue.trustFirstHostKey` allows that
+            alone.
         user:
           type: string
           default: root
@@ -6104,10 +6556,14 @@ components:
             - $ref: "#/components/schemas/InspectionInput"
             - type: "null"
         acquisition:
-          description: Turns the acquisition of the account's hosts on or off; null removes the setting (off).
+          description: Turns the acquisition of the account's hosts on or off, and says whether their servers are to wait in the ISP's rescue system; null removes both settings (off).
           oneOf:
             - $ref: "#/components/schemas/AcquisitionInput"
             - type: "null"
+        force:
+          type: boolean
+          default: false
+          description: Change or remove the account's key while servers wait in a rescue system that does not let the new one in. They go on letting the old one in as root until they restart.
     OSProfile:
       type: object
       description: |
@@ -6333,7 +6789,7 @@ components:
         type: integer
     HostCounts:
       type: object
-      required: [total, byPhase, byProvider, byLocation, byPower, byAcquisition, unpriced, archived, archivedListed]
+      required: [total, byPhase, byProvider, byLocation, byPower, byAcquisition, byRescue, availableReady, unpriced, archived, archivedListed]
       description: |
         Archived hosts count in `archived` only: in no other count, nor in the
         capacity or the monthly cost.
@@ -6360,6 +6816,21 @@ components:
           description: |
             The hosts, neither archived nor `Missing`, that wait for a
             decision about their disks (`disks=decide`).
+        byRescue:
+          description: |
+            The hosts, neither archived nor `Missing`, by `rescue.state` (the
+            filter `rescue`): `Ready`, `Moving`, `NoAnswer` and `NotThere`,
+            each of them also with 0. A host whose `rescue` is null counts in
+            none.
+          allOf:
+            - $ref: "#/components/schemas/Counts"
+        availableReady:
+          type: integer
+          description: |
+            The hosts that are `Available` and whose servers wait in the
+            provider's rescue system, ready for an install (`rescue.state`
+            `Ready`). The other `Available` hosts run their own systems, or are
+            off.
         unpriced:
           type: integer
           description: The hosts that are neither archived nor Missing and have no price, neither one set by hand nor the ISP's.

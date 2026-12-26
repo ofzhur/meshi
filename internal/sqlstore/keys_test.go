@@ -59,7 +59,7 @@ func sealedData(t *testing.T, s *Store) []string {
 // or not.
 func TestNoSecretInFiles(t *testing.T) {
 	log := &logLines{}
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	opts.Log = log.logger()
 	s := openTest(t, opts)
 	c := newClient(t, s)
@@ -148,9 +148,8 @@ func TestNoSecretInErrors(t *testing.T) {
 	}
 
 	// A row that was copied to another object does not open there.
-	_, err := s.writer.ExecContext(t.Context(), `UPDATE objects SET sealed = (SELECT sealed FROM objects WHERE name = 'frozen') WHERE name = 'robot-main-credentials'`)
-	must(t, err)
-	err = c.Get(t.Context(), client.ObjectKeyFromObject(secret), secret)
+	changeDatabase(t, s, `UPDATE objects SET sealed = (SELECT sealed FROM objects WHERE name = 'frozen') WHERE name = 'robot-main-credentials'`)
+	err := c.Get(t.Context(), client.ObjectKeyFromObject(secret), secret)
 	if !apierrors.IsInternalError(err) {
 		t.Errorf("a copied row: %v", err)
 	} else {
@@ -192,7 +191,7 @@ func TestKeyFile(t *testing.T) {
 	}
 	wantText(t, log.String(), "Back this file up, and apart from the database", "meshi.key")
 	key := strings.Split(made, "\n")[1]
-	if strings.Contains(log.String(), key) || strings.Contains(rawFiles(t, opts.File), key) {
+	if strings.Contains(log.String(), key) || opts.File != "" && strings.Contains(rawFiles(t, opts.File), key) {
 		t.Error("the key is in the log or in the database")
 	}
 	if left, err := filepath.Glob(opts.KeyFile + ".*"); err != nil || len(left) != 0 {
@@ -229,7 +228,7 @@ func TestSharedKeyFile(t *testing.T) {
 	}
 	t.Run("two databases", func(t *testing.T) {
 		for range 10 {
-			opts := testOptions(t)
+			opts := fileOptions(t)
 			var wg sync.WaitGroup
 			got, logs := make([]Keys, 2), make([]logLines, 2)
 			for i := range got {
@@ -313,8 +312,14 @@ func TestWrongKeyFile(t *testing.T) {
 	id := (*s.keys.Load())[0].id
 	closeTest(t, s)
 	right := readText(t, opts.KeyFile)
+	lacks := "sealed with the key " + id + ", which is not in the key file"
+	missing := []string{"is missing, and the database holds secrets sealed with the key " + id, "put the key file back from its backup"}
+	if onPostgres() {
+		lacks = "under the key " + id + ", which is not in the key file"
+		missing = []string{"under the key " + id, "does not exist: " + adviceKeyFile}
+	}
 	for content, want := range map[string]string{
-		base64Key(t):            "sealed with the key " + id + ", which is not in the key file",
+		base64Key(t):            lacks,
 		"":                      "holds no key",
 		"# nothing\n\n":         "holds no key",
 		right + "not a key !\n": "line 3: not a key in base64",
@@ -329,7 +334,7 @@ func TestWrongKeyFile(t *testing.T) {
 	}
 
 	must(t, os.Remove(opts.KeyFile))
-	wantText(t, refused(t, opts), "is missing, and the database holds secrets sealed with the key "+id, "put the key file back from its backup")
+	wantText(t, refused(t, opts), missing...)
 	if _, err := os.Stat(opts.KeyFile); err == nil {
 		t.Error("the refused start has made a key file")
 	}
@@ -340,7 +345,7 @@ func TestWrongKeyFile(t *testing.T) {
 // TestReseal replaces a key: a new one in front, everything sealed again,
 // the old one out.
 func TestReseal(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	c := newClient(t, s)
 	empty := newSecret("empty", "")

@@ -6,6 +6,8 @@
 
 import type {
   Account,
+  AccountAcquisition,
+  AccountRescue,
   AccountSSH,
   AcquisitionRecord,
   DisksFree,
@@ -15,6 +17,7 @@ import type {
   HostDisks,
   HostHold,
   HostInstall,
+  HostRescue,
   Info,
   KeyAtISP,
   ProviderType,
@@ -101,6 +104,7 @@ const base = {
   acquisition: { state: '' as const, message: '', arrival: '' as const },
   acquisitionRecord: null,
   disks: null,
+  rescue: null,
   hold: null,
   archive: null,
   historyAt: null,
@@ -144,6 +148,11 @@ export function hold(h: Partial<HostHold> = {}): HostHold {
   return { reason: 'InUse', operationID: '3k9x1m5q7a2t9', by: 'user:bob', at: '2026-12-17T10:00:00Z', note: 'runs the old shop', ...h };
 }
 
+/** What a host says of its server that somebody left in the rescue system: ready there, unless r says otherwise. */
+export function rescue(r: Partial<HostRescue> = {}): HostRescue {
+  return { state: 'Ready', message: 'ready in the rescue system', runs: '', since: '2026-12-12T09:15:00Z', readyAt: '2026-12-12T09:45:00Z', by: 'user:anna', clean: true, ...r };
+}
+
 /** An installation as the host controller records it: anna's of Debian 13 on 17 December 2026, ended well. */
 export function installEntry(i: Partial<HostInstall> = {}): HostInstall {
   return {
@@ -185,13 +194,13 @@ export function looked(server: 'data' | 'keep' | 'old-system' | 'empty' | 'mixed
   const answers = { data: disksData, keep: disksKeep, 'old-system': disksOldSystem, empty: disksEmpty, mixed: disksMixed };
   const recorded = structuredClone(answers[server]) as unknown as {
     summary: Omit<DisksSummary, keyof typeof NO_DECISION>;
-    answer: Omit<HostDisks, 'decision' | 'lastCheck' | 'condition'>;
+    answer: Omit<HostDisks, 'decision' | 'lastCheck' | 'condition' | 'nothingToLose'>;
   };
   // As the host controller writes it after an inspection: nobody decided.
   const free = disksFreeOf(recorded.summary.word);
   return {
     summary: { ...recorded.summary, ...NO_DECISION, free, waits: free.status === 'False' },
-    answer: { ...recorded.answer, decision: null, lastCheck: null, condition: free },
+    answer: { ...recorded.answer, decision: null, lastCheck: null, condition: free, nothingToLose: false },
   };
 }
 
@@ -524,6 +533,26 @@ export function fakeKeyAtISP(
   return { fingerprintMD5: k.md5, fingerprintSHA256: k.sha256, name: keyName, registeredAt: '2026-12-01T09:00:05Z' };
 }
 
+/** The setting of an account that says nothing of it, and nothing of its hosts. */
+export function accountRescue(r: Partial<AccountRescue> = {}): AccountRescue {
+  return {
+    required: null,
+    answered: typeof r.required === 'boolean',
+    trustFirstHostKey: false,
+    problem: '',
+    counts: { Ready: 0, Moving: 0, NoAnswer: 0, NotThere: 0 },
+    openToOldKey: [],
+    movesAnHour: null,
+    syncRequestsAnHour: null,
+    ...r,
+  };
+}
+
+/** An account's acquisition as the API answers it: never null, also where the account says nothing of it. */
+export function acquisitionSetting(a: Partial<Omit<AccountAcquisition, 'rescue'>> = {}, rescue: Partial<AccountRescue> = {}): AccountAcquisition {
+  return { enabled: false, enabledSince: null, notAcquired: 0, ...a, rescue: accountRescue(rescue) };
+}
+
 export function accounts(): Account[] {
   const acct = (a: Partial<Account> & Pick<Account, 'namespace' | 'name' | 'type'>): Account => ({
     description: '',
@@ -532,7 +561,8 @@ export function accounts(): Account[] {
     credentialsSecret: `${a.name}-credentials`,
     hostLabels: {},
     inspection: null,
-    acquisition: null,
+    // Somebody answered what Available is to mean: as it is. The tests of that question take the answer away.
+    acquisition: acquisitionSetting({}, { required: false }),
     ssh: null,
     keysAtISP: [],
     ready: true,

@@ -10,9 +10,9 @@ import { fieldAria } from '../../components/ui/field';
 import { Checkbox, Field, Input, Select, Textarea } from '../../components/ui/form';
 import { keyNeedsWriteToken } from '../../lib/ispKey';
 import { providerLabel } from '../../lib/providers';
-import { newHostKeyLabel, rescueKeyUnreported } from '../../lib/rescue';
+import { FIRST_HOST_KEY_LABEL, PASSWORD_TO_NEW_HOST_KEY_LABEL, rescueKeyUnreported } from '../../lib/rescue';
 import { cn } from '../../lib/util';
-import { hasKey, hasPassword, mayTrustNewHostKey, type InspectionForm } from './accountForm';
+import { hasKey, hasPassword, type InspectionForm } from './accountForm';
 
 /** A password input with a show/hide toggle. */
 /** ump writes help texts in lower case for its CLI; the form shows them as sentences. */
@@ -159,10 +159,9 @@ export function RadioRow<T extends string>({
 /**
  * SSH inspection settings: a key (one meshi makes for new settings,
  * pasted, an existing Secret, kept, or none), whether meshi keeps it at the
- * ISP, a password (write-only: set, kept, replaced or removed), the
- * opt-in to send it to a new host key, which also trusts the first host
- * key of a Hetzner Cloud rescue system, user, port, auto. provider is the
- * account's type. With focusNewHostKey the dialog opens at that opt-in.
+ * ISP, a password (write-only: set, kept, replaced or removed), with one
+ * the opt-in to send it to a new host key, user, port, auto. provider is the
+ * account's type.
  */
 export function InspectionFields({
   provider,
@@ -170,7 +169,6 @@ export function InspectionFields({
   onChange,
   errors,
   showToggle = true,
-  focusNewHostKey = false,
   acquires = false,
 }: {
   provider: string;
@@ -178,7 +176,6 @@ export function InspectionFields({
   onChange: (v: InspectionForm) => void;
   errors: Record<string, string>;
   showToggle?: boolean;
-  focusNewHostKey?: boolean;
   /** The account's acquisition is on already: it may be from before meshi left the servers that were there to people. */
   acquires?: boolean;
 }) {
@@ -329,21 +326,18 @@ export function InspectionFields({
                 meshi logs in without a password from then on; a password Secret meshi made for the account is deleted.
               </p>
             )}
-            {mayTrustNewHostKey(value, provider) && (
+            {hasPassword(value) && (
               <div className="flex items-start gap-2 text-sm">
                 <Checkbox
                   id={`${id}-newhostkey`}
                   checked={value.passwordToNewHostKey}
                   onChange={(e) => set({ passwordToNewHostKey: e.target.checked })}
-                  // Whoever came with the mouse sees where the link led, too:
-                  // browsers mark a focus that a script set for the keyboard only.
-                  className={cn('mt-0.5', focusNewHostKey && 'focus:outline-2 focus:outline-offset-2 focus:outline-ring')}
+                  className="mt-0.5"
                   aria-describedby={`${id}-newhostkey-warning`}
-                  data-autofocus={focusNewHostKey || undefined}
                 />
                 <div>
                   <label htmlFor={`${id}-newhostkey`} className="cursor-pointer">
-                    {newHostKeyLabel(hasPassword(value))}
+                    {PASSWORD_TO_NEW_HOST_KEY_LABEL}
                   </label>
                   <p
                     id={`${id}-newhostkey-warning`}
@@ -351,18 +345,13 @@ export function InspectionFields({
                   >
                     <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
                     <span>
-                      {hasPassword(value) && (
-                        <>
-                          Off, meshi sends the password only to a server whose SSH host key an inspection or acquisition has
-                          recorded. On, it also trusts the first host key a new server presents: someone between meshi and the
-                          server at that first connection gets the password.
-                        </>
-                      )}
-                      {rescueKeyUnreported(provider) && (
-                        <span className={cn(hasPassword(value) && 'mt-1 block')}>
-                          Hetzner Cloud reports no host key for its rescue system. On, meshi trusts the first one it shows, so
-                          that a host can be acquired through it: someone in between at that connection can pass for the
-                          server. meshi logs in there with the key only and sends no password.
+                      Off, meshi sends the password only to a server whose SSH host key an inspection or acquisition has
+                      recorded. On, it also trusts the first host key a new server presents: someone between meshi and the
+                      server at that first connection gets the password.
+                      {rescueKeyUnreported(provider) && hasKey(value) && (
+                        <span className="mt-1 block">
+                          On, it allows what “{FIRST_HOST_KEY_LABEL}” below does, too. That one alone lets the password go
+                          nowhere.
                         </span>
                       )}
                     </span>

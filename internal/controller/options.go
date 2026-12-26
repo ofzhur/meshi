@@ -7,7 +7,9 @@
 // and keeps a MeshiHost per server, and the host controller
 // (HostReconciler), which runs the operations asked of hosts (refresh,
 // inspect, acquire, acquire-rescue, accept, power, reverse DNS, install)
-// and records their outcome. Both run in the leader only.
+// and records their outcome. Both run in the leader only, and so does the
+// loop that looks at the servers which wait in the rescue system
+// (waitingLoop).
 //
 // The two write different fields of a host's status, each with a merge
 // patch of only what it changed, locked to the resourceVersion it read
@@ -21,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -75,9 +78,16 @@ const (
 	OperationTimeout = 10 * time.Minute
 	// CleanupTimeout is how long the cleanup of an operation of several
 	// steps may take, from its start: a cleanup step that fails runs
-	// again after CleanupRetry until then.
+	// again after CleanupRetry until then. StartTimeout is longer.
 	CleanupTimeout = 30 * time.Minute
-	// CleanupRetry is how long after a cleanup step failed it runs again.
+	// StartTimeout is how long it may take where the operation switched the
+	// server off and has not started it again: the provider may refuse requests
+	// for its rate limit for hours, and nobody else knows that the server is to
+	// run. Such a cleanup has CleanupTimeout at least from when meshi goes on
+	// with it after it was stopped.
+	StartTimeout = 6 * time.Hour
+	// CleanupRetry is how long after a cleanup step failed it runs again; after
+	// CleanupTimeout, RateLimitDelay is.
 	CleanupRetry = time.Minute
 	// MaxHardware is the most, in bytes of JSON, of what a login says of a
 	// server's hardware that a host keeps: the server writes it, and one
@@ -117,7 +127,7 @@ const (
 
 // RequestedBy is who the operations the controllers ask for are
 // requested by.
-const RequestedBy = "meshi"
+const RequestedBy = v1alpha1.RequestedByMeshi
 
 // auditActor is the host controller's name in the audit log
 // (meshi:host-controller).
@@ -194,10 +204,23 @@ type Options struct {
 	// loads lets one install at a time load ump's rescue image; nil: a new
 	// one.
 	loads *loadSlot
+	// cleanups says since when this meshi runs a host's cleanup; nil: a new
+	// one.
+	cleanups *cleanupRuns
+	// asides are the operations this meshi leaves to another one; nil: a new
+	// one.
+	asides *asides
 	// queue admits the acquisitions meshi asks for by itself; nil: a new
 	// one. The account's and the host's reconciler must share it (Setup
 	// has them do so).
 	queue *acquisitionQueue
+	// moves has the acquire-rescues of an account start one after the other;
+	// nil: a new one.
+	moves *moveQueue
+	// returns is what this meshi has seen of the servers that it may move back
+	// by itself; nil: a new one. The account's and the host's reconciler must
+	// share it.
+	returns *returnNotes
 }
 
 // withDefaults fills in what is unset; the Cache from mgr when nil.
@@ -226,11 +249,23 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 	if o.queue == nil {
 		o.queue = &acquisitionQueue{}
 	}
+	if o.moves == nil {
+		o.moves = &moveQueue{}
+	}
+	if o.returns == nil {
+		o.returns = &returnNotes{}
+	}
 	if o.RescueVersion == "" {
 		o.RescueVersion = DefaultRescueVersion
 	}
 	if o.loads == nil {
 		o.loads = &loadSlot{}
+	}
+	if o.cleanups == nil {
+		o.cleanups = &cleanupRuns{of: map[types.NamespacedName]cleanupRun{}}
+	}
+	if o.asides == nil {
+		o.asides = &asides{of: map[types.NamespacedName]aside{}}
 	}
 	if o.Profiles == nil {
 		o.Profiles = osprofile.New(osprofile.Options{})
@@ -241,7 +276,8 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 	return o
 }
 
-// Setup registers the reconcilers with the manager, sharing one
+// Setup registers the reconcilers with the manager, and the loop that looks at
+// the servers which wait in the rescue system (waitingLoop), sharing one
 // ispclient.Cache (opts.Cache, or a new one) and one queue of
 // acquisitions.
 func Setup(mgr ctrl.Manager, opts Options) error {
@@ -249,7 +285,11 @@ func Setup(mgr ctrl.Manager, opts Options) error {
 	if err := (&AccountReconciler{}).SetupWithManager(mgr, opts); err != nil {
 		return err
 	}
-	if err := (&HostReconciler{}).SetupWithManager(mgr, opts); err != nil {
+	hosts := &HostReconciler{}
+	if err := hosts.SetupWithManager(mgr, opts); err != nil {
+		return err
+	}
+	if err := mgr.Add(&waitingLoop{r: hosts}); err != nil {
 		return err
 	}
 	return (&OSProfileReconciler{}).SetupWithManager(mgr, opts)

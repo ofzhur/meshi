@@ -6,6 +6,7 @@ package sqlstore
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io/fs"
 	"os"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/config/crd"
+	"github.com/ofzhur/meshi/internal/testpostgres"
 )
 
 // logLines is a logger whose lines a test can read.
@@ -47,11 +49,44 @@ func (l *logLines) String() string {
 	return strings.Join(l.lines, "\n")
 }
 
-// testOptions are the options of a database in a directory of the test.
+// onPostgres says that this run is for PostgreSQL. Every other one is for
+// SQLite. (The variable is that of internal/testenv, which imports this
+// package.)
+func onPostgres() bool { return os.Getenv("MESHI_TEST_STORE") == "postgres" }
+
+// testOptions are the options of a new database of the kind that this run is
+// for.
 func testOptions(t testing.TB) Options {
 	t.Helper()
-	dir := t.TempDir()
-	return Options{File: filepath.Join(dir, "meshi.db"), KeyFile: filepath.Join(dir, "meshi.key"), CRDs: meshiCRDs(t)}
+	opts := Options{KeyFile: filepath.Join(t.TempDir(), "meshi.key"), CRDs: meshiCRDs(t)}
+	if !onPostgres() {
+		opts.File = filepath.Join(filepath.Dir(opts.KeyFile), "meshi.db")
+		return opts
+	}
+	db, drop, err := testpostgres.Create()
+	must(t, err)
+	t.Cleanup(func() { must(t, drop()) })
+	opts.Postgres = (*Postgres)(&db)
+	return opts
+}
+
+// fileOptions are testOptions for a test that is about a file. A run for
+// PostgreSQL has nothing to do with it.
+func fileOptions(t testing.TB) Options {
+	t.Helper()
+	if onPostgres() {
+		t.Skip("this test is about a database in a file")
+	}
+	return testOptions(t)
+}
+
+// postgresOptions are testOptions for a test that is about PostgreSQL.
+func postgresOptions(t testing.TB) Options {
+	t.Helper()
+	if !onPostgres() {
+		t.Skip("this test is about PostgreSQL: it runs with MESHI_TEST_STORE=postgres")
+	}
+	return testOptions(t)
 }
 
 // meshiCRDs are the CRD files of the repository.
@@ -74,6 +109,26 @@ func openTest(t testing.TB, opts Options) *Store {
 	}
 	t.Cleanup(func() { closeTest(t, s) })
 	return s
+}
+
+// sqliteOf is what s has of SQLite, and postgresOf what it has of PostgreSQL.
+func sqliteOf(s *Store) *sqliteDialect     { return s.db.(*sqliteDialect) }
+func postgresOf(s *Store) *postgresDialect { return s.db.(*postgresDialect) }
+
+// writerOf is the connection that s writes on.
+func writerOf(s *Store) *sql.DB {
+	if d, ok := s.db.(*postgresDialect); ok {
+		return d.writer
+	}
+	return sqliteOf(s).writer
+}
+
+// changeDatabase runs a statement past the store, on whose own connection
+// for the writes it is.
+func changeDatabase(t *testing.T, s *Store, stmt string) {
+	t.Helper()
+	_, err := writerOf(s).ExecContext(t.Context(), stmt)
+	must(t, err)
 }
 
 func closeTest(t testing.TB, s *Store) {
@@ -108,6 +163,33 @@ func newClient(t testing.TB, s *Store) client.WithWatch {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// fillDisk lets the writes of s fail as with a full disk, until it is called
+// with false.
+func fillDisk(t *testing.T, s *Store, full bool) {
+	t.Helper()
+	stmt := `PRAGMA max_page_count = 1000000`
+	if full {
+		stmt = `PRAGMA max_page_count = 1` // SQLite takes the pages there are
+	}
+	if onPostgres() {
+		stmt = `DROP TRIGGER full_disk ON objects; DROP FUNCTION full_disk()`
+		if full {
+			stmt = `CREATE FUNCTION full_disk() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+				RAISE EXCEPTION 'could not extend file "base/1/2": No space left on device' USING ERRCODE = 'disk_full'; END $$;
+				CREATE TRIGGER full_disk BEFORE INSERT ON objects EXECUTE FUNCTION full_disk()`
+		}
+	}
+	changeDatabase(t, s, stmt)
+}
+
+// noTable is what the database says about a table that is not there.
+func noTable(name string) string {
+	if onPostgres() {
+		return `relation "` + name + `" does not exist (SQLSTATE 42P01)`
+	}
+	return "no such table: " + name
 }
 
 const (
@@ -161,7 +243,18 @@ func wantText(t *testing.T, text string, parts ...string) {
 	}
 }
 
-// change runs a statement on a database that is closed, past the store.
+// changeUnopened is changeClosed for a database of either kind.
+func changeUnopened(t *testing.T, opts Options, stmt string) {
+	t.Helper()
+	if opts.Postgres != nil {
+		must(t, testpostgres.Run(testpostgres.Database(*opts.Postgres), stmt))
+		return
+	}
+	changeClosed(t, opts.File, stmt)
+}
+
+// changeClosed runs a statement on a database that is closed, past the
+// store.
 func changeClosed(t *testing.T, file, query string, args ...any) {
 	t.Helper()
 	writer, readers, err := connect(file)

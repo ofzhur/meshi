@@ -72,10 +72,15 @@ func CommandSite(opts Options) (*command.Site, error) {
 	files := opts.commandFiles(file)
 	files.DefaultTokensDir = opts.defaultTokens && opts.settingsFile == ""
 	rec := audit.NewRecorder(opts.auditLog(), audit.RecorderOptions{})
+	crds, err := fs.Sub(crd.Bases, "bases")
+	if err != nil {
+		return nil, err
+	}
+	store := sqlstore.Options{CRDs: crds, Log: opts.logger().WithName("database")}
 	return &command.Site{
-		Database: file, Files: files, Settings: opts.settingsFile, Expected: opts.databaseFrom != "", Audit: rec, Now: time.Now,
+		Database: file, Files: files, Settings: opts.settingsFile, Expected: opts.databaseFrom != "", Options: store, Audit: rec, Now: time.Now,
 		Open: func(ctx context.Context, f *sqlstore.File, files command.Files) (*command.Env, func() error, error) {
-			return openForCommand(ctx, f, files, opts, rec)
+			return openForCommand(ctx, f, files, opts, store, rec)
 		},
 	}, nil
 }
@@ -93,22 +98,19 @@ func (o Options) commandFiles(file string) command.Files {
 }
 
 // openForCommand opens the database of a meshi that does not run.
-func openForCommand(ctx context.Context, f *sqlstore.File, files command.Files, opts Options, rec audit.Recorder) (*command.Env, func() error, error) {
-	crds, err := fs.Sub(crd.Bases, "bases")
-	if err != nil {
-		return nil, nil, err
-	}
+func openForCommand(ctx context.Context, f *sqlstore.File, files command.Files, opts Options, with sqlstore.Options, rec audit.Recorder) (*command.Env, func() error, error) {
 	// Before the database: a newer meshi brings that up to date.
 	var settings *config.Config
 	if opts.AuthConfig != "" {
+		var err error
 		if settings, err = config.Load(opts.AuthConfig); err != nil {
 			return nil, nil, fmt.Errorf("reading --auth-config %s: %w", opts.AuthConfig, err)
 		}
 	}
-	log := opts.logger()
 	// Each database that a meshi has opened has a key file: when there is
 	// none of this name, the name is wrong.
-	store, err := f.Open(ctx, sqlstore.Options{KeyFile: files.KeyFile, KeyFileMustExist: true, CRDs: crds, Log: log.WithName("database")})
+	with.KeyFile, with.KeyFileMustExist = files.KeyFile, true
+	store, err := f.Open(ctx, with)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -121,7 +123,7 @@ func openForCommand(ctx context.Context, f *sqlstore.File, files command.Files, 
 		if err != nil {
 			return nil, err
 		}
-		env, err := commandEnv(opts, c, c, rec, log)
+		env, err := commandEnv(opts, c, c, rec, opts.logger())
 		if err != nil {
 			return nil, err
 		}

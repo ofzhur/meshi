@@ -22,17 +22,21 @@ import { providerLabel } from '../../lib/providers';
 import { cn } from '../../lib/util';
 import {
   addFormBody,
+  asPreset,
+  changedPreset,
   checkAddForm,
   defaultCredentials,
   labelsFromRows,
   MAX_ACCOUNT_NAME,
   newAddForm,
+  passwordGoesOut,
   startNamespace,
+  withKey,
   writableNamespaces,
   type AddForm,
 } from './accountForm';
-import { AcquisitionField } from './AcquisitionField';
 import { CredentialFields, InspectionFields, RadioRow } from './fields';
+import { RescueFields } from './RescueFields';
 
 /** The API's field names this form shows errors on. */
 const FORM_FIELDS = /^(name|namespace|description|credentials(\..+)?|existingSecret|syncInterval|hostLabels|inspection(\..+)?|acquisition(\..+)?)$/;
@@ -107,6 +111,7 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
 
   const title = step === 'type' ? 'Add an ISP account' : `Add a ${type ? providerLabel(type.name) : ''} account`;
   const namespaces = writableNamespaces(grant, info);
+  const acquisition = asPreset(form.acquisition, withKey(form.inspection));
 
   return (
     <Dialog
@@ -286,11 +291,14 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
           </section>
 
           <section aria-label="Acquisition" className="rounded-lg border border-border p-3">
-            <AcquisitionField
-              checked={form.acquisition}
-              onChange={(acquisition) => set({ acquisition })}
+            <RescueFields
+              provider={form.type}
+              value={acquisition}
+              onChange={(next) => set({ acquisition: changedPreset(acquisition, next) })}
+              withKey={withKey(form.inspection)}
               hasSSH={form.inspection.enabled}
-              error={errors['acquisition.enabled'] ?? errors.acquisition}
+              passwordGoesOut={form.inspection.enabled && passwordGoesOut(form.inspection)}
+              errors={errors}
             />
           </section>
         </div>
