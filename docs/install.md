@@ -37,8 +37,16 @@ it does the same to your servers.
 > the binaries are in the
 > [releases](https://github.com/ofzhur/meshi/releases) from v0.1.0-rc.2
 > on; v0.1.0-rc.1 runs on Kubernetes only. All are pre-releases, which
-> Helm takes only by their version: add `--version 0.1.0-rc.4`, the newest, to the
+> Helm takes only by their version: add `--version 0.1.0-rc.5`, the newest, to the
 > `helm` commands that name the chart `oci://ghcr.io/ofzhur/charts/meshi`.
+>
+> **v0.1.0-rc.5 on Hetzner Robot.** What is new in it was tried on servers of
+> Hetzner Cloud, but on none of Hetzner Robot yet: servers that [wait in the
+> rescue system](hosts.md#a-server-that-waits-in-the-rescue-system), the [clean
+> shutdown](hosts.md#the-old-system-shuts-down-first) before a move, installs that
+> [keep the data](hosts.md#keeping-the-data), and the [account's key at the
+> ISP](accounts.md#the-key-at-the-isp). Begin with a server that nobody needs, and
+> have a backup of the data that is to stay.
 
 On Kubernetes, the two tools install the same objects, one Deployment
 with its CRDs, RBAC, a Service and the Secret with the API tokens:
@@ -520,21 +528,21 @@ roles `operator` and `admin` have one more permission, `hosts.install`,
 which releases held hosts
 ([roles](authentication.md#roles-and-permissions)).
 
-Upgrading from v0.1.0-rc.4 or older to the release with [Keep the data,
-replace the system](hosts.md#keeping-the-data): the looks at the servers'
+Upgrading from v0.1.0-rc.4 or older to v0.1.0-rc.5 or newer, with [Keep the
+data, replace the system](hosts.md#keeping-the-data): the looks at the servers'
 disks that meshi has do not say where the old system mounts its volumes.
 The new choice stays grey for these hosts until meshi [looks at the
 server](hosts.md#what-is-on-the-disks) again. The decisions made before
 stay as they are.
 
-Upgrading from v0.1.0-rc.4 or older to the release with [the account's
+Upgrading from v0.1.0-rc.4 or older to v0.1.0-rc.5 or newer, with [the account's
 key at the ISP](accounts.md#the-key-at-the-isp): the accounts that exist
 have it off, and an upgrade changes nothing at an ISP. Turn it on with the
 button on the account's card. An account added in the UI or through the
 API after the upgrade has its key registered at the ISP; scripts that do
 not want that send `"registerKey": false` in `inspection`.
 
-Upgrading from v0.1.0-rc.4 or older to the release where an account can
+Upgrading from v0.1.0-rc.4 or older to v0.1.0-rc.5 or newer, where an account can
 have its servers [wait in the rescue
 system](accounts.md#servers-that-wait-in-the-rescue-system):
 
