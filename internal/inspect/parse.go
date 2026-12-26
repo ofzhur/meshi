@@ -80,11 +80,16 @@ type Readings struct {
 	// the server's disks (none when it has none); false where lsblk is
 	// missing or has no -J (util-linux before 2.27).
 	DisksRead bool
+	// InMemory: the system that answered runs from memory, as a rescue
+	// system does, so its host key lasts until the server's next restart
+	// and is not the one of the server's own system. InMemoryUnknown: the
+	// system could not tell (rootSection).
+	InMemory, InMemoryUnknown bool
 }
 
 // Parse reads the hardware from the script's output. Source is ssh;
 // CollectedAt is left to the caller. Output without the newer sections
-// (id, dmi, firmware, bmc, health) parses as before them.
+// (id, dmi, firmware, root, bmc, health) parses as before them.
 func Parse(out string) (*v1alpha1.HostHardware, error) {
 	hw, _, err := parse(out)
 	return hw, err
@@ -102,6 +107,7 @@ func parse(out string) (*v1alpha1.HostHardware, Readings, error) {
 		return nil, readings, errors.New("the inspection's output has no machine architecture (uname -m)")
 	}
 	readings.Root = strings.TrimSpace(s["id"]) == "0"
+	readings.InMemory, readings.InMemoryUnknown = strings.TrimSpace(s["root"]) == "memory", strings.TrimSpace(s["root"]) == "unsure"
 
 	cpu, ok := ParseLscpu(s["lscpu"])
 	if !ok {

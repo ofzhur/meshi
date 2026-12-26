@@ -38,6 +38,9 @@ type Site struct {
 	// Open opens the database, whose lock file has, while meshi is stopped.
 	// close closes it again.
 	Open func(ctx context.Context, file *sqlstore.File, files Files) (env *Env, close func() error, err error)
+	// Options are what a command opens the database with that needs it for
+	// itself.
+	Options sqlstore.Options
 	// Audit and Now are for the commands that need no open database.
 	Audit audit.Recorder
 	Now   func() time.Time
@@ -79,7 +82,7 @@ func (s *Site) reach(ctx context.Context, cmd *Command, args []string) (*way, er
 		}
 		switch {
 		case running && cmd.needs == needsStopped:
-			return nil, fmt.Errorf("meshi runs on the database %s: stop it first, as this puts another database in its place", database)
+			return nil, fmt.Errorf("meshi runs on the database %s: stop it first, as %s", database, cmd.stopped(hello.Files))
 		case running && hello.Error != "":
 			return nil, errors.New(hello.Error)
 		case running && served(cmd.Name) != nil:
@@ -116,7 +119,7 @@ func (s *Site) reach(ctx context.Context, cmd *Command, args []string) (*way, er
 			}
 			continue
 		}
-		file, err := sqlstore.OpenFile(database, cmd.needs == needsStopped)
+		file, err := sqlstore.OpenFile(database, cmd.makesDatabase)
 		if err != nil {
 			return nil, err
 		}
@@ -149,8 +152,8 @@ func pause(ctx context.Context) error {
 // made says whether the first start of a meshi has made what cmd needs, or
 // cmd does not need it.
 func (s *Site) made(database string, cmd *Command, args []string) bool {
-	if cmd.needs == needsStopped {
-		return true // it makes the database itself
+	if cmd.makesDatabase {
+		return true
 	}
 	if _, err := os.Lstat(database); errors.Is(err, fs.ErrNotExist) {
 		return false
@@ -166,7 +169,7 @@ func (s *Site) made(database string, cmd *Command, args []string) bool {
 // here is the way in this process.
 func (s *Site) here(ctx context.Context, cmd *Command, file *sqlstore.File, files Files) (*way, error) {
 	w := &way{close: file.Close}
-	env := &Env{Files: files, Database: file.Name(), File: file, Audit: s.Audit, Now: s.Now}
+	env := &Env{Files: files, Database: file.Name(), File: file, Options: s.Options, Audit: s.Audit, Now: s.Now}
 	if cmd.needs == needsObjects {
 		open, closeStore, err := s.Open(ctx, file, files)
 		if err != nil {
@@ -218,11 +221,16 @@ func (s *Site) owner() (uid int, mine bool) {
 // safeForRoot refuses a command of root's when another user can put
 // something else in the place of the database, or of the token that cmd
 // deals with: root can write everywhere, and would do it where that user
-// wants. The key file needs no such look: one without a key of the database
-// is refused before anything is written.
+// wants. The key file needs such a look only when cmd makes one: else, one
+// without a key of the database is refused before anything is written.
 func (s *Site) safeForRoot(cmd *Command, args []string) error {
 	if why := inOtherHands(s.Database, 0); why != nil {
 		return fmt.Errorf("root does not open the database %s while meshi is stopped: %w", s.Database, why)
+	}
+	if cmd.makesKey {
+		if why := inOtherHands(s.Files.KeyFile, 0); why != nil {
+			return fmt.Errorf("root does not make the key file %s: %w", s.Files.KeyFile, why)
+		}
 	}
 	if cmd.needs != needsTokens || s.Files.TokensDir == "" {
 		return nil

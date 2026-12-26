@@ -22,6 +22,7 @@ import (
 	"github.com/go-logr/logr"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
@@ -134,6 +135,12 @@ func (o *Options) CompleteFlags(fs *flag.FlagSet, getenv func(string) string) er
 // validateDatabase checks the options of a database, and refuses those
 // that mean nothing with one.
 func (o Options) validateDatabase() []error {
+	if o.database != nil && o.database.store.Shared() {
+		if o.LeaderElect || o.LeaderElectionNamespace != "" {
+			return []error{errors.New("--leader-elect and --leader-election-namespace do not go with this database: every meshi on it takes part in an election in any case, and the Lease is in the database. Leave them out")}
+		}
+		return nil
+	}
 	if o.Database == "" {
 		if o.DatabaseKeyFile != "" {
 			return []error{errors.New("--database-key-file needs --database: without it there is nothing to encrypt")}
@@ -198,7 +205,7 @@ func OpenDatabase(ctx context.Context, opts Options) (*Database, error) {
 	// With the lock of the database, so that two starts at once do not both
 	// make them.
 	if opts.makeTokens {
-		if err := makeTokens(opts.TokensDir, log); err != nil {
+		if err := db.makeTokens(ctx, opts); err != nil {
 			if errors.Is(err, fs.ErrPermission) {
 				err = fmt.Errorf("%w: the user who runs meshi needs the right to make files there; or name a directory with tokens of your own with --tokens-dir", err)
 			}
@@ -254,12 +261,20 @@ func (d *Database) Config() *rest.Config {
 }
 
 // Run is Run with everything kept in the database. It does not close it.
+// When the database is not for this meshi any more, Run stops as when ctx
+// ends, and says why.
 func (d *Database) Run(ctx context.Context, opts Options) error {
 	if err := checkMetricsAddress(ctx, opts.MetricsBindAddress); err != nil {
 		return err
 	}
 	opts.database = d
-	return Run(ctx, d.Config(), opts)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	over := d.store.Over()
+	forget := context.AfterFunc(over, stop)
+	defer forget()
+	err := Run(ctx, d.Config(), opts)
+	return errors.Join(context.Cause(over), err)
 }
 
 // checkMetricsAddress fails when meshi cannot listen for the metrics, as
@@ -285,7 +300,7 @@ func (d *Database) Close() error {
 
 // ready is the readiness check "database": it passes while meshi can read
 // the database. One that cannot be written, as with a full disk, does not
-// count: meshi then still shows everything.
+// count: reads go on.
 func (d *Database) ready(req *http.Request) error { return d.store.Ping(req.Context()) }
 
 // absolute is file as the log names it: nobody has to know the directory
@@ -300,9 +315,9 @@ func absolute(file string) string {
 // addDatabase adds to mgr what meshi has with a database only: the
 // readiness check, the socket for its commands, and the message that says
 // that meshi is ready.
-func addDatabase(mgr ctrl.Manager, opts Options, srv *apiserver.Server, stack *authStack, rec audit.Recorder, log logr.Logger) error {
-	if err := mgr.AddReadyzCheck("database", opts.database.ready); err != nil {
-		return fmt.Errorf("adding the database readiness check: %w", err)
+func addDatabase(mgr ctrl.Manager, opts Options, ready *readiness, srv *apiserver.Server, stack *authStack, rec audit.Recorder, log logr.Logger) error {
+	if err := ready.add("database", opts.database.ready); err != nil {
+		return err
 	}
 	commands, err := opts.database.commands(mgr, opts, stack, rec, log.WithName("commands"))
 	if err != nil {
@@ -315,7 +330,7 @@ func addDatabase(mgr ctrl.Manager, opts Options, srv *apiserver.Server, stack *a
 	if stack != nil {
 		checks = append(checks, stack.started) // the text names the command that shows the one-time password
 	}
-	if err := mgr.Add(&welcome{opts: opts, srv: srv, stack: stack, checks: checks, log: log}); err != nil {
+	if err := mgr.Add(&welcome{opts: opts, srv: srv, stack: stack, reader: mgr.GetAPIReader(), checks: checks, log: log}); err != nil {
 		return fmt.Errorf("adding the message that meshi is ready: %w", err)
 	}
 	return nil
@@ -328,11 +343,19 @@ type welcome struct {
 	opts   Options
 	srv    *apiserver.Server
 	stack  *authStack
+	reader client.Reader // past the cache
 	checks []healthz.Checker
 	log    logr.Logger
 }
 
-var _ manager.Runnable = (*welcome)(nil)
+var (
+	_ manager.Runnable               = (*welcome)(nil)
+	_ manager.LeaderElectionRunnable = (*welcome)(nil)
+)
+
+// NeedLeaderElection is false: a meshi that does not lead serves the UI as
+// well, and systemd ends a service that does not say that it is ready.
+func (w *welcome) NeedLeaderElection() bool { return false }
 
 // Start implements manager.Runnable. The manager calls it when its cache
 // has synced.
@@ -347,7 +370,7 @@ func (w *welcome) Start(ctx context.Context) error {
 		case <-tick.C:
 		}
 	}
-	w.log.Info("meshi is ready: " + w.text())
+	w.log.Info("meshi is ready: " + w.text(ctx))
 	w.tell(sdnotify.Ready)
 	<-ctx.Done()
 	return nil
@@ -372,7 +395,7 @@ func (w *welcome) ready() bool {
 
 // text never has a token in it, only the file that has, or the command
 // that shows it.
-func (w *welcome) text() string {
+func (w *welcome) text(ctx context.Context) string {
 	url := "http://" + browserAddress(w.srv.Addr())
 	sessions := w.stack != nil && w.stack.gate.isOpen()
 	if sessions {
@@ -382,10 +405,13 @@ func (w *welcome) text() string {
 		return "open " + url + "; it asks nobody to sign in (--auth-mode none)"
 	}
 	admin, where := adminToken(w.opts.TokensDir)
+	if w.opts.tokenSecret {
+		admin, where = adminSecret(ctx, w.opts.tokenSource(w.reader))
+	}
 	switch {
 	case sessions && w.stack.gate.tokenSignIn() && admin:
 		return "open " + url + " and sign in; the admin token is one way, and " + where
-	case sessions && w.stack.gate.tokenSignIn() && w.opts.TokensDir != "":
+	case sessions && w.stack.gate.tokenSignIn() && !w.opts.noTokens():
 		return "open " + url + " and sign in; if nobody can yet, " + w.command("user initial-password") +
 			" shows the first administrator's one-time password, and " + w.command("token rotate admin") + " makes an admin token"
 	case sessions:
@@ -393,7 +419,7 @@ func (w *welcome) text() string {
 	case admin:
 		return "open " + url + " and sign in with the admin token; " + where
 	}
-	if w.opts.TokensDir == "" {
+	if w.opts.noTokens() {
 		return "its UI is at " + url + ", but nobody can sign in: --tokens-dir is empty, and --auth-config sets no publicURL"
 	}
 	return "its UI is at " + url + ", but there is no admin token to sign in with: " + w.command("token rotate admin") + " makes one"
@@ -419,6 +445,17 @@ func adminToken(dir string) (ok bool, where string) {
 		return true, "its hash is in the file " + file
 	}
 	return true, "it is in the file " + file
+}
+
+// adminSecret is adminToken for tokens that are in the database.
+func adminSecret(ctx context.Context, src token.Source) (ok bool, where string) {
+	switch token.NewStore(token.Options{Source: src}).State(ctx, authz.RoleAdmin) {
+	case token.StateVerifier:
+		return true, "only its hash is in the database"
+	case token.StateOK, token.StateUnread: // the command says if there is none
+		return true, "'" + showToken(authz.RoleAdmin) + "' shows it"
+	}
+	return false, ""
 }
 
 // browserAddress is the address that a browser on this machine reaches a

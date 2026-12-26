@@ -92,6 +92,10 @@ type HostDisks struct {
 	Afterwards *DisksAfterwards `json:"afterwards"`
 	// Condition is the host's condition DisksFree as it is now.
 	Condition *DisksFree `json:"condition"`
+	// NothingToLose says that the decision lets everything on the disks go:
+	// acquire-rescue resets the server then when its system does not shut down,
+	// without the parameter hard.
+	NothingToLose bool `json:"nothingToLose"`
 }
 
 // DiskSurvey is ump's survey of a server's disks (pkg/disks), which says

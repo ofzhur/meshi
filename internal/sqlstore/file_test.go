@@ -23,6 +23,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
@@ -149,7 +151,7 @@ func TestBackupWhileWriting(t *testing.T) {
 // TestBackup: in one file, for this user only, without what was deleted,
 // never over another file, and with nothing left of one that failed.
 func TestBackup(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	f := openFile(t, opts.File)
 	target := filepath.Join(t.TempDir(), "a backup?50%.db")
@@ -194,7 +196,7 @@ func TestBackup(t *testing.T) {
 // after Ctrl-C or on a full disk, leaves nothing of it, whose size would
 // be that of the whole database.
 func TestBackupInterrupted(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	defer closeTest(t, s)
 	large(t, s, 64)
@@ -222,7 +224,7 @@ func TestBackupInterrupted(t *testing.T) {
 // large adds n MiB to the database of s, so that reading it takes a while.
 func large(t *testing.T, s *Store, n int) {
 	t.Helper()
-	_, err := s.writer.ExecContext(t.Context(), `CREATE TABLE filler AS
+	_, err := sqliteOf(s).writer.ExecContext(t.Context(), `CREATE TABLE filler AS
 		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) SELECT zeroblob(1048576) AS bytes FROM n`, n)
 	must(t, err)
 }
@@ -239,7 +241,7 @@ func restorable(t *testing.T, file, keyFile string) error {
 // when it ends. One that a rotation has overtaken is made again, and when
 // that does not help it says which key it needs.
 func TestBackupWhileRotating(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	s := openTest(t, opts)
 	defer closeTest(t, s)
@@ -339,7 +341,7 @@ func TestBackupWhileRotating(t *testing.T) {
 // TestCheckWhileRotating: a rotation beside a check is no problem of the
 // database's.
 func TestCheckWhileRotating(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	s := openTest(t, opts)
 	defer closeTest(t, s)
@@ -350,7 +352,7 @@ func TestCheckWhileRotating(t *testing.T) {
 	var rotations atomic.Int32
 	go func() {
 		for ctx.Err() == nil {
-			s.logWaits.Store(true) // or each rotation would wait a moment for the check to end
+			sqliteOf(s).logWaits.Store(true) // or each rotation would wait a moment for the check to end
 			if _, err := s.RotateKey(t.Context()); err != nil {
 				done <- err
 				return
@@ -381,7 +383,7 @@ func TestCheckWhileRotating(t *testing.T) {
 // TestFileInUse: beside a running meshi nothing is made and nobody's
 // rights change, whatever lies in the place of its lock file.
 func TestFileInUse(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	s := openTest(t, opts)
 	defer closeTest(t, s)
@@ -419,7 +421,7 @@ func TestFileInUse(t *testing.T) {
 // TestCheck: what a person needs to know about a good database and about
 // each way in which one can be bad.
 func TestCheck(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	fill(t, opts, "robot-main-2")
 	check := func() (*Report, error) {
@@ -458,7 +460,7 @@ func TestCheck(t *testing.T) {
 	bad("1 secrets do not open with their key", "meshi/robot-main-2")
 	changeClosed(t, opts.File, `UPDATE meta SET object_version = 99`)
 	bad("a newer meshi wrote it")
-	changeClosed(t, opts.File, `UPDATE meta SET object_version = 1`)
+	changeClosed(t, opts.File, `UPDATE meta SET object_version = ?`, objectVersion)
 
 	// Pages of nonsense in the middle.
 	raw := []byte(readText(t, opts.File))
@@ -479,7 +481,7 @@ func TestCheck(t *testing.T) {
 // TestRestore puts a backup back: the old database stays beside it, whole,
 // and the backup as it was.
 func TestRestore(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	f := openFile(t, opts.File)
 	backup := filepath.Join(t.TempDir(), "backup.db")
@@ -515,7 +517,7 @@ func TestRestore(t *testing.T) {
 	if got := contents(t, opts); got != holds("robot-main-1", "robot-main-2") {
 		t.Errorf("after the old one was put back the database holds %s", got)
 	}
-	elsewhere := testOptions(t)
+	elsewhere := fileOptions(t)
 	must(t, os.WriteFile(elsewhere.KeyFile, []byte(readText(t, opts.KeyFile)), 0o600))
 	f = openFile(t, elsewhere.File)
 	done, err = f.Restore(t.Context(), backup, elsewhere.KeyFile, time.Now())
@@ -529,11 +531,73 @@ func TestRestore(t *testing.T) {
 	}
 }
 
+// TestRestoreForgetsWhoWaited: the hosts of a database that was put back do not say
+// any more when meshi last found their servers in the rescue system: these may be
+// in use since the backup. Everything else about them is as it was, and so are the
+// backup and the other hosts.
+func TestRestoreForgetsWhoWaited(t *testing.T) {
+	opts := fileOptions(t)
+	at := metav1.NewTime(time.Date(2026, 12, 24, 3, 10, 0, 0, time.UTC))
+	waits := &v1alpha1.HostWaiting{
+		State: v1alpha1.WaitingReady, Since: at, Message: "ready in the rescue system \u2013 \"as it says\"", HostKey: "ssh-ed25519 AAAA", ReadyAt: &at, ReadyFrom: &at,
+		OwnKeys: []string{"SHA256:own"}, Returns: []metav1.Time{at},
+	}
+	func() {
+		s := openTest(t, opts)
+		defer closeTest(t, s)
+		c := newClient(t, s)
+		for _, name := range []string{"it-waits", "it-never-did"} {
+			h := newHost(name)
+			must(t, c.Create(t.Context(), h))
+			if h.Status.Phase = v1alpha1.HostAvailable; name == "it-waits" {
+				h.Status.Waiting = waits
+			}
+			must(t, c.Status().Update(t.Context(), h))
+		}
+	}()
+	statuses := func(opts Options) map[string]v1alpha1.MeshiHostStatus {
+		s := openTest(t, opts)
+		defer closeTest(t, s)
+		var hosts v1alpha1.MeshiHostList
+		must(t, newClient(t, s).List(t.Context(), &hosts))
+		out := map[string]v1alpha1.MeshiHostStatus{}
+		for _, h := range hosts.Items {
+			out[h.Name] = h.Status
+		}
+		return out
+	}
+	want := statuses(opts)
+	f := openFile(t, opts.File)
+	backup := filepath.Join(t.TempDir(), "backup.db")
+	_, err := f.Backup(t.Context(), backup, opts.KeyFile)
+	must(t, err)
+	done, err := f.Restore(t.Context(), backup, opts.KeyFile, time.Now())
+	must(t, err)
+	must(t, f.Close())
+	if done.Unseen != 1 {
+		t.Errorf("%d hosts, want 1", done.Unseen)
+	}
+	if got := filesIn(t, opts.File); len(got) != 3 {
+		t.Errorf("beside the database are %q", got)
+	}
+	if got := statuses(Options{File: done.Old, KeyFile: opts.KeyFile, CRDs: opts.CRDs}); !equality.Semantic.DeepEqual(got, want) {
+		t.Errorf("the old database has %+v, want %+v", got, want)
+	}
+	want["it-waits"].Waiting.ReadyAt = nil
+	got := statuses(opts)
+	if !equality.Semantic.DeepEqual(got, want) {
+		t.Errorf("the database has %+v, want %+v", got, want)
+	}
+	if w := got["it-waits"].Waiting; !w.MadeReady() {
+		t.Error("nobody would know that meshi made that rescue system ready")
+	}
+}
+
 // TestRestoreCopy restores the files of a meshi that was killed, as a
 // plain copy of its directory has them: with the newest changes in the
 // write-ahead log.
 func TestRestoreCopy(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	must(t, newClient(t, s).Create(t.Context(), newHost("robot-main-1")))
 	dir := t.TempDir()
@@ -545,7 +609,7 @@ func TestRestoreCopy(t *testing.T) {
 	if _, err := f.Restore(t.Context(), copied, opts.KeyFile, time.Now()); !errors.Is(err, ErrInUse) {
 		t.Errorf("into a database that is open: %v", err)
 	}
-	other := testOptions(t)
+	other := fileOptions(t)
 	f = openFile(t, other.File)
 	_, err := f.Restore(t.Context(), opts.File, opts.KeyFile, time.Now())
 	wantText(t, fmt.Sprint(err), "a meshi has", "open", "meshi database backup")
@@ -566,9 +630,9 @@ func TestRestoreCopy(t *testing.T) {
 // TestRestoreRefused: a backup that would not open leaves the database as
 // it is, with nothing beside it.
 func TestRestoreRefused(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
-	other := testOptions(t)
+	other := fileOptions(t)
 	fill(t, other, "robot-main-2")
 	newer := filepath.Join(t.TempDir(), "newer.db")
 	copyFiles(t, opts.File, newer, "")
@@ -603,7 +667,7 @@ func TestRestoreRefused(t *testing.T) {
 // TestRestoreDamaged restores over a database that does not open any more,
 // and keeps what is left of it.
 func TestRestoreDamaged(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	f := openFile(t, opts.File)
 	backup := filepath.Join(t.TempDir(), "backup.db")
@@ -630,7 +694,7 @@ func TestRestoreDamaged(t *testing.T) {
 // Somebody has moved the database of a killed meshi away, and these are
 // its newest ones.
 func TestRestoreLog(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	backup := filepath.Join(t.TempDir(), "backup.db")
 	copyFiles(t, opts.File, backup, "")
@@ -667,7 +731,7 @@ func TestRestoreBesideReader(t *testing.T) {
 	was := busyTimeout
 	busyTimeout = 50 * time.Millisecond
 	defer func() { busyTimeout = was }()
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	backup := filepath.Join(t.TempDir(), "backup.db")
 	copyFiles(t, opts.File, backup, "")
@@ -689,7 +753,7 @@ func TestRestoreBesideReader(t *testing.T) {
 func TestRestoreKilled(t *testing.T) {
 	for step, name := range []string{"after the copy", "after the second name"} {
 		t.Run(name, func(t *testing.T) {
-			opts := testOptions(t)
+			opts := fileOptions(t)
 			fill(t, opts, "robot-main-1")
 			f := openFile(t, opts.File)
 			backup := filepath.Join(t.TempDir(), "backup.db")
@@ -728,7 +792,7 @@ func TestRestoreKilled(t *testing.T) {
 // TestRotateKey: everything is sealed with a new key, the old one is gone
 // from the file, and the running store goes on with its reads and writes.
 func TestRotateKey(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	c := newClient(t, s)
 	for n := range 20 {
@@ -782,6 +846,11 @@ func TestRotateKey(t *testing.T) {
 	if strings.Contains(now, strings.Split(old, "\n")[1]) || !strings.HasPrefix(now, comment) || strings.Count(now, "\n") != 2 {
 		t.Error("the key file still has the old key, or has lost its comment")
 	}
+	for _, b := range sealedData(t, s) {
+		if key := b[:keyIDSize]; key != last.New {
+			t.Errorf("a secret is still sealed with %s", key)
+		}
+	}
 	raw := rawFiles(t, opts.File)
 	for _, b := range sealed {
 		if strings.Contains(raw, b[keyIDSize:]) {
@@ -804,7 +873,7 @@ func TestRotateKey(t *testing.T) {
 func TestRotateKeyKilled(t *testing.T) {
 	for step, name := range []string{"after the new key", "after the sealing"} {
 		t.Run(name, func(t *testing.T) {
-			opts := testOptions(t)
+			opts := fileOptions(t)
 			fill(t, opts, "robot-main-1")
 			s := openTest(t, opts)
 			_, err := s.addKey(t.Context())
@@ -841,7 +910,7 @@ func TestRotateKeyKilled(t *testing.T) {
 // TestRotateKeyFails: without its key file the store changes nothing, and
 // a Secret that cannot be sealed again costs no key.
 func TestRotateKeyFails(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	c := newClient(t, s)
 	must(t, c.Create(t.Context(), newSecret("a", planted)))
@@ -855,8 +924,7 @@ func TestRotateKeyFails(t *testing.T) {
 	wantText(t, fmt.Sprint(err), "adding a new key", "no such file")
 	must(t, os.WriteFile(opts.KeyFile, []byte(key), 0o600))
 
-	_, err = s.writer.ExecContext(t.Context(), `UPDATE objects SET sealed = (SELECT sealed FROM objects WHERE name = 'a') WHERE name = 'b'`)
-	must(t, err)
+	changeDatabase(t, s, `UPDATE objects SET sealed = (SELECT sealed FROM objects WHERE name = 'a') WHERE name = 'b'`)
 	_, err = s.RotateKey(t.Context())
 	wantText(t, fmt.Sprint(err), "meshi/b in the database cannot be read", "the old keys stay in the key file")
 	checkNotPlanted(t, "the error", fmt.Sprint(err))
@@ -872,7 +940,7 @@ func TestRotateKeyFails(t *testing.T) {
 // TestReaderLeavesLog: a read-only connection beside a meshi that ends
 // before it does not touch the files that the next one uses.
 func TestReaderLeavesLog(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	must(t, newClient(t, s).Create(t.Context(), newHost("robot-main-1")))
 	f := openFile(t, opts.File)

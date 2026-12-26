@@ -37,8 +37,9 @@ describe('acquisition in the hosts list', () => {
     renderApp({ state: some() });
     await waitFor(() => expect(rows()).toHaveLength(5));
     const words = screen.getAllByTestId('phase-words');
-    // The other hosts wait for nothing, and the Missing one not for its acquisition.
+    // The Missing one waits for something else, the claimed one for nothing, and an Available one says what it runs.
     expect(words.map((w) => [w.textContent, w.title, w.getAttribute('href')])).toEqual([
+      ['runs its own system', 'Nobody moved it to the rescue system', null],
       ['waiting for acquisition', 'the server is off: meshi acquires it once it is on', '/hosts/default/cloud-main-41000002#acquisition'],
       ['ruled out', 'the server has 1 disk, the provider names 2', '/hosts/default/robot-main-2345678#acquisition'],
     ]);

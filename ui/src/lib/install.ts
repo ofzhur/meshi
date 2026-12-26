@@ -15,7 +15,9 @@ import { formatDiskSize, plural } from './format';
 import { heldRefusal, holderText } from './hold';
 import { PROJECT_URL } from './project';
 import { newHostKeyProblem } from './rescue';
+import { busyProblem } from './power';
 import { isOperationActive } from './status';
+import { mayBeInRescue, stillInRescue } from './waiting';
 
 /** The steps of install, as the host controller names them. */
 export const INSTALL_STEPS = [
@@ -173,11 +175,24 @@ export function writtenBefore(host: Pick<HostDetail, 'installs'>, opID: string, 
 
 /**
  * What Cancel… says of an install: before the line the old system starts
- * again; after it, or where an earlier install wrote (before), the server
- * stays in the rescue system.
+ * again; after it, where an earlier install wrote (before), or where the
+ * server was in the rescue system before, or may have been (waited), it does
+ * not.
  */
-export function installCancelLabel(op: Operation, before: boolean): string {
-  return mayHaveWritten(op) || before ? 'Cancel…' : 'Cancel: the old system starts again…';
+export function installCancelLabel(op: Operation, before: boolean, waited = false): string {
+  return mayHaveWritten(op) || before || waited ? 'Cancel…' : 'Cancel: the old system starts again…';
+}
+
+/**
+ * Whether an install leaves its server in a rescue system where it ends or is
+ * cancelled before it writes: the server was there before, or may have been. One
+ * that keeps the data and does not know which system runs asks the server first: it
+ * shuts down the system on the disks, and starts that again. After the look nobody
+ * can know that only where the install went into ump's rescue system from there.
+ */
+export function installStaysThere(host: Pick<HostDetail, 'rescue'>, op: Operation, keeps: boolean): boolean {
+  if (stillInRescue(host)) return true;
+  return mayBeInRescue(host) && (!keeps || INSTALL_STEPS.findIndex((s) => s === op.step) > INSTALL_STEPS.indexOf('look'));
 }
 
 /**
@@ -190,8 +205,13 @@ function mayShutDown(op: Operation): boolean {
   return !op.cleanup && INSTALL_STEPS.findIndex((s) => s === op.step) <= INSTALL_STEPS.indexOf('enter-provider-rescue');
 }
 
-/** The sentence the cancel dialog adds for an install; keeps for one that keeps the data. */
-export function installCancelSentence(op: Operation, before: boolean, keeps = false): string {
+/**
+ * The sentence the cancel dialog adds for an install; keeps for one that keeps
+ * the data, waited for a server that was in the rescue system before, or may
+ * have been, and ready for one that still waits there: the install did not take
+ * it out yet.
+ */
+export function installCancelSentence(op: Operation, before: boolean, keeps = false, waited = false, ready = false): string {
   if (keeps && mayHaveWritten(op)) {
     return 'The new system may be half-written, and what was to stay is not touched: the server stays in the rescue system until you install again, decide about its disks again, or release it.';
   }
@@ -200,6 +220,8 @@ export function installCancelSentence(op: Operation, before: boolean, keeps = fa
     return 'An earlier install wrote to the disks. The server stays as it is, and may stay shut down where this install shut it down: the message says so then.';
   }
   if (before) return 'An earlier install wrote to the disks: the server stays in the rescue system until you install again or release it.';
+  if (waited && ready) return 'Nothing has been written yet: the server stays in the rescue system. meshi does not start it from its disks.';
+  if (waited) return 'Nothing has been written yet. The server was in the rescue system before, or may have been: meshi does not start it from its disks.';
   if (keeps) return 'Nothing has been written yet: the old system starts again. A server that hangs while it shuts down is not reset: the message says so then.';
   return 'Nothing has been written yet: the old system starts again.';
 }
@@ -220,7 +242,8 @@ export function clockTime(at: string | null): string {
  */
 export function installProblem(host: HostDetail, account: Account | undefined, canWriteAccount: boolean): string | null {
   const caps = host.accountCapabilities;
-  if (isOperationActive(host.lastOperation?.state)) return 'An operation is running on this host';
+  const busy = busyProblem(host, true);
+  if (busy) return busy;
   if (host.phase === 'Claimed') return 'Never on a claimed host, also not with force';
   if (host.phase === 'Missing') return 'The account does not list the server';
   // held after an install it can be installed again

@@ -6,7 +6,7 @@ import { ChevronRight, CircleAlert, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { ApiError, errorMessage } from '../../api/client';
-import { useDeleteHost, useHost, usePatchHost } from '../../api/queries';
+import { useAccounts, useDeleteHost, useHost, usePatchHost } from '../../api/queries';
 import type { HostDetail, Operation } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
@@ -19,10 +19,13 @@ import { useToast } from '../../components/ui/toast-context';
 import { AccountLink } from '../../components/AccountLink';
 import { heldRefusal } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
+import { newServerComes } from '../../lib/newServers';
 import { hostsListPath, useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
-import { ACQUISITION_PLACE, DECISION_PLACE } from '../../lib/phaseWords';
+import { ACQUISITION_PLACE, DECISION_PLACE, RESCUE_PLACE } from '../../lib/phaseWords';
+import { takesNewServers } from '../../lib/rescueSetting';
 import { ACTION_LABEL, ACTION_PERMISSION, stepsActive } from '../../lib/status';
 import { objectKey } from '../../lib/util';
+import { mayBeInRescue, rescueUnknown, showsRescuePanel } from '../../lib/waiting';
 import { AcquisitionPanel } from './AcquisitionPanel';
 import { ArchivedBanner, ArchivePanel } from './ArchivePanels';
 import { DisksDecision } from './DisksDecision';
@@ -43,6 +46,8 @@ import {
   StatusBadges,
   TimesPanel,
 } from './panels';
+import { RescuePanel } from './RescuePanel';
+import { RescueAsking } from './RescueAsking';
 import { ReadOnlyBadge } from '../hosts/ReadOnlyBadge';
 import { SettingsPanel } from './SettingsPanel';
 
@@ -88,7 +93,9 @@ export function HostPage() {
         </div>
       )}
       {/* Of another host everything is new: a dialog left open would go on there with what was typed for this one. */}
-      <HostView key={objectKey(query.data)} host={query.data} />
+      <RescueAsking key={objectKey(query.data)} host={query.data}>
+        <HostView host={query.data} />
+      </RescueAsking>
     </>
   );
 }
@@ -96,7 +103,7 @@ export function HostPage() {
 /** A part of the page that the words beside a phase lead to (usePlace). */
 function Place({ id, children }: { id: string; children: ReactNode }) {
   return (
-    <div id={id} tabIndex={-1} className="scroll-mt-36 rounded-xl md:scroll-mt-20">
+    <div id={id} tabIndex={-1} className="scroll-mt-52 rounded-xl md:scroll-mt-28 xl:scroll-mt-20">
       {children}
     </div>
   );
@@ -174,7 +181,7 @@ function HostView({ host }: { host: HostDetail }) {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <PhaseDot phase={host.phase} className="size-2.5" />
+              <PhaseDot host={host} className="size-2.5" />
               <h1 ref={titleRef} tabIndex={-1} className="truncate text-xl font-semibold tracking-tight focus:outline-none">
                 {title}
               </h1>
@@ -243,9 +250,21 @@ function HostView({ host }: { host: HostDetail }) {
         <ArchivedBanner ref={bannerRef} host={host} canUpdate={canUpdate} namespace={ns} onRestored={() => setFocusAfter('title')} />
       )}
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="min-w-0 space-y-4 lg:col-span-2">
           <HardwarePanel host={host} />
+          {showsRescuePanel(host) && (
+            <Place id={RESCUE_PLACE}>
+              <RescuePanel
+                host={host}
+                canOperate={canOperate}
+                canUpdate={canUpdate}
+                canForce={can('hosts.force', host.namespace)}
+                canInstall={canInstall}
+                canWriteAccount={can('accounts.write', host.namespace)}
+              />
+            </Place>
+          )}
           <Place id={ACQUISITION_PLACE}>
             <AcquisitionPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
           </Place>
@@ -290,6 +309,9 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
   const toast = useToast();
   const navigate = useNavigate();
   const [ns] = useNamespace();
+  const accounts = useAccounts(host.namespace);
+  // An account whose new servers meshi takes knows each server that it ever had: none is new again.
+  const remembers = takesNewServers(accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account));
   // Back where the host was listed: an archived host in the archive.
   const back = host.phase === 'Archived' ? withNamespace('/archive', ns) : hostsListPath();
   // As the API: a claimed or held host stays, and so does one whose
@@ -311,10 +333,23 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
         history. The server at the provider is not touched: if the account still lists it, the next sync brings it back
         as a new host, Pending.{host.phase !== 'Archived' && ' To keep its record, archive it instead.'}
       </p>
-      {host.acquisition.arrival === 'Before' && (
+      {host.acquisition.arrival === 'Before' && !remembers && (
         <p className="mt-2 text-sm text-muted" data-testid="delete-forgets">
           meshi forgets with it that a person looks at this server first: it may log in to the new host by itself. To keep meshi
           out, {host.phase === 'Archived' ? 'leave it in the archive' : 'leave the server alone or archive it'} instead.
+        </p>
+      )}
+      {newServerComes(host) && (
+        <p className="mt-2 text-sm text-muted" data-testid="delete-new-server">
+          The server is a new one that meshi moves to the rescue system by itself. The new host is not: it waits for you.
+        </p>
+      )}
+      {mayBeInRescue(host) && (
+        <p className="mt-2 text-sm text-muted" data-testid="delete-waits">
+          {rescueUnknown(host)
+            ? 'The server may be in the rescue system, and meshi forgets that.'
+            : 'The server stays in the rescue system, and meshi forgets that it is there.'}{' '}
+          Start it from its disks first if its old system is to run.
         </p>
       )}
       <Button
@@ -370,7 +405,7 @@ function HostSkeleton() {
         <Skeleton className="h-6 w-72" />
         <Skeleton className="h-3 w-96" />
       </Card>
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card className="h-64 lg:col-span-2">
           <span className="sr-only">Loading</span>
         </Card>

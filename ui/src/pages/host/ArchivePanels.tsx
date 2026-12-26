@@ -17,7 +17,7 @@ import { formatDate, formatPrice } from '../../lib/format';
 import { heldRefusal } from '../../lib/hold';
 import { hostLabel, hostTitle } from '../../lib/host';
 import { withNamespace } from '../../lib/namespace';
-import { isOperationActive } from '../../lib/status';
+import { busyProblem } from '../../lib/power';
 import { ArchiveDialog } from './ArchiveDialog';
 
 /**
@@ -131,7 +131,7 @@ export function ArchivedBanner({
  */
 export function ArchivePanel({ host, onArchived }: { host: HostDetail; onArchived?: () => void }) {
   const [open, setOpen] = useState(false);
-  const busy = isOperationActive(host.lastOperation?.state);
+  const busy = busyProblem(host, true) !== undefined;
   const held = heldRefusal(host);
   const why =
     host.phase === 'Claimed'

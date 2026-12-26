@@ -76,13 +76,21 @@ export function applyHostEvent(qc: QueryClient, ev: WatchEvent<Host>): void {
   }
 }
 
+/** What the counts of an account go by, of one host: its acquisition, and where its server is, seen from the rescue system. */
+function countedAs(host: Host): string {
+  const gone = host.phase === 'Archived' || host.phase === 'Missing';
+  // (an archived server may still let an old key in)
+  return [countsNotAcquired(host), gone, host.rescue?.state, host.rescue?.runs].join(' ');
+}
+
 /**
- * Whether a host event may change how many of its account's hosts their
- * acquisition keeps from being Available: accounts carry that count, and
- * a host's change sends no account event. To be asked before the event is
- * applied; a host no cache has may have changed.
+ * Whether a host event may change what its account says of its hosts (how
+ * many their acquisition keeps from being Available, where their servers are,
+ * which of them an old key opens): accounts carry those counts, and a host's
+ * change sends no account event. To be asked before the event is applied; a
+ * host no cache has may have changed.
  */
-export function changesNotAcquired(qc: QueryClient, ev: WatchEvent<Host>): boolean {
+export function changesAccountCounts(qc: QueryClient, ev: WatchEvent<Host>): boolean {
   const { namespace, name } = ev.object;
   const before =
     qc.getQueryData<HostDetail>(qk.host(namespace, name)) ??
@@ -91,7 +99,7 @@ export function changesNotAcquired(qc: QueryClient, ev: WatchEvent<Host>): boole
       .flatMap(([, list]) => list?.items ?? [])
       .find((h) => sameObject(h, ev.object));
   if (!before) return true;
-  return countsNotAcquired(before) !== (ev.type !== 'DELETED' && countsNotAcquired(ev.object));
+  return ev.type === 'DELETED' ? countsNotAcquired(before) || before.rescue !== null : countedAs(before) !== countedAs(ev.object);
 }
 
 /** Applies an account event to the cached account lists. */
@@ -242,7 +250,7 @@ export class LiveConnection {
       case 'host': {
         const ev = parse<WatchEvent<Host>>(m.data);
         if (!ev) return;
-        this.countsDirty ||= changesNotAcquired(qc, ev);
+        this.countsDirty ||= changesAccountCounts(qc, ev);
         applyHostEvent(qc, ev);
         this.scheduleRefresh(false);
         break;

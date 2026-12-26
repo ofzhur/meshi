@@ -10,6 +10,7 @@ import type { Account } from '../../api/types';
 import { info } from '../../test/fixtures';
 import { createMockState, mutations, syncAcquisition, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
+import { RESCUE_BOX } from './RescueFields';
 
 const BOX = 'Acquire hosts before they are Available';
 
@@ -53,6 +54,10 @@ describe('the acquisition setting of a new account', () => {
     const state = createMockState();
     const { user } = await openAccounts({ state });
     const dialog = await startAdd(user, 'cloud-new');
+    // It has a box of its own only where the servers are not to wait in the rescue system, which takes it along.
+    expect(within(dialog).getByRole('checkbox', { name: RESCUE_BOX })).toBeChecked();
+    expect(within(dialog).queryByRole('checkbox', { name: BOX })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('checkbox', { name: RESCUE_BOX }));
     const box = within(dialog).getByRole('checkbox', { name: BOX });
     expect(box).toBeChecked();
     expect(box).toHaveAccessibleDescription(
@@ -81,6 +86,7 @@ describe('the acquisition setting of a new account', () => {
       overrides: [http.get('*/api/v1/info', () => HttpResponse.json({ ...info(), acquisitionDefault: false }))],
     });
     const dialog = await startAdd(user, 'cloud-new');
+    expect(within(dialog).getByRole('checkbox', { name: RESCUE_BOX })).not.toBeChecked();
     const box = within(dialog).getByRole('checkbox', { name: BOX });
     expect(box).not.toBeChecked();
     await user.click(box);

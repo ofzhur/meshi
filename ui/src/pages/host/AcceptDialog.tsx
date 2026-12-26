@@ -14,6 +14,18 @@ import { Field, Input } from '../../components/ui/form';
 import { useToast } from '../../components/ui/toast-context';
 import { acquisitionLabel, byteLength, checkAcceptNote, MAX_ACCEPT_NOTE } from '../../lib/acquisition';
 import { hostTitle } from '../../lib/host';
+import { endsNewServer } from '../../lib/newServers';
+import { rescueRequired } from '../../lib/waiting';
+
+/** What a host is after it was accepted: the rest of the sentence, and what else its account asks for. */
+function becomes(host: HostDetail): string {
+  if (!rescueRequired(host)) {
+    return ': it becomes Available unless it is in maintenance, held, claimed or Missing, or its details were not read yet.';
+  }
+  const waits = '. That does not make it Available: its account says that it is only while its server waits in the rescue system';
+  if (!host.ipv4) return `${waits}, and without an IPv4 address it cannot.`;
+  return host.rescue?.state === 'Ready' ? `${waits}, with nothing to decide about its disks.` : `${waits}. Make it ready for an install then.`;
+}
 
 /** Asks why a host is taken as it is, and accepts it. */
 export function AcceptDialog({ host, onClose }: { host: HostDetail; onClose: () => void }) {
@@ -53,7 +65,7 @@ export function AcceptDialog({ host, onClose }: { host: HostDetail; onClose: () 
       onClose={onClose}
       busy={accept.isPending}
       title={`Accept ${hostTitle(host)}?`}
-      description="The host counts as acquired as it is, without an acquisition that went through: it becomes Available unless it is in maintenance, held, claimed or Missing, or its details were not read yet. Who accepted it and the note are recorded in the host's history and in the audit log."
+      description={`The host counts as acquired as it is, without an acquisition that went through${becomes(host)} Who accepted it and the note are recorded in the host's history and in the audit log. ${endsNewServer(host, 'accept')}`.trim()}
       onSubmit={submit}
       footer={
         <>

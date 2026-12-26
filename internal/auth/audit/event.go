@@ -122,7 +122,7 @@ const (
 
 	// Operations on hosts that ended, recorded by the host controller
 	// (actor meshi:host-controller) when the host's history records
-	// them: action, operationID, requestedBy, force, params, the message
+	// them: action, operationID, requestedBy, reason, force, params, the message
 	// and, for an operation of several steps, the step it ended at and
 	// how its cleanup went.
 	OperationSucceeded = "operation.succeeded"
@@ -161,6 +161,10 @@ const (
 	// DatabaseKeyRotated is a new key for the secrets in the database, with
 	// the ids of the new key and of those that went.
 	DatabaseKeyRotated = "database.key.rotated"
+	// DatabaseKeyForgotten is a lost key of the database: the secrets that
+	// only it could open are deleted. It has the ids of the lost key and of
+	// a new one, how many secrets went, and the copy from before.
+	DatabaseKeyForgotten = "database.key.forgotten"
 )
 
 // Events are every event name.
@@ -180,7 +184,7 @@ var Events = []string{
 	OperationSucceeded, OperationFailed, OperationCancelled,
 	AccountKeyRegistered,
 	DisksDecided, DisksDecisionRemoved,
-	SecretSet, HostKeyForgotten, DatabaseRestored, DatabaseKeyRotated,
+	SecretSet, HostKeyForgotten, DatabaseRestored, DatabaseKeyRotated, DatabaseKeyForgotten,
 }
 
 // Event is one line of the audit log.

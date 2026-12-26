@@ -56,7 +56,9 @@ start](#quick-start) begins with the choice.
   on its disks waits until somebody decides: keep the data and replace
   the system, choose disk by disk, erase everything, or leave it alone,
   seeing what is gone and what stays.
-  The decision is stored and can be taken back; it starts nothing.
+  The decision is stored and can be taken back; it starts nothing. Only
+  for a new server that nobody has used may an account decide this ahead
+  (below).
 - **Installs an operating system** on a server outside any cluster,
   when a person asks for it on the host's page: it erases only what the
   decision about the disks lists, checks once more in the rescue system
@@ -69,7 +71,16 @@ start](#quick-start) begins with the choice.
   passes or somebody accepts it. The servers an account has when you add
   it are yours to look at first: meshi logs in to none of them before
   somebody asks for it. A server it cannot log in to it looks
-  at in the ISP's rescue system, when somebody asks for that.
+  at in the ISP's rescue system, when somebody asks for that. An account
+  can want more, and one that you add in the UI does unless you untick it:
+  its hosts are `Available` only while their servers wait in that rescue
+  system, ready for an install. meshi moves a server back there that restarts.
+  Unless you untick that too, meshi also restarts new servers into it by
+  itself: those that you order with the account's key, with a fresh system
+  that nobody has used and nothing else on their disks. That system may be
+  erased then. With this last part all of it is built. It was tried on a
+  server of Hetzner Cloud; one ordered at Hetzner Robot [is still to
+  come](docs/roadmap.md#acquisition-before-available).
 - **Leaves servers alone.** Mark a server that is in use, with a note
   that says why: its host is `Held`, and no cluster can claim it, until
   somebody with the permission releases it.
@@ -177,12 +188,13 @@ yet, or back
 changes adds the accounts again. meshi finds the servers again, but the
 labels, the notes, the prices and the history of the hosts stay behind.
 
-> **Which release?** The newest is v0.1.0-rc.4, a pre-release, the first
-> that installs operating systems. The packages, the files for Docker
-> Compose and the binaries are in the
+> **Which release?** The newest is v0.1.0-rc.5, a pre-release. What is new in
+> it was tried on servers of Hetzner Cloud, but on none of Hetzner Robot yet:
+> there, begin with a server that nobody needs. The packages, the files for
+> Docker Compose and the binaries are in the
 > [releases](https://github.com/ofzhur/meshi/releases) from v0.1.0-rc.2 on;
 > v0.1.0-rc.1 runs on Kubernetes only. Helm takes a pre-release only by its
-> version: add `--version 0.1.0-rc.4` to the command below. You can also
+> version: add `--version 0.1.0-rc.5` to the command below. You can also
 > [build all of it yourself](docs/install.md#build-them-yourself).
 
 ### With Helm
@@ -384,9 +396,13 @@ cloud-main-100002    worker-01   cloud-main   203.0.113.12   ccx33       nbg1   
 robot-main-2345678   worker-07   robot-main   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   1m
 ```
 
-The hosts of an account added in the UI stay `Pending` until meshi
-could log in to their servers: put the account's public key on them, or
-see the [other ways](docs/accounts.md#from-a-new-account-to-available-hosts).
+The hosts of an account added in the UI stay `Pending` until somebody made their
+servers ready for an install: each one then waits in the ISP's rescue system, and its old
+system is stopped. Leave the servers alone that are in use. meshi [does it by
+itself](docs/accounts.md#new-servers-by-themselves) with the servers that you order later
+with the account's key, unless you untick that. An account can also do
+without all of it ([from a new account to Available
+hosts](docs/accounts.md#from-a-new-account-to-available-hosts)).
 
 [Getting started](docs/getting-started.md) walks through this step by
 step; [Cluster API](docs/cluster-api.md) does the same with clusterctl
