@@ -69,6 +69,9 @@ type User struct {
 // UserList is the answer of GET /api/v1/users.
 type UserList struct {
 	Items []User `json:"items"`
+	// OnlyManager says that the caller is the one person who can manage
+	// access. It is there for them alone.
+	OnlyManager bool `json:"onlyManager,omitempty"`
 }
 
 // UserCreated is the answer of POST /api/v1/users: the user and its
@@ -171,7 +174,8 @@ func (s *Service) liveUsers(ctx context.Context) ([]authv1alpha1.MeshiUser, erro
 	return l.Items, nil
 }
 
-// handleListUsers answers GET /api/v1/users: every user, by name.
+// handleListUsers answers GET /api/v1/users: every user, by name, and for the
+// one person who can manage access that they are alone with it.
 func (s *Service) handleListUsers(w http.ResponseWriter, r *http.Request) error {
 	users, err := s.listUsers(r.Context())
 	if err != nil {
@@ -185,8 +189,20 @@ func (s *Service) handleListUsers(w http.ResponseWriter, r *http.Request) error 
 			out.Items = append(out.Items, s.userOf(r.Context(), &users[i], snap, now))
 		}
 	}
+	out.OnlyManager = s.onlyManager(r, users, snap, now)
 	writeJSON(w, http.StatusOK, out)
 	return nil
+}
+
+// onlyManager says whether whoever sent r is the one of users who can manage
+// access (local.Settings.OnlyManager, which is false for who cannot).
+func (s *Service) onlyManager(r *http.Request, users []authv1alpha1.MeshiUser, snap *authz.Snapshot, now time.Time) bool {
+	p, err := caller(r)
+	if err != nil {
+		return false
+	}
+	i := slices.IndexFunc(users, func(u authv1alpha1.MeshiUser) bool { return u.UID == p.UserUID })
+	return i >= 0 && local.SettingsFrom(s.config()).OnlyManager(&users[i], p.Groups, snap, users, now)
 }
 
 // handleGetUser answers GET /api/v1/users/{name}.

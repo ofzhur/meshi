@@ -758,6 +758,7 @@ export function handlers(state: MockState) {
             ...(methods?.local ? ['local'] : []),
             ...(methods?.identityProviders.length ? ['oidc'] : []),
           ],
+          ...(state.auth.people && caller.principal.name === 'token:admin' ? { people: state.auth.people } : {}),
         },
       });
     }),

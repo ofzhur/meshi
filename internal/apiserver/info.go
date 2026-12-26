@@ -79,6 +79,9 @@ type InfoAuth struct {
 	// BelowFloor are the settings of auth.yaml weaker than their floor,
 	// for principals with access.read only.
 	BelowFloor []config.BelowFloor `json:"belowFloor,omitempty"`
+	// People says how people get accounts of their own here, for the shared
+	// admin token only.
+	People *PeopleSetup `json:"people,omitempty"`
 }
 
 // writePermissions are the permissions that change something; a
@@ -249,7 +252,7 @@ func roleOf(p *authz.Principal) string {
 func (s *Server) infoAuth(r *http.Request, p *authz.Principal) InfoAuth {
 	site := s.site.Load()
 	c := site.config
-	out := InfoAuth{Methods: []string{}}
+	out := InfoAuth{Methods: []string{}, People: s.peopleSetup(r, p, site)}
 	if s.opts.AuthMode == AuthModeNone {
 		out.Methods = append(out.Methods, string(authz.MethodNone))
 	} else {

@@ -14,6 +14,7 @@ import {
   type AuthMethods,
   type FactorProof,
   type FactorTicket,
+  type PeopleSetup,
   type Permission,
   type PermissionMap,
   type PrincipalInfo,
@@ -30,6 +31,13 @@ export const VIEWER_TOKEN = 'vitest-viewer-token-for-the-mock-api-only';
 
 /** The TOTP code the fake accepts, for every user and every enrolment. */
 export const TOTP_CODE = '123456';
+/** A code of the same app four minutes ago: only an enrolment says so. */
+export const EARLIER_CODE = '246810';
+/** What the API says to it. */
+export const CLOCK_MESSAGE =
+  'The code does not match now: it was right 4 minutes ago. If your app shows it at this moment, your phone and this server are about 4 minutes apart. The server has 14:02:10 UTC. Set the clock that is wrong, then type the code your app shows.';
+/** How many codes meshi takes in one set-up of an app by somebody who is signed in. */
+export const NEW_APP_CODES = 10;
 /** The TOTP secret every enrolment shows. */
 export const TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 
@@ -77,11 +85,15 @@ export interface MockStep {
   recovered?: boolean;
   /** The page value of the step, wanted with methods.pageValue. */
   page?: string;
+  /** The codes a signed-in user has sent in this set-up of an app: meshi takes NEW_APP_CODES. */
+  codes?: number;
 }
 
 export interface MockAuth {
   /** GET /api/v1/auth/methods; null answers 404 (a server without sign-in sessions). */
   methods: AuthMethods | null;
+  /** What GET /api/v1/info says to the admin token of how people get accounts; null for nothing. */
+  people: PeopleSetup | null;
   /** With local users: whether every user needs TOTP. */
   mfaRequired: boolean;
   users: MockUser[];
@@ -177,6 +189,7 @@ export function sessionMethods(): AuthMethods {
 export function createMockAuth(): MockAuth {
   return {
     methods: TOKEN_METHODS,
+    people: null,
     mfaRequired: true,
     users: mockUsers(),
     cookie: null,
@@ -482,6 +495,11 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
     user.recoveryCodes.splice(i, 1);
     return true;
   };
+  /** The 401 of a code that does not confirm a new app. */
+  const wrongNewCode = (body: unknown) =>
+    (body as { code?: string } | undefined)?.code === EARLIER_CODE
+      ? apiError(401, 'invalid_credentials', CLOCK_MESSAGE, { reason: 'clock' })
+      : apiError(401, 'invalid_credentials', 'The code is not right.');
   const enrollment = (user: MockUser) => ({
     secret: TOTP_SECRET,
     otpauthURI: `otpauth://totp/meshi:${user.name}?secret=${TOTP_SECRET}&issuer=meshi`,
@@ -556,9 +574,7 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
       if (refused) return refused;
       const at = stepUser('mfa-enrollment', request);
       if (!at?.user) return apiError(401, 'invalid_session', 'no sign-in under way');
-      if ((body as { code?: string } | undefined)?.code !== TOTP_CODE) {
-        return apiError(401, 'invalid_credentials', 'The code is not right.');
-      }
+      if ((body as { code?: string } | undefined)?.code !== TOTP_CODE) return wrongNewCode(body);
       const user = at.user;
       user.totp = TOTP_CODE;
       return afterSecondFactor(user, false, { recoveryCodes: newCodes(user, 'rc') });
@@ -659,9 +675,11 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
       if (!caller) return refused;
       const user = localUserOf(caller);
       if (!user || auth.step?.user !== user.name) return apiError(409, 'conflict', 'no enrolment under way');
-      if ((body as { code?: string } | undefined)?.code !== TOTP_CODE) {
-        return apiError(401, 'invalid_credentials', 'The code is not right.');
+      auth.step.codes = (auth.step.codes ?? 0) + 1;
+      if (auth.step.codes > NEW_APP_CODES) {
+        return apiError(409, 'conflict', 'meshi takes no more than 10 codes in one set-up of an app.', { reason: 'too_many_codes' });
       }
+      if ((body as { code?: string } | undefined)?.code !== TOTP_CODE) return wrongNewCode(body);
       auth.step = null;
       auth.newAppTicket = null;
       user.totp = TOTP_CODE;

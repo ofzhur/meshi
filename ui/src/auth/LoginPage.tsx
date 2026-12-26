@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { ChevronRight, CircleAlert, ExternalLink, Eye, EyeOff, KeyRound, LogIn } from 'lucide-react';
+import { ChevronRight, CircleAlert, Eye, EyeOff, KeyRound, LogIn } from 'lucide-react';
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../api/client';
 import type { MfaAnswer, SignInStep, TotpEnrollment } from '../api/types';
@@ -14,8 +14,9 @@ import { fieldAria } from '../components/ui/field';
 import { Field, Input } from '../components/ui/form';
 import { ToastContext } from '../components/ui/toast-context';
 import { cn } from '../lib/util';
+import { AccountsAt, AddressLink, Elsewhere } from './AccountsAt';
 import { useSignIn } from './auth-context';
-import { GENERIC_SIGN_IN_FAILURE, signInErrorText, signInFailure, STEP_EXPIRED } from './errors';
+import { GENERIC_SIGN_IN_FAILURE, newAppCodeProblem, signInErrorText, signInFailure, STEP_EXPIRED } from './errors';
 import { MfaStep } from './MfaStep';
 import { RecoveryCodesView, TotpSetup } from './MfaEnrollment';
 import { NEW_APP_MS } from './newApp';
@@ -63,7 +64,8 @@ export function LoginPage() {
   const sessions = methods?.sessions === true;
   // The way to publicURL, for what does not work at this address.
   const providersAt = providersURL(methods);
-  const elsewhere = otherHostURL(methods) ?? providersAt;
+  const accountsAt = otherHostURL(methods);
+  const elsewhere = accountsAt ?? providersAt;
   const providers = (sessions && !providersAt && methods?.identityProviders) || [];
   const local = (sessions && methods?.local) || null;
   // The token field: as the server says, which hides it where no shared token
@@ -71,6 +73,7 @@ export function LoginPage() {
   const tokenShown = !methods || methods.tokens;
   const exchanged = tokenBecomesSession(methods);
   const somethingElse = local !== null || providers.length > 0;
+  const alone = !tokenShown && !somethingElse;
 
   const [provider] = useState(() => (s.signInError ? rememberedProvider(methods?.identityProviders) : null));
   useEffect(() => forgetRememberedProvider(), []);
@@ -158,9 +161,8 @@ export function LoginPage() {
       setStep({ kind: 'codes', codes: answer.recoveryCodes, after: { next: answer.next, factor: answer.factor } });
       return null;
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401 && err.code === 'invalid_credentials') {
-        return 'The code is not right. Check that the time on your phone is right, and enter the newest code.';
-      }
+      const wrong = newAppCodeProblem(err);
+      if (wrong) return wrong;
       if (err instanceof ApiError && (err.status === 401 || err.status === 429)) {
         backToStart(signInFailure(err, 'code'));
         return null;
@@ -230,16 +232,13 @@ export function LoginPage() {
             ) : (
               <TokenForm exchanged={exchanged} label="Sign in" autoFocus />
             ))}
-          {elsewhere && (
-            <p className="mt-5 border-t border-border pt-4 text-sm text-muted">
-              Sign in with {providersAt ? OR.format((methods?.identityProviders ?? []).map((p) => p.displayName)) : 'an account'} at{' '}
-              <a href={elsewhere.href} className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline">
-                {elsewhere.href.replace(/\/$/, '')}
-                <ExternalLink className="size-3" aria-hidden />
-              </a>
-            </p>
+          {accountsAt && <AccountsAt url={accountsAt} alone={alone} />}
+          {providersAt && (
+            <Elsewhere alone={alone}>
+              Sign in with {OR.format((methods?.identityProviders ?? []).map((p) => p.displayName))} at <AddressLink url={providersAt} />
+            </Elsewhere>
           )}
-          {!tokenShown && !somethingElse && !elsewhere && (
+          {alone && !elsewhere && (
             <p className="text-sm text-muted">
               Nobody can sign in here yet: neither users nor a shared token is set up for this page. meshi&apos;s log says why.
             </p>
@@ -280,7 +279,7 @@ export function LoginPage() {
             {step.kind !== 'start' ? (
               <h2 className="mb-4 text-base font-semibold">{STEP_TITLES[step.kind]}</h2>
             ) : (
-              sessions && <h2 className="mb-4 text-center text-base font-semibold">Sign in to meshi</h2>
+              (sessions || alone) && <h2 className="mb-4 text-center text-base font-semibold">Sign in to meshi</h2>
             )}
             {s.notice && step.kind === 'start' && (
               <p
@@ -458,9 +457,13 @@ function TokenForm({ exchanged, label, autoFocus }: { exchanged: boolean; label:
   };
 
   const tokenId = `${id}-token`;
-  const help = exchanged
-    ? 'The admin or viewer token from the meshi tokens Secret. meshi makes a session of it and does not keep the token.'
-    : 'The admin or viewer token from the meshi tokens Secret. It is kept for this browser tab only.';
+  const help = (
+    <>
+      The admin or viewer token of this meshi: from its tokens Secret on Kubernetes, else as{' '}
+      <code className="font-mono">meshi token show admin</code> prints it where meshi runs.{' '}
+      {exchanged ? 'meshi makes a session of it and does not keep the token.' : 'It is kept for this browser tab only.'}
+    </>
+  );
   return (
     <form
       noValidate

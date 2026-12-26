@@ -194,6 +194,7 @@ func TestAdminPermissions(t *testing.T) {
 		{http.MethodDelete, "/api/v1/rolebindings/viewers", nil, authz.AccessManage, 409},
 		{http.MethodGet, "/api/v1/identity-providers", nil, authz.AccessRead, 200},
 		{http.MethodGet, "/api/v1/identity-providers/corp/test", nil, authz.AccessManage, 404},
+		{http.MethodGet, "/api/v1/auth/settings", nil, authz.AccessRead, 200},
 		{http.MethodGet, "/api/v1/roles", nil, authz.Authenticated, 200},
 		{http.MethodGet, "/api/v1/sessions", nil, authz.Authenticated, 200},
 		{http.MethodDelete, "/api/v1/sessions/nope", nil, authz.Authenticated, 404},

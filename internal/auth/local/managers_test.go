@@ -146,6 +146,93 @@ func TestLastManagerStaysActive(t *testing.T) {
 	}
 }
 
+// TestOnlyManager: whoever is alone hears it, and nobody who may not be: with a
+// group that manages access, somebody whom meshi has not seen can be in it.
+func TestOnlyManager(t *testing.T) {
+	set, _ := managers(t)
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	then := metav1.NewTime(now.Add(-day))
+	user := func(name string, change func(u *authv1alpha1.MeshiUser)) authv1alpha1.MeshiUser {
+		u := authv1alpha1.MeshiUser{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNS, UID: types.UID(name + "-uid"), CreationTimestamp: metav1.NewTime(now.Add(-1000 * day))},
+			Spec:       authv1alpha1.MeshiUserSpec{Type: authv1alpha1.UserLocal},
+			Status:     authv1alpha1.MeshiUserStatus{LastSignIn: &authv1alpha1.SignInRecord{Time: then}, Password: &authv1alpha1.PasswordStatus{ChangedAt: &then}},
+		}
+		if change != nil {
+			change(&u)
+		}
+		return u
+	}
+	corp := func(subject, email, groups string) func(u *authv1alpha1.MeshiUser) {
+		return func(u *authv1alpha1.MeshiUser) {
+			u.Spec = authv1alpha1.MeshiUserSpec{Type: authv1alpha1.UserExternal, External: &authv1alpha1.ExternalIdentity{Provider: "corp", Subject: subject, Email: email}}
+			u.Status.Password = nil
+			u.Annotations = map[string]string{authv1alpha1.AnnotationSignInGroups: groups}
+		}
+	}
+	named := func(name string) authv1alpha1.Subject {
+		return authv1alpha1.Subject{Kind: authv1alpha1.SubjectUser, Name: name}
+	}
+	at := func(kind authv1alpha1.SubjectKind, provider, name string) authv1alpha1.Subject {
+		return authv1alpha1.Subject{Kind: kind, Provider: provider, Name: name}
+	}
+	over := now.Add(-time.Hour)
+	admin := user("admin", nil)
+	for _, c := range []struct {
+		name string
+		u    authv1alpha1.MeshiUser
+		// groups are those of u's session.
+		groups []string
+		more   []authv1alpha1.MeshiUser
+		also   []authv1alpha1.Subject
+		until  *time.Time
+		only   bool
+	}{
+		{name: "alone", u: admin, only: true},
+		{name: "beside a viewer", u: admin, more: []authv1alpha1.MeshiUser{user("victor", nil)}, only: true},
+		{name: "no manager", u: user("victor", nil)},
+		{name: "beside a manager", u: admin, more: []authv1alpha1.MeshiUser{user("olga", nil)}, also: []authv1alpha1.Subject{named("olga")}},
+		{name: "beside a manager with a one-time password", u: admin, also: []authv1alpha1.Subject{named("olga")}, more: []authv1alpha1.MeshiUser{user("olga", func(u *authv1alpha1.MeshiUser) {
+			u.Status.LastSignIn, u.CreationTimestamp = nil, then
+			u.Status.Password.MustChange, u.Status.Password.ExpiresAt = true, &metav1.Time{Time: now.Add(time.Hour)}
+		})}},
+		{name: "beside a name without a user", u: admin, also: []authv1alpha1.Subject{named("olga")}, only: true},
+		{name: "beside a disabled manager", u: admin, also: []authv1alpha1.Subject{named("olga")}, only: true,
+			more: []authv1alpha1.MeshiUser{user("olga", func(u *authv1alpha1.MeshiUser) { u.Spec.Disabled = true })}},
+		{name: "beside an inactive manager", u: admin, also: []authv1alpha1.Subject{named("olga")}, only: true,
+			more: []authv1alpha1.MeshiUser{user("olga", func(u *authv1alpha1.MeshiUser) { u.Status.LastSignIn.Time = metav1.NewTime(now.Add(-91 * day)) })}},
+		{name: "beside a manager whose role has expired", u: admin, more: []authv1alpha1.MeshiUser{user("olga", nil)}, also: []authv1alpha1.Subject{named("olga")}, until: &over, only: true},
+		{name: "beside a group that manages", u: admin, also: []authv1alpha1.Subject{at(authv1alpha1.SubjectGroup, "corp", "managers")}},
+		{name: "beside a group whose role has expired", u: admin, also: []authv1alpha1.Subject{at(authv1alpha1.SubjectGroup, "corp", "managers")}, until: &over, only: true},
+		{name: "beside a group of a provider that is gone", u: admin, also: []authv1alpha1.Subject{at(authv1alpha1.SubjectGroup, "other", "managers")}, only: true},
+		{name: "beside an email that nobody has used", u: admin, also: []authv1alpha1.Subject{at(authv1alpha1.SubjectEmail, "corp", "olga@example.com")}},
+		{name: "beside a subject that nobody has used", u: admin, also: []authv1alpha1.Subject{at(authv1alpha1.SubjectSubject, "corp", "4711")}},
+		{name: "beside a subject who is disabled", u: admin, also: []authv1alpha1.Subject{at(authv1alpha1.SubjectSubject, "corp", "4711")}, only: true, more: []authv1alpha1.MeshiUser{user("corp-1", func(u *authv1alpha1.MeshiUser) {
+			corp("4711", "", "[]")(u)
+			u.Spec.Disabled = true
+		})}},
+		{name: "by their own subject", u: user("corp-1", corp("4711", "", "[]")), also: []authv1alpha1.Subject{at(authv1alpha1.SubjectSubject, "corp", "4711")}, only: true},
+		{name: "by their own email", u: user("corp-1", corp("4711", "olga@example.com", "[]")), also: []authv1alpha1.Subject{at(authv1alpha1.SubjectEmail, "corp", "Olga@example.com")}, only: true},
+		{name: "by a group of theirs", u: user("corp-1", corp("4711", "", `["managers"]`)), groups: []string{"managers"}, also: []authv1alpha1.Subject{at(authv1alpha1.SubjectGroup, "corp", "managers")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			all := []string{authz.AllNamespaces}
+			snap := authz.NewSnapshot([]authz.Binding{
+				{Name: "admin", Role: authz.RoleUserAdmin, Namespaces: all, Subjects: []authv1alpha1.Subject{named("admin")}},
+				{Name: "also", Role: authz.RoleUserAdmin, Namespaces: all, Subjects: c.also, ExpiresAt: c.until},
+				{Name: "viewers", Role: authz.RoleViewer, Namespaces: all, Subjects: []authv1alpha1.Subject{named("victor"), at(authv1alpha1.SubjectGroup, "corp", "everybody")}},
+			}, set.providers)
+			users := append([]authv1alpha1.MeshiUser{c.u}, c.more...)
+			if only := set.OnlyManager(&c.u, c.groups, snap, users, now); only != c.only {
+				t.Errorf("the only one: %v, want %v", only, c.only)
+			}
+			if set.OnlyManager(&c.u, c.groups, nil, users, now) {
+				t.Error("without bindings somebody manages access")
+			}
+		})
+	}
+}
+
 func TestSignInGroups(t *testing.T) {
 	_, snap := managers(t)
 	for _, c := range []struct {

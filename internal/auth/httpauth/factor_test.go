@@ -952,6 +952,10 @@ func (b *browser) via(handler http.Handler, target string, body any) *httptest.R
 
 // atOnce sends n requests for a ticket at once, and counts the answers.
 func (b *browser) atOnce(n int, body func(i int) any) map[int]int {
+	return b.atOnceTo(factorPath, n, body)
+}
+
+func (b *browser) atOnceTo(target string, n int, body func(i int) any) map[int]int {
 	var (
 		mu  sync.Mutex
 		wg  sync.WaitGroup
@@ -966,7 +970,7 @@ func (b *browser) atOnce(n int, body func(i int) any) map[int]int {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rr := c.post(factorPath, body(i))
+			rr := c.post(target, body(i))
 			mu.Lock()
 			defer mu.Unlock()
 			out[rr.Code]++

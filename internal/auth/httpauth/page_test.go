@@ -332,6 +332,11 @@ func TestNamesOfThisMachine(t *testing.T) {
 	if m := decode[AuthMethods](t, b.get("/api/v1/auth/methods")); m.Sessions {
 		t.Errorf("an https publicURL: %+v", m)
 	}
+	rr := b.post("/api/v1/auth/login/password", map[string]string{"username": "root", "password": rootPassword})
+	if body := rr.Body.String(); !strings.Contains(body, `open meshi at `+publicHTTPS+`"`) {
+		t.Errorf("an https publicURL: %s", body)
+	}
+	expectStatus(t, rr, http.StatusNotFound)
 }
 
 // TestBuiltInAtEveryPort: nobody has written the publicURL of the settings that
@@ -358,7 +363,7 @@ func TestBuiltInAtEveryPort(t *testing.T) {
 		b := h.browser()
 		b.host = host
 		rr := b.post("/api/v1/auth/login/password", map[string]string{"username": "root", "password": rootPassword})
-		if body := rr.Body.String(); !strings.Contains(body, "open meshi at http://127.0.0.1:8080") || b.sessionCookie() != "" {
+		if body := rr.Body.String(); !strings.Contains(body, "open meshi at http://127.0.0.1:8080, on a machine where that leads to meshi") || b.sessionCookie() != "" {
 			t.Errorf("%s: %s", host, body)
 		}
 		expectStatus(t, rr, http.StatusNotFound)

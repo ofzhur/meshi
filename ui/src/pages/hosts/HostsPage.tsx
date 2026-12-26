@@ -35,6 +35,7 @@ import { NotReadyNotice } from './NotReadyNotice';
 import { BULK_PERMISSIONS, canInList, HOST_WRITE_PERMISSIONS, readOnlyHere } from './permissions';
 import { ReadOnlyBadge } from './ReadOnlyBadge';
 import { RescueQuestions } from './RescueQuestions';
+import { SharedTokenNote } from './SharedTokenNote';
 import { SummaryCards } from './SummaryCards';
 
 const COLUMNS_KEY = 'meshi.hosts.columns';
@@ -206,6 +207,7 @@ export function HostsPage() {
         onTogglePhase={(p: HostPhase) => setFilters({ ...filters, phase: toggleValue(filters.phase, p) })}
       />
 
+      <SharedTokenNote onClosed={() => headingRef.current?.focus()} />
       <RescueQuestions namespace={ns} onAnswered={() => headingRef.current?.focus()} />
       <NotReadyNotice namespace={ns} />
 

@@ -236,6 +236,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		UI:                  uiFiles,
 		Version:             version.Version,
 		Storage:             storage,
+		People:              opts.peopleSetup(),
 		Dial:                opts.dial,
 		Log:                 log.WithName("api"),
 

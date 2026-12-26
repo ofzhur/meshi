@@ -177,7 +177,7 @@ func (s *Service) signedInUser(ctx context.Context, p *authz.Principal) (*authv1
 
 // factorWay says how the person of p, whose user is u, can prove their second
 // factor again (FactorByCode or FactorBySignIn), or why they cannot. It is the
-// one place that knows.
+// one place that knows, with providerFactor.
 func (s *Service) factorWay(r *http.Request, c *config.Config, p *authz.Principal, u *authv1alpha1.MeshiUser) (way, why string, err error) {
 	switch {
 	case p.Kind == authz.KindToken:
@@ -200,14 +200,25 @@ func (s *Service) factorWay(r *http.Request, c *config.Config, p *authz.Principa
 	switch {
 	case !ok && p.MFA:
 		return "", FactorProviderGone, nil
-	case !ok || rp.Preset == config.PresetGitHub || rp.Preset == config.PresetGoogle:
+	case !ok:
 		return "", FactorProvider, nil
-	case rp.MaxAuthAge <= 0:
-		return "", FactorNoMaxAuthAge, nil
-	case !p.MFA:
+	}
+	if way, why = providerFactor(rp); why == "" && !p.MFA {
 		return "", FactorNotShown, nil
 	}
-	return FactorBySignIn, "", nil
+	return way, why, nil
+}
+
+// providerFactor says how whoever signed in at rp can prove their second factor
+// again, or why nobody there can, whatever their sign-in was.
+func providerFactor(rp *config.ResolvedProvider) (way, why string) {
+	switch {
+	case rp.Preset == config.PresetGitHub || rp.Preset == config.PresetGoogle:
+		return "", FactorProvider
+	case rp.MaxAuthAge <= 0:
+		return "", FactorNoMaxAuthAge
+	}
+	return FactorBySignIn, ""
 }
 
 // CheckFactor is nil when r carries a ticket of p that holds. Else it is the

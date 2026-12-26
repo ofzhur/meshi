@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from '@playwright/test';
-import { VIEWER_TOKEN } from './env';
+import { ADMIN_TOKEN, VIEWER_TOKEN } from './env';
 import { hostRows, signIn } from './helpers';
 
 test('an admin signs in, sees the inventory and signs out', async ({ page }) => {
@@ -49,10 +49,35 @@ test('a token the API does not know is refused', async ({ page }) => {
   await expect(page.getByTestId('role-badge')).toHaveCount(0);
 });
 
+test('the admin token reads once how people get accounts here, and can close it for good', async ({ page }) => {
+  const info = await page.request.get('/api/v1/info', { headers: { Authorization: `Bearer ${ADMIN_TOKEN}` } });
+  const { storage } = (await info.json()) as { storage: string };
+  // The way of this meshi: the flag where it has a database, the chart's value on Kubernetes.
+  const way = storage === 'kubernetes' ? 'api.auth.signIn: two-factor' : '--sign-in=two-factor';
+
+  await signIn(page);
+  const note = page.getByTestId('token-note');
+  await expect(note).toContainText('This is the shared admin token: no name, no second factor.');
+  await expect(note).toContainText(way);
+  await note.getByRole('button', { name: 'Close, and do not show it again' }).click();
+  await expect(note).toHaveCount(0);
+  await page.reload();
+  await hostRows(page);
+  await expect(note).toHaveCount(0);
+
+  // It stays behind the badge.
+  await page.getByRole('button', { name: 'admin: about this token' }).click();
+  const dialog = page.getByRole('dialog', { name: 'The shared admin token' });
+  await expect(dialog).toContainText(way);
+  await dialog.getByRole('button', { name: 'Close' }).last().click();
+  await expect(dialog).toHaveCount(0);
+});
+
 test('a viewer sees everything and can change nothing', async ({ page }) => {
   await signIn(page, VIEWER_TOKEN);
   await expect(page.getByTestId('role-badge')).toHaveText('viewer');
   await expect(page.getByTestId('read-only-badge')).toBeVisible();
+  await expect(page.getByTestId('token-note')).toHaveCount(0);
 
   // Hosts: no selection, so no bulk actions.
   const rows = await hostRows(page);

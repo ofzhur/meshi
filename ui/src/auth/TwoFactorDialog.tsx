@@ -15,7 +15,7 @@ import { useToast } from '../components/ui/toast-context';
 import { PROJECT_URL } from '../lib/project';
 import { useAuth } from './auth-context';
 import { cleanCode, isTotpCode } from './codes';
-import { signInFailure } from './errors';
+import { newAppCodeProblem, signInFailure } from './errors';
 import { RecoveryCodesView, TotpSetup } from './MfaEnrollment';
 import { clockTime, STEP_MINUTES, storedNewApp, storeNewApp, type NewAppOffer } from './newApp';
 import { PasswordInput } from './PasswordInput';
@@ -23,11 +23,14 @@ import { PasswordInput } from './PasswordInput';
 type Later =
   | { kind: 'setup'; enrollment: TotpEnrollment }
   | { kind: 'codes'; codes: string[]; after: 'setup' | 'new-codes' };
-/** over: the time for the new app ran out. */
-type Stage = { kind: 'confirm'; over?: boolean } | Later;
+/** Why a set-up ended without a new app: its time ran out, or meshi takes no more codes in it. */
+type Ended = 'over' | 'too-many';
+type Stage = { kind: 'confirm'; ended?: Ended } | Later;
 type Action = 'codes' | 'authenticator';
 
 const WARNING = 'rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-300';
+
+const TOO_MANY_CODES = 'Too many codes were not right, and meshi takes no more for that QR code.';
 
 /** What to do when nobody else can reset the two-factor authentication. */
 const LOCKED_OUT_HELP = `${PROJECT_URL}/blob/main/docs/authentication.md#a-locked-out-administrator`;
@@ -65,7 +68,7 @@ export function TwoFactorDialog({ open, onClose }: { open: boolean; onClose: () 
  */
 export function NewAppDialog() {
   const [offer, setOffer] = useState(storedNewApp);
-  const [stage, setStage] = useState<{ kind: 'offer' } | { kind: 'over' } | Later>({ kind: 'offer' });
+  const [stage, setStage] = useState<{ kind: 'offer'; tooMany?: boolean } | { kind: 'over' } | Later>({ kind: 'offer' });
   if (!offer) return null;
   const close = () => {
     storeNewApp(null);
@@ -88,6 +91,7 @@ export function NewAppDialog() {
       {stage.kind === 'offer' ? (
         <NewApp
           offer={offer}
+          tooMany={stage.tooMany === true}
           onDecline={close}
           onEnrollment={(enrollment) => setStage({ kind: 'setup', enrollment })}
           onOver={over}
@@ -102,7 +106,8 @@ export function NewAppDialog() {
             storeNewApp(null);
             setStage({ kind: 'codes', codes, after: 'setup' });
           }}
-          onBack={(why) => (why === 'over' ? over() : setStage({ kind: 'offer' }))}
+          // The ticket still holds after too many codes: with the last recovery code used it is the only way.
+          onBack={(why) => (why === 'over' ? over() : setStage({ kind: 'offer', tooMany: why === 'too-many' }))}
           onDone={close}
         />
       )}
@@ -112,18 +117,21 @@ export function NewAppDialog() {
 
 function NewApp({
   offer,
+  tooMany,
   onDecline,
   onEnrollment,
   onOver,
 }: {
   offer: NewAppOffer;
+  /** meshi took no more codes in the set-up before. */
+  tooMany: boolean;
   onDecline: () => void;
   onEnrollment: (e: TotpEnrollment) => void;
   /** meshi does not take the ticket any more. */
   onOver: () => void;
 }) {
   const start = useStartRecoveredTotp();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(tooMany ? TOO_MANY_CODES : null);
   const last = offer.codesLeft === 0;
 
   const submit = async () => {
@@ -207,8 +215,8 @@ function NewAppStages({
   stage: Later;
   /** The app is set up, with these recovery codes. */
   onCodes: (codes: string[]) => void;
-  /** Cancelled, or the enrolment is not valid any more. */
-  onBack: (why: 'cancelled' | 'over') => void;
+  /** Cancelled, or the enrolment ended without an app. */
+  onBack: (why: 'cancelled' | Ended) => void;
   onDone: () => void;
 }) {
   const { session } = useAuth();
@@ -226,11 +234,10 @@ function NewAppStages({
             onCodes((await confirmTotp.mutateAsync(code)).recoveryCodes);
             return null;
           } catch (err) {
-            if (err instanceof ApiError && err.status === 401 && err.code === 'invalid_credentials') {
-              return 'The code is not right. Check that the time on your phone is right, and enter the newest code.';
-            }
+            const wrong = newAppCodeProblem(err);
+            if (wrong) return wrong;
             if (err instanceof ApiError && err.status === 409) {
-              onBack('over');
+              onBack(err.reason === 'too_many_codes' ? 'too-many' : 'over');
               return null;
             }
             return signInFailure(err, 'code');
@@ -266,7 +273,7 @@ function TwoFactor({ stage, setStage, onDone }: { stage: Stage; setStage: (s: St
           setEnrolledHere(true);
           setStage({ kind: 'codes', codes, after: 'setup' });
         }}
-        onBack={(why) => (why === 'cancelled' ? onDone() : setStage({ kind: 'confirm', over: true }))}
+        onBack={(why) => (why === 'cancelled' ? onDone() : setStage({ kind: 'confirm', ended: why }))}
         onDone={onDone}
       />
     );
@@ -274,7 +281,7 @@ function TwoFactor({ stage, setStage, onDone }: { stage: Stage; setStage: (s: St
   return (
     <ConfirmIdentity
       enrolled={enrolled}
-      over={stage.over === true}
+      ended={stage.ended ?? null}
       action={action}
       setAction={setAction}
       onCancel={onDone}
@@ -286,7 +293,7 @@ function TwoFactor({ stage, setStage, onDone }: { stage: Stage; setStage: (s: St
 
 function ConfirmIdentity({
   enrolled,
-  over,
+  ended,
   action,
   setAction,
   onCancel,
@@ -294,8 +301,8 @@ function ConfirmIdentity({
   onCodes,
 }: {
   enrolled: boolean;
-  /** The time for the new app ran out: says so, until the form is sent again. */
-  over: boolean;
+  /** The set-up ended without a new app: says why, until the form is sent again. */
+  ended: Ended | null;
   action: Action;
   setAction: (a: Action) => void;
   onCancel: () => void;
@@ -309,8 +316,8 @@ function ConfirmIdentity({
   const [code, setCode] = useState('');
   const [recovery, setRecovery] = useState(false);
   const [error, setError] = useState<string | null>(
-    over
-      ? `The time to set up the app is over, or your account changed meanwhile. No new app was set up here${enrolled ? '; a recovery code you gave for it is used up' : ''}. Start again.`
+    ended
+      ? `${ended === 'too-many' ? TOO_MANY_CODES : 'The time to set up the app is over, or your account changed meanwhile.'} No new app was set up here${enrolled ? '; a recovery code you gave for it is used up' : ''}. Start again.`
       : null,
   );
   const busy = startTotp.isPending || newCodes.isPending;

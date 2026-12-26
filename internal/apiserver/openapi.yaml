@@ -2066,8 +2066,11 @@ paths:
       summary: The first code of the new secret.
       description: |
         Stores the secret and answers the next step with 10 recovery codes,
-        shown once. 401 `invalid_credentials` for a wrong code, 401
-        `invalid_session` without a valid step cookie.
+        shown once. 401 `invalid_credentials` for a wrong code, with the
+        reason `clock` for one that is right for a time up to 10 minutes from
+        now: the message then says how far the phone and this server may be
+        apart, and the server's time. 401 `invalid_session` without a valid
+        step cookie.
       x-meshi-permission: public
       security:
         - csrf: []
@@ -2379,7 +2382,9 @@ paths:
         Stores the secret and answers 10 new recovery codes, shown once.
         Every session of the user ends; the caller gets a new one. 409
         `conflict` when the set-up expired or was used already (start it
-        again); 401 `invalid_credentials` for a wrong code.
+        again), and with the reason `too_many_codes` after 10 codes in one
+        set-up; 401 `invalid_credentials` for a wrong code, with the reason
+        `clock` as at a sign-in (/api/v1/auth/login/mfa-enrollment/confirm).
       x-meshi-permission: authenticated
       security:
         - bearer: []
@@ -3031,6 +3036,29 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /api/v1/auth/settings:
+    get:
+      operationId: getSignInSettings
+      tags: [access]
+      summary: What stands against a stolen password or session, for each way to sign in.
+      description: |
+        Whether a second factor is needed, where that of local users is turned
+        off, and who proves it again before they change who may sign in. For
+        callers with access.read only: it says where a second factor is missing.
+      x-meshi-permission: access.read
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInSettings"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SessionsOff"
   /api/v1/identity-providers/{id}/test:
     parameters:
       - name: id
@@ -3299,7 +3327,9 @@ components:
                 - rule: too_short
                   message: The password is too short.
     InvalidCredentials:
-      description: A wrong password or code (code invalid_credentials, no reason); it never says which.
+      description: |
+        A wrong password or code (code invalid_credentials); it never says which.
+        The only reason is `clock`, for the first code of a new app.
       content:
         application/json:
           schema:
@@ -3411,11 +3441,14 @@ components:
               description: |
                 Why a session ended (code session_ended); how to prove the second
                 factor (second_factor_required), or why it cannot be proved
-                (second_factor_unavailable).
+                (second_factor_unavailable); `clock` when the first code of a
+                new app is right for another time (invalid_credentials);
+                `too_many_codes` when a set-up of a new app takes no more
+                (conflict).
               enum: [idle, absolute, signed_out, revoked, evicted, replaced, user_disabled, user_deleted,
                 credentials_changed, mfa_required, token_rotated, key_retired,
                 code, sign_in, shared_token, not_signed_in, no_app, provider, no_max_auth_age, not_shown,
-                provider_gone, too_many_codes]
+                provider_gone, too_many_codes, clock]
             permission:
               $ref: "#/components/schemas/Permission"
             namespace:
@@ -3542,6 +3575,38 @@ components:
           description: Only for callers with access.read.
           items:
             $ref: "#/components/schemas/BelowFloor"
+        people:
+          $ref: "#/components/schemas/PeopleSetup"
+    PeopleSetup:
+      type: object
+      required: [how]
+      description: |
+        How people get accounts of their own on this meshi. Only for the shared
+        admin token, which has no name and no second factor.
+      properties:
+        how:
+          type: string
+          enum: [accounts, flag, https, file, chart]
+          description: |
+            `accounts`: people have accounts here already. `flag`:
+            `--sign-in=two-factor`. `https`: people do not sign in over http
+            where this meshi listens, or at the address of the request, so it
+            takes HTTPS and an auth.yaml. `file`: the auth.yaml of
+            `--auth-config`, which does not say it, or which meshi could not
+            use. `chart`: the Helm chart's `api.auth.signIn: two-factor`; the
+            chart may want another value with it.
+        container:
+          type: boolean
+          description: With `flag`, meshi runs in a container of its image.
+        replaces:
+          type: string
+          description: With `flag`, the flag that is there and whose place it takes.
+        ownNamespace:
+          type: boolean
+          description: |
+            With `chart`, new ISP accounts go to meshi's own namespace. The
+            chart refuses people there, so `defaultNamespace` has to change
+            first.
     Info:
       type: object
       required: [version, role, authMode, defaultNamespace, namespaces, multiNamespace, readOnly, storage, acquisitionDefault, principal, auth]
@@ -3917,6 +3982,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/User"
+        onlyManager:
+          type: boolean
+          description: |
+            The caller is the one person who can manage access, as far as meshi
+            can know. Only there for them, and only while it is so.
     UserCreate:
       type: object
       required: [name]
@@ -4135,6 +4205,78 @@ components:
             "expires tomorrow (2027-06-30)", "expires today" or "expired on 2027-06-30"; "" otherwise.
         lastSignIn:
           $ref: "#/components/schemas/NullableTime"
+    SignInSettings:
+      type: object
+      required: [codeValidForMinutes, unaskedRefused, ways]
+      properties:
+        codeValidForMinutes:
+          type: integer
+          description: |
+            sessions.codeValidFor: how long a proof of the second factor holds,
+            before meshi asks for it again for what lets somebody in or gives a
+            right.
+        unaskedRefused:
+          type: boolean
+          description: |
+            Whoever cannot prove their second factor again cannot make such a
+            change either. While it is false, an open session of theirs is
+            enough for it.
+        ways:
+          type: array
+          description: |
+            The ways to sign in that are on: local users, the identity providers
+            in auth.yaml's order, and the shared tokens.
+          items:
+            $ref: "#/components/schemas/SignInWay"
+    SignInWay:
+      type: object
+      required: [kind, secondFactor]
+      properties:
+        kind:
+          type: string
+          enum: [local, provider, token]
+        provider:
+          type: string
+          description: The identity provider's ID in auth.yaml.
+        displayName:
+          type: string
+          description: The identity provider's name.
+        secondFactor:
+          type: string
+          enum: [required, optional, unseen, none]
+          description: |
+            `required`: nobody signs in without one. `optional`: whoever has one
+            uses it; meshi takes a sign-in without one, and sees that of a
+            provider when the provider tells. `unseen`: GitHub and Google do not
+            tell. `none`: a shared token has none.
+        turnedOff:
+          type: string
+          enum: [flag, file]
+          description: |
+            Where the second factor of local users is turned off:
+            `--sign-in=password`, or `local.mfa.required: false` in auth.yaml,
+            which the Helm chart writes for `api.auth.signIn: password` too.
+        maxAuthAge:
+          type: string
+          description: How old a sign-in at the provider may be, such as `12h`; left out for any age.
+        answersUnasked:
+          type: boolean
+          description: |
+            maxAuthAge is longer than sessions.codeValidFor: when meshi asks
+            again, the provider may answer from an earlier sign-in.
+        askedAgain:
+          type: string
+          enum: [code, sign_in]
+          description: |
+            How people here prove their second factor again: a code of their app,
+            or another sign-in at the provider. Left out when nobody here can.
+        notAsked:
+          type: string
+          enum: [no_app, provider, no_max_auth_age, not_shown, shared_token]
+          description: |
+            Why meshi does not ask: all of them without `askedAgain`, else those
+            for whom it is so. The words are the reasons of 403
+            `second_factor_unavailable`.
     ProviderList:
       type: object
       required: [items]

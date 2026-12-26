@@ -71,6 +71,15 @@ admin` prints it, where there is one.
   meshi sets no cookie.
 - **Sign out** (the arrow at the right of the top bar) forgets the
   token at once.
+- With the `admin` token the hosts page has a note at the top: `This is the
+  shared admin token: no name, no second factor.`, and below it how people
+  get accounts of their own on this meshi. It names the one thing to change:
+  the flag and the file it goes to, or the value of the Helm chart, or HTTPS
+  and an `auth.yaml`. It goes by the address of the page too: at an `http`
+  address of the network nobody could sign in afterwards, so it asks for
+  HTTPS first. Where people have accounts already, it says how the first
+  person gets in. **×** closes it for good in this browser. The badge `admin`
+  beside **Sign out** opens the same text.
 - For a token the API does not take, the form says `The API did not
   accept this token. Check that it is the admin or viewer token of
   this meshi.`
@@ -114,11 +123,15 @@ A local user's sign-in goes through its steps on the same card:
    When the time is over the dialog says so, and what is left to do.
 3. At the first sign-in, when two-factor authentication is required and
    not set up yet, **Set up two-factor authentication** comes instead:
-   scan the QR code with the authenticator app, or type the secret
-   shown under it, then enter the app's code and **Confirm**. **Save
-   your recovery codes** follows: ten codes, shown only this once, with
-   **Copy** and **Download**. **Continue** is on once **I have saved
-   these codes** is ticked.
+   scan the QR code with an authenticator app, Google Authenticator or any
+   other, or type the secret shown under it, then enter the app's code and
+   **Confirm**. The page says what Google Authenticator does with its codes
+   ([where the codes are](authentication.md#where-the-codes-are)). When the
+   clocks of the phone and of meshi differ, it says how far, and what time
+   meshi has. A set-up from the account menu takes ten codes; after that it
+   says so and starts again. **Save your recovery codes** follows: ten codes, shown only
+   this once, with **Copy** and **Download**, and where to keep them.
+   **Continue** is on once **I have saved these codes** is ticked.
 4. With a temporary password (a new user, or after a reset) or an
    expired one: **Choose a new password**. The rules are listed under
    the field, such as `12 to 128 characters` and `At least one letter
@@ -150,8 +163,11 @@ code and what to check.
 
 Sessions belong to the host of `publicURL`. Opened at another address,
 such as a port-forward to an installation whose `publicURL` is its
-Ingress, the page offers the token form and `Sign in with an account
-at https://meshi.example.com`. With an `http` publicURL, `localhost`,
+Ingress, the page offers the token form and `If you have an account, sign
+in at https://meshi.example.com`. An `http` publicURL leads every computer to
+itself, so from another one the page has no link to it: it says that accounts
+work there on the machine that runs meshi, and how one gets there ([sign-in
+over http](authentication.md#sign-in-over-http)). With an `http` publicURL, `localhost`,
 `127.0.0.1` and `[::1]` with its port offer the same sign-in with a
 password, and a person signs in at each they use. Without Kubernetes and
 without an `auth.yaml` any port of theirs does, as behind a tunnel. A token typed at another
@@ -312,7 +328,8 @@ and your highest role. The menu says:
   (admin)`;
 - your roles per namespace, such as `operator in default; viewer in
   team-b`;
-- when you signed in and when the session ends at the latest.
+- when you signed in and when the session ends at the latest;
+- for a shared token, that it has no name and no second factor.
 
 Its items:
 
@@ -330,6 +347,8 @@ Its items:
   working) or **Move to a new authenticator app**. Both ask for the
   password and a code first. **Use a recovery code** takes one of those in
   place of the app's code; it is used up at once.
+- **Accounts for people…** (the shared `admin` token): how people get
+  accounts of their own on this meshi.
 - **Sign out** ends this session on the server.
 
 ## The footer
@@ -2047,6 +2066,21 @@ they come from, two-factor authentication with the recovery codes
 left (`At the provider` for provider users), the last sign-in and the
 state. `you` marks your own user.
 
+Above the list there are up to two lines, and most of the time none:
+
+- `Two-factor for local users: off, …`, while it is off, with the place where
+  it was turned off.
+- `Only you can manage access. Add a second administrator (the role
+  user-admin), or keep your recovery codes outside this computer.`, while that
+  is so, and to you alone: without your phone and your codes nobody in the UI
+  could let you in again
+  ([a locked-out administrator](authentication.md#a-locked-out-administrator)).
+  The role `admin` does not manage access, so it is not enough. When your
+  recovery codes are used up, the line says to make new ones.
+  It is not there where a binding gives the right to a group of a provider,
+  or to somebody who has not signed in yet: meshi cannot tell then who else
+  can.
+
 | State | Means |
 |---|---|
 | `Active` | can sign in |
@@ -2176,8 +2210,22 @@ permission allows, and, with several namespaces, where each role
 applies ([roles and permissions](authentication.md#roles-and-permissions)).
 
 `/admin/settings` shows the sign-in settings; the UI only shows them,
-they are changed in the Helm values or `auth.yaml`:
+they are changed in the Helm values or `auth.yaml`, or come with meshi
+(`--sign-in`):
 
+- **When a password or a session is stolen**: what stands against it.
+  - **Two-factor for local users**: `required`, or `off` with the place:
+    `--sign-in=password`, or `local.mfa.required: false` in `auth.yaml`. There
+    is no button for it: who has taken over an administrator's session must
+    not find one.
+  - **A second factor counts for**: `sessions.codeValidFor`, how long meshi
+    does not [ask again](#when-meshi-asks-for-your-second-factor-again).
+  - A row for each way to sign in: whether it needs a second factor, or that
+    this is GitHub's or Google's matter, which meshi cannot see; and whether
+    meshi asks these people again before they change who may do what, or that
+    an open session of theirs is enough for it. For a provider with
+    `maxAuthAge` it says how old a sign-in there may be when the provider
+    answers without asking.
 - **Below their floor**: the settings weaker than meshi's floor, with
   the value, the floor and its source ([settings below their
   floor](authentication.md#settings-below-their-floor)). meshi accepts

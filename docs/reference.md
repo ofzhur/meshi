@@ -2681,7 +2681,7 @@ factor, `permission` and `namespace` on other `403`, and `rules` on a `422 passw
 | `invalid_session` | 401 | a session cookie that is malformed, has a wrong secret or names a record that fails its MAC; a sign-in step whose step cookie is missing, forged or expired |
 | `session_ended` | 401 | the session ended; `reason` says why |
 | `page_value_required` | 401 | with an `http` publicURL, the cookie of a local user's session or sign-in step without the value of its page in `X-Meshi-Page`, or with a wrong one |
-| `invalid_credentials` | 401 | a local sign-in or a change of one's own credentials failed: wrong password or code, unknown or locked user. The answer never says which |
+| `invalid_credentials` | 401 | a local sign-in or a change of one's own credentials failed: wrong password or code, unknown or locked user. The answer never says which. With the `reason` `clock`: the code that is to confirm a new app is right for another time, up to 10 minutes away |
 | `user_disabled` | 401 | a local sign-in of a disabled user |
 | `user_inactive` | 401 | a local sign-in of an inactive user |
 | `forbidden` | 403 | a permission the caller lacks, named with its namespace; also a cross-site change and a sign-in or sign-out from another origin |
@@ -2692,7 +2692,7 @@ factor, `permission` and `namespace` on other `403`, and `rules` on a `422 passw
 | `second_factor_unavailable` | 403 | meshi cannot check a second factor of this caller, or takes no code in this session any more; `reason` says why ([API](api.md#a-second-factor-again)) |
 | `not_found` | 404 | no such object, or one in a namespace the caller cannot read; a sign-in route while sessions are off |
 | `method_not_allowed` | 405 | a known path, another method; `Allow` names the methods it takes |
-| `conflict` | 409 | already exists, a stale `resourceVersion`, a configuration binding, an operation request that is not done, a claimed or a held host (or, for a release, one that is not held), an archived host (or, for a restore, one that is not archived), a host whose account does not list its server any more, a paused or missing account, a Secret that is not meshi's, an expired TOTP set-up |
+| `conflict` | 409 | already exists, a stale `resourceVersion`, a configuration binding, an operation request that is not done, a claimed or a held host (or, for a release, one that is not held), an archived host (or, for a restore, one that is not archived), a host whose account does not list its server any more, a paused or missing account, a Secret that is not meshi's, an expired TOTP set-up. With the `reason` `too_many_codes`: a set-up that has taken its 10 codes |
 | `last_user_admin` | 409 | the change would leave no enabled user with `access.manage` |
 | `code_used` | 409 | the code of an authenticator app was used already; it does not count toward the lockout |
 | `misdirected_host` | 421 | a `Host` meshi does not answer (`--allowed-hosts`) |

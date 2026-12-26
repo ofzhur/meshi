@@ -159,6 +159,29 @@ func Verify(seed []byte, code string, now time.Time, lastStep int64) (step int64
 	return step, true
 }
 
+// MaxOff is how far from now OffBy looks for the time of a code.
+const MaxOff = 10 * time.Minute
+
+// OffBy says for which time code would be right, of a code that Verify does not
+// take now: off is how far from now that is, in whole periods, below 0 for the
+// past, and the nearest one of several. ok is false when there is none within
+// MaxOff. It is for the first code of an app whose seed was just shown, and only
+// for a message: one code in about 26,000 is right for such a time by chance,
+// and whoever guesses learns when. The caller limits the tries.
+func OffBy(seed []byte, code string, now time.Time) (off time.Duration, ok bool) {
+	c, valid := NormalizeCode(code)
+	cur := StepAt(now)
+	for d := int64(MaxOff / Period); d > Skew; d-- {
+		for _, n := range [...]int64{d, -d} {
+			match := subtle.ConstantTimeCompare([]byte(CodeAt(seed, cur+n)), []byte(c)) == 1
+			if valid && match {
+				off, ok = time.Duration(n)*Period, true
+			}
+		}
+	}
+	return off, ok
+}
+
 // URI is the otpauth URI an authenticator app reads from the QR code:
 //
 //	otpauth://totp/<issuer>:<account>?secret=<seed>&issuer=<issuer>&algorithm=SHA1&digits=6&period=30

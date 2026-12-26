@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlzap "sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	"github.com/ofzhur/meshi/internal/apiserver"
 	"github.com/ofzhur/meshi/internal/auth/httpauth"
 	"github.com/ofzhur/meshi/internal/testport"
 	"github.com/ofzhur/meshi/internal/testsignin"
@@ -563,13 +564,14 @@ func TestUpdateKeepsTheTokens(t *testing.T) {
 			fromRelease(t, dir, release)
 			m := startOnDatabase(t, dir)
 			token := m.token("admin")
-			works := func() {
+			// The token works, and its holder reads how people get accounts.
+			works := func(how string) {
 				t.Helper()
-				if code, body, err := get(m.api+"/api/v1/info", token); err != nil || code != http.StatusOK {
+				if code, body, err := get(m.api+"/api/v1/info", token); err != nil || code != http.StatusOK || !strings.Contains(body, `"people":{"how":"`+how+`"}`) {
 					t.Errorf("with the admin token: %d %s (%v)", code, body, err)
 				}
 			}
-			works()
+			works(apiserver.PeopleByFlag)
 			if said := m.ready(); !strings.Contains(said, " and sign in with the admin token; it is in the file ") {
 				t.Errorf("the log says %s", said)
 			}
@@ -604,7 +606,7 @@ func TestUpdateKeepsTheTokens(t *testing.T) {
 
 			// The one line with which it goes over.
 			m = startOnDatabase(t, dir, "--sign-in=two-factor")
-			works()
+			works(apiserver.PeopleHere)
 			if l := m.log.String(); !strings.Contains(l, "people sign in with accounts of their own from now on, also without --sign-in") {
 				t.Errorf("the log says nothing of it:\n%s", l)
 			}
@@ -615,7 +617,7 @@ func TestUpdateKeepsTheTokens(t *testing.T) {
 			m.administers(m.signIn(admin, "mfa-enrollment", "password-change"))
 			m.stop()
 			m = startOnDatabase(t, dir)
-			works()
+			works(apiserver.PeopleHere)
 			m.administers(m.signIn(admin, "mfa"))
 			if l := m.log.String(); strings.Contains(l, "from now on") {
 				t.Errorf("it says so again:\n%s", l)

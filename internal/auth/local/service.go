@@ -301,6 +301,7 @@ type Service struct {
 	hasherMu sync.Mutex
 	perUser  *ratelimit.Bucket
 	codes    atomic.Pointer[sessionCodes]
+	newApps  *ratelimit.Window // the codes of each set-up of a new app
 
 	unavailableMu sync.Mutex
 	unavailableAt time.Time
@@ -358,6 +359,7 @@ func New(opts Options) (*Service, error) {
 		s.names = audit.NewNameHasher(opts.NameKey)
 	}
 	s.perUser = ratelimit.NewBucket(time.Second, 1, ratelimit.DefaultMaxKeys, s.now)
+	s.newApps = ratelimit.NewWindow(newAppCodes, StepLifetime, ratelimit.DefaultMaxKeys, s.now)
 	set := SettingsFrom(nil)
 	if err := s.apply(set); err != nil {
 		return nil, err

@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { ChevronDown, Eye, KeyRound, LogOut, MonitorSmartphone, Monitor, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { ChevronDown, Eye, KeyRound, LogOut, MonitorSmartphone, Monitor, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react';
 import { useId, useState } from 'react';
 import { Link, NavLink, Outlet } from 'react-router';
 import { useLive } from '../../api/live-context';
@@ -11,7 +11,8 @@ import type { Role, RoleGrant } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { ChangePasswordDialog } from '../../auth/ChangePasswordDialog';
 import { OwnSessionsDialog } from '../../auth/OwnSessionsDialog';
-import { initials, methodLabel, principalName, rolesSummary, tokenRole } from '../../auth/principal';
+import { initials, methodLabel, principalName, rolesSummary, sharedTokenText, tokenRole } from '../../auth/principal';
+import { SharedTokenDialog } from '../../auth/SharedToken';
 import { NewAppDialog, TwoFactorDialog } from '../../auth/TwoFactorDialog';
 import { useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
 import { nextTheme, setThemePreference, useThemePreference, type ThemePreference } from '../../lib/theme';
@@ -73,7 +74,7 @@ export function AppShell() {
                 </Badge>
               </Tooltip>
             )}
-            {credential !== 'session' && info.role && <RoleBadge role={info.role} title={`Signed in as ${info.role}`} />}
+            {credential !== 'session' && info.role && <TokenBadge role={info.role} />}
             <ThemeToggle />
             {credential === 'session' ? (
               <UserMenu />
@@ -108,7 +109,34 @@ function RoleBadge({ role, title }: { role: Role; title: string }) {
   );
 }
 
-type AccountDialog = 'sessions' | 'password' | 'two-factor' | null;
+/**
+ * The role of a tab that has no menu of its own: with a shared token, or
+ * without a sign-in. For the shared admin token it opens what that is, and how
+ * people get accounts of their own.
+ */
+function TokenBadge({ role }: { role: Role }) {
+  const { info, credential } = useAuth();
+  const [open, setOpen] = useState(false);
+  const people = info.auth?.people;
+  const title = credential === 'token' ? `Signed in with the shared ${role} token: no name, no second factor` : `Signed in as ${role}`;
+  if (!people) return <RoleBadge role={role} title={title} />;
+  return (
+    <>
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        aria-label={`${role}: about this token`}
+        onClick={() => setOpen(true)}
+        className="inline-flex cursor-pointer rounded-full"
+      >
+        <RoleBadge role={role} title={title} />
+      </button>
+      {open && <SharedTokenDialog people={people} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+type AccountDialog = 'sessions' | 'password' | 'two-factor' | 'token' | null;
 
 /**
  * Who is signed in, with a session: the initials, the name and the
@@ -127,6 +155,7 @@ function UserMenu() {
   const how = p ? methodLabel(p, methods.data?.identityProviders, role) : 'Signed in';
   const roles: RoleGrant[] = session?.roles ?? [];
   const local = p?.method === 'local' && p.kind === 'User';
+  const people = info.auth?.people;
   const s = session?.session ?? null;
 
   return (
@@ -160,6 +189,7 @@ function UserMenu() {
         <div className="max-w-72 px-2 pt-1.5 pb-2 text-xs" data-testid="user-menu-who">
           <p className="truncate text-sm font-semibold text-fg">{name}</p>
           <p className="text-muted">{how}</p>
+          {p?.kind === 'Token' && <p className="mt-1 text-muted">{sharedTokenText(role)}</p>}
           {roles.length > 0 && <p className="mt-1 text-muted">{rolesSummary(roles, multi)}</p>}
           {s && (
             <p className="mt-1 text-muted">
@@ -181,6 +211,11 @@ function UserMenu() {
             Two-factor authentication
           </MenuItem>
         )}
+        {people && (
+          <MenuItem onSelect={() => setDialog('token')} icon={<UserPlus className="size-4" />}>
+            Accounts for people…
+          </MenuItem>
+        )}
         <MenuSeparator />
         <MenuItem onSelect={signOut} icon={<LogOut className="size-4" />}>
           Sign out
@@ -189,6 +224,7 @@ function UserMenu() {
       <OwnSessionsDialog open={dialog === 'sessions'} onClose={() => setDialog(null)} />
       <ChangePasswordDialog open={dialog === 'password'} onClose={() => setDialog(null)} />
       <TwoFactorDialog open={dialog === 'two-factor'} onClose={() => setDialog(null)} />
+      {people && dialog === 'token' && <SharedTokenDialog people={people} onClose={() => setDialog(null)} />}
     </>
   );
 }

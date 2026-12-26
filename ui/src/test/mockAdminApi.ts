@@ -19,6 +19,7 @@ import type {
   RoleBindingCreate,
   RoleBindingUpdate,
   RoleDefinition,
+  SignInSettings,
   Subject,
   User,
   UserCreate,
@@ -51,6 +52,10 @@ export interface MockAdmin {
   /** MeshiRoleBindings and the bindings of auth.yaml (source configuration). */
   bindings: RoleBinding[];
   providers: ProviderStatus[];
+  /** What stands against a stolen password or session, for each way to sign in. */
+  signIn: SignInSettings;
+  /** The caller is the only person who can manage access. */
+  onlyManager: boolean;
   /** The caller's test sign-in results, by provider ID. */
   tests: Record<string, ProviderTestResult>;
 }
@@ -196,6 +201,17 @@ export function createMockAdmin(): MockAdmin {
         lastSignIn: iso(-30 * DAY),
       },
     ],
+    signIn: {
+      codeValidForMinutes: 15,
+      unaskedRefused: false,
+      ways: [
+        { kind: 'local', secondFactor: 'required', askedAgain: 'code' },
+        { kind: 'provider', provider: 'google', displayName: 'Google', secondFactor: 'unseen', notAsked: 'provider' },
+        { kind: 'provider', provider: 'corp', displayName: 'Example Corp', secondFactor: 'required', maxAuthAge: '15m', askedAgain: 'sign_in' },
+        { kind: 'token', secondFactor: 'none', notAsked: 'shared_token' },
+      ],
+    },
+    onlyManager: false,
     tests: {
       google: {
         at: iso(-60_000),
@@ -451,8 +467,15 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
 
   return [
     http.get(`${API}/users`, async ({ request }) => {
+      const { denied, caller } = await accept(request, 'access.read');
+      if (denied) return denied;
+      const only = admin.onlyManager && callerCan(caller, 'access.manage', ALL_NAMESPACES);
+      return HttpResponse.json({ items: admin.users.map(shown), ...(only ? { onlyManager: true } : {}) });
+    }),
+
+    http.get(`${API}/auth/settings`, async ({ request }) => {
       const { denied } = await accept(request, 'access.read');
-      return denied ?? HttpResponse.json({ items: admin.users.map(shown) });
+      return denied ?? HttpResponse.json(admin.signIn);
     }),
 
     http.post(`${API}/users`, async ({ request }) => {
