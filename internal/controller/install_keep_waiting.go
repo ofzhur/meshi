@@ -183,7 +183,7 @@ func (run *installRun) lookToKeepThere(ctx context.Context, use *diskUse) stepOu
 		return &endMessage{text: fmt.Sprintf("Nothing was written and %s was not restarted. ", v1alpha1.Title(s.host)) + fmt.Sprintf(format, args...)}
 	}
 	// (before the look, which starts arrays and volume groups and stops them again)
-	used, err := run.diskUse(ctx, there, false)
+	used, err := run.diskUse(ctx, there, nil)
 	switch {
 	case errors.Is(err, install.ErrConnectionLost):
 		return run.checkAgain("the connection to the rescue system that the server waits in ended")
@@ -198,7 +198,7 @@ func (run *installRun) lookToKeepThere(ctx context.Context, use *diskUse) stepOu
 	case look.Survey == nil:
 		return stepFailed(ends("Its disks could not be looked at in the rescue system that it waits in: %s", look.Reason))
 	}
-	news := r.keepLook(ctx, s.host, s.id, look, "")
+	news := r.keepLook(ctx, s.disks(), s.host, s.id, look, "")
 	now := r.now()
 	unclean, others := hostdisks.NotUnmounted(use.decision, uuidsOf(used.Unclean))
 	switch diffs := hostdisks.Differences(use.decision.Check(look.Survey, use.half)); {
@@ -208,8 +208,12 @@ func (run *installRun) lookToKeepThere(ctx context.Context, use *diskUse) stepOu
 		err = inUse(s.host, used.By)
 	case len(unclean) > 0:
 		// (what the host says of its old system does not hold)
-		if err := patchStatus(ctx, r.patcher(), s.host, func(h *v1alpha1.MeshiHost) { notClean(h, there.at) }); err != nil {
-			return stepFailed(err)
+		switch held, err := s.write(ctx, r.patcher(), s.host, func(h *v1alpha1.MeshiHost) { notClean(h, there.at) }); {
+		case err != nil:
+			logf.FromContext(ctx).Info("writing that the old system did not shut down cleanly failed; meshi looks again", "error", err.Error())
+			return stepAgain(installLook)
+		case !held:
+			return stepFailed(errTaken)
 		}
 		err = ends("Its old system did not unmount %s cleanly before it was moved to the rescue system: %s", nameList(unclean), v1alpha1.ThenInstall)
 	}
@@ -230,16 +234,23 @@ func (run *installRun) lookToKeepThere(ctx context.Context, use *diskUse) stepOu
 
 // diskUse asks the rescue system that the server waits in, over the login of a
 // look, whether the server's disks are in use for writing (inspect.LookAtDiskUse).
-func (run *installRun) diskUse(ctx context.Context, there *waitingLook, hold bool) (*inspect.DisksUsed, error) {
+// With note it holds the disks too, right after note: nothing is read in between
+// that may take long.
+func (run *installRun) diskUse(ctx context.Context, there *waitingLook, note func() error) (*inspect.DisksUsed, error) {
 	s := run.s
-	if there.found != foundThere || there.fresh != "" {
+	if !there.letIn() {
 		return nil, fmt.Errorf("%w: the rescue system that the server waits in did not let meshi in", install.ErrConnectionLost)
 	}
 	passwords, err := s.r.passwords(ctx, s.host, s.account)
 	if err != nil {
 		return nil, err
 	}
-	return inspect.LookAtDiskUse(ctx, there.conn, hold, passwords...)
+	if note != nil {
+		if err := note(); err != nil {
+			return nil, err
+		}
+	}
+	return inspect.LookAtDiskUse(ctx, there.conn, note != nil, passwords...)
 }
 
 // uuidsOf are the UUIDs of file systems, each with the device that it is on.
@@ -309,24 +320,13 @@ type diskGuard struct {
 // and starts in the rescue system that the server waits in, make sure right
 // before its entry script goes out that the server's disks are not in use for
 // writing there, and has that system's kernel refuse from then on what would
-// write to them. It runs in ump's record of that, before meshi's own: a jump is
-// recorded only once it may go out.
+// write to them (hold). It runs in ump's record of that, before meshi's own: a
+// jump is recorded only once it may go out.
 func (run *installRun) holdDisks(in *install.Installation) *diskGuard {
 	guard, record := &diskGuard{}, in.Record
 	in.Record = func(ctx context.Context, cp install.Checkpoint) error {
 		if guard.ended = nil; cp.Step == install.StepLoadImage && cp.Started {
-			there := run.s.r.lookWaiting(ctx, run.s.host, run.s.account)
-			used, err := run.diskUse(ctx, there, true)
-			there.close()
-			switch {
-			case errors.Is(err, install.ErrConnectionLost):
-				guard.ended = err
-			case err != nil:
-				guard.ended = useUnknown(run.s.host, err)
-			case len(used.By) > 0:
-				guard.ended = inUse(run.s.host, used.By)
-			}
-			if guard.ended != nil {
+			if guard.ended = run.hold(ctx); guard.ended != nil {
 				return guard.ended
 			}
 		}
@@ -335,29 +335,59 @@ func (run *installRun) holdDisks(in *install.Installation) *diskGuard {
 	return guard
 }
 
-// noteHold records, before the disks of a server may be held, that they may be:
-// the cleanup has to take that back where the server waits on.
-func (run *installRun) noteHold(ctx context.Context) error {
-	if run.rec.Held {
-		return nil
+// hold is holdDisks's command. It goes out right after a record of its own
+// (noteHold): a process that was paused could make the disks of a server
+// read-only that waits on, after another one ended the install.
+func (run *installRun) hold(ctx context.Context) error {
+	there := run.s.r.lookWaiting(ctx, run.s.host, run.s.account)
+	defer there.close()
+	var noted error
+	used, err := run.diskUse(ctx, there, func() error {
+		noted = run.noteHold(ctx)
+		return noted
+	})
+	switch {
+	case noted != nil, errors.Is(err, install.ErrConnectionLost):
+		return err
+	case err != nil:
+		return useUnknown(run.s.host, err)
+	case len(used.By) > 0:
+		return inUse(run.s.host, used.By)
 	}
-	run.rec.Held = true
-	return run.s.record(ctx, run.rec.String(), "looking whether the disks are in use in the rescue system that the server waits in")
+	return nil
+}
+
+// noteHold records, before the disks of a server may be held, that they may be:
+// the cleanup has to take that back where the server waits on. Where the record
+// says so already, this changes nothing there, and sees all the same whether this
+// process still has the install.
+func (run *installRun) noteHold(ctx context.Context) error {
+	progress := ""
+	if !run.rec.Held {
+		run.rec.Held, progress = true, "looking whether the disks are in use in the rescue system that the server waits in"
+	}
+	return run.s.record(ctx, run.rec.String(), progress)
 }
 
 // releaseDisks takes back what holdDisks did, on a server that waits on. Where
 // that system does not answer now, its disks stay read-only there, which harms
-// nothing on them: it ends with that system.
-func (r *HostReconciler) releaseDisks(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) {
-	there := r.lookWaiting(ctx, h, acct)
+// nothing on them: it ends with that system. An error says that the command did not
+// go out, as another process has the install (errTaken), or as nobody could tell:
+// that one may hold the disks for a jump of its own.
+func (s *stepRun) releaseDisks(ctx context.Context) error {
+	there := s.r.lookWaiting(ctx, s.host, s.account)
 	defer there.close()
 	err := errOtherKey
-	if there.found == foundThere && there.fresh == "" {
+	if there.letIn() {
+		if err := s.still(ctx); err != nil {
+			return err
+		}
 		err = inspect.ReleaseDisks(ctx, there.conn)
 	}
 	if err != nil {
 		logf.FromContext(ctx).Info("the disks stay read-only in the rescue system that the server waits in", "error", oneLine(err.Error()))
 	}
+	return nil
 }
 
 // maxWarned is how long the warnings are that an install keeps for its message.
@@ -389,19 +419,37 @@ func (rec *installRecord) warning() string {
 const notCleanly = " was not unmounted cleanly"
 
 // notePlan keeps from the installer's plan that the old root was not unmounted
-// cleanly.
-func (rec *installRecord) notePlan(plan []byte) {
+// cleanly. Where the server waited, the host said otherwise, and says from the
+// record at the end how it is. So it is recorded before the comparison is kept:
+// once that says that the disks changed, no step looks at a plan again.
+func (run *installRun) notePlan(ctx context.Context, plan []byte) {
+	rec := run.rec
 	var says struct {
 		Warnings []string `json:"warnings"`
 	}
 	if json.Unmarshal(plan, &says) != nil {
 		return
 	}
+	known := rec.Unclean
 	for _, warning := range says.Warnings {
 		if strings.Contains(warning, notCleanly) {
 			rec.Unclean = true
 			rec.warn(warning)
 		}
+	}
+	if known || !rec.Unclean || rec.Waited == nil {
+		return
+	}
+	rec.Waited = rec.Waited.DeepCopy()
+	rec.Waited.Clean = new(false)
+	// (also where somebody cancels the install right now, as in keepDown)
+	s, written := run.s, run.s.host.DeepCopy()
+	held, err := s.write(ctx, s.r.patcher(), written, func(h *v1alpha1.MeshiHost) { h.Status.LastOperation.Checkpoint = rec.String() })
+	switch {
+	case err != nil:
+		logf.FromContext(ctx).Info("recording that the old system did not shut down cleanly failed", "error", err.Error())
+	case held:
+		s.host = written
 	}
 }
 
@@ -411,21 +459,21 @@ func (rec *installRecord) notePlan(plan []byte) {
 // said, so that it has to run once more. nil for any other: an install that shut
 // the old system down itself, or found the server off, goes on, and its message
 // says it.
-func (run *installRun) uncleanInPlan(ctx context.Context) error {
+func (run *installRun) uncleanInPlan() error {
 	s, rec := run.s, run.rec
 	if !rec.Unclean || rec.Waited == nil {
 		return nil
 	}
-	rec.Waited = rec.Waited.DeepCopy()
-	rec.Waited.Clean = new(false)
-	if err := s.record(ctx, rec.String(), ""); err != nil {
-		if errors.Is(err, errGaveUp) {
-			return err
-		}
-		logf.FromContext(ctx).Info("recording that the old system did not shut down cleanly failed", "error", err.Error())
-	}
-	return &endMessage{text: fmt.Sprintf("Nothing was written. %s. Its old system did not shut down cleanly before it was moved to the rescue system (%s): %s",
-		unwrittenEnd(s.host, rec), rec.Warned, v1alpha1.ThenInstall)}
+	return &endMessage{text: fmt.Sprintf("Nothing was written. %s. Its %s", unwrittenEnd(s.host, rec), rec.uncleanText())}
+}
+
+// notShutCleanly begins what is said of an old system that did not shut down as
+// the host said (uncleanText), up to why.
+const notShutCleanly = "old system did not shut down cleanly before it was moved to the rescue system"
+
+// uncleanText says why the old system has to run once more, and what a person does.
+func (rec *installRecord) uncleanText() string {
+	return fmt.Sprintf("%s (%s): %s", notShutCleanly, rec.Warned, v1alpha1.ThenInstall)
 }
 
 // asItWas is what the message of an install that keeps the data adds where it
@@ -436,12 +484,16 @@ const (
 	mayHaveRun = "nobody saw whether that is ump's, or whether its old system ran before it: " + v1alpha1.ThenInstall
 )
 
-// asItWasNote is one of them; "" where the message says itself what a person does,
-// as the old system did not shut down cleanly (uncleanInPlan).
-func (rec *installRecord) asItWasNote() string {
+// asItWasNote is one of them; or, where the installer found that the old system did
+// not shut down cleanly, that: the install may have ended for another reason, and
+// the host says it from now on. said is the message so far; "" where that says it
+// itself (uncleanInPlan).
+func (rec *installRecord) asItWasNote(said string) string {
 	switch {
 	case !rec.neverRan():
 		return mayHaveRun
+	case rec.Unclean && !strings.Contains(said, notShutCleanly):
+		return "nothing was written; its " + rec.uncleanText()
 	case rec.Waited.Clean == nil || !*rec.Waited.Clean:
 		return ""
 	}

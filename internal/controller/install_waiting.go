@@ -317,7 +317,10 @@ func (run *installRun) loadThere(ctx context.Context) stepOutcome {
 	}
 	reached := run.trip.at == sightOpen
 	if run.rec.Held {
-		run.s.r.releaseDisks(ctx, run.s.host, run.s.account)
+		// (where nobody could tell, the next hold follows, or the cleanup)
+		if err := run.s.releaseDisks(ctx); errors.Is(err, errTaken) {
+			return stepFailed(err)
+		}
 	}
 	look := run.s.r.lookWaiting(ctx, run.s.host, run.s.account)
 	look.close()

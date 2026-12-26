@@ -415,6 +415,8 @@ type Target struct {
 	// Age has the login ask the system how old it is, and whether anybody used it
 	// (Result.Age).
 	Age bool
+	// Now tells the time (Age.Asked); nil: time.Now.
+	Now func() time.Time
 	// Dial opens the TCP connection; nil: a net.Dialer.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
@@ -692,7 +694,13 @@ func run(whole context.Context, t Target) (*Result, error) {
 	res := &Result{Hardware: *hw, HostKey: seen, Readings: readings, ByKey: logins.keyTried && !logins.passwordSent}
 	res.Disks = LookAtDisks(whole, connection{client: client}, disks.Options{Folders: t.Folders}, t.passwords()...)
 	if t.Age {
+		now := t.Now
+		if now == nil {
+			now = time.Now
+		}
+		asked := now()
 		res.Age = askAge(whole, connection{client: client}, port, readings.InMemory)
+		res.Age.Asked = asked
 	}
 	return res, nil
 }

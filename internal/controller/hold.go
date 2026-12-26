@@ -39,10 +39,11 @@ func (r *HostReconciler) runHold(ctx context.Context, h *v1alpha1.MeshiHost, _ *
 	// and the server would look left alone while it is not.
 	p := r.patcher()
 	p.c = client.WithFieldValidation(p.c, client.FieldValidation(metav1.FieldValidationStrict))
-	refused := ""
+	refused, taken := "", false
 	err := changeHold(ctx, p, h, func(h *v1alpha1.MeshiHost) {
-		refused = ""
+		refused, taken = "", !runs(h, opReq.ID)
 		switch cur := h.Spec.Hold; {
+		case taken:
 		case isArchived(h):
 			refused = "the host is archived"
 		case cur != nil && cur.Reason == hold.Reason && cur.OperationID == hold.OperationID:
@@ -59,6 +60,8 @@ func (r *HostReconciler) runHold(ctx context.Context, h *v1alpha1.MeshiHost, _ *
 			"upgrade meshi's CRDs (docs/install.md), then try again", v1alpha1.GroupVersion.Group))
 	case err != nil:
 		return failed(fmt.Errorf("leaving the host alone failed: %w", err))
+	case taken:
+		return failed(errTaken)
 	case refused != "":
 		return failed(errors.New(refused))
 	case note == "":
@@ -78,13 +81,18 @@ func (r *HostReconciler) runRelease(ctx context.Context, h *v1alpha1.MeshiHost, 
 	if err != nil {
 		return failed(err)
 	}
-	held := false
+	held, taken := false, false
 	err = changeHold(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
-		held = v1alpha1.IsHeld(h)
-		h.Spec.Hold = nil
+		if taken = !runs(h, opReq.ID); !taken {
+			held = v1alpha1.IsHeld(h)
+			h.Spec.Hold = nil
+		}
 	})
-	if err != nil {
+	switch {
+	case err != nil:
 		return failed(fmt.Errorf("releasing the host failed: %w", err))
+	case taken:
+		return failed(errTaken) // another process went through with it, and somebody may hold the host again
 	}
 	what := "released"
 	if !held {

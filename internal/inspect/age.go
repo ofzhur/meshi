@@ -45,6 +45,9 @@ type Age struct {
 	Problem string
 	// Answered says that root was asked, and that the whole answer came.
 	Answered bool
+	// Asked is when the question went out, by the clock of whoever asked (Target.Now):
+	// what somebody does on the system after that, the answer need not have.
+	Asked time.Time
 	// Clock is the system's clock as it answered.
 	Clock time.Time
 	// Uptime is how long the system has run since its last start.

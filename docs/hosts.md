@@ -2305,6 +2305,11 @@ its disks, or have it wait in the rescue system again`. One that ends after the
 jump, before ump's rescue system answered, does not know that: somebody may have
 restarted the server meanwhile. Then `clean` is absent, and the message says `nobody
 saw whether that is ump's, or whether its old system ran before it`, and what to do.
+Where ump's installer found that the old root was not unmounted cleanly, `clean` is
+`false`, and the message says that and what to do, also when the install ended for
+another reason: `nothing was written; its old system did not shut down cleanly before
+it was moved to the rescue system (...): start it from its disks, and install once its
+system runs: ...`.
 Once the installer has written, what comes next holds, as for a server that ran.
 
 ### When it fails while writing

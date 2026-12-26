@@ -327,7 +327,7 @@ func collectInRescue(ctx context.Context, s *stepRun) stepOutcome {
 		return stepFailed(fmt.Errorf("the server's answer describes more hardware than meshi keeps while an operation runs (%d bytes, at most %d)", size, most))
 	}
 	s.progress(ctx, "looking at the disks in the rescue system")
-	disks := s.r.lookInRescue(ctx, s.host, s.account, s.id, c, machineUUID(hw), false)
+	disks := s.r.lookInRescue(ctx, s.disks(), s.host, s.account, s.id, c, machineUUID(hw), false)
 	now := s.r.now()
 	cp.Answered = c.until(now)
 	out := stepNext(v1alpha1.StepLeaveRescue).with(cp.String(), "read the hardware: "+oneLine(hardwareSummary(hw)))

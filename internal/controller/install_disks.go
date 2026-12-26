@@ -213,7 +213,7 @@ func (r *HostReconciler) writeMadeDecision(ctx context.Context, s *stepRun, use 
 		return err
 	}
 	other := ""
-	err = patchMeta(ctx, r.patcher(), d, true, func(d *v1alpha1.MeshiHostDisks) {
+	err = patchMeta(ctx, s.disks(), d, true, func(d *v1alpha1.MeshiHostDisks) {
 		switch cur := d.Spec.Decision; {
 		case cur == nil:
 			d.Spec.Decision, other = use.kept.DeepCopy(), ""
@@ -358,7 +358,7 @@ func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 		}
 		return next(fmt.Sprintf("no look before the restart (%s): the disks are looked at in the rescue system", why))
 	}
-	news := r.keepLook(ctx, s.host, s.id, res.Disks, machineUUID(&res.Hardware))
+	news := r.keepLook(ctx, s.disks(), s.host, s.id, res.Disks, machineUUID(&res.Hardware))
 	now := r.now()
 	if diffs := hostdisks.Differences(use.decision.Check(res.Disks.Survey, use.half)); len(diffs) > 0 {
 		r.noteNews(ctx, s, news)
@@ -381,7 +381,7 @@ func (r *HostReconciler) noteNews(ctx context.Context, s *stepRun, news *diskNew
 		return
 	}
 	now := r.now()
-	err := patchStatus(ctx, r.patcher(), s.host, func(h *v1alpha1.MeshiHost) { news.apply(h, now) })
+	_, err := s.write(ctx, r.patcher(), s.host, func(h *v1alpha1.MeshiHost) { news.apply(h, now) })
 	if err != nil && ctx.Err() == nil {
 		logf.FromContext(ctx).Error(quiet(err), "writing what the look at the disks found failed")
 	}
@@ -472,9 +472,12 @@ func (r *HostReconciler) keepCheck(ctx context.Context, s *stepRun, survey *umpd
 		check.Result, check.Differences = v1alpha1.DiskCheckDifferent, diffs
 	}
 	news := &diskNews{summary: hostdisks.Summary(survey, at)}
-	err = patchStatus(ctx, r.patcher(), d, func(d *v1alpha1.MeshiHostDisks) {
+	err = patchStatus(ctx, s.disks(), d, func(d *v1alpha1.MeshiHostDisks) {
 		d.Status.Survey, d.Status.LastCheck = kept.DeepCopy(), check.DeepCopy()
 	})
+	if errors.Is(err, errTaken) {
+		return nil
+	}
 	if err != nil {
 		logf.FromContext(ctx).Error(quiet(err), "keeping what is on the disks failed")
 		return nil
@@ -497,7 +500,7 @@ func takeDecision(ctx context.Context, s *stepRun) stepOutcome {
 		return out
 	}
 	r, rec := s.r, run.rec
-	if err := run.uncleanInPlan(ctx); err != nil {
+	if err := run.uncleanInPlan(); err != nil {
 		return stepFailed(err)
 	}
 	if _, err := r.installDecision(ctx, s, rec); err != nil {
@@ -520,7 +523,7 @@ func takeDecision(ctx context.Context, s *stepRun) stepOutcome {
 		return stepFailed(err)
 	}
 	gone := false
-	err = patchMeta(ctx, r.patcher(), d, true, func(d *v1alpha1.MeshiHostDisks) {
+	err = patchMeta(ctx, s.disks(), d, true, func(d *v1alpha1.MeshiHostDisks) {
 		dec := d.Spec.Decision
 		// another mark than the one recorded would not come back
 		if gone = dec == nil || dec.Hash != rec.Decision || dec.UsedBy != s.id && dec.UsedBy != rec.PrevUsedBy ||
@@ -534,10 +537,10 @@ func takeDecision(ctx context.Context, s *stepRun) stepOutcome {
 	case err != nil:
 		return stepFailed(fmt.Errorf("taking the decision about the disks failed: %w", err))
 	}
-	if err := r.writeWritten(ctx, d, s.id, rec); err != nil {
+	if err := r.writeWritten(ctx, s, d, rec); err != nil {
 		return stepFailed(err)
 	}
-	return s.taken(rec)
+	return s.toInstaller(rec)
 }
 
 // decisionTaken says whether take-decision went through: the decision is
@@ -552,16 +555,16 @@ func decisionTaken(ctx context.Context, s *stepRun) (stepOutcome, checkVerdict) 
 		return stepOutcome{}, checkNotDone
 	}
 	if w := d.Status.Written; w == nil || w.OperationID != s.id {
-		if err := s.r.writeWritten(ctx, d, s.id, rec); err != nil {
+		if err := s.r.writeWritten(ctx, s, d, rec); err != nil {
 			return stepFailed(err), checkDone
 		}
 	}
-	return s.taken(rec), checkDone
+	return s.toInstaller(rec), checkDone
 }
 
-// taken goes on to the installer with a decision that is this install's: what is on
+// toInstaller goes on to the installer with a decision that is this install's: what is on
 // the disks is that of no new server any more.
-func (s *stepRun) taken(rec *installRecord) stepOutcome {
+func (s *stepRun) toInstaller(rec *installRecord) stepOutcome {
 	out := stepNext(v1alpha1.StepRunInstaller).with(rec.String(), "the decision about the disks is the install's now")
 	out.mutate = func(h *v1alpha1.MeshiHost) { newNoMore(h, s.r.now()) }
 	return out
@@ -569,7 +572,7 @@ func (s *stepRun) taken(rec *installRecord) stepOutcome {
 
 // writeWritten writes what the installer writes to, from ump's checkpoint,
 // to the MeshiHostDisks's status.written.
-func (r *HostReconciler) writeWritten(ctx context.Context, d *v1alpha1.MeshiHostDisks, id string, rec *installRecord) error {
+func (r *HostReconciler) writeWritten(ctx context.Context, s *stepRun, d *v1alpha1.MeshiHostDisks, rec *installRecord) error {
 	w := rec.Rescue.Written()
 	if w == nil && rec.Resumed && rec.PrevWritten != nil {
 		// the installer of the earlier install was done, and only its record
@@ -584,8 +587,8 @@ func (r *HostReconciler) writeWritten(ctx context.Context, d *v1alpha1.MeshiHost
 			nameWritten(w, dec)
 		}
 	}
-	written := keptWritten(w, id, r.now())
-	err := patchStatus(ctx, r.patcher(), d, func(d *v1alpha1.MeshiHostDisks) { d.Status.Written = written.DeepCopy() })
+	written := keptWritten(w, s.id, r.now())
+	err := patchStatus(ctx, s.disks(), d, func(d *v1alpha1.MeshiHostDisks) { d.Status.Written = written.DeepCopy() })
 	if err != nil {
 		return fmt.Errorf("recording which disks the installer writes to failed: %w", err)
 	}
@@ -689,12 +692,13 @@ func writtenOf(w *v1alpha1.DisksWritten) *umpdisks.Written {
 // the decision: usedBy and status.written of this operation. Those of an
 // earlier install that take-decision found (rec) come back: what it may
 // have half-written stays known.
-func (r *HostReconciler) untakeDecision(ctx context.Context, h *v1alpha1.MeshiHost, id string, rec *installRecord) error {
-	d, err := r.hostDisks(ctx, h)
+func (r *HostReconciler) untakeDecision(ctx context.Context, s *stepRun, rec *installRecord) error {
+	id := s.id
+	d, err := r.hostDisks(ctx, s.host)
 	if err != nil || d == nil {
 		return err
 	}
-	err = patchMeta(ctx, r.patcher(), d, true, func(d *v1alpha1.MeshiHostDisks) {
+	err = patchMeta(ctx, s.disks(), d, true, func(d *v1alpha1.MeshiHostDisks) {
 		if dec := d.Spec.Decision; dec != nil && dec.UsedBy == id {
 			dec.UsedBy = rec.PrevUsedBy
 		}
@@ -702,7 +706,7 @@ func (r *HostReconciler) untakeDecision(ctx context.Context, h *v1alpha1.MeshiHo
 	if err != nil {
 		return client.IgnoreNotFound(fmt.Errorf("taking back the install's mark on the decision about the disks failed: %w", err))
 	}
-	err = patchStatus(ctx, r.patcher(), d, func(d *v1alpha1.MeshiHostDisks) {
+	err = patchStatus(ctx, s.disks(), d, func(d *v1alpha1.MeshiHostDisks) {
 		if w := d.Status.Written; w != nil && w.OperationID == cutBytes(id, 64) {
 			d.Status.Written = rec.PrevWritten.DeepCopy()
 		}
@@ -847,7 +851,7 @@ func (r *HostReconciler) keepAfterwards(ctx context.Context, s *stepRun, rec *in
 		return nil
 	}
 	id := cutBytes(s.id, 64)
-	err = patchStatus(ctx, r.patcher(), d, func(d *v1alpha1.MeshiHostDisks) {
+	err = patchStatus(ctx, s.disks(), d, func(d *v1alpha1.MeshiHostDisks) {
 		if kept != nil {
 			d.Status.Survey, d.Status.LastCheck = kept.DeepCopy(), nil
 		}
@@ -856,16 +860,19 @@ func (r *HostReconciler) keepAfterwards(ctx context.Context, s *stepRun, rec *in
 			d.Status.Written = nil
 		}
 	})
+	if errors.Is(err, errTaken) {
+		return nil
+	}
 	if err != nil {
 		log.Error(quiet(err), "keeping the look after the install failed")
 		return nil
 	}
-	err = patchMeta(ctx, r.patcher(), d, true, func(d *v1alpha1.MeshiHostDisks) {
+	err = patchMeta(ctx, s.disks(), d, true, func(d *v1alpha1.MeshiHostDisks) {
 		if dec := d.Spec.Decision; dec != nil && dec.Hash == rec.Decision && (dec.UsedBy == s.id || dec.UsedBy == "") {
 			d.Spec.Decision = nil
 		}
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errTaken) {
 		log.Error(quiet(err), "removing the decision the install used failed")
 	}
 	return &diskNews{disks: d}

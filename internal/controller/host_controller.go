@@ -151,6 +151,9 @@ type outcome struct {
 	// mutate applies what the operation found to the host's status; it
 	// may run more than once (on a conflict, on a fresh copy).
 	mutate func(h *v1alpha1.MeshiHost)
+	// over is the record of the operation that its end or its wait is written
+	// over; nil: the one that the host had before.
+	over *v1alpha1.OperationStatus
 	// arch is the CPU architecture the operation found.
 	arch string
 	// counts says of a wait that its message counts something down: another
@@ -179,6 +182,7 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		if apierrors.IsNotFound(err) {
 			r.Options.returns.drop(req.NamespacedName)
 			r.Options.newcomers.drop(req.NamespacedName)
+			r.Options.asides.drop(req.NamespacedName)
 			r.admitLeft(ctx, req.NamespacedName)
 			return ctrl.Result{}, r.forgetDisks(ctx, req.NamespacedName)
 		}
@@ -208,6 +212,9 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	h := *fresh
 	if !h.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
+	}
+	if wait := r.Options.asides.left(req.NamespacedName, h.Status.LastOperation, r.now()); wait > 0 {
+		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 	value := h.Annotations[v1alpha1.AnnotationOperation]
 	if v1alpha1.StepsActive(&h) {
@@ -394,6 +401,10 @@ func (r *HostReconciler) reject(ctx context.Context, h *v1alpha1.MeshiHost, valu
 		RequestedAt time.Time `json:"requestedAt"`
 	}
 	_ = json.Unmarshal([]byte(value), &raw)
+	if last := h.Status.LastOperation; last != nil && last.ID == raw.ID && isFinal(last.State) {
+		// recorded already; only the annotation's removal did not go through
+		return ctrl.Result{}, removeOperation(ctx, r.Client, h, value)
+	}
 	if raw.ID == "" {
 		raw.ID = newOperationID()
 	}
@@ -412,7 +423,8 @@ func (r *HostReconciler) reject(ctx context.Context, h *v1alpha1.MeshiHost, valu
 // written to, and an inspection it asked for itself only while that copy
 // leaves it one (inspectionWaits). An action that changes only the host
 // (HostOnly) does not ask for the account: it runs when that is paused, or
-// gone.
+// gone. An operation that another process began, or ended, since h was read is
+// left to that one (standAside).
 func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithValues("operation", opReq.ID, "action", opReq.Action)
 	if isArchived(h) {
@@ -420,6 +432,8 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 			"the host is archived: meshi runs no operations on archived hosts; restore it first")))
 	}
 	info, _ := lookupAction(opReq.Action)
+	// (what is found before a move of meshi's own begins may bring a newer copy of h)
+	decided := h.Status.LastOperation.DeepCopy()
 	own := v1alpha1.IsOwnMove(opReq.Action, opReq.RequestedBy)
 	if !own && takesServer(info, opReq.Action) {
 		r.Options.returns.forget(client.ObjectKeyFromObject(h), v1alpha1.PersonText(opReq.RequestedBy)+" asked for "+opReq.Action, r.now())
@@ -465,8 +479,8 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		// asks for a turn again, and any other once it has one)
 		looked := own && r.Options.moves.isPutOff(opReq.ID)
 		if looked {
-			if out := r.begin(ctx, h, &acct, opReq); out != nil {
-				return r.putsOff(ctx, h, value, opReq, *out)
+			if out := r.begin(ctx, h, &acct, opReq, r.over(h, decided)); out != nil {
+				return r.putsOff(ctx, h, value, opReq, decided, *out)
 			}
 			r.Options.moves.answers(opReq.ID)
 		}
@@ -475,6 +489,7 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		case err != nil:
 			return ctrl.Result{}, err
 		case waits != nil:
+			waits.over = decided
 			return r.wait(ctx, h, opReq, *waits)
 		}
 		// (a request that was withdrawn meanwhile, or refused, took no turn)
@@ -484,26 +499,29 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 			}
 		}()
 		if own && !looked {
-			if out := r.begin(ctx, h, &acct, opReq); out != nil {
-				return r.putsOff(ctx, h, value, opReq, *out)
+			if out := r.begin(ctx, h, &acct, opReq, r.over(h, decided)); out != nil {
+				return r.putsOff(ctx, h, value, opReq, decided, *out)
 			}
 		}
 	}
 	if info.MultiStep() {
-		return r.startSteps(ctx, h, value, opReq, info)
+		return r.startSteps(ctx, h, value, opReq, info, decided)
 	}
 
 	started := metav1.NewTime(r.now())
 	var change phaseChange
 	var waited *v1alpha1.HostWaiting
-	began, notAnyMore := false, ""
+	began, taken, notAnyMore := false, false, ""
 	phases := phasesOf(r.Client, h)
 	err := patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
 		// A request withdrawn or replaced meanwhile (the write is locked
 		// to the host as read, and a conflict reads it again), or a host
 		// archived, does not run: nothing reaches the provider.
-		began, notAnyMore, waited = false, "", h.Status.Waiting.DeepCopy()
+		began, taken, notAnyMore, waited = false, false, "", h.Status.Waiting.DeepCopy()
 		if h.Annotations[v1alpha1.AnnotationOperation] != value || isArchived(h) {
+			return
+		}
+		if taken = !sameRecord(h.Status.LastOperation, decided); taken {
 			return
 		}
 		if opReq.RequestedBy == RequestedBy {
@@ -532,6 +550,9 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		}
 		return ctrl.Result{}, err
 	}
+	if taken {
+		return r.standAside(ctx, h), nil
+	}
 	if notAnyMore != "" {
 		log.Info("the operation is not due any more", "reason", notAnyMore)
 		out := outcome{message: skipped + notAnyMore}
@@ -546,12 +567,13 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		log.Info("the request was withdrawn or replaced, or the host archived, before the operation ran")
 		return ctrl.Result{}, nil
 	}
+	running := h.Status.LastOperation.DeepCopy()
 	recordPhaseEvent(r.Recorder, h, change)
 	r.tellWaiting(h, waited)
 	log.Info("running the operation")
 	r.event(h, nil, corev1.EventTypeNormal, EventOperationStarted, opReq.Action, "%s requested by %s", opReq.Action, requester(opReq))
 
-	limit := oneStepLimit(info, opReq.Action)
+	limit := oneStepLimit(info, opReq.Action) // (more of it: asideFor)
 	if h.Status.Waiting != nil {
 		limit += waitingLimit // the look before it (readServer)
 	}
@@ -562,6 +584,7 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 	out := r.do(opCtx, h, &acct, opReq)
 	timedOut := errors.Is(opCtx.Err(), context.DeadlineExceeded)
 	cancel()
+	out.over = running
 	if ctx.Err() != nil {
 		// the manager stops: the request stays, and the next leader runs
 		// it again, or, for a reboot or reset, records it as interrupted
@@ -859,7 +882,7 @@ func (l *login) record(h *v1alpha1.MeshiHost) {
 
 // logIn logs in to the server over SSH (loginTarget), runs the commands of
 // mode and looks at the disks. What the look found is stored before it
-// returns (keepLook).
+// returns (keepLook), with disks: a patcher for whatever the login is for.
 //
 // The server may be in its ISP's rescue system without meshi having started
 // that: Robot hands over a server so that was ordered with a key and without
@@ -871,12 +894,12 @@ func (l *login) record(h *v1alpha1.MeshiHost) {
 // have none for good. The message says so when that key is the first. Where the
 // server may run the rescue system that it was left in, the first key of such a
 // system is not recorded either: once nothing leaves that open any more, it is.
-func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode, opReq *v1alpha1.OperationRequest) (*login, error) {
+func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode, opReq *v1alpha1.OperationRequest, disks patcher) (*login, error) {
 	target, err := r.loginTarget(ctx, h, acct, mode)
 	if err != nil {
 		return nil, err
 	}
-	target.Folders, target.Age = opReq.Params[v1alpha1.ParamFolders] == "true", v1alpha1.CameNew(h)
+	target.Folders, target.Age, target.Now = opReq.Params[v1alpha1.ParamFolders] == "true", v1alpha1.CameNew(h), r.now
 	res, err := r.Options.Inspect(ctx, target)
 	if err != nil {
 		if target.Password == "" && errors.Is(err, inspect.ErrKeyRefused) {
@@ -894,7 +917,7 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 	hw.CollectedAt = ptrTime(now)
 	in := &login{
 		hw: hw, readings: res.Readings, hostKey: res.HostKey, own: h.Spec.Login != nil, summary: oneLine(hardwareSummary(hw)), at: now,
-		disks: r.keepLook(ctx, h, opReq.ID, res.Disks, machineUUID(hw)),
+		disks: r.keepLook(ctx, disks, h, opReq.ID, res.Disks, machineUUID(hw)),
 		shown: res.HostKey, byKey: res.ByKey, age: res.Age,
 	}
 	if in.age != nil {
@@ -1115,15 +1138,23 @@ func notePower(h *v1alpha1.MeshiHost, state provider.PowerState) {
 
 // wait records that an operation waits (Pending, with out.message),
 // applies what it found so far, and asks to be run again after out.wait;
-// the request stays.
+// the request stays. Where another process has the operation now, it writes
+// nothing (standAside).
 func (r *HostReconciler) wait(ctx context.Context, h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, out outcome) (ctrl.Result, error) {
 	msg := out.message
-	last := h.Status.LastOperation
+	last, over := h.Status.LastOperation, out.over
+	if over == nil {
+		over = last.DeepCopy()
+	}
 	already := last != nil && last.ID == opReq.ID && last.State == v1alpha1.OperationPending && (last.Message == msg || out.counts)
 	var change phaseChange
 	var waited *v1alpha1.HostWaiting
+	taken := false
 	phases := phasesOf(r.Client, h)
 	err := patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
+		if taken = !sameRecord(h.Status.LastOperation, over); taken {
+			return
+		}
 		waited = h.Status.Waiting.DeepCopy()
 		if out.mutate != nil {
 			out.mutate(h)
@@ -1139,6 +1170,9 @@ func (r *HostReconciler) wait(ctx context.Context, h *v1alpha1.MeshiHost, opReq 
 		}
 		return ctrl.Result{}, err
 	}
+	if taken {
+		return r.standAside(ctx, h), nil
+	}
 	recordPhaseEvent(r.Recorder, h, change)
 	r.tellWaiting(h, waited)
 	if !already {
@@ -1149,7 +1183,8 @@ func (r *HostReconciler) wait(ctx context.Context, h *v1alpha1.MeshiHost, opReq 
 
 // finish records how an operation went, applies what it found, and
 // removes the request. Once an acquire meshi asked for itself ended, the
-// queue asks for the next one.
+// queue asks for the next one. Where another process has the operation now, or
+// ended it, this one writes nothing and tells nobody (standAside).
 func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest, started *metav1.Time, out outcome) (ctrl.Result, error) {
 	enabled := false
 	if opReq.Action == v1alpha1.ActionAcquire {
@@ -1164,6 +1199,10 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 		state, msg = v1alpha1.OperationFailed, out.err.Error()
 	}
 	msg = truncate(msg, 4096)
+	over := out.over
+	if over == nil {
+		over = h.Status.LastOperation.DeepCopy()
+	}
 	var change phaseChange
 	var ended *v1alpha1.OperationStatus
 	recorded := false
@@ -1171,6 +1210,9 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 	key := client.ObjectKeyFromObject(h)
 	phases := phasesOf(r.Client, h)
 	err := patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
+		if ended = nil; !sameRecord(h.Status.LastOperation, over) {
+			return
+		}
 		waited = h.Status.Waiting.DeepCopy()
 		if out.mutate != nil {
 			out.mutate(h)
@@ -1195,6 +1237,9 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
+	}
+	if ended == nil {
+		return r.standAside(ctx, h), nil
 	}
 	recordPhaseEvent(r.Recorder, h, change)
 	r.tellWaiting(h, waited)

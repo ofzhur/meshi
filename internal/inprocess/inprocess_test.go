@@ -467,3 +467,43 @@ func TestUnknown(t *testing.T) {
 		t.Errorf("a cluster that is late: %v is an Unknown", err)
 	}
 }
+
+// TestMayBeStored: only an answer that refuses a change says that it was not
+// stored.
+func TestMayBeStored(t *testing.T) {
+	hosts := schema.GroupResource{Resource: "meshihosts"}
+	cluster := func(err error) error {
+		return &url.Error{Op: "Post", URL: "https://192.0.2.1:6443/api", Err: err}
+	}
+	for want, errs := range map[bool][]error{
+		false: {
+			nil,
+			Failure(http.StatusServiceUnavailable, "the database is locked"),
+			Failure(http.StatusInternalServerError, "the disk is full"),
+			Unreadable(http.StatusInternalServerError, "the object is damaged"),
+			apierrors.NewAlreadyExists(hosts, "x"),
+			apierrors.NewConflict(hosts, "x", errors.New("changed")),
+			apierrors.NewBadRequest("no"),
+			apierrors.NewTooManyRequests("later", 1),
+			apierrors.NewForbidden(hosts, "x", errors.New("no right")),
+		},
+		true: {
+			Unknown("no answer to the COMMIT"),
+			&url.Error{Op: "Post", URL: host + "/api/v1/x", Err: context.DeadlineExceeded},
+			&url.Error{Op: "Post", URL: host + "/api/v1/x", Err: context.Canceled},
+			cluster(context.DeadlineExceeded),
+			cluster(io.ErrUnexpectedEOF),
+			apierrors.NewTimeoutError("no answer in time", 0),
+			apierrors.NewServerTimeout(hosts, "create", 1),
+			apierrors.NewInternalError(errors.New("etcdserver: request timed out")),
+			apierrors.NewServiceUnavailable("away"),
+			errors.New("something else"),
+		},
+	} {
+		for _, err := range errs {
+			if MayBeStored(err) != want || err != nil && MayBeStored(fmt.Errorf("writing: %w", err)) != want {
+				t.Errorf("MayBeStored(%v) is not %v", err, want)
+			}
+		}
+	}
+}

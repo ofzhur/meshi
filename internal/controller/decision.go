@@ -278,7 +278,7 @@ func (r *HostReconciler) decideOnRelease(ctx context.Context, h *v1alpha1.MeshiH
 			return d, nil
 		}
 		var gone *v1alpha1.DiskDecision
-		err := patchMeta(ctx, r.patcher(), d, true, func(d *v1alpha1.MeshiHostDisks) {
+		err := patchMeta(ctx, r.disksOf(h, opReq.ID), d, true, func(d *v1alpha1.MeshiHostDisks) {
 			gone = d.Spec.Decision.DeepCopy()
 			d.Spec.Decision = nil
 		})
@@ -322,7 +322,7 @@ func (r *HostReconciler) decideOnRelease(ctx context.Context, h *v1alpha1.MeshiH
 		By: cutBytes(opReq.RequestedBy, v1alpha1.MaxDecisionBy), At: metav1.NewTime(now), Expires: hostdisks.Expires(decision, now),
 	}
 	lookedAgain, keptSince := false, false
-	err = patchMeta(ctx, r.patcher(), d, true, func(d *v1alpha1.MeshiHostDisks) {
+	err = patchMeta(ctx, r.disksOf(h, opReq.ID), d, true, func(d *v1alpha1.MeshiHostDisks) {
 		// the decision is of the survey that was read: a look that came
 		// in between found what nobody saw; and a person may have decided
 		// in between to keep the data

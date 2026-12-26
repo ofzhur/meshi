@@ -729,7 +729,8 @@ func (t *rescueTrip) restarted(ctx context.Context) error {
 // before. A provider that refuses it did nothing; one that answers with an error
 // of its own may have pressed it, and the server shows whether it did. A new server
 // that meshi moves by itself proves first that it still is one (provesStill), and once
-// more where the press had to wait for its turn since (provenNow).
+// more where the press comes too long after that (provenNow): it had to wait for its
+// turn, or meshi stood still.
 func (t *rescueTrip) askDown(ctx context.Context, p *rescueProvider) stepOutcome {
 	if out, ok := t.provesStill(ctx); !ok {
 		return out
@@ -745,7 +746,7 @@ func (t *rescueTrip) askDown(ctx context.Context, p *rescueProvider) stepOutcome
 	switch {
 	case errors.Is(err, errNotNow):
 		*sh = was
-		return stepAgain(slowLook).with(t.checkpoint(), "other requests of the account were before the one to shut down, and somebody may have begun to use the server meanwhile: it has to prove again that nobody does")
+		return stepAgain(slowLook).with(t.checkpoint(), "the request to shut down could not go out right after the server had proved that nobody uses it, and somebody may do so by now: it has to prove that again")
 	case err == nil || errors.Is(err, provider.ErrActionAccepted):
 		sh.Accepted, sh.Answer = true, ""
 		return t.lookAgain("the server's system was asked to shut down; waiting until the provider says that the server is off")

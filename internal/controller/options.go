@@ -207,6 +207,9 @@ type Options struct {
 	// cleanups says since when this meshi runs a host's cleanup; nil: a new
 	// one.
 	cleanups *cleanupRuns
+	// asides are the operations this meshi leaves to another one; nil: a new
+	// one.
+	asides *asides
 	// queue admits the acquisitions meshi asks for by itself; nil: a new
 	// one. The account's and the host's reconciler must share it (Setup
 	// has them do so).
@@ -266,6 +269,9 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 	}
 	if o.cleanups == nil {
 		o.cleanups = &cleanupRuns{of: map[types.NamespacedName]cleanupRun{}}
+	}
+	if o.asides == nil {
+		o.asides = &asides{of: map[types.NamespacedName]aside{}}
 	}
 	if o.Profiles == nil {
 		o.Profiles = osprofile.New(osprofile.Options{})

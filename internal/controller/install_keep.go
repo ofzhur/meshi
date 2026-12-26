@@ -108,6 +108,10 @@ func (rec *installRecord) noteShutdown(now time.Time) {
 // that waited in the rescue system: nobody asked for its old system.
 func (rec *installRecord) keepCleanup() []string {
 	switch {
+	case rec.Rescue == nil && rec.Held:
+		// (check was to look again where the server is: its disks may be
+		// read-only there)
+		return []string{v1alpha1.StepLeaveRescue}
 	case rec.Rescue == nil || rec.Rescue.Rescue == nil:
 		return nil
 	case rec.Waited != nil && !rec.Held:
@@ -272,7 +276,7 @@ func (rec *installRecord) unknownThere(h *v1alpha1.MeshiHost) error {
 // something is not as decided. uuid is the machine's, as that login read it.
 func (run *installRun) lookedToKeep(ctx context.Context, use *diskUse, look *inspect.Look, uuid string) stepOutcome {
 	s, rec, r := run.s, run.rec, run.s.r
-	news := r.keepLook(ctx, s.host, s.id, look, uuid)
+	news := r.keepLook(ctx, s.disks(), s.host, s.id, look, uuid)
 	now := r.now()
 	if diffs := hostdisks.Differences(use.decision.Check(look.Survey, use.half)); len(diffs) > 0 {
 		r.noteNews(ctx, s, news)
@@ -511,7 +515,7 @@ func (r *HostReconciler) saveRun(ctx context.Context, s *stepRun, rec *installRe
 	if d == nil {
 		return nil
 	}
-	err = patchStatus(ctx, r.patcher(), d, func(d *v1alpha1.MeshiHostDisks) {
+	err = patchStatus(ctx, s.disks(), d, func(d *v1alpha1.MeshiHostDisks) {
 		if w := d.Status.Written; w != nil && w.OperationID == cutBytes(s.id, 64) {
 			w.Run = string(text)
 		}
@@ -618,11 +622,8 @@ func (run *installRun) keepDown(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keysTimeout)
 	defer cancel()
-	err := patchStatus(ctx, s.r.patcher(), s.host.DeepCopy(), func(h *v1alpha1.MeshiHost) {
+	_, err := s.write(ctx, s.r.patcher(), s.host.DeepCopy(), func(h *v1alpha1.MeshiHost) {
 		op := h.Status.LastOperation
-		if !sameStep(op, s.id, s.step, false) {
-			return
-		}
 		rec, err := readInstallRecord(op.Checkpoint)
 		if err != nil || rec.ShutAt == nil || rec.Rescue == nil || rec.Rescue.Rescue == nil {
 			return
@@ -661,7 +662,7 @@ func (k *lookKeeper) into(ctx context.Context, in *install.Installation) {
 		k.keep(ctx)
 	}
 	in.Planned = func(text []byte) {
-		k.run.rec.notePlan(text)
+		k.run.notePlan(ctx, text)
 		k.plan = cutBytes(strings.ToValidUTF8(string(text), "?"), v1alpha1.MaxDiskPlan)
 		if read, err := umpdisks.ParseKeepPlan(text); err == nil && read.Refused == "" {
 			k.read = &read

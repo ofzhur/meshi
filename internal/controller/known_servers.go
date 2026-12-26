@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -26,6 +28,7 @@ import (
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/inspect"
+	"github.com/ofzhur/meshi/internal/ispclient"
 )
 
 // This file holds which server of an account may be new (docs/design.md, "New
@@ -37,6 +40,11 @@ import (
 //
 // A wrong "new" may restart a server that somebody uses, and a wrong "was there
 // before" costs a click. So everything here that is not certain says the latter.
+//
+// Another process may write the list as well, before this one has noticed that it
+// leads no more. A sync writes only over the list that it read, and only for an account
+// that still has the settings and the credentials it was listed with; else it has no
+// say, and writes nothing (errListMoved).
 
 // newcomers is what this meshi has seen itself of the servers that came to its
 // accounts, in memory. The list in an account's status says which numbers it knows,
@@ -239,7 +247,8 @@ func (r *AccountReconciler) syncKnown(ctx context.Context, acct *v1alpha1.MeshiA
 			return nil, nil
 		}
 		return nil, r.patchAccount(ctx, acct, func(a *v1alpha1.MeshiAccount) {
-			if a.Status.Acquisition != nil {
+			// (somebody may have turned the setting on since this sync read the account)
+			if a.Status.Acquisition != nil && !takesNew(a) {
 				a.Status.Acquisition.Known = nil
 			}
 		})
@@ -251,6 +260,8 @@ func (r *AccountReconciler) syncKnown(ctx context.Context, acct *v1alpha1.MeshiA
 		return nil, errAccountGone
 	case err != nil:
 		return nil, fmt.Errorf("reading meshiaccount %s: %w", key, err)
+	case !takesNew(&now):
+		return nil, errListMoved
 	}
 	was := v1alpha1.KnownOf(&now)
 	// all of them: the same account of an ISP can be there twice
@@ -259,6 +270,13 @@ func (r *AccountReconciler) syncKnown(ctx context.Context, acct *v1alpha1.MeshiA
 		return nil, fmt.Errorf("listing the meshihosts: %w", err)
 	}
 	next, begins := &v1alpha1.KnownServers{Secret: credentials}, was == nil || was.Secret != credentials
+	if was != nil && begins {
+		// The list of other credentials goes: these have to be the account's own now,
+		// and not what a process listed with that was away.
+		if err := r.stillWith(ctx, &now, credentials); err != nil {
+			return nil, err
+		}
+	}
 	if begins {
 		notes.forget(key)
 	} else {
@@ -325,7 +343,10 @@ func (r *AccountReconciler) syncKnown(ctx context.Context, acct *v1alpha1.MeshiA
 		closes(next, listed, listedAt, complete)
 	}
 	if !reflect.DeepEqual(was, next) {
-		if err := r.writeKnown(ctx, acct, next); err != nil {
+		if acct.ResourceVersion != now.ResourceVersion {
+			now.DeepCopyInto(acct)
+		}
+		if err := r.writeKnown(ctx, acct, was, next); err != nil {
 			return nil, err
 		}
 	}
@@ -404,12 +425,51 @@ func closes(known *v1alpha1.KnownServers, listed map[string]bool, listedAt time.
 	}
 }
 
-// writeKnown writes the list. A CRD older than meshi would drop it without a word,
-// and every server would be one that the account did not have.
-func (r *AccountReconciler) writeKnown(ctx context.Context, acct *v1alpha1.MeshiAccount, known *v1alpha1.KnownServers) error {
-	uid, same := acct.UID, true
+// errListMoved ends a sync that has no say about an account's servers any more: another
+// process wrote their list since, or somebody changed the account. The next one lists
+// them anew.
+var errListMoved = errors.New("the account, or the list of its servers, was changed during the sync")
+
+// stillWith is errListMoved where an account does not have the credentials any more that
+// a sync listed it with.
+func (r *AccountReconciler) stillWith(ctx context.Context, acct *v1alpha1.MeshiAccount, credentials string) error {
+	var secret corev1.Secret
+	key := types.NamespacedName{Namespace: acct.Namespace, Name: acct.Spec.CredentialsRef.Name}
+	switch err := r.APIReader.Get(ctx, key, &secret); {
+	case apierrors.IsNotFound(err), err == nil && ispclient.CredentialsOf(&secret) != credentials:
+		return errListMoved
+	case err != nil:
+		return fmt.Errorf("reading secret %s: %w", key, err)
+	}
+	return nil
+}
+
+// notFirst says whether another process may have made a host of h's server before this
+// one, which somebody has removed since: one has ended a sync of the account since the
+// listing began that this sync goes by, also where it failed at some other host; or a
+// sync has gone through since this meshi saw the server come, and none of its own does
+// before the server has its host.
+func (r *AccountReconciler) notFirst(ctx context.Context, acct *v1alpha1.MeshiAccount, h *v1alpha1.MeshiHost, listedAt time.Time) (bool, error) {
+	var now v1alpha1.MeshiAccount
+	key := client.ObjectKeyFromObject(acct)
+	if err := r.APIReader.Get(ctx, key, &now); err != nil {
+		return false, fmt.Errorf("reading meshiaccount %s: %w", key, err)
+	}
+	n, _ := r.Options.newcomers.of(h)
+	ended, through := now.Status.LastSyncAttempt, now.Status.LastSyncTime
+	return ended != nil && ended.After(listedAt) || through != nil && through.After(n.came), nil
+}
+
+// writeKnown writes the list over the one that it was made from. A CRD older than meshi
+// would drop it without a word, and every server would be one that the account did not
+// have.
+func (r *AccountReconciler) writeKnown(ctx context.Context, acct *v1alpha1.MeshiAccount, was, known *v1alpha1.KnownServers) error {
+	uid, same, moved := acct.UID, true, false
 	err := patchStatus(ctx, strictly(r.patcher()), acct, func(a *v1alpha1.MeshiAccount) {
 		if same = a.UID == uid; !same {
+			return
+		}
+		if moved = !apiequality.Semantic.DeepEqual(v1alpha1.KnownOf(a), was); moved {
 			return
 		}
 		if a.Status.Acquisition == nil {
@@ -422,6 +482,8 @@ func (r *AccountReconciler) writeKnown(ctx context.Context, acct *v1alpha1.Meshi
 		return fmt.Errorf("%w (%w)", errKnownUnknown, err)
 	case err != nil && r.gone(ctx, acct), err == nil && !same:
 		return errAccountGone
+	case err == nil && moved:
+		return errListMoved
 	}
 	return err
 }
@@ -435,6 +497,15 @@ var errKnownUnknown = errors.New("the MeshiAccount CRD in the cluster (meshiacco
 func sameISP(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) bool {
 	t := h.Status.Provider.Type
 	return t == "" || t == acct.Spec.Type
+}
+
+// mayBeNew says whether the listing has a host's server as one that may be new.
+func (a *arrivals) mayBeNew(h *v1alpha1.MeshiHost) bool { return a != nil && a.fresh[h.Spec.ServerID] }
+
+// tooLate has it be one that this meshi did not see come (notFirst).
+func (a *arrivals) tooLate(h *v1alpha1.MeshiHost) {
+	delete(a.fresh, h.Spec.ServerID)
+	a.left[h.Spec.ServerID] = leftAnew
 }
 
 // mark writes on a host what the listing made of its server, where nothing says so

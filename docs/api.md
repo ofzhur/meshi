@@ -161,7 +161,7 @@ A `401` carries `WWW-Authenticate: Bearer realm="meshi"`; a `429` and a
 | 422 | `invalid` (validation: the message names the field), `unknown_user`, `password_policy` |
 | 429 | `too_many_failures`, `too_many_streams` |
 | 500 | `internal` |
-| 503 | `unavailable` (this server has no event stream; ump's storage cannot be read; meshi's own database cannot be read or written; too much of one kind is asked for at once: `Retry-After` says when to try again), `auth_unavailable` |
+| 503 | `unavailable` (this server has no event stream; ump's storage cannot be read; meshi's own database cannot be read or written; nobody knows whether [an account](#accounts) was created; too much of one kind is asked for at once: `Retry-After` says when to try again), `auth_unavailable` |
 
 With a [database of its own](install.md#without-kubernetes), meshi
 answers a request that the database failed with `503 unavailable` and a
@@ -879,6 +879,13 @@ AccountCreate:
   `<name>-credentials` (labeled `meshi.zhurko.de/managed-by: meshi` and
   `meshi.zhurko.de/account: <name>`, owned by the account), then the
   account.
+- When the account is not made, the Secrets of the request are deleted again.
+  When the store gives no answer to the write, meshi looks whether the account
+  is there, and answers `201` if it is. When it cannot tell, it deletes
+  nothing and answers `503`: `nobody knows whether meshiaccount <account>
+  was created: ...`. The message names the Secrets that may be left. Look for the
+  account before you send the request again
+  ([troubleshooting](troubleshooting.md#nobody-knows-whether-an-account-was-created)).
 - `inspection` is optional. The key, one of four ways:
   - `sshPrivateKey` left out or `""`, and no `existingSecret`: meshi
     makes an Ed25519 key and creates `<name>-ssh` with it (type

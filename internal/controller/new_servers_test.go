@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
@@ -61,6 +62,14 @@ type arrivalGate struct {
 	arrivals map[int]*arrival
 	// between is called before each look of the host controller in follow.
 	between func()
+	// lost is the error of a write that got no answer; nil where none may.
+	lost error
+	// syncs is how many syncs with nothing to do are the end of quiets once meshi has
+	// nothing left to decide, and looked is called after each look of a host controller,
+	// with that one, where they are set. in is the controller whose look goes on.
+	syncs  int
+	looked func(*HostReconciler)
+	in     *HostReconciler
 }
 
 // arrival is a server that came.
@@ -271,8 +280,14 @@ func (g *arrivalGate) once(id int) ctrl.Result {
 	if g.between != nil {
 		g.between()
 	}
-	res, err := g.hosts.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: gateNamespace, Name: cloudHost(id)}})
-	if err != nil {
+	hosts, was := g.hosts, g.in
+	g.in = hosts
+	defer func() { g.in = was }()
+	res, err := hosts.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: gateNamespace, Name: cloudHost(id)}})
+	if g.looked != nil {
+		g.looked(hosts)
+	}
+	if err != nil && (g.lost == nil || !errors.Is(err, g.lost)) {
 		g.t.Fatalf("reconciling %s: %v", cloudHost(id), err)
 	}
 	return res
@@ -319,7 +334,7 @@ func (g *arrivalGate) until(id int, what string, there func(*v1alpha1.MeshiHost)
 }
 
 // quiets has both controllers go on until nothing is left to do for a host, three
-// syncs long.
+// syncs long, or g.syncs where meshi has nothing left to decide.
 func (g *arrivalGate) quiets(id int) *v1alpha1.MeshiHost {
 	g.t.Helper()
 	idle := 0
@@ -328,8 +343,10 @@ func (g *arrivalGate) quiets(id int) *v1alpha1.MeshiHost {
 			idle = 0
 			continue
 		}
-		if idle++; idle > 3 {
-			return g.host(id)
+		h := g.host(id)
+		settled := v1alpha1.WaitsInRescue(h) || !v1alpha1.CameNew(h) && !v1alpha1.DecidedByRule(g.decision(id))
+		if idle++; idle > 3 || g.syncs > 0 && idle > g.syncs && settled {
+			return h
 		}
 		g.clock.Add(DefaultSyncInterval)
 		g.sync()
@@ -1010,7 +1027,7 @@ func (g *arrivalGate) hostList() []v1alpha1.MeshiHost {
 func (g *arrivalGate) restart() {
 	g.t.Helper()
 	o := g.hosts.Options
-	o.returns, o.newcomers, o.moves, o.queue, o.loads, o.cleanups = nil, nil, nil, nil, nil, nil
+	o.returns, o.newcomers, o.moves, o.queue, o.loads, o.cleanups, o.asides = nil, nil, nil, nil, nil, nil, nil
 	o = o.withDefaults(nil)
 	g.accounts = &AccountReconciler{Client: g.cached, APIReader: g.c, Scheme: g.accounts.Scheme, Recorder: g.events, Options: o}
 	g.hosts = &HostReconciler{Client: g.cached, APIReader: g.c, Scheme: g.hosts.Scheme, Recorder: g.events, Options: o}
@@ -1377,6 +1394,77 @@ func TestNewServerPressWaits(t *testing.T) {
 				expectOwnSystem(t, a)
 			})
 		}
+	}
+}
+
+// TestNewServerProofGrowsOld: meshi sleeps after a new server has proved for the last time
+// that nobody uses it, before the request to shut down goes out: as the answer has come,
+// before a look at the store, or before a write. Somebody logs in to the server meanwhile.
+// Whatever meshi slept through, it asks the server again, also before a move back.
+func TestNewServerProofGrowsOld(t *testing.T) {
+	for _, way := range newServerWays[:2] {
+		t.Run(way.name, func(t *testing.T) {
+			// run has meshi sleep for d at the moment n since the question q how old the
+			// system is, and says how many there were before the server was asked to shut
+			// down.
+			run := func(t *testing.T, q, n int, d time.Duration) (g *arrivalGate, questions, moments int) {
+				g = way.starts(t)
+				a := g.arrivals[comes]
+				var mu sync.Mutex
+				pressed, slept := a.srv.Count("power-off"), false
+				a.atAge = func() {
+					mu.Lock()
+					defer mu.Unlock()
+					if a.srv.Count("power-off") == pressed {
+						questions, moments = questions+1, 0
+					}
+				}
+				moment := func() {
+					mu.Lock()
+					defer mu.Unlock()
+					if slept || questions == 0 || a.srv.Count("power-off") > pressed {
+						return
+					}
+					if moments++; questions == q && moments == n {
+						slept = true
+						g.clock.Add(d)
+						a.log.Login(g.clock.Now(), "198.51.100.7 50122")
+					}
+				}
+				g.hosts.Options.Inspect = func(ctx context.Context, target inspect.Target) (*inspect.Result, error) {
+					res, err := inspect.Run(ctx, target)
+					moment()
+					return res, err
+				}
+				g.pausedAtLook(func(int) { moment() })
+				g.pausedBefore(func(int, client.Object) { moment() })
+				if way.goes(g); slept != (n > 0) {
+					t.Fatalf("slept: %t", slept)
+				}
+				if got := a.srv.Count("power-off"); slept && got != pressed {
+					t.Errorf("the server was asked to shut down after somebody had logged in to it: it saw %q", a.srv.Effects())
+				}
+				return g, questions, moments
+			}
+			alone, q, moments := run(t, 0, 0, 0)
+			alone.expectWaits(comes, v1alpha1.DisksFreePolicy)
+			if moments < 4 { // the answer, and the writes of the disks, of the host and of the step
+				t.Fatalf("%d moments between the last proof and the shutdown", moments)
+			}
+			for n := 1; n <= moments; n++ {
+				for _, d := range []time.Duration{proofHolds + time.Second, clockOff + time.Minute} {
+					t.Run(fmt.Sprintf("%s at moment %d", d, n), func(t *testing.T) {
+						t.Parallel()
+						g, _, _ := run(t, q, n, d)
+						h, a := g.host(comes), g.arrivals[comes]
+						if left := v1alpha1.ArrivalLeft(h); v1alpha1.CameNew(h) || !strings.HasPrefix(left, leftLogins) {
+							t.Errorf("new: %t, left as %q, want %q: %s", v1alpha1.CameNew(h), left, leftLogins, h.Status.LastOperation.Message)
+						}
+						expectOwnSystem(t, a)
+					})
+				}
+			}
+		})
 	}
 }
 

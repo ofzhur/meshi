@@ -646,32 +646,12 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 
 	ctx, cancel := writeContext(r)
 	defer cancel()
-	var created []*corev1.Secret
-	cleanup := func() {
-		for _, sec := range created {
-			if err := s.opts.Client.Delete(ctx, sec); err != nil && !apierrors.IsNotFound(err) {
-				s.opts.Log.Error(err, "removing the Secret of an account that was not created", "secret", sec.Namespace+"/"+sec.Name)
-			}
-		}
-	}
-	createSecret := func(sec *corev1.Secret) error {
-		if err := s.opts.Client.Create(ctx, sec); err != nil {
-			if apierrors.IsAlreadyExists(err) {
-				if sec.Name == sshPasswordSecretName(in.Name) {
-					return errConflict("%s already exists; delete it, or name it in the account's spec.inspection.passwordRef with kubectl", secretRef(sec.Namespace, sec.Name))
-				}
-				return errConflict("%s already exists; delete it, or name it as the existing Secret", secretRef(sec.Namespace, sec.Name))
-			}
-			return fmt.Errorf("creating %s: %w", secretRef(sec.Namespace, sec.Name), err)
-		}
-		created = append(created, sec)
-		return nil
-	}
+	added := &newAccount{s: s, key: types.NamespacedName{Namespace: in.Namespace, Name: in.Name}}
 
 	credName := in.ExistingSecret
 	if hasCreds {
 		credName = credentialsSecretName(in.Name)
-		if err := createSecret(credentialsSecret(in.Namespace, in.Name, in.Credentials)); err != nil {
+		if err := added.addSecret(ctx, credentialsSecret(in.Namespace, in.Name, in.Credentials)); err != nil {
 			return err
 		}
 	}
@@ -681,14 +661,12 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	if in.Inspection != nil {
 		var err error
 		if key, err = keyOf(in.Inspection, nil, in.Namespace, in.Name); err != nil {
-			cleanup()
-			return err
+			return added.undo(ctx, err)
 		}
 		keyName := in.Inspection.ExistingSecret
 		if key != nil {
 			keyName = sshSecretName(in.Name)
-			if err := createSecret(sshSecret(in.Namespace, keyName, in.Name, key.private)); err != nil {
-				cleanup()
+			if err := added.addSecret(ctx, sshSecret(in.Namespace, keyName, in.Name, key.private)); err != nil {
 				return err
 			}
 			annotations = map[string]string{v1alpha1.AnnotationSSHKey: key.annotation()}
@@ -696,8 +674,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 		var passwordName string
 		if password := in.Inspection.newPassword(); password != "" {
 			passwordName = sshPasswordSecretName(in.Name)
-			if err := createSecret(sshPasswordSecret(in.Namespace, passwordName, in.Name, password)); err != nil {
-				cleanup()
+			if err := added.addSecret(ctx, sshPasswordSecret(in.Namespace, passwordName, in.Name, password)); err != nil {
 				return err
 			}
 		}
@@ -740,27 +717,15 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 		// whose server runs a system of its own.
 		opts = append(opts, client.FieldValidation(metav1.FieldValidationStrict))
 	}
-	if err := s.opts.Client.Create(ctx, acct, opts...); err != nil {
-		cleanup()
-		switch {
-		case apierrors.IsAlreadyExists(err):
-			return errConflict("%s already exists", accountRef(in.Namespace, in.Name))
-		case unknownRescueSetting(err):
-			return errNoRescueSetting(err)
-		case registersKey(inspection) && unknownFields(err):
-			return errNoRegisterKey()
-		}
-		return fmt.Errorf("creating %s: %w", accountRef(in.Namespace, in.Name), err)
+	if err := added.create(ctx, acct, opts...); err != nil {
+		return err
 	}
-	for _, sec := range created {
-		if err := s.setOwner(ctx, sec, acct); err != nil {
-			if derr := s.opts.Client.Delete(ctx, acct); derr != nil && !apierrors.IsNotFound(derr) {
-				s.opts.Log.Error(derr, "removing an account whose Secrets could not be given to it", "account", acct.Namespace+"/"+acct.Name)
-			}
-			cleanup()
-			return fmt.Errorf("making %s the owner of %s: %w", accountRef(acct.Namespace, acct.Name), secretRef(sec.Namespace, sec.Name), err)
-		}
+	if err := added.own(ctx, acct); err != nil {
+		return err
 	}
+	// a write whose end had to be looked up may have taken all the time
+	ctx, answered := undoContext(ctx)
+	defer answered()
 	s.opts.Log.Info("account created", "account", acct.Namespace+"/"+acct.Name, "type", acct.Spec.Type, "by", principalOf(r))
 	if key != nil && key.generated {
 		s.opts.Log.Info("account SSH key generated", "account", acct.Namespace+"/"+acct.Name, "fingerprint", key.public.SHA256, "by", principalOf(r))
