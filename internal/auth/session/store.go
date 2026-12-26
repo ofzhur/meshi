@@ -85,9 +85,10 @@ type Keys interface {
 // Tokens give the fingerprints of the shared tokens, as *token.Store
 // does.
 type Tokens interface {
-	// Fingerprint returns the keyed fingerprint of role's token now; ok
-	// is false when the role has no token.
-	Fingerprint(ctx context.Context, role authz.Role, key []byte) (fingerprint string, ok bool)
+	// HasFingerprint says whether fingerprint is the keyed one of role's token
+	// now. The error is token.ErrUnavailable when it is not that of the token
+	// that was read last, and nobody can tell whether it is that of a newer one.
+	HasFingerprint(ctx context.Context, role authz.Role, key []byte, fingerprint string) (ok bool, err error)
 }
 
 var (
@@ -112,6 +113,10 @@ type Options struct {
 	// Tokens are the shared tokens, for token sessions; nil ends every
 	// token session (token_rotated).
 	Tokens Tokens
+	// Absences are the times in which the store of the records did not answer
+	// this replica, each from one time to another. They count as activity for
+	// every session that had not ended before (lastActivity). Nil: none.
+	Absences func() [][2]time.Time
 	// Recorder receives session.created, session.ended and
 	// session.mac_invalid; nil records nothing.
 	Recorder audit.Recorder
@@ -151,6 +156,9 @@ type Store struct {
 	log    logr.Logger
 	now    func() time.Time
 	rand   io.Reader
+	// absences is Options.Absences.
+	absences func() [][2]time.Time
+
 	limits atomic.Pointer[Limits]
 	live   *liveReads
 	// macWarnings limits the WARNING of records that fail their MAC to
@@ -167,7 +175,10 @@ type Store struct {
 func NewStore(opts Options) *Store {
 	s := &Store{
 		ns: opts.Namespace, client: opts.Client, api: opts.APIReader, keys: opts.Keys, tokens: opts.Tokens,
-		rec: opts.Recorder, log: opts.Log, now: opts.Now, rand: opts.Rand, activity: map[string]time.Time{},
+		rec: opts.Recorder, log: opts.Log, now: opts.Now, rand: opts.Rand, absences: opts.Absences, activity: map[string]time.Time{},
+	}
+	if s.absences == nil {
+		s.absences = func() [][2]time.Time { return nil }
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -290,7 +301,9 @@ func (s *Store) Create(ctx context.Context, in NewSession) (*Session, Cookie, er
 			return nil, Cookie{}, err
 		}
 		spec.TokenFingerprint = token.Fingerprint(fpKey, in.Token)
-		if !s.tokenCurrent(ctx, in.TokenRole, fpKey, spec.TokenFingerprint) {
+		if current, err := s.tokenCurrent(ctx, in.TokenRole, fpKey, spec.TokenFingerprint); err != nil {
+			return nil, Cookie{}, err
+		} else if !current {
 			return nil, Cookie{}, errors.New("session: the token is not the role's token now")
 		}
 	}
@@ -405,13 +418,14 @@ func kindOf(k authv1alpha1.SessionKind) authz.Kind {
 	return authz.KindUser
 }
 
-// tokenCurrent says whether fingerprint is role's token's now.
-func (s *Store) tokenCurrent(ctx context.Context, role authz.Role, key []byte, fingerprint string) bool {
+// tokenCurrent says whether fingerprint is role's token's now. The error is
+// token.ErrUnavailable when it is not that of the token that was read last,
+// and nobody can tell whether it is that of a newer one.
+func (s *Store) tokenCurrent(ctx context.Context, role authz.Role, key []byte, fingerprint string) (bool, error) {
 	if s.tokens == nil {
-		return false
+		return false, nil
 	}
-	cur, ok := s.tokens.Fingerprint(ctx, role, key)
-	return ok && hmac.Equal([]byte(cur), []byte(fingerprint))
+	return s.tokens.HasFingerprint(ctx, role, key, fingerprint)
 }
 
 // evict ends the holder's oldest sessions until at most keep are left.

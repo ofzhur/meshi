@@ -7,6 +7,7 @@ package apiserver
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/config"
+	"github.com/ofzhur/meshi/internal/auth/token"
 )
 
 func TestInfo(t *testing.T) {
@@ -444,6 +446,18 @@ func TestInfoLogsNamespacesInUseInCacheOrder(t *testing.T) {
 	}
 }
 
+// noTokens is a source of tokens that is "away", or in which they are "missing".
+type noTokens string
+
+func (s noTokens) Read(context.Context, authz.Role, string) ([]byte, string, error) {
+	if s == "away" {
+		return nil, "", token.ErrUnavailable
+	}
+	return nil, "", fs.ErrNotExist
+}
+func (noTokens) Where(role authz.Role) string { return string(role) }
+func (noTokens) What() string                 { return "token" }
+
 // Info's auth: the sign-in methods, sessions on publicURL's host only,
 // and the settings below their floor for principals with access.read.
 func TestInfoAuth(t *testing.T) {
@@ -492,6 +506,17 @@ func TestInfoAuth(t *testing.T) {
 	}})
 	if a := info("s-alice", "meshi.example.com").Auth; a.Sessions || strings.Join(a.Methods, ",") != "token" {
 		t.Errorf("auth without the sign-in routes %+v, want tokens only", a)
+	}
+
+	// Tokens that nobody can read now, or that are nowhere.
+	for _, tt := range []struct{ source, want string }{{"away", "token"}, {"missing", ""}} {
+		e = newEnvWith(t, envConfig{opts: func(o *Options) {
+			withSessions(ts)(o)
+			o.TokensDir, o.TokenFiles = "", noTokens(tt.source)
+		}})
+		if a := info("s-alice", "meshi.example.com").Auth; strings.Join(a.Methods, ",") != tt.want {
+			t.Errorf("the methods with tokens that are %s are %q, want %q", tt.source, a.Methods, tt.want)
+		}
 	}
 
 	// Auth mode none: the proxy in front signs people in.

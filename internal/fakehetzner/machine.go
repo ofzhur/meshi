@@ -32,6 +32,9 @@ type boots struct {
 	machine *installtest.Machine
 	// rescue says that the last boot started the rescue system.
 	rescue bool
+	// ignores says that the system that runs takes no notice of the power
+	// button (IgnoreButton).
+	ignores bool
 }
 
 // booted is what a server runs; on says whether it is switched on.
@@ -140,6 +143,21 @@ func (r *Robot) Booted(number int) string {
 	return s.boots.booted(s.on())
 }
 
+// IgnoreButton says whether the system of a server ignores a short press of its
+// power button from now on, as one does without a service that listens to it:
+// the ISP takes the press, and the server runs on. A server that is off starts
+// all the same. SetMachine takes it back.
+func (r *Robot) IgnoreButton(number int, ignores bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.servers[number]
+	if !ok {
+		return fmt.Errorf("fake robot: no server %d", number)
+	}
+	s.boots.ignores = ignores
+	return nil
+}
+
 // ReportHostKeys says how Robot reports the host keys of the rescue
 // systems it arms from now on.
 func (r *Robot) ReportHostKeys(report HostKeyReport) {
@@ -184,6 +202,14 @@ func (s *robotServer) operatingStatus() string {
 	return "shut off"
 }
 
+// told is what Robot tells of it.
+func (s *robotServer) told() string {
+	if s.NoStatus {
+		return "not supported"
+	}
+	return s.operatingStatus()
+}
+
 // setPower switches the server on, which boots it, or off.
 func (s *robotServer) setPower(on bool) {
 	was := s.on()
@@ -223,10 +249,12 @@ func (r *Robot) arm(s *robotServer, fingerprints []string) error {
 	for _, fp := range fingerprints {
 		lines = append(lines, r.keyByFingerprint(fp).Data)
 	}
-	keys, err := s.boots.machine.Arm(lines)
-	if err == nil {
-		s.rescue.hostKeys, err = r.hostKeys.of(keys)
+	if _, err := s.boots.machine.Arm(lines); err != nil {
+		return err
 	}
+	// (the Machine's Effect may have armed it once more, which makes new keys)
+	var err error
+	s.rescue.hostKeys, err = r.hostKeys.of(s.boots.machine.HostKeys(installtest.SystemRescue))
 	return err
 }
 
@@ -246,6 +274,19 @@ func (c *Cloud) SetMachine(id int64, m *installtest.Machine) error {
 		return fmt.Errorf("fake cloud: no server %d", id)
 	}
 	c.boots[id] = &boots{machine: m}
+	return nil
+}
+
+// IgnoreButton says whether the system of a server ignores the action shutdown
+// from now on, as Robot.IgnoreButton says it.
+func (c *Cloud) IgnoreButton(id int64, ignores bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, ok := c.servers[id]
+	if !ok {
+		return fmt.Errorf("fake cloud: no server %d", id)
+	}
+	c.bootsOf(s).ignores = ignores
 	return nil
 }
 
@@ -278,6 +319,19 @@ func (c *Cloud) Keys() map[string]string {
 	out := make(map[string]string, len(c.keys))
 	for _, k := range c.keys {
 		out[k.Fingerprint] = k.Name
+	}
+	return out
+}
+
+// PublicKeys returns the project's SSH keys.
+func (c *Cloud) PublicKeys() []ssh.PublicKey {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []ssh.PublicKey
+	for _, k := range c.keys {
+		if key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k.PublicKey)); err == nil {
+			out = append(out, key)
+		}
 	}
 	return out
 }

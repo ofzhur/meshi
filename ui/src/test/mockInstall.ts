@@ -9,13 +9,15 @@
 
 import type { Account, HostDetail, HostDisks, InstallParams, Operation } from '../api/types';
 import { isNotAcquired } from '../lib/acquisition';
+import { ruleElsewhere } from '../lib/decision';
 import { heldRefusal, holdDay, holderText } from '../lib/hold';
 import { hostTitle } from '../lib/host';
 import { checkHostname, systemTitle } from '../lib/install';
-import { newHostKeyLabel } from '../lib/rescue';
+import { FIRST_HOST_KEY_LABEL } from '../lib/rescue';
 import { apiError } from './mockAuth';
-import { mockFree, noteDisks } from './mockDisks';
+import { mockFree, mockKeepWhy, noteDisks } from './mockDisks';
 import type { MockProfiles } from './mockProfiles';
+import { waitsInRescue } from './mockRescue';
 
 /** The parameters of the install requests waiting, by request. */
 export const installParams = new WeakMap<Operation, InstallParams>();
@@ -50,8 +52,8 @@ function ago(at: string | null, now: number): string {
 }
 
 /** As v1alpha1's newHostKeyProblem: the refusal of an account that does not trust a rescue system's first host key. */
-export function newHostKeyRefusal(hasPassword: boolean): string {
-  return `Hetzner Cloud reports no host key for its rescue system: turn on "${newHostKeyLabel(hasPassword)}" in the account's SSH settings (spec.inspection.passwordToNewHostKey)`;
+export function newHostKeyRefusal(): string {
+  return `Hetzner Cloud reports no host key for its rescue system: turn on "${FIRST_HOST_KEY_LABEL}" in the account's settings (spec.acquisition.rescue.trustFirstHostKey)`;
 }
 
 /**
@@ -90,8 +92,8 @@ export function installRefusal(
   if (!account?.inspection?.sshKeySecret) {
     return apiError(422, 'invalid', "action: install needs the account's SSH key: meshi arms the rescue system with it, and the new system's administrator gets its public half");
   }
-  if (account.type === 'hetzner-cloud' && !account.inspection.passwordToNewHostKey) {
-    return apiError(422, 'invalid', `action: ${newHostKeyRefusal(account.inspection.passwordSet)}`);
+  if (account.type === 'hetzner-cloud' && !account.inspection.passwordToNewHostKey && !account.acquisition?.rescue?.trustFirstHostKey) {
+    return apiError(422, 'invalid', `action: ${newHostKeyRefusal()}`);
   }
   if (!h.ipv4) return apiError(422, 'invalid', 'action: install needs an IPv4 address to reach the server at, and the server has none');
   const profile =
@@ -111,6 +113,13 @@ export function installRefusal(
   // In the API's order: without params.decision only blank disks nobody
   // decided about are installed on.
   const d = kept?.decision ?? null;
+  if (d && ruleElsewhere(d, h) && (!params.decision || params.decision === d.hash)) {
+    return apiError(
+      409,
+      'conflict',
+      `only the account's rule for new servers decided about ${title}, and that holds for an install only while the server waits in the rescue system: decide about its disks`,
+    );
+  }
   if (!params.decision) {
     if (d) return apiError(409, 'conflict', `${holderText(d.by)} decided about ${title} ${ago(d.at, now)}: install with that decision`);
     if (kept?.survey?.word !== 'blank') return apiError(409, 'conflict', `${title} has data, and nobody decided what happens to it`);
@@ -120,6 +129,10 @@ export function installRefusal(
   if (params.decision !== d.hash) return apiError(409, 'conflict', `${holderText(d.by)} decided something else about ${title} ${ago(d.at, now)}`);
   const free = mockFree(kept, now, h);
   if (free.reason === 'Changed' || free.reason === 'RunOut') return apiError(409, 'conflict', free.message);
+  const why = d.way === 'keep' ? mockKeepWhy(h) : '';
+  if (why) {
+    return apiError(409, 'conflict', `${title} ${waitsInRescue(h) ? 'waits' : 'is still'} in the rescue system, and an install that keeps its data cannot start there: ${why}`);
+  }
   if (d.way === 'keep' && profile.keepReason) return apiError(422, 'invalid', `params.profile: ${profile.keepReason}`);
   return null;
 }

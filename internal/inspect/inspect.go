@@ -173,7 +173,7 @@ for f in ` + strings.Join(dmi, " ") + `; do
 done
 section firmware
 if [ -d /sys/firmware/efi ]; then echo uefi; else echo bios; fi
-section net
+` + rootSection + `section net
 for d in /sys/class/net/*; do
   [ -e "$d/device" ] || continue
   printf '%s %s %s\n' "${d##*/}" "$(cat "$d/address" 2>/dev/null)" "$(cat "$d/speed" 2>/dev/null)"
@@ -379,12 +379,16 @@ type Target struct {
 	// well, the key is tried first, then the password: by password
 	// login, then keyboard-interactive, answering the password to the
 	// server's prompts. It is sent only to a server whose host key is
-	// KnownHostKey, unless PasswordToNewHostKey is set.
+	// KnownHostKey, unless PasswordToNewHostKey is set, and PasswordHeld not.
 	Password string
 	// PasswordToNewHostKey lets the password go to a server when
 	// KnownHostKey is empty: to the host key it presents first, which
 	// someone between meshi and the server could present as well.
 	PasswordToNewHostKey bool
+	// PasswordHeld says why the password goes to a KnownHostKey only, whatever
+	// PasswordToNewHostKey allows, and what to do about it: it goes into the
+	// errors in place of a word about that setting. Empty: the setting decides.
+	PasswordHeld string
 	// OtherPasswords are passwords that the server may know and that this
 	// login does not send, such as the account's where the host has a login
 	// of its own; "" is none. Nothing Run returns holds one of them, and its
@@ -408,13 +412,16 @@ type Target struct {
 	// deep on each system's root (ump's disks.Options.Folders), not only
 	// the known data folders.
 	Folders bool
+	// Age has the login ask the system how old it is, and whether anybody used it
+	// (Result.Age).
+	Age bool
 	// Dial opens the TCP connection; nil: a net.Dialer.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // sendsPassword says whether the target's password may go to the server.
 func (t *Target) sendsPassword() bool {
-	return t.Password != "" && (t.KnownHostKey != "" || t.PasswordToNewHostKey)
+	return t.Password != "" && (t.KnownHostKey != "" || t.PasswordToNewHostKey && t.PasswordHeld == "")
 }
 
 // passwords are those that the server may know: the target's, sent or not,
@@ -440,6 +447,11 @@ type Result struct {
 	// Disks is what the look at the disks came to; nil when there was
 	// none (Collect makes none).
 	Disks *Look
+	// ByKey says that the target's key let meshi in: it was offered, and no
+	// password went to the server.
+	ByKey bool
+	// Age is what the system said of its age; nil where the target did not ask.
+	Age *Age
 }
 
 // ErrPasswordInAnswer is the error (errors.Is) of an inspection whose
@@ -452,7 +464,8 @@ var ErrPasswordInAnswer = errors.New("the server's answer holds the password; me
 // Script in the target's mode and parses its output, then looks at the
 // disks (LookAtDisks) on the same connection, within the mode's time
 // (Timeout, AcquireTimeout; or ctx's deadline when sooner). A look that
-// fails is no error: Result.Disks says why.
+// fails is no error: Result.Disks says why. Where the target asks for it, the
+// system's age comes last, within AgeTimeout more.
 // Nothing it returns holds a password that the server may know, the
 // target's or one of its OtherPasswords, as Run's errors and facts end up in
 // the host's status, its events and the logs. For a target with a password,
@@ -570,6 +583,9 @@ func run(whole context.Context, t Target) (*Result, error) {
 	if t.Signer == nil && !t.sendsPassword() {
 		// Nothing to try but a password that must not go out: no
 		// connection at all, so no host key is seen or recorded.
+		if t.PasswordHeld != "" {
+			return nil, fmt.Errorf("inspecting %s: %w, and meshi has recorded none for this server: %s", addr, ErrPasswordNeedsHostKey, t.PasswordHeld)
+		}
 		return nil, fmt.Errorf("inspecting %s: %w, and meshi has recorded none for this server: set spec.inspection.passwordToNewHostKey on the account to send the password to the key the server presents first (someone between meshi and the server at that moment gets the password), or give the account a key",
 			addr, ErrPasswordNeedsHostKey)
 	}
@@ -673,8 +689,12 @@ func run(whole context.Context, t Target) (*Result, error) {
 	if stop() {
 		_ = conn.SetDeadline(time.Time{})
 	}
-	look := LookAtDisks(whole, connection{client: client}, disks.Options{Folders: t.Folders}, t.passwords()...)
-	return &Result{Hardware: *hw, HostKey: seen, Readings: readings, Disks: look}, nil
+	res := &Result{Hardware: *hw, HostKey: seen, Readings: readings, ByKey: logins.keyTried && !logins.passwordSent}
+	res.Disks = LookAtDisks(whole, connection{client: client}, disks.Options{Folders: t.Folders}, t.passwords()...)
+	if t.Age {
+		res.Age = askAge(whole, connection{client: client}, port, readings.InMemory)
+	}
+	return res, nil
 }
 
 // Session runs commands on a server meshi is logged in to, each with its
@@ -983,8 +1003,12 @@ func (l *logins) refusal(err error) string {
 	if t.Password != "" && !l.passwordSent {
 		switch {
 		case !t.sendsPassword():
+			why := "spec.inspection.passwordToNewHostKey sends it to the key the server presents first"
+			if t.PasswordHeld != "" {
+				why = t.PasswordHeld
+			}
 			notes = append(notes, "the password was not sent: "+ErrPasswordNeedsHostKey.Error()+
-				", and meshi has recorded none for this server (spec.inspection.passwordToNewHostKey sends it to the key the server presents first)")
+				", and meshi has recorded none for this server ("+why+")")
 		case !takes(methodPassword, methodKeyboardInteractive):
 			notes = append(notes, "it takes no password logins")
 		}

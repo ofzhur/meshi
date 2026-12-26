@@ -25,33 +25,38 @@ import {
 import { formatMemory, summarizeDisks } from '../../lib/format';
 import { hostTitle } from '../../lib/host';
 import { LOGIN_HELP, LOGIN_MISSING, loginProblem } from '../../lib/login';
+import { busyProblem } from '../../lib/power';
 import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
+import { rescueRequired } from '../../lib/waiting';
 import { AcceptDialog } from './AcceptDialog';
 import { LoginDialog } from './LoginDialog';
 
+/** What a host needs before it is Available that waits, or is ruled out; where its account requires the rescue system, required, being taken is not enough. */
+function untilTaken(required: boolean): string {
+  return `until an acquisition finds it in order or someone accepts it${required ? ', and its server waits in the rescue system' : ''}`;
+}
+
 /** What each state means for the host, and what helps. */
-const STATE_HELP: Record<AcquisitionState, string> = {
-  waiting: 'The host does not become Available until an acquisition finds it in order or someone accepts it.',
+const stateHelp = (required: boolean): Record<AcquisitionState, string> => ({
+  waiting: `The host does not become Available ${untilTaken(required)}.`,
   inProgress: 'Benihime is logged in over SSH, reads the hardware, checks the disks and looks at what is on them. This takes up to four minutes.',
   failed: 'A failed acquisition says nothing about the server. meshi tries again by itself an hour later; Acquire tries now.',
-  ruledOut:
-    'The host does not become Available until an acquisition finds it in order or someone accepts it. meshi does not try again by itself.',
+  ruledOut: `The host does not become Available ${untilTaken(required)}. meshi does not try again by itself.`,
   acquired: 'The last acquisition found nothing wrong with the host.',
   overridden: 'Someone took the host as it is.',
-  grandfathered: "The host was Available when the account's acquisition was turned on, and stays so.",
+  grandfathered: "The host was Available when the account's acquisition was turned on: it counts as acquired.",
   notRequired: "The account's acquisition is off: its hosts are Available once their details were read.",
-};
+});
 
 /** The same where meshi does nothing by itself, as the server was there before. */
-const BEFORE_HELP: Partial<Record<AcquisitionState, string>> = {
-  waiting:
-    'meshi logs in to it only when somebody asks. The host does not become Available until an acquisition finds it in order or someone accepts it.',
+const beforeHelp = (required: boolean): Partial<Record<AcquisitionState, string>> => ({
+  waiting: `meshi logs in to it only when somebody asks. The host does not become Available ${untilTaken(required)}.`,
   failed: 'A failed acquisition says nothing about the server. meshi does not try again by itself; Acquire does.',
-};
+});
 
 /** What inProgress means for an acquisition through the rescue system. */
 const RESCUE_HELP =
-  "meshi restarts the server into the ISP's rescue system, where Benihime reads the hardware, checks the disks and looks at what is on them, and starts it from its disks again. This takes several minutes.";
+  "meshi restarts the server into the ISP's rescue system, where Benihime reads the hardware, checks the disks and looks at what is on them. Then the server starts from its disks again, or stays there, as it was asked for. This takes several minutes, and up to 15 more where its system is slow to shut down.";
 
 const RESULT_LABEL: Record<AcquisitionRecord['result'], string> = {
   Acquired: 'acquired',
@@ -70,7 +75,8 @@ export function AcquisitionPanel({ host, canOperate, canUpdate }: { host: HostDe
   const { state, message, arrival } = host.acquisition;
   const record = host.acquisitionRecord;
   const known: AcquisitionState = state || 'notRequired';
-  const help = (arrival === 'Before' && BEFORE_HELP[known]) || STATE_HELP[known];
+  const required = rescueRequired(host);
+  const help = (arrival === 'Before' && beforeHelp(required)[known]) || stateHelp(required)[known];
   const running = state === 'inProgress';
   const op = host.lastOperation;
   const throughRescue = running && op?.action === 'acquire-rescue' && isOperationActive(op.state);
@@ -236,7 +242,7 @@ function AcquisitionActions({ host, canOperate, canUpdate }: { host: HostDetail;
   // A dialog stays, whatever becomes of the host's acquisition meanwhile:
   // somebody types in it.
   if (!canAcquire && !canAccept && !canLogin && !accepting && !entering) return null;
-  const busyReason = isOperationActive(host.lastOperation?.state) ? 'An operation is running on this host' : undefined;
+  const busyReason = busyProblem(host);
   const mayRuleOut = canAcquire && mayBeRuledOut(state);
   return (
     <div>
@@ -288,7 +294,7 @@ function AcquisitionActions({ host, canOperate, canUpdate }: { host: HostDetail;
       {mayRuleOut && (
         <p className="mt-2 text-xs text-muted" data-testid="acquire-warning">
           An acquisition that finds something wrong takes the host out: it is {ACQUISITION_LABEL.ruledOut}, and does not become
-          Available until an acquisition finds it in order or someone accepts it.
+          Available {untilTaken(rescueRequired(host))}.
         </p>
       )}
       {accepting && <AcceptDialog host={host} onClose={() => setAccepting(false)} />}

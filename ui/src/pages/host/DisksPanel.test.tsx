@@ -6,7 +6,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { DisksSummary, HostDetail, Permission, Session } from '../../api/types';
-import { newHostKeyLabel } from '../../lib/rescue';
+import { FIRST_HOST_KEY_LABEL } from '../../lib/rescue';
 import { looked, NO_DECISION, ONE_STEP } from '../../test/fixtures';
 import { createMockState, mutations, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
@@ -291,16 +291,26 @@ describe('looking at the disks', () => {
     await user.click(panel.getByRole('button', { name: RESCUE }));
     const dialog = screen.getByRole('dialog', { name: 'Acquire worker-07 through the rescue system?' });
     expect(dialog).toHaveTextContent('Whatever runs on the server stops');
+    expect(within(dialog).getByRole('radio', { name: 'Start it from its disks again' })).toBeChecked();
     const confirm = within(dialog).getByRole('button', { name: 'Acquire through rescue' });
     expect(confirm).toBeDisabled();
     await user.type(within(dialog).getByRole('textbox'), ROBOT);
     await user.click(confirm);
     expect(await screen.findByText('Acquire through rescue requested')).toBeInTheDocument();
     expect(mutations(state)).toEqual([
-      { method: 'POST', path: `/api/v1/hosts/default/${ROBOT}/actions`, body: { action: 'acquire-rescue', confirm: ROBOT } },
+      { method: 'POST', path: `/api/v1/hosts/default/${ROBOT}/actions`, body: { action: 'acquire-rescue', confirm: ROBOT, params: { then: 'back' } } },
     ]);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(panel.getByRole('button', { name: RESCUE })).toBeDisabled();
+  });
+
+  it('leaves the server in the rescue system after such a look, if somebody chooses that', async () => {
+    const { user, panel, state } = await openPanel(failedState('the server does not answer'));
+    await user.click(panel.getByRole('button', { name: RESCUE }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.click(dialog.getByRole('radio', { name: 'Leave it in the rescue system, ready for an install' }));
+    await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
+    await waitFor(() => expect(mutations(state).map((r) => r.body)).toEqual([{ action: 'acquire-rescue', confirm: ROBOT, params: { then: 'wait' } }]));
   });
 
   it.each([
@@ -312,7 +322,7 @@ describe('looking at the disks', () => {
     const { panel } = await openPanel(state, { overrides: [holding('hosts.operate', 'hosts.update', permission)] });
     await waitFor(() => expect(panel.getByRole('button', { name: RESCUE })).toBeDisabled());
     expect(
-      panel.getByText(`Hetzner Cloud reports no host key for its rescue system: ${words} "${newHostKeyLabel(false)}" in the account's SSH settings`, { exact: false }),
+      panel.getByText(`Hetzner Cloud reports no host key for its rescue system: ${words} "${FIRST_HOST_KEY_LABEL}" in the account's settings`, { exact: false }),
     ).toBeInTheDocument();
   });
 
@@ -333,7 +343,7 @@ describe('looking at the disks', () => {
   it('says that another meshi wrote what was found', async () => {
     const state = lookedState();
     const reason = 'what the last look found was written by another version of meshi, and this one cannot read it';
-    state.disks[`default/${ROBOT}`] = { host: ROBOT, resourceVersion: '7', survey: null, reason, decision: null, lastCheck: null, written: null, afterwards: null, condition: null };
+    state.disks[`default/${ROBOT}`] = { host: ROBOT, resourceVersion: '7', survey: null, reason, decision: null, lastCheck: null, written: null, afterwards: null, condition: null, nothingToLose: false };
     const { panel } = await openPanel(state);
     expect(await panel.findByText(`Not looked at: ${reason}.`)).toBeInTheDocument();
     expect(panel.getByRole('button', { name: 'Look again' })).toBeEnabled();

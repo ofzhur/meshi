@@ -20,7 +20,8 @@ async function remove(request: APIRequestContext, name: string) {
   expect([204, 404]).toContain(gone.status());
 }
 
-test('the published profiles come from the storage: the offered ones first, the others closed', async ({ page }) => {
+test('the published profiles come from the storage: the offered ones first, the others closed', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await signIn(page, undefined, '/accounts');
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'OS profiles' }).click();
   await expect(page).toHaveURL(/\/profiles$/);
@@ -40,6 +41,8 @@ test('the published profiles come from the storage: the offered ones first, the 
   const yaml = page.getByRole('dialog').getByLabel('The YAML of ubuntu-24.04', { exact: true });
   await expect(yaml).toContainText('name: ubuntu-24.04');
   await expect(yaml).toContainText('# a layout from layouts.yaml');
+  await page.getByRole('dialog').getByRole('button', { name: 'Copy the YAML of ubuntu-24.04' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await yaml.textContent());
 });
 
 test('a profile starts from a published one, is checked, changed and deleted', async ({ page, request }) => {

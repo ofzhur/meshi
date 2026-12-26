@@ -41,9 +41,10 @@ type harness struct {
 	ns     string
 }
 
-// sqlite says whether the case runs on the database. A case asks only
-// where the two stores differ on purpose, and says why.
-func (h *harness) sqlite() bool { return h.store == testenv.SQLite }
+// database says whether the case runs on a database, and not on Kubernetes. A
+// case asks only where the two differ on purpose, and says why. The databases
+// do not differ.
+func (h *harness) database() bool { return h.store != testenv.Kubernetes }
 
 // cases are the contract.
 var cases = []struct {
@@ -97,10 +98,10 @@ var cases = []struct {
 }
 
 func TestContract(t *testing.T) {
-	for _, store := range []testenv.Store{testenv.SQLite, testenv.Kubernetes} {
+	for _, store := range []testenv.Store{testenv.Database(), testenv.Kubernetes} {
 		t.Run(string(store), func(t *testing.T) {
 			if store == testenv.Kubernetes {
-				testenv.KubernetesOnly(t, "this run is for SQLite alone")
+				testenv.KubernetesOnly(t, "this run is for a database alone")
 				testenv.Need(t)
 			}
 			h := start(t, store)
