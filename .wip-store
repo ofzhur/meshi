@@ -1,0 +1,1 @@
+export DEV_STORE=sqlite E2E_SUITE=auth E2E_BROWSERS=chromium SHOTS=''

@@ -12,6 +12,8 @@ import {
   ALL_NAMESPACES,
   PERMISSIONS,
   type AuthMethods,
+  type FactorProof,
+  type FactorTicket,
   type Permission,
   type PermissionMap,
   type PrincipalInfo,
@@ -61,6 +63,8 @@ export interface MockSession {
   roles: RoleGrant[];
   /** Set: every request with this session's cookie answers 401 session_ended with this reason. */
   ended: string | null;
+  /** The page value of a local user's session, wanted with methods.pageValue. */
+  page: string;
 }
 
 /** The step cookie of an unfinished local sign-in. */
@@ -69,6 +73,10 @@ export interface MockStep {
   next: SignInNext;
   /** The password was wrong: the code step fails whatever the code (with MFA required). */
   failed: boolean;
+  /** A recovery code was used: done comes with a ticket for a new app. */
+  recovered?: boolean;
+  /** The page value of the step, wanted with methods.pageValue. */
+  page?: string;
 }
 
 export interface MockAuth {
@@ -92,6 +100,20 @@ export interface MockAuth {
   activity: number;
   /** Requests that came without X-Meshi-CSRF: 1 (the UI sends it on every request). */
   withoutCsrf: RecordedRequest[];
+  /** The newAppTicket of the last sign-in with a recovery code; null once it is over. */
+  newAppTicket: string | null;
+  /** Requests refused for the page value: the path, and the value sent ("" for none). */
+  pageRefused: { path: string; value: string }[];
+  /**
+   * What lets somebody in or gives a right needs the ticket of a second factor
+   * (X-Meshi-Factor) of those who can prove one. Off in the tests that are about
+   * something else: as an older meshi.
+   */
+  asksAgain: boolean;
+  /** The tickets that hold, and the session each is of. */
+  tickets: Map<string, string>;
+  /** The codes and purposes POST /api/v1/session/factor was asked with. */
+  proofs: FactorProof[];
 }
 
 const grant = (role: Role, ...namespaces: string[]): RoleGrant => ({ role, namespaces, bindings: [`${role}-binding`] });
@@ -165,6 +187,11 @@ export function createMockAuth(): MockAuth {
     providerLogoutURL: null,
     activity: 0,
     withoutCsrf: [],
+    newAppTicket: null,
+    pageRefused: [],
+    asksAgain: false,
+    tickets: new Map(),
+    proofs: [],
   };
 }
 
@@ -239,6 +266,19 @@ export function apiError(status: number, code: string, message: string, extra: R
 const UNSAFE = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 let sessionCounter = 0;
+let pageCounter = 0;
+const newPage = () => `page-value-${++pageCounter}`;
+
+/**
+ * The 401 of a cookie without the page value it needs (wanted), or null.
+ * Only local users' sessions and sign-in steps have one, on an http address.
+ */
+function pageProblem(auth: MockAuth, request: Request, wanted: string): Response | null {
+  const value = request.headers.get('X-Meshi-Page') ?? '';
+  if (!auth.methods?.pageValue || value === wanted) return null;
+  auth.pageRefused.push({ path: new URL(request.url).pathname, value });
+  return apiError(401, 'page_value_required', 'On an http address meshi answers only the page on which you signed in.');
+}
 
 function newSession(principal: PrincipalInfo, roles: RoleGrant[]): MockSession {
   sessionCounter++;
@@ -248,6 +288,7 @@ function newSession(principal: PrincipalInfo, roles: RoleGrant[]): MockSession {
     principal,
     roles,
     ended: null,
+    page: newPage(),
     info: {
       name: `s-01jtest${String(sessionCounter).padStart(18, '0')}`,
       user: principal.user,
@@ -329,12 +370,39 @@ export function authenticate(auth: MockAuth, request: Request): Response | Calle
     if (s.ended) {
       return apiError(401, 'session_ended', `You were signed out (${s.ended}).`, { reason: s.ended });
     }
+    const refused = s.principal.method === 'local' ? pageProblem(auth, request, s.page) : null;
+    if (refused) return refused;
     return { principal: s.principal, roles: s.roles, session: s };
   }
   return HttpResponse.json(
     { error: { code: 'unauthorized', message: 'missing or unknown bearer token' } },
     { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } },
   );
+}
+
+let ticketCounter = 0;
+
+/** A ticket for a session, as the API gives one for a code or a sign-in. */
+export function newTicket(auth: MockAuth, s: MockSession): FactorTicket {
+  const ticket = `factor-ticket-${++ticketCounter}`;
+  auth.tickets.set(ticket, s.info.name);
+  return { ticket, validUntil: new Date(Date.now() + 15 * 60_000).toISOString() };
+}
+
+/** How the caller proves their second factor again; null for who cannot. */
+function factorWay(auth: MockAuth, c: Caller): 'code' | 'sign_in' | null {
+  if (c.principal.kind !== 'User') return null;
+  if (c.principal.method === 'local') return auth.users.find((u) => u.name === c.principal.user)?.totp ? 'code' : null;
+  return c.principal.method === 'oidc' && c.principal.mfa ? 'sign_in' : null;
+}
+
+/** The 403 of a change of access without the ticket it needs, or null. Whoever cannot get one goes on without. */
+export function factorProblem(auth: MockAuth, request: Request, c: Caller): Response | null {
+  const way = auth.asksAgain ? factorWay(auth, c) : null;
+  if (!way || auth.tickets.get(request.headers.get('X-Meshi-Factor') ?? '') === c.session?.info.name) return null;
+  const needs = way === 'code' ? 'a code from your authenticator app' : 'a sign-in with Google';
+  const message = `Nothing was changed. This needs ${needs} from the last 15 minutes. If the page does not ask for it, reload the page and try again.`;
+  return apiError(403, 'second_factor_required', message, { reason: way });
 }
 
 /** A 403 for a permission the caller lacks in namespace. */
@@ -351,18 +419,23 @@ type Recorder = (request: Request) => Promise<{ body: unknown; recorded: Recorde
 
 /** The handlers of the sign-in routes and of the caller's session. */
 export function authHandlers(auth: MockAuth, record: Recorder) {
-  const finish = (user: MockUser) => {
+  // The page value comes with every answer that sets a cookie of a local user.
+  const withPage = (page: string) => ({ headers: auth.methods?.pageValue ? { 'X-Meshi-Page': page } : undefined });
+  const nextStep = (step: MockStep, extra: Record<string, unknown> = {}) => {
+    auth.step = { ...step, page: newPage() };
+    return HttpResponse.json({ next: step.next, ...extra }, withPage(auth.step.page!));
+  };
+  const finish = (user: MockUser, recovered: boolean, extra: Record<string, unknown> = {}) => {
     auth.step = null;
-    signInAs(auth, user.name);
-    return HttpResponse.json({ next: 'done' });
+    const s = signInAs(auth, user.name);
+    if (user.totp && !recovered) extra = { ...extra, factor: newTicket(auth, s) };
+    auth.newAppTicket = recovered ? `new-app-ticket-${s.info.name}` : null;
+    return HttpResponse.json({ next: 'done', ...extra, ...(recovered ? { newAppTicket: auth.newAppTicket } : {}) }, withPage(s.page));
   };
-  const afterSecondFactor = (user: MockUser) => {
-    if (user.mustChangePassword) {
-      auth.step = { user: user.name, next: 'password-change', failed: false };
-      return HttpResponse.json({ next: 'password-change' });
-    }
-    return finish(user);
-  };
+  const afterSecondFactor = (user: MockUser, recovered = false, extra: Record<string, unknown> = {}) =>
+    user.mustChangePassword
+      ? nextStep({ user: user.name, next: 'password-change', failed: false, recovered }, extra)
+      : finish(user, recovered, extra);
   const invalid = () => {
     auth.step = null;
     return apiError(
@@ -380,9 +453,10 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
     if (auth.unavailable) return { refused: unavailable(auth), body };
     return { refused: null, body };
   };
-  const stepUser = (want: SignInNext) => {
+  const stepUser = (want: SignInNext, request: Request) => {
     const step = auth.step;
     if (!step || step.next !== want) return null;
+    if (step.page !== undefined && pageProblem(auth, request, step.page)) return null;
     return { step, user: auth.users.find((u) => u.name === step.user) ?? null };
   };
   // A route of the caller's own session.
@@ -398,6 +472,15 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
   const newCodes = (user: MockUser, prefix: string) => {
     user.recoveryCodes = Array.from({ length: 10 }, (_, i) => `${prefix}-${user.name}-${i + 1}`);
     return [...user.recoveryCodes];
+  };
+  /** The password and, with TOTP, its code or a recovery code, which is used up. */
+  const ownFactors = (user: MockUser, password: string | undefined, code: string | undefined) => {
+    if (password !== user.password) return false;
+    if (user.totp === '' || code === user.totp) return true;
+    const i = user.recoveryCodes.indexOf(code ?? '');
+    if (i < 0) return false;
+    user.recoveryCodes.splice(i, 1);
+    return true;
   };
   const enrollment = (user: MockUser) => ({
     secret: TOTP_SECRET,
@@ -430,25 +513,20 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
       const ok = !!user && !user.disabled && user.password !== '' && user.password === password;
       if (auth.mfaRequired) {
         if (ok && user.totp === '') {
-          auth.step = { user: user.name, next: 'mfa-enrollment', failed: false };
-          return HttpResponse.json({ next: 'mfa-enrollment' });
+          return nextStep({ user: user.name, next: 'mfa-enrollment', failed: false });
         }
         // A wrong password still leads to the code step.
-        auth.step = { user: username ?? '', next: 'mfa', failed: !ok };
-        return HttpResponse.json({ next: 'mfa' });
+        return nextStep({ user: username ?? '', next: 'mfa', failed: !ok });
       }
       if (!ok) return invalid();
-      if (user.totp !== '') {
-        auth.step = { user: user.name, next: 'mfa', failed: false };
-        return HttpResponse.json({ next: 'mfa' });
-      }
+      if (user.totp !== '') return nextStep({ user: user.name, next: 'mfa', failed: false });
       return afterSecondFactor(user);
     }),
 
     http.post(`${API}/auth/login/mfa`, async ({ request }) => {
       const { refused, body } = await signInRoute(request);
       if (refused) return refused;
-      const at = stepUser('mfa');
+      const at = stepUser('mfa', request);
       if (!at) return apiError(401, 'invalid_session', 'no sign-in under way');
       const { code, recoveryCode } = (body ?? {}) as { code?: string; recoveryCode?: string };
       const user = at.user;
@@ -457,10 +535,7 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
         const i = user.recoveryCodes.indexOf(recoveryCode);
         if (i < 0) return invalid();
         user.recoveryCodes.splice(i, 1);
-        const left = user.recoveryCodes.length;
-        const answer = afterSecondFactor(user);
-        const step = (await answer.json()) as { next: SignInNext };
-        return HttpResponse.json({ ...step, recoveryCodesLeft: left });
+        return afterSecondFactor(user, true, { recoveryCodesLeft: user.recoveryCodes.length });
       } else if (code !== user.totp) {
         return invalid();
       }
@@ -470,35 +545,29 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
     http.post(`${API}/auth/login/mfa-enrollment`, async ({ request }) => {
       const { refused } = await signInRoute(request);
       if (refused) return refused;
-      const at = stepUser('mfa-enrollment');
+      const at = stepUser('mfa-enrollment', request);
       if (!at?.user) return apiError(401, 'invalid_session', 'no sign-in under way');
-      return HttpResponse.json(enrollment(at.user));
+      at.step.page = newPage();
+      return HttpResponse.json(enrollment(at.user), withPage(at.step.page));
     }),
 
     http.post(`${API}/auth/login/mfa-enrollment/confirm`, async ({ request }) => {
       const { refused, body } = await signInRoute(request);
       if (refused) return refused;
-      const at = stepUser('mfa-enrollment');
+      const at = stepUser('mfa-enrollment', request);
       if (!at?.user) return apiError(401, 'invalid_session', 'no sign-in under way');
       if ((body as { code?: string } | undefined)?.code !== TOTP_CODE) {
         return apiError(401, 'invalid_credentials', 'The code is not right.');
       }
       const user = at.user;
       user.totp = TOTP_CODE;
-      const recoveryCodes = newCodes(user, 'rc');
-      if (user.mustChangePassword) {
-        auth.step = { user: user.name, next: 'password-change', failed: false };
-        return HttpResponse.json({ next: 'password-change', recoveryCodes });
-      }
-      auth.step = null;
-      signInAs(auth, user.name);
-      return HttpResponse.json({ next: 'done', recoveryCodes });
+      return afterSecondFactor(user, false, { recoveryCodes: newCodes(user, 'rc') });
     }),
 
     http.post(`${API}/auth/login/password-change`, async ({ request }) => {
       const { refused, body } = await signInRoute(request);
       if (refused) return refused;
-      const at = stepUser('password-change');
+      const at = stepUser('password-change', request);
       if (!at?.user) return apiError(401, 'invalid_session', 'no sign-in under way');
       const pw = (body as { newPassword?: string } | undefined)?.newPassword ?? '';
       const min = auth.methods?.local?.minLength ?? 15;
@@ -509,7 +578,7 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
       if (rules.length) return apiError(422, 'password_policy', 'The new password breaks the password rules.', { rules });
       at.user.password = pw;
       at.user.mustChangePassword = false;
-      return finish(at.user);
+      return finish(at.user, at.step.recovered === true);
     }),
 
     http.post(`${API}/auth/logout`, async ({ request }) => {
@@ -568,8 +637,18 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
       const user = localUserOf(caller);
       if (!user || user.method !== 'local') return apiError(403, 'forbidden', 'only local users have two-factor authentication');
       const b = (body ?? {}) as { password?: string; code?: string };
-      if (b.password !== user.password || (user.totp !== '' && b.code !== user.totp)) {
-        return apiError(401, 'invalid_credentials', 'The password or code is not right.');
+      if (!ownFactors(user, b.password, b.code)) return apiError(401, 'invalid_credentials', 'The password or code is not right.');
+      auth.step = { user: user.name, next: 'mfa-enrollment', failed: false };
+      return HttpResponse.json(enrollment(user));
+    }),
+
+    http.post(`${API}/session/mfa/totp/recovered`, async ({ request }) => {
+      const { refused, body, caller } = await selfRoute(request);
+      if (!caller) return refused;
+      const user = localUserOf(caller);
+      const ticket = (body as { ticket?: string } | undefined)?.ticket;
+      if (!user || auth.newAppTicket === null || ticket !== auth.newAppTicket) {
+        return apiError(409, 'conflict', 'The time to set up a new app without a code is over.');
       }
       auth.step = { user: user.name, next: 'mfa-enrollment', failed: false };
       return HttpResponse.json(enrollment(user));
@@ -584,8 +663,31 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
         return apiError(401, 'invalid_credentials', 'The code is not right.');
       }
       auth.step = null;
+      auth.newAppTicket = null;
       user.totp = TOTP_CODE;
-      return HttpResponse.json({ recoveryCodes: newCodes(user, 'rc') });
+      const s = signInAs(auth, user.name);
+      return HttpResponse.json({ recoveryCodes: newCodes(user, 'rc'), factor: newTicket(auth, s) }, withPage(s.page));
+    }),
+
+    http.post(`${API}/session/factor`, async ({ request }) => {
+      const { refused, body, caller } = await selfRoute(request);
+      if (!caller) return refused;
+      if (!auth.asksAgain) return apiError(404, 'not_found', 'no route');
+      const proof = (body ?? {}) as FactorProof;
+      auth.proofs.push(proof);
+      const way = factorWay(auth, caller);
+      if (!way || !caller.session) return apiError(403, 'second_factor_unavailable', 'You have no authenticator app in meshi.', { reason: 'no_app' });
+      if (way === 'code' && proof.code !== TOTP_CODE) {
+        return apiError(
+          401,
+          'invalid_credentials',
+          'The code was not accepted. Type the one that your app shows now. After 10 failed attempts an account is locked for 30 minutes, and no code is accepted meanwhile.',
+        );
+      }
+      if (way === 'sign_in' && Date.now() - Date.parse(caller.session.info.createdAt) > 60_000) {
+        return apiError(403, 'second_factor_unavailable', 'Your sign-in is more than a minute ago. Sign in again with Google.', { reason: 'sign_in' });
+      }
+      return HttpResponse.json(newTicket(auth, caller.session));
     }),
 
     http.post(`${API}/session/mfa/recovery-codes`, async ({ request }) => {
@@ -594,9 +696,7 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
       const user = localUserOf(caller);
       if (!user || user.totp === '') return apiError(403, 'forbidden', 'only local users with two-factor authentication');
       const b = (body ?? {}) as { password?: string; code?: string };
-      if (b.password !== user.password || b.code !== user.totp) {
-        return apiError(401, 'invalid_credentials', 'The password or code is not right.');
-      }
+      if (!ownFactors(user, b.password, b.code)) return apiError(401, 'invalid_credentials', 'The password or code is not right.');
       return HttpResponse.json({ recoveryCodes: newCodes(user, 'rc2') });
     }),
 

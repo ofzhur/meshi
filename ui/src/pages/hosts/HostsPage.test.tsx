@@ -8,9 +8,10 @@ import { describe, expect, it } from 'vitest';
 import { applyHostEvent } from '../../api/live';
 import { toHost } from '../../api/queries';
 import type { PermissionMap, Session } from '../../api/types';
-import { ONE_STEP } from '../../test/fixtures';
+import { acquisitionSetting, ONE_STEP, rescue } from '../../test/fixtures';
 import { createMockState, mutations, oneNamespaceState, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { TOTP_CODE } from '../../test/mockAuth';
+import { cameNew, takesNewSince } from '../../test/mockNewServers';
 import { renderApp } from '../../test/render';
 
 /** The host link of a row: its text is the title, its data attributes say which host it is. */
@@ -197,9 +198,10 @@ describe('hosts page', () => {
     const { user, router, state } = renderApp();
     await waitForRows(5);
     await user.type(screen.getByRole('searchbox', { name: 'Search hosts' }), 'worker');
+    // The first letters are searched too when typing them takes longer, and may find the same host.
+    await waitFor(() => expect(router.state.location.search).toContain('q=worker'));
+    await waitFor(() => expect(state.requests.some((r) => r.path === '/api/v1/hosts?q=worker')).toBe(true));
     await waitFor(() => expect(rowNames()).toEqual(['robot-main-2345678']));
-    expect(router.state.location.search).toContain('q=worker');
-    expect(state.requests.some((r) => r.path === '/api/v1/hosts?q=worker')).toBe(true);
     expect(screen.getByRole('list', { name: 'Active filters' })).toHaveTextContent('worker');
   });
 
@@ -353,6 +355,27 @@ describe('hosts page', () => {
     );
   });
 
+  it('asks before maintenance where that has meshi leave a new server to a person', async () => {
+    const state = createMockState();
+    const worker = state.hosts.find((h) => h.name === 'robot-main-2345678')!;
+    state.accounts.find((a) => a.name === 'robot-main')!.acquisition = acquisitionSetting({ enabled: true, enabledSince: '2026-12-10T10:00:00Z' }, takesNewSince('2026-12-10T10:20:00Z'));
+    cameNew(worker);
+    const { user } = renderApp({ state });
+    await waitForRows(5);
+    await user.click(screen.getByRole('checkbox', { name: 'Select worker-07 (robot-main-2345678)' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select api-1 (cloud-main-41000001)' }));
+    const bar = screen.getByRole('toolbar', { name: 'Bulk actions' });
+    await user.click(within(bar).getByRole('button', { name: 'Maintenance on' }));
+    const dialog = screen.getByRole('dialog', { name: 'Maintenance on for 2 hosts?' });
+    expect(within(dialog).getByTestId('ends-new-servers')).toHaveTextContent('1 of them is a new server: meshi does not move it to the rescue system by itself then, and you decide.');
+    expect(mutations(state)).toEqual([]);
+    await user.click(within(dialog).getByRole('button', { name: 'Maintenance on' }));
+    expect(await screen.findByText('Maintenance on: 2 hosts')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(mutations(state)).toHaveLength(2);
+    expect(worker.acquisition).toMatchObject({ arrival: 'Before', arrivalMessage: 'its host was in maintenance' });
+  });
+
   it('selects the whole page and adds a label to every host', async () => {
     const state = createMockState();
     const { user } = renderApp({ state });
@@ -393,6 +416,54 @@ describe('hosts page', () => {
       ]),
     );
     expect(await screen.findByRole('img', { name: 'Operation power-off pending' })).toBeInTheDocument();
+  });
+
+  it('says before a bulk power action how many of the servers leave the rescue system', async () => {
+    const state = createMockState();
+    for (const [name, r] of [
+      ['robot-main-2345678', rescue()],
+      ['robot-main-2345679', rescue({ state: 'NoAnswer' })],
+      ['cloud-main-41000001', rescue({ state: 'NotThere' })],
+    ] as const) {
+      state.hosts.find((h) => h.name === name)!.rescue = r;
+    }
+    const { user } = renderApp({ state });
+    await waitForRows(5);
+    // The word beside the phase, for those that wait.
+    const words = (name: string) => within(screen.getAllByTestId('host-row').find((r) => hostLink(r)?.dataset.hostName === name)!).queryByTestId('phase-words');
+    expect(words('robot-main-2345678')).toHaveTextContent('ready in the rescue system');
+    expect(words('robot-main-2345679')).toHaveTextContent('does not answer in the rescue system');
+    expect(words('cloud-main-41000001')).toHaveTextContent('runs its own system');
+    await user.click(screen.getByRole('checkbox', { name: 'Select all hosts on this page' }));
+    const says = async (item: string, dialog: RegExp) => {
+      await user.click(within(screen.getByRole('toolbar', { name: 'Bulk actions' })).getByRole('button', { name: 'Power' }));
+      await user.click(screen.getByRole('menuitem', { name: item }));
+      const said = within(screen.getByRole('dialog', { name: dialog })).getByTestId('leaves-rescue').textContent;
+      await user.click(screen.getByRole('button', { name: 'Cancel' }));
+      return said;
+    };
+    expect(await says('Reboot…', /^Reboot \d hosts\?$/)).toBe('2 of them are in the rescue system, and leave it: they start from their disks.');
+    expect(await says('Power off…', /^Power off \d hosts\?$/)).toBe(
+      '2 of them are in the rescue system, and leave it: switched on again, they start from their disks.',
+    );
+    expect(await says('Power on…', /^Power on \d hosts\?$/)).toBe(
+      '1 of them was left in the rescue system. If it is off, it starts from its disks now.',
+    );
+    expect(mutations(state)).toEqual([]);
+  });
+
+  it('says it of a server that may be in the rescue system, and not of one that somebody asked to start from its disks', async () => {
+    const state = createMockState();
+    state.hosts.find((h) => h.name === 'robot-main-2345678')!.rescue = rescue({ state: 'NotThere', runs: 'Unknown' });
+    state.hosts.find((h) => h.name === 'robot-main-2345679')!.rescue = rescue({ state: 'NotThere', runs: 'Leaving' });
+    const { user } = renderApp({ state });
+    await waitForRows(5);
+    await user.click(screen.getByRole('checkbox', { name: 'Select all hosts on this page' }));
+    await user.click(within(screen.getByRole('toolbar', { name: 'Bulk actions' })).getByRole('button', { name: 'Power' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Reboot…' }));
+    expect(within(screen.getByRole('dialog', { name: /^Reboot \d hosts\?$/ })).getByTestId('leaves-rescue')).toHaveTextContent(
+      '1 of them may be in the rescue system, and leaves it then: it starts from its disks.',
+    );
   });
 
   it('marks a host whose operation request waits for the host controller', async () => {

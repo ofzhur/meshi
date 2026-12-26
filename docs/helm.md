@@ -63,7 +63,8 @@ flags of [the design](design.md#flags-meshi):
 --max-automatic-operations-per-account=2  maxAutomaticOperationsPerAccount: hosts of an account meshi
                                      acquires by itself at once
 --acquisition-for-new-accounts=true  acquisition.enabledForNewAccounts: accounts added in the UI or through
-                                     the API have their hosts acquired unless they say otherwise
+                                     the API have their hosts acquired unless they say otherwise, and
+                                     with an SSH key their servers wait in the rescue system
 --ump-storage=https://...            ump.storage, when set: where the published OS profiles are read
 --ump-rescue-version=...             ump.rescueVersion, when set: the version of ump's rescue image an
                                      install loads
@@ -79,7 +80,9 @@ flags of [the design](design.md#flags-meshi):
 ```
 
 and `extraArgs` after them. [Flags](reference.md#flags) explains
-each. The pod runs as user and group 65532,
+each. Kubernetes asks the port `health`; a load balancer that asks the
+pods itself asks `/readyz` on the port `http` ([health
+checks](reference.md#health-checks)). The pod runs as user and group 65532,
 non-root, with a read-only root file system (and an `emptyDir` on
 `/tmp`), no capabilities, no privilege escalation and the
 `RuntimeDefault` seccomp profile: the Pod Security Standard
@@ -310,7 +313,7 @@ accounts:
     existingSecret: robot-main-credentials
     description: Dedicated servers of the platform team
     syncInterval: 30m
-    paused: false
+    paused: false               # true: no syncs, no operations
     hostLabels:
       env: prod
     inspection:                 # optional SSH hardware inspection: a key, a password or both
@@ -323,6 +326,9 @@ accounts:
       registerKey: true         # keep the public key at the ISP; default: false
     acquisition:                # optional: look at each server before its host is Available
       enabled: true
+      rescue:                   # optional
+        required: false         # true: Available only while the server waits in the rescue system
+        trustFirstHostKey: false   # hetzner-cloud: true lets meshi use its rescue system
     keep: false
 ```
 
@@ -335,11 +341,7 @@ Things to know:
   recorded, unless `passwordToNewHostKey: true`, which hands it to
   whoever answers first; a key recorded by a first login with the key is
   only as good as that login ([SSH
-  inspection](accounts.md#a-password-instead-of-a-key-or-as-well)). On
-  an account of type `hetzner-cloud` the same setting trusts the first
-  host key a rescue system shows: [acquiring a host through the rescue
-  system](hosts.md#acquiring-through-the-rescue-system) needs it, also
-  without a password.
+  inspection](accounts.md#a-password-instead-of-a-key-or-as-well)).
   meshi refuses a password Secret that an account names as its
   credentials.
 - **The key is a Secret of your own.** meshi makes no key for an
@@ -358,6 +360,30 @@ Things to know:
   only with its own `acquisition: {enabled: true}`
   ([acquisition](accounts.md#acquisition)). To the servers the account
   has then, meshi logs in only when somebody asks for it.
+- **`acquisition.rescue.required: true`** has the account's hosts be
+  `Available` only while their servers [wait in the rescue
+  system](accounts.md#servers-that-wait-in-the-rescue-system). It needs
+  `acquisition.enabled: true`, without which Kubernetes refuses the
+  account, and a key Secret. The upgrade that sets it restarts no server:
+  the hosts whose servers do not wait there become `Pending` until somebody
+  moves them. From then on meshi [moves a server
+  back](hosts.md#when-a-server-that-waits-restarts) that restarts while it waits
+  there. An account from values never has this by itself, though a new one from
+  the UI or the API does. Without the value the UI asks once what the account
+  is to do; write `false` to answer it. The chart writes a `false` like a `true`, as
+  for `registerKey` below.
+- **`acquisition.rescue.newServers: true`** has meshi restart the account's [new
+  servers](accounts.md#new-servers-by-themselves) into the rescue system by itself: those
+  that come later, take the account's key and hold nothing but a fresh system, which may be
+  erased then. It needs `required: true`, without which Kubernetes refuses the account; a
+  `required: false` in the values turns it off with it.
+  An account from values never has it unless it says so. The servers that the account has
+  as an upgrade sets it are not new, and none of them restarts.
+- **`acquisition.rescue.trustFirstHostKey: true`** is what an account of
+  type `hetzner-cloud` needs to use the rescue system: for [acquiring a host
+  through it](hosts.md#acquiring-through-the-rescue-system), leaving one
+  there and installing. No password goes anywhere because of it.
+  `inspection.passwordToNewHostKey: true` allows the same, and more.
 - **The key is registered at the ISP only when an account says so.** With
   `inspection.registerKey: true`, each sync registers the public half of
   the key when it is not there, so that you can choose it when you order
@@ -387,8 +413,19 @@ Things to know:
   again). Its archived hosts stay: they have no owner, and a new account
   of the same name leaves them archived. `keep: true` leaves the account
   in place when it leaves the values or the release is uninstalled.
-- An account from values is Helm's: change it in the values, not with
-  the UI, or the next upgrade puts the values back.
+- **An account from values is Helm's**: change it in the values, not with
+  the UI. `passwordToNewHostKey` is as `registerKey` above: the chart
+  writes a `false` too, and what the values do not name stays as the UI
+  has it. So a `false` in the values turns off what somebody turned on in
+  the UI. With Helm 3, and with Helm 4 for a release that Helm 3
+  installed, it does so when that `false` is new, without a word. With
+  Helm 4, for a release that it installed itself, the upgrade ends with a
+  conflict that names the field, until you give it `--force-conflicts`.
+- **An upgrade does not resume an account that somebody paused in the
+  UI**, also where the values say `paused: false`: the operations that
+  wait for that would start. Resume it in the UI or with kubectl. A
+  `paused: true` in the values pauses the account, and it goes on when the
+  values stop saying so.
 - With `watchNamespaces`, every account's namespace must be one of them.
 
 ## Metrics
@@ -531,7 +568,7 @@ with its type and default; `make chart-docs` writes it from
 | `api.auth.mode`, `api.auth.existingSecret`, `api.auth.allowUnrestrictedNone`, `api.auth.proxyUserHeader`, `api.auth.tokens.enabled`, `api.auth.tokens.uiSignIn` | [The API tokens](#the-api-tokens) and [Sign-in methods](authentication.md#sign-in-methods) |
 | `api.allowedHosts`, `api.trustedProxies` | `--allowed-hosts` and `--trusted-proxies`: [The Host check](security.md#the-host-check), [Turning sign-in on](authentication.md#turning-sign-in-on) |
 | `api.auth.publicURL`, `api.auth.existingConfigMap` | [Sign-in](#sign-in) |
-| `api.auth.sessions.idleTimeout`, `api.auth.sessions.absoluteTimeout`, `api.auth.sessions.maxPerUser`, `api.auth.sessions.keyRotationInterval`, `api.auth.users.inactiveAfter`, `api.auth.throttle.failuresPerAddress`, `api.auth.audit.reads` | `auth.yaml`'s fields of the same names: [auth.yaml](reference.md#authyaml) |
+| `api.auth.sessions.idleTimeout`, `api.auth.sessions.absoluteTimeout`, `api.auth.sessions.maxPerUser`, `api.auth.sessions.keyRotationInterval`, `api.auth.sessions.codeValidFor`, `api.auth.users.inactiveAfter`, `api.auth.throttle.failuresPerAddress`, `api.auth.audit.reads` | `auth.yaml`'s fields of the same names: [auth.yaml](reference.md#authyaml) |
 | `api.auth.local.enabled`, `api.auth.local.bootstrap.username`, `api.auth.local.mfa.required`, `api.auth.local.password.minLength`, `api.auth.local.password.maxLength`, `api.auth.local.password.composition`, `api.auth.local.password.history`, `api.auth.local.password.maxAge`, `api.auth.local.password.temporaryLifetime`, `api.auth.local.lockout.attempts`, `api.auth.local.lockout.duration`, `api.auth.local.hash.algorithm` | [auth.yaml](reference.md#authyaml) and [Local users](authentication.md#local-users) |
 | `api.auth.identityProviders` | [Identity providers in auth.yaml](reference.md#identity-providers-in-authyaml) and [Identity providers](authentication.md#identity-providers); `caConfigMap` is the chart's: [Sign-in](#sign-in) |
 | `api.auth.roleBindings` | [Role bindings](authentication.md#role-bindings) |

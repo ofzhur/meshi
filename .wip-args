@@ -1,0 +1,1 @@
+e2e auth-person.spec.ts --retries 0 

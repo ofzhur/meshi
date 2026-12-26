@@ -51,8 +51,10 @@ type Route struct {
 //	POST /api/v1/auth/logout                        public: sign-out
 //	GET  /api/v1/session                            any principal
 //	POST /api/v1/session/activity                   a session
+//	POST /api/v1/session/factor                     a session: the second factor again
 //	POST /api/v1/session/password                   a local user's session
 //	POST /api/v1/session/mfa/totp                   a local user's session
+//	POST /api/v1/session/mfa/totp/recovered         a local user's session, after a recovery code
 //	POST /api/v1/session/mfa/totp/confirm           a local user's session
 //	POST /api/v1/session/mfa/recovery-codes         a local user's session
 //
@@ -73,8 +75,10 @@ func (s *Service) Routes() []Route {
 		{http.MethodPost, "/api/v1/auth/logout", authz.Public, s.serve(s.handleLogout)},
 		{http.MethodGet, "/api/v1/session", authz.Authenticated, s.serve(s.handleSession)},
 		{http.MethodPost, "/api/v1/session/activity", authz.Authenticated, s.serve(s.handleActivity)},
+		{http.MethodPost, "/api/v1/session/factor", authz.Authenticated, s.serve(s.handleFactor)},
 		{http.MethodPost, "/api/v1/session/password", authz.Authenticated, s.serve(s.handleOwnPassword)},
 		{http.MethodPost, "/api/v1/session/mfa/totp", authz.Authenticated, s.serve(s.handleOwnTOTP)},
+		{http.MethodPost, "/api/v1/session/mfa/totp/recovered", authz.Authenticated, s.serve(s.handleRecoveredTOTP)},
 		{http.MethodPost, "/api/v1/session/mfa/totp/confirm", authz.Authenticated, s.serve(s.handleOwnTOTPConfirm)},
 		{http.MethodPost, "/api/v1/session/mfa/recovery-codes", authz.Authenticated, s.serve(s.handleRecoveryCodes)},
 	}
@@ -205,7 +209,7 @@ func (s *Service) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		out = errorDetail{Code: codeInternal, Message: "the request failed; the log has the details" + refSuffix(o.RequestID)}
 		if inprocess.IsFailure(err) {
 			status = http.StatusServiceUnavailable
-			out = errorDetail{Code: codeUnavailable, Message: inprocess.UnavailableMessage + refSuffix(o.RequestID)}
+			out = errorDetail{Code: codeUnavailable, Message: inprocess.FailureMessage(err) + refSuffix(o.RequestID)}
 		}
 	}
 	if out.Message == "" {

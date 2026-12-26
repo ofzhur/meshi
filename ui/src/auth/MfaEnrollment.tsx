@@ -37,10 +37,12 @@ export interface TotpSetupProps {
   onCancel?: () => void;
   /** The form's accessible name. */
   label?: string;
+  /** How long the set-up holds, to say so. */
+  minutes?: number;
 }
 
 /** The QR code, the secret, and the field for the first code. */
-export function TotpSetup({ enrollment, onConfirm, onCancel, label = 'Set up two-factor authentication' }: TotpSetupProps) {
+export function TotpSetup({ enrollment, onConfirm, onCancel, label = 'Set up two-factor authentication', minutes }: TotpSetupProps) {
   const id = useId();
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +78,7 @@ export function TotpSetup({ enrollment, onConfirm, onCancel, label = 'Set up two
     >
       <ol className="list-decimal space-y-1 pl-5 text-sm text-muted">
         <li>Scan the QR code with your authenticator app, or type the secret into it.</li>
-        <li>Enter the 6-digit code the app shows.</li>
+        <li>Enter the 6-digit code the app shows{minutes ? `, within ${minutes} minutes` : ''}.</li>
       </ol>
       <div className="flex justify-center">
         <TotpQr uri={enrollment.otpauthURI} />
@@ -136,8 +138,9 @@ export function RecoveryCodesView({ codes, account = null, onContinue }: Recover
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted">
-        Each code signs you in once, in place of a code from your app, when you do not have your phone. Keep them somewhere
-        safe: meshi shows them only now.
+        Each code signs you in once, in place of a code from your app, when you do not have your phone. With your password,
+        one of them is worth as much as the phone: it can set up a new app. Keep them safe, and apart from the password.
+        meshi shows them only now.
       </p>
       <ol
         aria-label="Recovery codes"

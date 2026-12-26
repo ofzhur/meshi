@@ -218,7 +218,7 @@ func (s *Service) handleOwnPassword(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	if err := s.renewSession(w, r, p, u, p.MFA); err != nil {
+	if _, err := s.renewSession(w, r, p, u, p.MFA); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -243,6 +243,9 @@ type TOTPEnrollment struct {
 // RecoveryCodes are new recovery codes, shown once.
 type RecoveryCodes struct {
 	RecoveryCodes []string `json:"recoveryCodes"`
+	// Factor comes with the codes of a new authenticator: its first code is a
+	// proof that the person has it.
+	Factor *FactorTicket `json:"factor,omitempty"`
 }
 
 // handleOwnTOTP answers POST /api/v1/session/mfa/totp: after the
@@ -258,6 +261,32 @@ func (s *Service) handleOwnTOTP(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	e, err := s.local.StartOwnTOTP(r.Context(), local.OwnFactorsInput{Principal: p, Password: in.Password, Code: in.Code, Origin: s.origin(r)})
+	if err != nil {
+		return err
+	}
+	setStepCookie(w, s.config(), e.Step)
+	writeJSON(w, http.StatusOK, TOTPEnrollment{Secret: e.Secret, OTPAuthURI: e.URI})
+	return nil
+}
+
+// newAppRequest is POST /api/v1/session/mfa/totp/recovered.
+type newAppRequest struct {
+	Ticket string `json:"ticket"`
+}
+
+// handleRecoveredTOTP answers POST /api/v1/session/mfa/totp/recovered: a new
+// secret as handleOwnTOTP gives, with the ticket of a sign-in with a recovery
+// code in place of the password and a code.
+func (s *Service) handleRecoveredTOTP(w http.ResponseWriter, r *http.Request) error {
+	p, err := s.ownPrincipal(r)
+	if err != nil {
+		return err
+	}
+	var in newAppRequest
+	if err := decodeBody(w, r, &in); err != nil {
+		return err
+	}
+	e, err := s.local.StartRecoveredTOTP(r.Context(), local.RecoveredInput{Principal: p, Ticket: in.Ticket, Origin: s.origin(r)})
 	if err != nil {
 		return err
 	}
@@ -291,10 +320,13 @@ func (s *Service) handleOwnTOTPConfirm(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 	clearCookie(w, c, session.StepCookie)
-	if err := s.renewSession(w, r, p, done.User, true); err != nil {
+	sess, err := s.renewSession(w, r, p, done.User, true)
+	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, RecoveryCodes{RecoveryCodes: done.RecoveryCodes})
+	writeJSON(w, http.StatusOK, RecoveryCodes{
+		RecoveryCodes: done.RecoveryCodes, Factor: s.ticketFor(c, sess.Name(), done.User, s.now()),
+	})
 	return nil
 }
 
@@ -337,7 +369,7 @@ func (s *Service) ownPrincipal(r *http.Request) (*authz.Principal, error) {
 // of their credentials, which ended every session of u: the request's
 // record is deleted (reason replaced) and a session with the same sign-in
 // time (so the same absolute end) is made, its cookie set.
-func (s *Service) renewSession(w http.ResponseWriter, r *http.Request, p *authz.Principal, u *authv1alpha1.MeshiUser, mfa bool) error {
+func (s *Service) renewSession(w http.ResponseWriter, r *http.Request, p *authz.Principal, u *authv1alpha1.MeshiUser, mfa bool) (*session.Session, error) {
 	ctx := r.Context()
 	o := s.origin(r)
 	if rec, err := s.sessionRecord(ctx, p.SessionID); err == nil && rec != nil {
@@ -345,13 +377,29 @@ func (s *Service) renewSession(w http.ResponseWriter, r *http.Request, p *authz.
 			s.log.Error(err, "the session of a changed credential could not be ended", "session", p.SessionID)
 		}
 	}
-	_, cookie, err := s.sessions.Create(ctx, session.NewSession{
+	sess, cookie, err := s.sessions.Create(ctx, session.NewSession{
 		User: u, Method: authv1alpha1.MethodLocal, MFA: mfa, AuthTime: p.AuthTime, Origin: o,
 	})
 	if err != nil {
+		return nil, unavailable(err)
+	}
+	if err := s.giveSession(w, r, s.config(), sess, cookie); err != nil {
+		return nil, err
+	}
+	return sess, nil
+}
+
+// giveSession answers with a new session's cookie, and with the value for its
+// page when it needs one.
+func (s *Service) giveSession(w http.ResponseWriter, r *http.Request, c *config.Config, sess *session.Session, cookie session.Cookie) error {
+	page, err := s.sessionPage(r.Context(), c, sess.Record)
+	if err != nil {
 		return unavailable(err)
 	}
-	setSessionCookie(w, s.config(), cookie.Value())
+	if page != "" {
+		w.Header().Set(PageHeader, page)
+	}
+	setSessionCookie(w, c, cookie.Value())
 	return nil
 }
 
@@ -365,6 +413,8 @@ func (s *Service) startSession(w http.ResponseWriter, r *http.Request, c *config
 	if err != nil {
 		return nil, unavailable(err)
 	}
-	setSessionCookie(w, c, cookie.Value())
+	if err := s.giveSession(w, r, c, sess, cookie); err != nil {
+		return nil, err
+	}
 	return sess, nil
 }

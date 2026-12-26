@@ -236,7 +236,17 @@ func TestLeak(t *testing.T) {
 	failed(t, wr.post(a, "/api/v1/auth/login/mfa", map[string]string{"recoveryCode": in.sentinel("wrong recovery code", "recovery")}))
 	rc := in.browser("lena recovery code")
 	expectNext(t, rc.passwordStep(b, lena.name, lena.password), "mfa")
-	expectNext(t, rc.post(a, "/api/v1/auth/login/mfa", map[string]string{"recoveryCode": lena.recovery[0]}), "done")
+	recovered := rc.do(a, call{method: http.MethodPost, path: "/api/v1/auth/login/mfa", body: map[string]string{"recoveryCode": lena.recovery[0]}, oneTime: true})
+	expectNext(t, recovered, "done")
+	var ticket struct{ NewAppTicket string }
+	recovered.decode(t, &ticket)
+	in.secret("lena's ticket for a new app", ticket.NewAppTicket)
+	newApp := expect(t, rc.do(b, call{method: http.MethodPost, path: "/api/v1/session/mfa/totp/recovered", body: map[string]string{"ticket": ticket.NewAppTicket}, oneTime: true}), http.StatusOK)
+	var pending struct{ Secret, OTPAuthURI string }
+	newApp.decode(t, &pending)
+	in.secret("lena's TOTP secret, not confirmed", pending.Secret, pending.OTPAuthURI)
+	expectError(t, rc.post(a, "/api/v1/session/mfa/totp/recovered", map[string]string{"ticket": in.sentinel("wrong ticket", "ticket")}), http.StatusConflict, "conflict", "")
+	in.waitEvent("auth.mfa.enrollment.started", isEvent(audit.MFAEnrollmentStarted, ""))
 	in.waitEvent("auth.recovery_code.used", isEvent(audit.RecoveryCodeUsed, ""))
 	failed(t, rc.post(b, "/api/v1/session/password", map[string]string{
 		"currentPassword": in.sentinel("wrong current password", "password"), "newPassword": in.newPassword("refused new password"),
@@ -276,6 +286,39 @@ func TestLeak(t *testing.T) {
 		t.Error("mona's seed did not change")
 	}
 
+	t.Log("mona lets somebody in: refused without a ticket and with a wrong one, a wrong code, a secret in the wrong field, then a code and its ticket")
+	alice.bind(b, "mona-user-admin", "user-admin", []string{"*"}, userSubject("mona"))
+	eventually(t, "mona's role on both replicas", 10*time.Second, func() error {
+		for _, r := range []*replica{a, b} {
+			if s := monaB.session(r); !s.hasRole("user-admin") {
+				return fmt.Errorf("replica %s: %+v", r.name, s.Roles)
+			}
+		}
+		return nil
+	})
+	for _, wrong := range []string{"", in.sentinel("wrong ticket of a second factor", "factor")} {
+		monaB.setFactor(wrong)
+		expectError(t, monaB.do(a, call{method: http.MethodPost, path: "/api/v1/users", body: map[string]string{"name": "rosa"}, oneTime: true}),
+			http.StatusForbidden, "second_factor_required", "code")
+	}
+	failed(t, monaB.post(a, "/api/v1/session/factor", map[string]string{"code": in.oneTimeCode("wrong code of mona", mona.wrongCode()), "for": "new-user"}))
+	for _, field := range []string{"code", "for", "host"} {
+		failed(t, monaB.post(b, "/api/v1/session/factor", map[string]string{field: in.sentinel("secret in the field "+field, "field")}))
+	}
+	code, step = mona.code()
+	expect(t, monaB.post(b, "/api/v1/session/factor", map[string]string{"code": in.oneTimeCode("code of mona", code), "for": "new-user", "host": "leak-inv/host-1"}), http.StatusOK)
+	mona.taken(step)
+	if monaB.factorTicket() == "" {
+		t.Fatal("no ticket for a code")
+	}
+	monaB.createUser(a, "rosa")
+	for _, outcome := range []string{audit.Success, audit.Failure} {
+		in.waitEvent("the code that mona typed for a new user, "+outcome, func(e audit.Event) bool {
+			return (e.Event == audit.MFASuccess || e.Event == audit.MFAFailure) && e.Outcome == outcome && e.Details["for"] == "new-user" &&
+				e.Actor.Name == "user:mona" && e.Actor.SessionID == monaB.sessionName()
+		})
+	}
+
 	t.Log("resets by a user-admin: nora's password, then her MFA")
 	nora := users["nora"]
 	in.browser("nora").localSignIn(a, nora)
@@ -286,7 +329,10 @@ func TestLeak(t *testing.T) {
 	nora.password = temp.TemporaryPassword
 	alice.seen(b, "nora", "after the password reset", func(u apiUser) bool { return u.PasswordMustChange })
 	in.browser("nora after the reset").localSignIn(b, nora)
-	expect(t, alice.post(a, "/api/v1/users/nora/mfa-reset", map[string]string{"reason": "the leak test resets nora's MFA"}), http.StatusNoContent)
+	reset = expect(t, alice.do(a, call{method: http.MethodPost, path: "/api/v1/users/nora/mfa-reset", body: map[string]string{"reason": "the leak test resets nora's MFA"}, oneTime: true}), http.StatusOK)
+	reset.decode(t, &temp)
+	in.secret("temporary password of nora with a new second factor", temp.TemporaryPassword)
+	nora.password = temp.TemporaryPassword
 	alice.seen(a, "nora", "without MFA", func(u apiUser) bool { return !u.MFA })
 	in.browser("nora after the MFA reset").localSignIn(a, nora)
 
@@ -678,7 +724,7 @@ func TestLeakHostLogin(t *testing.T) {
 func (in *installation) checkDatabase(name string) {
 	in.t.Helper()
 	files, err := testFiles()
-	if err != nil || testenv.OnSQLite() != (len(files) > 0) {
+	if err != nil || testenv.OnDatabase() != (len(files) > 0) {
 		in.t.Fatalf("the files of the database: %v, %v", files, err)
 	}
 	in.mu.Lock()

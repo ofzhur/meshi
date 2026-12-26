@@ -265,25 +265,28 @@ func quiet(err error) error {
 	return err
 }
 
-// lookInRescue looks at the disks from the rescue system that the step
-// logged in to, and keeps what it found, as keepLook does. A server may hold
+// lookInRescue looks at the disks from the rescue system that the operation
+// logged in to, and keeps what it found, as keepLook does.
+func (r *HostReconciler) lookInRescue(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, operationID string, session inspect.Session, uuid string, folders bool) *diskNews {
+	return r.keepLook(ctx, h, operationID, r.surveyInRescue(ctx, h, acct, session, folders), uuid)
+}
+
+// surveyInRescue is the look at the disks from a rescue system; folders
+// measures the folders two levels deep as well. A server may hold
 // the account's password and the one of its own login, whichever of them
 // meshi uses: an answer that holds either is not kept, and without knowing both
 // there is no look. What is left of the step's time is the look's, but for
 // storeAllowance.
-func (r *HostReconciler) lookInRescue(ctx context.Context, s *stepRun, session inspect.Session, uuid string) *diskNews {
-	passwords, err := r.passwords(ctx, s.host, s.account)
-	var look *inspect.Look
+func (r *HostReconciler) surveyInRescue(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, session inspect.Session, folders bool) *inspect.Look {
+	passwords, err := r.passwords(ctx, h, acct)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "no look at the disks: a password of the server cannot be read")
-		look = &inspect.Look{Reason: "the password could not be read, so meshi could not tell whether the answer holds it"}
-	} else {
-		lookCtx, cancel := ctx, context.CancelFunc(func() {})
-		if deadline, ok := ctx.Deadline(); ok {
-			lookCtx, cancel = context.WithDeadline(ctx, deadline.Add(-storeAllowance))
-		}
-		look = inspect.LookAtDisks(lookCtx, session, umpdisks.Options{Rescue: true}, passwords...)
-		cancel()
+		return &inspect.Look{Reason: "the password could not be read, so meshi could not tell whether the answer holds it"}
 	}
-	return r.keepLook(ctx, s.host, s.id, look, uuid)
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-storeAllowance))
+		defer cancel()
+	}
+	return inspect.LookAtDisks(ctx, session, umpdisks.Options{Rescue: true, Folders: folders}, passwords...)
 }

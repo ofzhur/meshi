@@ -7,6 +7,7 @@ package authtest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -307,7 +308,43 @@ func TestReplicas(t *testing.T) {
 	}
 	expect(t, admin.post(a, "/api/v1/users/lena/unlock", map[string]string{"reason": "the test unlocks lena"}), http.StatusNoContent)
 	admin.seen(b, "lena", "unlocked", func(u apiUser) bool { return u.LockedUntil == nil })
-	in.browser("lena unlocked").localSignIn(b, lena)
+	unlocked := in.browser("lena unlocked")
+	unlocked.localSignIn(b, lena)
+
+	t.Log("the ticket of a sign-in on b lets lena in on a; one code sent to a and b at once gives one ticket, and it holds on both")
+	admin.bind(a, "lena-user-admin", "user-admin", []string{"*"}, userSubject("lena"))
+	eventually(t, "lena's role on both replicas", 10*time.Second, func() error {
+		for _, r := range both {
+			if s := unlocked.session(r); !s.hasRole("user-admin") {
+				return fmt.Errorf("replica %s: %+v", r.name, s.Roles)
+			}
+		}
+		return nil
+	})
+	unlocked.createUser(a, "petra")
+	unlocked.setFactor("")
+	code, codeStep = lena.code()
+	together(
+		func() { ax = unlocked.post(a, "/api/v1/session/factor", map[string]string{"code": code}) },
+		func() { ay = unlocked.post(b, "/api/v1/session/factor", map[string]string{"code": code}) },
+	)
+	lena.taken(codeStep)
+	if ay.code == http.StatusOK {
+		ax, ay = ay, ax
+	}
+	expect(t, ax, http.StatusOK)
+	expectError(t, ay, http.StatusConflict, "code_used", "")
+	for i, r := range both {
+		unlocked.createUser(r, fmt.Sprintf("petra-%d", i))
+	}
+
+	t.Log("a ticket is of its session: another session of lena's cannot use it")
+	other := in.browser("lena, another session")
+	other.localSignIn(a, lena)
+	other.setFactor(unlocked.factorTicket())
+	for _, r := range both {
+		expectError(t, other.post(r, "/api/v1/users", map[string]string{"name": "petra-3"}), http.StatusForbidden, "second_factor_required", "code")
+	}
 
 	t.Log("the sixth session of evan ends the oldest, on both replicas")
 	viewer("evan")
@@ -597,6 +634,51 @@ local:
 		if err := again.works(r); err != nil {
 			t.Error(err)
 		}
+	}
+
+	t.Log("the first administrator has role bindings of their own, made once")
+	var bindings authv1alpha1.MeshiRoleBindingList
+	if err := testClient.List(ctx, &bindings, client.InNamespace(in.ns)); err != nil || len(bindings.Items) != 2 {
+		t.Errorf("%d role bindings (%v)", len(bindings.Items), err)
+	}
+	if n := in.countEvents(isEvent(audit.BindingCreated, "")) - in.countEvents(isEvent(audit.BindingDeleted, "")); n != 2 {
+		t.Errorf("the audit log has %d role bindings", n)
+	}
+	if n := in.countEvents(isEvent(audit.ExternalChange, "")); n != 0 {
+		t.Errorf("%d of meshi's own changes count as made around it", n)
+	}
+
+	t.Log("another name in the file takes nothing away, and mfa.required ends the session without a second factor")
+	in.writeConfig(`publicURL: {{publicURL}}
+throttle: {failuresPerAddress: 1000}
+local:
+  enabled: true
+  bootstrap: {username: root}
+  mfa: {required: false}
+`)
+	for _, r := range []*replica{a, b} {
+		eventually(t, "the new auth.yaml on "+r.name, time.Minute, func() error {
+			if !strings.Contains(r.logs.String(), "this is not a fresh installation") {
+				return errors.New("nothing about the new name in the log")
+			}
+			return nil
+		})
+		if s := again.session(r); !s.hasRole("user-admin") || !s.hasRole("admin") {
+			t.Errorf("on %s the roles are %+v", r.name, s.Roles)
+		}
+	}
+	in.writeConfig(`publicURL: {{publicURL}}
+throttle: {failuresPerAddress: 1000}
+local:
+  enabled: true
+`)
+	for _, r := range []*replica{a, b} {
+		eventually(t, "the session without a second factor ended on "+r.name, time.Minute, func() error { return again.ended(r, "mfa_required") })
+	}
+	admin := &localUser{name: user, password: won}
+	again.localSignIn(a, admin)
+	if s := again.session(b); !s.Principal.MFA || !s.hasRole("user-admin") || !s.hasRole("admin") {
+		t.Errorf("after the set-up of an app: %+v %+v", s.Principal, s.Roles)
 	}
 }
 

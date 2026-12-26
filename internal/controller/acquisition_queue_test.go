@@ -336,6 +336,7 @@ func TestQueueOfAPausedAccount(t *testing.T) {
 // TestQueueTurns: accounts with more servers that never answer than meshi
 // can try in an hour keep no other account out, nor each other.
 func TestQueueTurns(t *testing.T) {
+	t.Parallel()
 	g := newGate(t, []int{101}, nil, nil)
 	g.cameLater()
 	g.discover(101)

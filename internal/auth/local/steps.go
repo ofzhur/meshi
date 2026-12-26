@@ -77,6 +77,9 @@ const (
 	// kindAccount: a TOTP enrolment of a signed-in user, between the
 	// request for a seed and its confirmation.
 	kindAccount = "account"
+	// kindNewApp is not a cookie's: the ticket of a sign-in with a recovery
+	// code (NewAppTicket).
+	kindNewApp = "newapp"
 )
 
 // stepSize is the length of every step's JSON: shorter ones are padded,
@@ -106,6 +109,13 @@ type stepState struct {
 	Failed int `json:"f"`
 	// MFA is 1 once a second factor was passed in this sign-in.
 	MFA int `json:"m"`
+	// Recovery is 1 when that was a recovery code.
+	Recovery int `json:"r"`
+	// Proved is when a code of the app was taken in this sign-in, in Unix
+	// seconds; 0 when none was.
+	Proved int64 `json:"o"`
+	// Session is the session a ticket is for.
+	Session string `json:"i,omitempty"`
 	// Seed is the pending TOTP seed of an enrolment, in base32.
 	Seed string `json:"t"`
 	// Started is when the sign-in began, in Unix seconds.
@@ -265,6 +275,14 @@ type SignIn struct {
 	MFA bool
 	// AuthTime is when the sign-in completed.
 	AuthTime time.Time
+	// Recovered says that the second factor was a recovery code: the person
+	// may have lost their phone, and may set up a new app (NewAppTicket).
+	Recovered bool
+	// ProvedAt is when a code of the app was taken in this sign-in; zero when
+	// none was part of it, as with a recovery code.
+	ProvedAt time.Time
+	// version is that of the user's credentials at the end of the sign-in.
+	version string
 }
 
 // Enrollment is a new TOTP seed, to confirm with a code from the
@@ -463,8 +481,10 @@ func (s *Service) rehash(ctx context.Context, u *authv1alpha1.MeshiUser, c *cred
 // A disabled or inactive user is refused here, and only here.
 func (s *Service) advance(ctx context.Context, set Settings, origin token.Origin, u *authv1alpha1.MeshiUser, c *credentials, st *stepState, res *Result) (*Result, error) {
 	now := s.now()
-	if err := s.refuseState(u, set, now); err != nil {
-		s.recordFailure(ctx, audit.LoginFailure, origin, u.Name, err.(*authz.AuthError).Code)
+	if err := s.refuseState(ctx, u, now); err != nil {
+		if unavailableError(err) == nil {
+			s.recordFailure(ctx, audit.LoginFailure, origin, u.Name, err.(*authz.AuthError).Code)
+		}
 		return nil, err
 	}
 	switch {
@@ -473,7 +493,7 @@ func (s *Service) advance(ctx context.Context, set Settings, origin token.Origin
 	case mustChange(u, set.MaxAge, now):
 		st.Step = NextPasswordChange
 	default:
-		return s.complete(ctx, set, origin, u, st.MFA == 1, res)
+		return s.complete(ctx, set, origin, u, c, st, res)
 	}
 	st.Seed, st.Gen, st.Version = "", u.Status.CredentialGeneration, c.meta.Version
 	return s.stepResult(st, res)
@@ -485,8 +505,8 @@ func (s *Service) advance(ctx context.Context, set Settings, origin token.Origin
 // attempts that ran at the same time locked the user since, the sign-in
 // fails as a locked user's does; when a reset or a disable came since,
 // the sign-in starts again.
-func (s *Service) complete(ctx context.Context, set Settings, origin token.Origin, u *authv1alpha1.MeshiUser, mfa bool, res *Result) (*Result, error) {
-	now := s.now()
+func (s *Service) complete(ctx context.Context, set Settings, origin token.Origin, u *authv1alpha1.MeshiUser, c *credentials, st *stepState, res *Result) (*Result, error) {
+	now, mfa := s.now(), st.MFA == 1
 	at := metav1.NewTime(now)
 	done, err := s.writeStatus(ctx, u, func(n *authv1alpha1.MeshiUser) error {
 		switch {
@@ -526,7 +546,10 @@ func (s *Service) complete(ctx context.Context, set Settings, origin token.Origi
 		Details:   map[string]string{"method": authv1alpha1.MethodLocal, "mfa": strconv.FormatBool(mfa)},
 	})
 	res.Next, res.Step = NextDone, ""
-	res.SignIn = &SignIn{User: done, MFA: mfa, AuthTime: now}
+	res.SignIn = &SignIn{User: done, MFA: mfa, AuthTime: now, Recovered: st.Recovery == 1, version: c.meta.Version}
+	if st.Proved != 0 {
+		res.SignIn.ProvedAt = time.Unix(st.Proved, 0).UTC()
+	}
 	return res, nil
 }
 
@@ -601,6 +624,9 @@ func (s *Service) MFA(ctx context.Context, in MFAInput) (*Result, error) {
 	if f.recovery {
 		left := f.left
 		res.RecoveryCodesLeft = &left
+		st.Recovery = 1
+	} else {
+		st.Proved = s.now().Unix()
 	}
 	return s.advance(ctx, set, in.Origin, f.user, f.creds, st, res)
 }
@@ -629,10 +655,18 @@ var errReplay = errors.New("local: the code was used already")
 // credentials.
 func (s *Service) secondFactor(ctx context.Context, u *authv1alpha1.MeshiUser, c *credentials, code, rc string, origin token.Origin) (factor, error) {
 	f := factor{user: u, creds: c}
-	if code != "" {
-		return s.checkTOTP(ctx, f, code, origin)
+	if code == "" {
+		return s.checkRecovery(ctx, f, rc, origin)
 	}
-	return s.checkRecovery(ctx, f, rc, origin)
+	f, err := s.checkTOTP(ctx, f, code)
+	if err == nil && f.ok {
+		s.record(ctx, audit.Event{
+			Event: audit.MFASuccess, Outcome: audit.Success, Actor: userActor(f.user.Name),
+			Source: origin.Source(), RequestID: origin.RequestID, Target: s.userTarget(f.user.Name),
+			Details: map[string]string{"factor": factorTOTP},
+		})
+	}
+	return f, err
 }
 
 func lastStep(u *authv1alpha1.MeshiUser) int64 {
@@ -642,7 +676,9 @@ func lastStep(u *authv1alpha1.MeshiUser) int64 {
 	return u.Status.MFA.LastStep
 }
 
-func (s *Service) checkTOTP(ctx context.Context, f factor, code string, origin token.Origin) (factor, error) {
+// checkTOTP checks a TOTP code of f.user and writes its step. It records
+// nothing.
+func (s *Service) checkTOTP(ctx context.Context, f factor, code string) (factor, error) {
 	f.reason = reasonWrongCode
 	seed, err := totp.DecodeSeed(string(f.creds.data[totp.Key]))
 	if err != nil {
@@ -685,11 +721,6 @@ func (s *Service) checkTOTP(ctx context.Context, f factor, code string, origin t
 		return f, errWriteFailed
 	}
 	f.ok, f.user = true, u
-	s.record(ctx, audit.Event{
-		Event: audit.MFASuccess, Outcome: audit.Success, Actor: userActor(u.Name),
-		Source: origin.Source(), RequestID: origin.RequestID, Target: s.userTarget(u.Name),
-		Details: map[string]string{"factor": "totp"},
-	})
 	return f, nil
 }
 
@@ -776,7 +807,7 @@ func (s *Service) StartEnrollment(ctx context.Context, in StepInput) (*Enrollmen
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refuseState(u, set, s.now()); err != nil {
+	if err := s.refuseState(ctx, u, s.now()); err != nil {
 		return nil, err
 	}
 	return s.newEnrollment(st, u, set)
@@ -819,14 +850,14 @@ func (s *Service) ConfirmEnrollment(ctx context.Context, in CodeInput) (*Result,
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refuseState(u, set, s.now()); err != nil {
+	if err := s.refuseState(ctx, u, s.now()); err != nil {
 		return nil, err
 	}
 	u, c, codes, err := s.enroll(ctx, u, st, in.Code, in.Origin, errStepInvalid)
 	if err != nil {
 		return nil, err
 	}
-	st.MFA = 1
+	st.MFA, st.Proved = 1, s.now().Unix()
 	return s.advance(ctx, set, in.Origin, u, c, st, &Result{RecoveryCodes: codes})
 }
 
@@ -884,9 +915,13 @@ func (s *Service) enroll(ctx context.Context, u *authv1alpha1.MeshiUser, st *ste
 		s.log.Error(err, "the TOTP enrolment of a local user is written, but not its status", "user", u.Name)
 		return nil, nil, nil, errWriteFailed
 	}
+	var details map[string]string
+	if st.Recovery == 1 {
+		details = map[string]string{"after": afterRecoveryCode}
+	}
 	s.record(ctx, audit.Event{
 		Event: audit.MFAEnrolled, Outcome: audit.Success, Actor: userActor(u.Name),
-		Source: origin.Source(), RequestID: origin.RequestID, Target: s.userTarget(u.Name),
+		Source: origin.Source(), RequestID: origin.RequestID, Target: s.userTarget(u.Name), Details: details,
 	})
 	return u2, &credentials{meta: meta, data: data}, codes, nil
 }
@@ -908,7 +943,7 @@ func (s *Service) ChangePassword(ctx context.Context, in PasswordChangeInput) (*
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refuseState(u, set, s.now()); err != nil {
+	if err := s.refuseState(ctx, u, s.now()); err != nil {
 		return nil, err
 	}
 	c, err := s.readCredentials(ctx, u)
@@ -1195,6 +1230,12 @@ func (s *Service) limitName(name string) error {
 		sum := sha256.Sum256([]byte(key))
 		key = hex.EncodeToString(sum[:])
 	}
+	return s.oncePerSecond(key, "too many sign-in attempts for this user name")
+}
+
+// oncePerSecond allows one attempt a second per key; what says of what there
+// were too many.
+func (s *Service) oncePerSecond(key, what string) error {
 	res := s.perUser.Allow(key)
 	if res.Allowed {
 		return nil
@@ -1203,7 +1244,7 @@ func (s *Service) limitName(name string) error {
 	return &authz.AuthError{
 		Status:     http.StatusTooManyRequests,
 		Code:       authz.CodeTooManyFailures,
-		Message:    fmt.Sprintf("too many sign-in attempts for this user name; try again in %d seconds", ratelimit.RetryAfterSeconds(res.RetryAfter)),
+		Message:    fmt.Sprintf("%s; try again in %d seconds", what, ratelimit.RetryAfterSeconds(res.RetryAfter)),
 		RetryAfter: res.RetryAfter,
 	}
 }

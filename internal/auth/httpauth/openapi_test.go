@@ -40,6 +40,7 @@ func TestRequestBodiesMatchOpenAPI(t *testing.T) {
 		{passwordChangeRequest{}, []string{"NewPassword"}},
 		{ownPasswordRequest{}, []string{"OwnPasswordChange"}},
 		{ownFactorsRequest{}, []string{"OwnFactors"}},
+		{factorRequest{}, []string{"FactorProof"}},
 		{newUserRequest{}, []string{"UserCreate"}},
 		{userPatch{}, []string{"UserPatch"}},
 		{reasonRequest{}, []string{"Reason"}},

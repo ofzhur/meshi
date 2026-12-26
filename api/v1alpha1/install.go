@@ -308,6 +308,13 @@ func DecidedOtherText(h *MeshiHost, kept *DiskDecision, now time.Time) string {
 	return fmt.Sprintf("%s decided something else about %s %s", PersonText(kept.By), Title(h), AgoText(kept.At.Time, now))
 }
 
+// RuleElsewhereText is why an install does not run with the decision of the
+// account's rule for new servers on a server that does not wait in the
+// rescue system.
+func RuleElsewhereText(h *MeshiHost) string {
+	return fmt.Sprintf("only the account's rule for new servers decided about %s, and that holds for an install only while the server waits in the rescue system: decide about its disks", Title(h))
+}
+
 // InstallProblem says why an install cannot work on a host of an account
 // as they are; "" when nothing stands in the way that meshi knows before
 // it asks the provider.
@@ -316,8 +323,8 @@ func InstallProblem(h *MeshiHost, acct *MeshiAccount) string {
 	switch {
 	case in == nil || in.SSHKeyRef == nil:
 		return "install needs the account's SSH key: meshi arms the rescue system with it, and the new system's administrator gets its public half"
-	case acct.Spec.Type == ProviderHetznerCloud && !in.PasswordToNewHostKey:
-		return newHostKeyProblem(in)
+	case acct.Spec.Type == ProviderHetznerCloud && !TrustsFirstHostKey(acct):
+		return newHostKeyProblem
 	case h.Status.Addresses.IPv4 == "":
 		return "install needs an IPv4 address to reach the server at, and the server has none"
 	}

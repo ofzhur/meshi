@@ -136,7 +136,7 @@ func asAPIError(err error) *apiError {
 	}
 	switch {
 	case inprocess.IsFailure(err):
-		return newError(http.StatusServiceUnavailable, CodeUnavailable, inprocess.UnavailableMessage)
+		return newError(http.StatusServiceUnavailable, CodeUnavailable, "%s", inprocess.FailureMessage(err))
 	case apierrors.IsNotFound(err):
 		return errNotFound("%s", apiStatusMessage(err))
 	case apierrors.IsAlreadyExists(err), apierrors.IsConflict(err):

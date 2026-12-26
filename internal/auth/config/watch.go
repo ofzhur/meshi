@@ -77,6 +77,7 @@ type Watcher struct {
 
 	current atomic.Pointer[Config]
 	valid   atomic.Bool
+	loaded  atomic.Bool
 
 	mu          sync.Mutex // one read at a time; guards the fields below
 	read        bool       // read once
@@ -110,6 +111,10 @@ func (w *Watcher) Current() *Config { return w.current.Load() }
 
 // Valid says whether the last read found a valid file or none.
 func (w *Watcher) Valid() bool { return w.valid.Load() }
+
+// Loaded says whether the first read is over, whatever it found. Until then
+// Current is Default, also where the file says something else.
+func (w *Watcher) Loaded() bool { return w.loaded.Load() }
 
 // Subscribe calls fn with the current configuration now, and with each
 // new one after it is swapped in, in the watcher's goroutine, one call at
@@ -148,6 +153,7 @@ func (w *Watcher) Start(ctx context.Context) error {
 func (w *Watcher) Reload(ctx context.Context) *Config {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	defer w.loaded.Store(true)
 	first := !w.read
 	w.read = true
 	if w.path == "" {

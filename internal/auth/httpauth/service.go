@@ -123,6 +123,10 @@ type Options struct {
 	Providers Providers
 	// Local signs local users in; nil: local users are off.
 	Local *local.Service
+	// Terminals says whether meshi gives terminals on hosts; nil: it does
+	// not. While it does, whoever cannot prove their second factor lets
+	// nobody in and gives no right (accessProof).
+	Terminals func() bool
 	// NameKey keys the hash of a provider's subject in the audit log
 	// (the keyring); nil records "hmac:unavailable".
 	NameKey audit.NameKey
@@ -152,6 +156,7 @@ type Service struct {
 	bindings  Bindings
 	providers Providers
 	local     *local.Service
+	terminals func() bool
 	hasher    *audit.NameHasher
 	rec       audit.Recorder
 	origin    func(*http.Request) token.Origin
@@ -165,6 +170,8 @@ type Service struct {
 	// auth.throttled for the throttle of provider sign-in starts.
 	sessionFailures *audit.Aggregator
 	starts          *startThrottle
+	// wrongPages lets each wrong page value count once a minute.
+	wrongPages *ratelimit.Window
 	// unopened limits the ERROR line of a login cookie that cannot be
 	// opened: a forged one with a key ID newer than the ring causes it on
 	// every request.
@@ -201,6 +208,9 @@ func New(opts Options) (*Service, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	if opts.Terminals == nil {
+		opts.Terminals = func() bool { return false }
+	}
 	nameKey := opts.NameKey
 	if nameKey == nil {
 		nameKey = audit.NameKeyFunc(func() ([]byte, bool) { return nil, false })
@@ -215,6 +225,7 @@ func New(opts Options) (*Service, error) {
 		bindings:  opts.Bindings,
 		providers: opts.Providers,
 		local:     opts.Local,
+		terminals: opts.Terminals,
 		hasher:    audit.NewNameHasher(nameKey),
 		rec:       opts.Recorder,
 		origin:    opts.Origin,
@@ -232,13 +243,15 @@ func New(opts Options) (*Service, error) {
 		rec.Record(ctx, e)
 	}), audit.AggregatorOptions{Limit: token.FailuresPerMinute, Window: time.Minute, Now: opts.Now})
 	s.starts = newStartThrottle(opts.Recorder, opts.Log, opts.Now)
+	s.wrongPages = ratelimit.NewWindow(1, time.Minute, 0, opts.Now)
 	s.authn = &Authenticator{s: s}
 	return s, nil
 }
 
 // SetConfig takes auth.yaml, at start and after every change: publicURL
 // (sessions, the cookies' names and attributes), tokens.uiSignIn, the
-// providers' settings, users.inactiveAfter and the sessions' limits.
+// providers' settings, users.inactiveAfter, the sessions' limits and whether
+// a local user's session needs a second factor.
 // Subscribe it to the configuration watcher.
 func (s *Service) SetConfig(c *config.Config) {
 	if c == nil {
@@ -250,6 +263,7 @@ func (s *Service) SetConfig(c *config.Config) {
 		IdleTimeout:     sc.IdleTimeout.Duration,
 		AbsoluteTimeout: sc.AbsoluteTimeout.Duration,
 		MaxPerUser:      int(sc.MaxPerUser),
+		MFARequired:     c.MFARequired(),
 	})
 }
 

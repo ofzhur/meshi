@@ -18,7 +18,7 @@ test('a member of the admins team is an admin, of the viewers team a viewer', as
   await page.goto('/');
   await providerSignIn(page, GITHUB, 'alice');
   await expect(page.getByTestId('role-badge')).toHaveText('admin');
-  expect((await currentSession(page.request, baseURL!))?.principal).toMatch(/^user:github-alice/);
+  expect((await currentSession(page, baseURL!))?.principal).toMatch(/^user:github-alice/);
   const menu = await openUserMenu(page);
   await expect(menu).toContainText('Signed in with GitHub (fake)');
   await page.keyboard.press('Escape');

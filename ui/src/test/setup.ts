@@ -3,9 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll } from 'vitest';
 import { server } from './server';
+
+// How long findBy… and waitFor wait at most, for every test. They end as
+// soon as the thing they wait for is there, so only a test that fails takes
+// longer; the default of one second is too short on a busy machine. Below
+// testTimeout (vite.config.ts), so that a failure says what was missing.
+configure({ asyncUtilTimeout: 10_000 });
 
 beforeAll(() => {
   server.listen({ onUnhandledRequest: 'error' });

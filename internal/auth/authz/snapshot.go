@@ -26,8 +26,9 @@ const (
 )
 
 // BootstrapBindingName names the implicit configuration binding that
-// gives the bootstrap user user-admin and admin in all namespaces while
-// local.bootstrap.username is set. The name is always reserved.
+// gives the bootstrap user user-admin and admin in all namespaces until
+// role bindings of their own do, while local.bootstrap.username is set. The
+// name is always reserved.
 const BootstrapBindingName = "bootstrap"
 
 // Binding gives one role in some namespaces, or all, to its subjects: a
@@ -100,7 +101,7 @@ func BootstrapBindings(username string, uid types.UID) []Binding {
 			Role:        r,
 			Namespaces:  []string{AllNamespaces},
 			Subjects:    slices.Clone(subjects),
-			Description: "The first administrator, while local.bootstrap.username is set.",
+			Description: "The first administrator, until they have role bindings of their own.",
 			Source:      SourceConfiguration,
 			UserUID:     uid,
 		})
@@ -257,6 +258,40 @@ func (s *Snapshot) Reserved(name string) bool { return s.reserved[name] }
 // deleted since, or one not made yet), and a binding that expired may
 // be renewed.
 func (s *Snapshot) NamesUser(name string) bool { return len(s.byUser[name]) > 0 }
+
+// NamedGroups returns those of groups that a Group subject of provider names,
+// in a binding that is expired or not: all that the groups of a sign-in can
+// give.
+func (s *Snapshot) NamedGroups(provider string, groups []string) []string {
+	named := s.byGroup[provider]
+	var out []string
+	for _, g := range groups {
+		if len(named[s.groupKey(provider, g)]) > 0 && !slices.Contains(out, g) {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// GroupGives says whether a binding that has not expired at now gives perm in
+// all namespaces to some group of provider.
+func (s *Snapshot) GroupGives(provider string, perm Permission, now time.Time) bool {
+	for _, is := range s.byGroup[provider] {
+		for _, i := range is {
+			b := &s.bindings[i]
+			if !b.Expired(now) && b.Role.Has(perm) && slices.Equal(b.Namespaces, []string{AllNamespaces}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// HasRoleBinding says whether the snapshot holds a MeshiRoleBinding of that
+// name.
+func (s *Snapshot) HasRoleBinding(name string) bool {
+	return slices.ContainsFunc(s.bindings, func(b Binding) bool { return b.Source == SourceRoleBinding && b.Name == name })
+}
 
 // Providers returns the rules of the providers the snapshot knows.
 func (s *Snapshot) Providers() map[string]ProviderRules {

@@ -7,8 +7,9 @@
 // the Secret meshi-auth-keyring, key "keys"), and the subkeys meshi
 // derives from each key per purpose with HKDF-SHA256: the MACs of
 // session records and of their activity, the sealed login and step
-// cookies, the fingerprints of shared tokens in token sessions, and the
-// hash of names in the audit log.
+// cookies, the sealed ticket of a second factor proved again, the
+// fingerprints of shared tokens in token sessions, and the hash of names in
+// the audit log.
 //
 // Every replica reads the ring again every 30 seconds when its version
 // changed; the first that finds none makes it. The leader adds a key
@@ -71,10 +72,16 @@ const (
 	TokenFingerprint Purpose = "token-fingerprint"
 	// AuditName keys the hash of names in the audit log.
 	AuditName Purpose = "audit-name"
+	// PageValue makes the value that only the page of a cookie has, with an
+	// http publicURL.
+	PageValue Purpose = "page-value"
+	// FactorSeal seals the ticket of a person who proved their second factor
+	// again.
+	FactorSeal Purpose = "factor-seal"
 )
 
 // Purposes are every purpose.
-var Purposes = []Purpose{SessionMAC, ActivityMAC, LoginSeal, StepSeal, TokenFingerprint, AuditName}
+var Purposes = []Purpose{SessionMAC, ActivityMAC, LoginSeal, StepSeal, TokenFingerprint, AuditName, PageValue, FactorSeal}
 
 func (p Purpose) index() int { return slices.Index(Purposes, p) }
 

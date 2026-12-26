@@ -18,10 +18,13 @@ import { useSignIn } from './auth-context';
 import { GENERIC_SIGN_IN_FAILURE, signInErrorText, signInFailure, STEP_EXPIRED } from './errors';
 import { MfaStep } from './MfaStep';
 import { RecoveryCodesView, TotpSetup } from './MfaEnrollment';
+import { NEW_APP_MS } from './newApp';
 import { NewPasswordForm } from './PasswordChange';
 import { PasswordInput } from './PasswordInput';
 import { ProviderButtons } from './ProviderButtons';
-import { forgetRememberedProvider, otherHostURL, rememberedProvider } from './signin';
+import { forgetRememberedProvider, otherHostURL, providersURL, rememberedProvider, tokenBecomesSession } from './signin';
+
+const OR = new Intl.ListFormat('en', { type: 'disjunction' });
 
 /** Where a local sign-in is. */
 type Step =
@@ -51,18 +54,22 @@ export function LoginPage() {
   const [step, setStep] = useState<Step>({ kind: 'start' });
   const [username, setUsername] = useState('');
   const [startError, setStartError] = useState<string | null>(null);
-  // A recovery code was used: how many are left, said once signed in.
+  // A recovery code was used: how many are left, said once signed in, with
+  // the offer to set up a new app.
   const recoveryUsed = useRef<{ left: number | null } | null>(null);
   const toast = useContext(ToastContext);
 
   const methods = s.methods;
   const sessions = methods?.sessions === true;
-  const providers = (sessions && methods?.identityProviders) || [];
+  // The way to publicURL, for what does not work at this address.
+  const providersAt = providersURL(methods);
+  const elsewhere = otherHostURL(methods) ?? providersAt;
+  const providers = (sessions && !providersAt && methods?.identityProviders) || [];
   const local = (sessions && methods?.local) || null;
-  // The token field: always without sessions (unless the server hides it
-  // and has a link to offer); with sessions unless tokens.uiSignIn is off.
-  const otherHost = otherHostURL(methods);
-  const tokenShown = sessions ? methods?.tokens === true : !methods || methods.tokens || !otherHost;
+  // The token field: as the server says, which hides it where no shared token
+  // is set, or tokens.uiSignIn is off.
+  const tokenShown = !methods || methods.tokens;
+  const exchanged = tokenBecomesSession(methods);
   const somethingElse = local !== null || providers.length > 0;
 
   const [provider] = useState(() => (s.signInError ? rememberedProvider(methods?.identityProviders) : null));
@@ -74,22 +81,26 @@ export function LoginPage() {
     setStartError(why);
   };
 
-  const done = () => {
+  const done = ({ newAppTicket: ticket, factor }: SignInStep) => {
     const used = recoveryUsed.current;
+    if (ticket) {
+      s.signedIn({ ticket, codesLeft: used?.left ?? null, until: Date.now() + NEW_APP_MS });
+      return;
+    }
     if (used && toast) {
       toast.info(
         'You signed in with a recovery code',
         `${used.left === null ? 'It cannot be used again.' : `${used.left} ${used.left === 1 ? 'code is' : 'codes are'} left.`} Make new ones under Two-factor authentication in your account menu.`,
       );
     }
-    s.signedIn();
+    s.signedIn(null, factor);
   };
 
   /** Goes to the step the API asked for; a sentence when that failed. */
   const advance = async (answer: SignInStep): Promise<string | null> => {
     switch (answer.next) {
       case 'done':
-        done();
+        done(answer);
         return null;
       case 'mfa':
         setStep({ kind: 'mfa' });
@@ -144,7 +155,7 @@ export function LoginPage() {
   const confirmEnrollment = async (code: string): Promise<string | null> => {
     try {
       const answer = await s.client.confirmMfaEnrollment(code);
-      setStep({ kind: 'codes', codes: answer.recoveryCodes, after: { next: answer.next } });
+      setStep({ kind: 'codes', codes: answer.recoveryCodes, after: { next: answer.next, factor: answer.factor } });
       return null;
     } catch (err) {
       if (err instanceof ApiError && err.status === 401 && err.code === 'invalid_credentials') {
@@ -215,21 +226,23 @@ export function LoginPage() {
           {local && <LocalForm initialName={username} initialError={startError} onSubmit={signInWithPassword} />}
           {tokenShown &&
             (sessions && somethingElse ? (
-              <TokenDisclosure sessions />
+              <TokenDisclosure exchanged={exchanged} />
             ) : (
-              <TokenForm sessions={sessions} label="Sign in" autoFocus />
+              <TokenForm exchanged={exchanged} label="Sign in" autoFocus />
             ))}
-          {otherHost && (
+          {elsewhere && (
             <p className="mt-5 border-t border-border pt-4 text-sm text-muted">
-              Sign in with an account at{' '}
-              <a href={otherHost.href} className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline">
-                {otherHost.href.replace(/\/$/, '')}
+              Sign in with {providersAt ? OR.format((methods?.identityProviders ?? []).map((p) => p.displayName)) : 'an account'} at{' '}
+              <a href={elsewhere.href} className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline">
+                {elsewhere.href.replace(/\/$/, '')}
                 <ExternalLink className="size-3" aria-hidden />
               </a>
             </p>
           )}
-          {!tokenShown && !somethingElse && !otherHost && (
-            <p className="text-sm text-muted">This meshi offers no way to sign in here. Ask an administrator.</p>
+          {!tokenShown && !somethingElse && !elsewhere && (
+            <p className="text-sm text-muted">
+              Nobody can sign in here yet: neither users nor a shared token is set up for this page. meshi&apos;s log says why.
+            </p>
           )}
         </>
       );
@@ -395,7 +408,7 @@ function LocalForm({
 }
 
 /** "Use an API token": the token form, folded away below the other ways. */
-function TokenDisclosure({ sessions }: { sessions: boolean }) {
+function TokenDisclosure({ exchanged }: { exchanged: boolean }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   return (
@@ -412,15 +425,15 @@ function TokenDisclosure({ sessions }: { sessions: boolean }) {
       </button>
       {open && (
         <div id={id} className="mt-3">
-          <TokenForm sessions={sessions} label="Sign in with an API token" autoFocus />
+          <TokenForm exchanged={exchanged} label="Sign in with an API token" autoFocus />
         </div>
       )}
     </div>
   );
 }
 
-/** The shared token: exchanged for a session with sessions on, else kept for this tab. */
-function TokenForm({ sessions, label, autoFocus }: { sessions: boolean; label: string; autoFocus?: boolean }) {
+/** The shared token: exchanged for a session, or kept for this tab. */
+function TokenForm({ exchanged, label, autoFocus }: { exchanged: boolean; label: string; autoFocus?: boolean }) {
   const s = useSignIn();
   const id = useId();
   const [token, setToken] = useState('');
@@ -445,7 +458,7 @@ function TokenForm({ sessions, label, autoFocus }: { sessions: boolean; label: s
   };
 
   const tokenId = `${id}-token`;
-  const help = sessions
+  const help = exchanged
     ? 'The admin or viewer token from the meshi tokens Secret. meshi makes a session of it and does not keep the token.'
     : 'The admin or viewer token from the meshi tokens Secret. It is kept for this browser tab only.';
   return (

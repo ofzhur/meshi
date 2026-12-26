@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react';
+import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode, Ref } from 'react';
 import { cn } from '../../lib/util';
 import { Spinner } from './Spinner';
 
@@ -24,6 +24,8 @@ const SIZES: Record<ButtonSize, string> = {
   icon: 'h-8 w-8 justify-center rounded-md',
   'icon-sm': 'h-6 w-6 justify-center rounded',
 };
+
+const LOOK = 'inline-flex shrink-0 cursor-pointer items-center font-medium whitespace-nowrap transition-colors select-none';
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
@@ -53,7 +55,7 @@ export function Button({
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       className={cn(
-        'inline-flex shrink-0 cursor-pointer items-center font-medium whitespace-nowrap transition-colors select-none',
+        LOOK,
         'disabled:cursor-not-allowed disabled:opacity-50',
         VARIANTS[variant],
         SIZES[size],
@@ -64,5 +66,21 @@ export function Button({
       {loading ? <Spinner className="size-3.5" /> : icon}
       {children}
     </button>
+  );
+}
+
+export interface ButtonLinkProps extends AnchorHTMLAttributes<HTMLAnchorElement> {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  icon?: ReactNode;
+}
+
+/** A link that looks like a button: for what is a navigation, such as a sign-in at a provider. */
+export function ButtonLink({ variant = 'secondary', size = 'md', icon, className, children, ...rest }: ButtonLinkProps) {
+  return (
+    <a className={cn(LOOK, VARIANTS[variant], SIZES[size], className)} {...rest}>
+      {icon}
+      {children}
+    </a>
   );
 }

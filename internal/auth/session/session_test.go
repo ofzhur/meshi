@@ -92,6 +92,13 @@ type tokenSource struct {
 	mu      sync.Mutex
 	tokens  map[authz.Role]string
 	version int
+	away    bool // a source that cannot be read
+}
+
+func (s *tokenSource) setAway(away bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.away = away
 }
 
 func (s *tokenSource) set(role authz.Role, value string) {
@@ -108,6 +115,9 @@ func (s *tokenSource) set(role authz.Role, value string) {
 func (s *tokenSource) Read(_ context.Context, role authz.Role, known string) ([]byte, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.away {
+		return nil, "", token.ErrUnavailable
+	}
 	v, ok := s.tokens[role]
 	if !ok {
 		return nil, "", fs.ErrNotExist
@@ -120,6 +130,7 @@ func (s *tokenSource) Read(_ context.Context, role authz.Role, known string) ([]
 }
 
 func (s *tokenSource) Where(role authz.Role) string { return "memory/" + string(role) }
+func (s *tokenSource) What() string                 { return "token" }
 
 // env is one replica of meshi against a fake API server: its keyring on
 // a memory secret store, its cache (the API server, minus the names in
@@ -134,11 +145,13 @@ type env struct {
 	rec     *audit.MemoryRecorder
 	logs    *logLines
 
-	mu      sync.Mutex
-	hidden  map[string]bool // names the cache does not show yet
-	getErr  error           // makes the cache's Gets fail
-	apiGets atomic.Int32
-	patches atomic.Int32
+	mu       sync.Mutex
+	hidden   map[string]bool // names the cache does not show yet
+	getErr   error           // makes the cache's Gets fail
+	patchErr error           // makes the writes of a status fail
+	absences [][2]time.Time  // when the database was away
+	apiGets  atomic.Int32
+	patches  atomic.Int32
 }
 
 func newScheme(t testing.TB) *runtime.Scheme {
@@ -187,6 +200,12 @@ func (e *env) replica(keys Keys) *Store {
 		},
 		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			e.patches.Add(1)
+			e.mu.Lock()
+			err := e.patchErr
+			e.mu.Unlock()
+			if err != nil {
+				return err
+			}
 			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
 		},
 	})
@@ -202,6 +221,7 @@ func (e *env) replica(keys Keys) *Store {
 	return NewStore(Options{
 		Namespace: ns, Client: cached, APIReader: live, Keys: keys, Tokens: tokens,
 		Recorder: e.rec, Log: e.logs.logger(), Now: e.clock.Now,
+		Absences: func() [][2]time.Time { return e.absences },
 	})
 }
 
@@ -352,6 +372,16 @@ func wantUnavailable(t testing.TB, err error) {
 	ae := authErr(t, err)
 	if ae.Status != http.StatusServiceUnavailable || ae.Code != authz.CodeAuthUnavailable || ae.RetryAfter != 30*time.Second {
 		t.Fatalf("= %v, want 503 auth_unavailable with Retry-After 30s", err)
+	}
+}
+
+func wantCode(t testing.TB, err error, status int, code string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("passed, want %d %s", status, code)
+	}
+	if ae := authErr(t, err); ae.Status != status || ae.Code != code {
+		t.Fatalf("= %v, want %d %s", err, status, code)
 	}
 }
 
@@ -1113,6 +1143,147 @@ func TestActivityWrites(t *testing.T) {
 	wantEnded(t, err, authz.ReasonIdle)
 }
 
+// TestActivityNotStored: while nothing can be stored, as with a full disk, a
+// session goes on, and ends 15 minutes after the last activity that was
+// stored, also when somebody works with it all the time. The documents tell
+// people so (reference.md, "Health checks").
+func TestActivityNotStored(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	alice := e.user(t, "alice")
+	_, c := e.userSession(t, alice)
+	e.patchErr = errors.New("the disk is full")
+	for range 89 { // up to 14:50 of activity every 10 seconds
+		e.clock.Add(10 * time.Second)
+		sess, err := e.check(c)
+		wantValid(t, sess, err)
+		if err := e.store.Touch(ctx, sess); (err != nil) != (e.clock.Now().Sub(t0) > ActivityInterval) {
+			t.Fatalf("Touch after %s: %v", e.clock.Now().Sub(t0), err)
+		}
+	}
+	e.clock.Add(10 * time.Second)
+	_, err := e.check(c)
+	wantEnded(t, err, authz.ReasonIdle)
+}
+
+// TestIdleWithoutDatabase: a database that is away for longer than the idle limit
+// signs nobody out, neither while it is away nor after it, and lets nobody in
+// again who was signed out before.
+func TestIdleWithoutDatabase(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	alice, bob := e.user(t, "alice"), e.user(t, "bob")
+	_, gone := e.userSession(t, bob)
+	e.clock.Add(10 * time.Minute)
+	_, c := e.userSession(t, alice)
+	_, tok := e.tokenSession(t, authz.RoleAdmin, adminToken)
+	_, passive := e.tokenSession(t, authz.RoleViewer, viewerToken)
+	leader := e.store.Cleanup(0)
+	works := func(what string) {
+		t.Helper()
+		for _, c := range []Cookie{c, tok} {
+			sess, err := e.check(c)
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			if err := e.store.Touch(ctx, sess); (err != nil) != (e.patchErr != nil) {
+				t.Fatalf("%s: Touch: %v", what, err)
+			}
+		}
+	}
+	e.clock.Add(6 * time.Minute) // bob's session is over, and nobody has cleaned it up
+	works("before it")
+
+	over := authz.ReasonIdle
+	away := func(d time.Duration) {
+		t.Helper()
+		from := e.clock.Now()
+		e.patchErr = errors.New("the database does not answer")
+		e.absences = append(e.absences, [2]time.Time{})
+		for e.clock.Now().Sub(from) < d {
+			e.clock.Add(time.Minute)
+			e.absences[len(e.absences)-1] = [2]time.Time{from, e.clock.Now()}
+			works("without the database")
+			_, err := e.check(gone)
+			wantEnded(t, err, over)
+		}
+		e.patchErr = nil
+	}
+	away(40 * time.Minute)
+	sess, err := e.check(passive)
+	wantValid(t, sess, err)
+	if n, err := leader.Run(ctx); n != 1 || err != nil || e.exists(gone.Name) {
+		t.Errorf("the clean-up ended %d sessions (%v), want bob's", n, err)
+	}
+	over = authz.ReasonRevoked
+	// The first activity after it is noted at once: a meshi that starts now does
+	// not know that the database was away.
+	e.clock.Add(time.Second)
+	works("after it")
+	if at := e.record(t, c.Name).Status.LastActivityAt; at == nil || !at.Time.Equal(e.clock.Now()) {
+		t.Errorf("the noted activity is %v", at)
+	}
+
+	// It goes away once more.
+	e.clock.Add(time.Minute)
+	away(20 * time.Minute)
+	for _, c := range []Cookie{c, tok, passive} {
+		sess, err := e.check(c)
+		wantValid(t, sess, err)
+		if want := e.clock.Now().Add(15 * time.Minute); !sess.IdleExpiresAt.Equal(want) {
+			t.Errorf("the session of %s ends at %s, want %s", sess.Principal().Name, sess.IdleExpiresAt, want)
+		}
+	}
+	// From then on, whoever does nothing is signed out.
+	e.clock.Add(15*time.Minute - time.Second)
+	if n, err := leader.Run(ctx); n != 0 || err != nil {
+		t.Errorf("the clean-up ended %d sessions (%v)", n, err)
+	}
+	e.clock.Add(time.Second)
+	for _, c := range []Cookie{c, tok, passive} {
+		_, err := e.check(c)
+		wantEnded(t, err, authz.ReasonIdle)
+	}
+	if n, err := leader.Run(ctx); n != 3 || err != nil {
+		t.Errorf("the clean-up ended %d sessions (%v), want 3", n, err)
+	}
+
+	// Once more for a moment, again and again: that keeps nobody who does nothing.
+	_, c = e.userSession(t, alice)
+	_, tok = e.tokenSession(t, authz.RoleAdmin, adminToken)
+	moment := func() {
+		t.Helper()
+		from := e.clock.Now()
+		e.clock.Add(10 * time.Second)
+		e.absences = append(e.absences, [2]time.Time{from, e.clock.Now()})
+	}
+	for range 7 {
+		e.clock.Add(118 * time.Second)
+		moment()
+	}
+	// The last one was over 4 seconds before the end. Who was active in it has a
+	// minute to have that noted.
+	e.clock.Add(time.Minute - time.Second)
+	works("after a moment without the database")
+	e.clock.Add(15*time.Minute - time.Second)
+	works("until the end")
+	e.clock.Add(15*time.Minute - 5*time.Second)
+	moment()
+	e.clock.Add(time.Minute)
+	for _, c := range []Cookie{c, tok} {
+		_, err := e.check(c)
+		wantEnded(t, err, authz.ReasonIdle)
+	}
+
+	// The absolute limit holds all the time.
+	_, long := e.userSession(t, alice)
+	from := e.clock.Now()
+	e.clock.Add(8 * time.Hour)
+	e.absences = append(e.absences, [2]time.Time{from, e.clock.Now()})
+	_, err = e.check(long)
+	wantEnded(t, err, authz.ReasonAbsolute)
+}
+
 func TestUntrustedActivityIsIgnored(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
@@ -1260,6 +1431,149 @@ func TestUserChangesEndSessions(t *testing.T) {
 	wantValid(t, sess, err)
 }
 
+// TestSecondFactorRequiredAgain: local.mfa.required on again ends the
+// sessions of local users that began without a second factor, and no others.
+func TestSecondFactorRequiredAgain(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	create := func(in NewSession) Cookie {
+		t.Helper()
+		in.AuthTime = e.clock.Now()
+		_, c, err := e.store.Create(ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	without := create(NewSession{User: e.user(t, "alice"), Method: authv1alpha1.MethodLocal})
+	idle := create(NewSession{User: e.user(t, "olga"), Method: authv1alpha1.MethodLocal})
+	with := create(NewSession{User: e.user(t, "bob"), Method: authv1alpha1.MethodLocal, MFA: true})
+	provider := create(NewSession{User: e.user(t, "corp-1"), Method: authv1alpha1.MethodOIDC, Provider: "corp"})
+	_, tok := e.tokenSession(t, authz.RoleAdmin, adminToken)
+	all := []Cookie{without, idle, with, provider, tok}
+	for _, required := range []bool{false, true, false, true} {
+		e.store.SetLimits(Limits{MFARequired: required})
+		for _, c := range all {
+			sess, err := e.check(c)
+			if required && (c.Name == without.Name || c.Name == idle.Name) {
+				wantEnded(t, err, authz.ReasonMFARequired)
+				continue
+			}
+			wantValid(t, sess, err)
+		}
+	}
+	// Nobody asks with it again: the leader deletes the record.
+	leader := e.store.Cleanup(0)
+	if n, err := leader.Run(ctx); err != nil || n != 0 || !e.exists(without.Name) {
+		t.Errorf("the clean-up ended %d sessions at once (%v)", n, err)
+	}
+	e.clock.Add(EndedKept)
+	if n, err := leader.Run(ctx); err != nil || n != 2 || e.exists(without.Name) || e.exists(idle.Name) || !e.exists(with.Name) {
+		t.Errorf("the clean-up ended %d sessions (%v)", n, err)
+	}
+	for _, ev := range e.rec.Named(audit.SessionEnded) {
+		if ev.Reason != authz.ReasonMFARequired {
+			t.Errorf("the audit log says %+v", ev)
+		}
+	}
+	if m := EndedMessage(authz.ReasonMFARequired, nil); !strings.Contains(m, "second factor") {
+		t.Errorf("the person reads %q", m)
+	}
+}
+
+// TestSignedInUserNoMoreInactive: a sign-in that ended a user's inactivity
+// goes on on a replica whose cache still shows them inactive.
+func TestSignedInUserNoMoreInactive(t *testing.T) {
+	e := newEnv(t)
+	alice := e.user(t, "alice")
+	_, c := e.userSession(t, alice)
+	stale := interceptor.NewClient(e.api, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			err := c.Get(ctx, key, obj, opts...)
+			if u, ok := obj.(*authv1alpha1.MeshiUser); ok && err == nil {
+				u.Status.State = authv1alpha1.UserInactive
+			}
+			return err
+		},
+	})
+	other := e.replica(e.ring)
+	other.client = stale
+	sess, err := other.Check(context.Background(), c.Value(), CheckOptions{})
+	wantValid(t, sess, err)
+	// The clean-up does not go by the cache alone either.
+	if n, err := other.Cleanup(0).Run(context.Background()); err != nil || n != 0 {
+		t.Errorf("the clean-up ended %d sessions (%v)", n, err)
+	}
+	// After a minute the cache is right.
+	e.clock.Add(2 * time.Minute)
+	_, err = other.Check(context.Background(), c.Value(), CheckOptions{})
+	wantEnded(t, err, authz.ReasonUserDisabled)
+}
+
+// TestPageValue: the value of a session's page is the same on every replica,
+// another one for every session, and nobody makes it from what the browser
+// sends or the record holds.
+func TestPageValue(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	alice := e.user(t, "alice")
+	sess, c := e.userSession(t, alice)
+	second, c2 := e.userSession(t, alice)
+	value := func(s *Store, sess *Session) string {
+		t.Helper()
+		v, err := s.PageValue(ctx, sess.Record)
+		if err != nil || len(v) != 43 {
+			t.Fatalf("the value has %d characters (%v)", len(v), err)
+		}
+		return v
+	}
+	one := value(e.store, sess)
+	if other := value(e.replica(e.ring), sess); other != one {
+		t.Error("another replica has another value")
+	}
+	if value(e.store, second) == one {
+		t.Error("two sessions share a value")
+	}
+	for name, v := range map[string]string{"the cookie": c.Value(), "the other cookie": c2.Value(), "the verifier": sess.Record.Spec.Verifier, "the MAC": sess.Record.Spec.MAC, "nothing": ""} {
+		if SamePageValue(v, one) || v != "" && strings.Contains(v, one) {
+			t.Errorf("%s is the value", name)
+		}
+	}
+	if !SamePageValue(one, one) || SamePageValue("", "") {
+		t.Error("the comparison is wrong")
+	}
+	// A new key of the ring: the session keeps its key and its value.
+	e.clock.Add(31 * 24 * time.Hour)
+	if ok, err := e.ring.Rotator(0).Rotate(ctx); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	e.clock.Add(keyring.ActivationDelay)
+	if value(e.store, sess) != one {
+		t.Error("a new key changes the value of a session that goes on")
+	}
+	// Without its key there is no value.
+	rec := sess.Record.DeepCopy()
+	rec.Spec.KeyID = keyring.IDPrefix + "00000000000000000000000000"
+	if v, err := e.store.PageValue(ctx, rec); err == nil {
+		t.Errorf("a value without a key: %q", v)
+	}
+
+	sealer := e.store.Sealer()
+	step, err := sealer.Seal(keyring.StepSeal, "step", map[string]string{"k": "sign-in"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := sealer.PageValue(ctx, step)
+	if err != nil || v == "" || strings.Contains(step, v) {
+		t.Errorf("the value of a step is %q (%v)", v, err)
+	}
+	for _, bad := range []string{"", "v1", "v1.k", "v2" + step[2:], "v1." + keyring.IDPrefix + "00000000000000000000000000.AAAA"} {
+		if v, err := sealer.PageValue(ctx, bad); !errors.Is(err, ErrSealedInvalid) {
+			t.Errorf("the value of %q is %q (%v)", bad, v, err)
+		}
+	}
+}
+
 func TestTokenSessions(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
@@ -1313,6 +1627,50 @@ func TestTokenSessions(t *testing.T) {
 	if _, _, err := noTokens.Create(ctx, NewSession{TokenRole: authz.RoleAdmin, Token: adminToken, Method: authv1alpha1.MethodToken}); err == nil {
 		t.Error("a token session without a token store")
 	}
+}
+
+// TestTokenSessionsWithoutTokens: while the shared tokens cannot be read, no
+// token session ends, whatever the token is by now.
+func TestTokenSessionsWithoutTokens(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	_, c := e.tokenSession(t, authz.RoleAdmin, adminToken)
+	const newer = adminToken + "-new"
+	e.tokens.set(authz.RoleAdmin, newer)
+	_, second := e.tokenSession(t, authz.RoleAdmin, newer)
+	never := e.replica(e.ring)  // it has read no token yet
+	e.store = e.replica(e.ring) // it reads now, and has the newer one
+	sess, err := e.check(second)
+	wantValid(t, sess, err)
+	e.tokens.set(authz.RoleAdmin, adminToken)
+	e.tokens.setAway(true)
+
+	sess, err = e.check(second)
+	wantValid(t, sess, err)
+	_, err = e.check(c) // which another replica may know to be valid
+	wantUnavailable(t, err)
+	_, err = never.Check(ctx, second.Value(), CheckOptions{})
+	wantUnavailable(t, err)
+	for _, s := range []*Store{e.store, never} {
+		if n, err := s.Cleanup(0).Run(ctx); n != 0 || err != nil {
+			t.Errorf("the clean-up ended %d sessions, %v", n, err)
+		}
+	}
+	before := e.count(t)
+	_, _, err = e.store.Create(ctx, NewSession{TokenRole: authz.RoleAdmin, Token: adminToken, Method: authv1alpha1.MethodToken})
+	wantCode(t, err, http.StatusServiceUnavailable, authz.CodeAuthUnavailable)
+	if n := e.count(t); n != before {
+		t.Errorf("%d sessions, and %d before", n, before)
+	}
+	if ev := e.rec.Named(audit.SessionEnded); len(ev) != 0 {
+		t.Errorf("session.ended %+v", ev)
+	}
+
+	e.tokens.setAway(false)
+	sess, err = e.check(c)
+	wantValid(t, sess, err)
+	_, err = e.check(second)
+	wantEnded(t, err, authz.ReasonTokenRotated)
 }
 
 func TestKeyRetiredEndsSessions(t *testing.T) {
@@ -1523,8 +1881,19 @@ func TestCleanup(t *testing.T) {
 		t.Error("the clean-up runs on every replica")
 	}
 	n, err := cleanup.Run(ctx)
-	if err != nil || n != 6 {
-		t.Fatalf("Run = %d, %v; want 6 ended", n, err)
+	if err != nil || n != 5 || !e.exists(cookies["carol"].Name) {
+		t.Fatalf("Run = %d, %v; want 5 ended, and the record of the changed credentials for a while", n, err)
+	}
+	e.clock.Add(EndedKept)
+	for _, c := range []Cookie{cookies["alice"], viewerCookie} {
+		sess, err := e.check(c)
+		wantValid(t, sess, err)
+		if err := e.store.Touch(ctx, sess); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err = cleanup.Run(ctx); err != nil || n != 1 {
+		t.Fatalf("Run = %d, %v; want 1 ended", n, err)
 	}
 	want := map[string]string{
 		old.Name():            authz.ReasonAbsolute,
@@ -1556,6 +1925,56 @@ func TestCleanup(t *testing.T) {
 	}
 	if n, err := cleanup.Run(ctx); err != nil || n != 0 {
 		t.Errorf("a second Run = %d, %v", n, err)
+	}
+}
+
+// TestEndedSessionSaysWhy: a page that asks some minutes after a reset still
+// reads why its session ended, whatever the leader cleaned up meanwhile. The
+// record that stays for it is no session: it takes nobody's place.
+func TestEndedSessionSaysWhy(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.store.SetLimits(Limits{MaxPerUser: 2})
+	leader := e.store.Cleanup(0)
+	oldest, _, err := e.store.Create(ctx, NewSession{User: e.user(t, "alice"), Method: authv1alpha1.MethodLocal, AuthTime: t0.Add(-time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, page := e.userSession(t, e.getUser(t, "alice"))
+	e.updateUser(t, "alice", func(u *authv1alpha1.MeshiUser) { u.Status.CredentialGeneration++ })
+	// The session that a change of the password makes keeps the time of its
+	// sign-in, and may so be the oldest one.
+	renewed, renewedCookie, err := e.store.Create(ctx, NewSession{User: e.getUser(t, "alice"), Method: authv1alpha1.MethodLocal, AuthTime: t0.Add(-2 * time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if n, err := leader.Run(ctx); err != nil || n != 0 {
+			t.Fatalf("Run = %d, %v", n, err)
+		}
+		_, err := e.check(page)
+		wantEnded(t, err, authz.ReasonCredentialsChanged)
+		if gauge(t, "local") != 1 {
+			t.Errorf("%v sessions are counted", gauge(t, "local"))
+		}
+		e.clock.Add(time.Minute)
+	}
+	if _, _, err := e.store.Create(ctx, NewSession{User: e.getUser(t, "alice"), Method: authv1alpha1.MethodLocal}); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := e.check(renewedCookie)
+	wantValid(t, sess, err)
+	if !e.exists(renewed.Name()) || !e.exists(oldest.Name()) {
+		t.Error("a new sign-in ended a session, though only one other goes on")
+	}
+	e.clock.Add(time.Minute)
+	if n, err := leader.Run(ctx); err != nil || n != 2 || e.exists(page.Name) {
+		t.Errorf("Run = %d, %v", n, err)
+	}
+	for _, ev := range e.rec.Named(audit.SessionEnded) {
+		if ev.Reason != authz.ReasonCredentialsChanged {
+			t.Errorf("the audit log says %+v", ev)
+		}
 	}
 }
 

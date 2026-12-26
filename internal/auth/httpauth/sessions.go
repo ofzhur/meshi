@@ -75,7 +75,7 @@ func (s *Service) handleListSessions(w http.ResponseWriter, r *http.Request) err
 		}
 		current := rec.Name == p.SessionID
 		info := s.SessionInfoOf(ctx, rec, current)
-		if !current && sessionEnded(rec, info, users, now) {
+		if !current && s.sessionEnded(rec, info, users, now) {
 			continue
 		}
 		out.Items = append(out.Items, info)
@@ -111,9 +111,10 @@ func (s *Service) usersByName(ctx context.Context) (map[string]*authv1alpha1.Mes
 
 // sessionEnded says whether a session ended without its record being
 // deleted yet: past its absolute or idle limit, or of a user who is
-// gone, disabled or inactive, or whose credentials changed (as the
-// session check finds).
-func sessionEnded(rec *authv1alpha1.MeshiSession, info SessionInfo, users map[string]*authv1alpha1.MeshiUser, now time.Time) bool {
+// gone, disabled or inactive, or whose credentials changed, or begun
+// without the second factor that is required now (as the session check
+// finds).
+func (s *Service) sessionEnded(rec *authv1alpha1.MeshiSession, info SessionInfo, users map[string]*authv1alpha1.MeshiUser, now time.Time) bool {
 	if !now.Before(info.ExpiresAt) || !now.Before(info.IdleExpiresAt) {
 		return true
 	}
@@ -131,7 +132,8 @@ func sessionEnded(rec *authv1alpha1.MeshiSession, info SessionInfo, users map[st
 	case u.Spec.Disabled || u.Status.State == authv1alpha1.UserDisabled || u.Status.State == authv1alpha1.UserInactive:
 		return true
 	}
-	return u.Status.CredentialGeneration != rec.Spec.CredentialGeneration
+	return u.Status.CredentialGeneration != rec.Spec.CredentialGeneration ||
+		rec.Spec.Method == authv1alpha1.MethodLocal && !rec.Spec.MFA && s.config().MFARequired()
 }
 
 // handleDeleteSession answers DELETE /api/v1/sessions/{name}: one's own

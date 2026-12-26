@@ -374,7 +374,8 @@
                 "idleTimeout": { "$ref": "#/definitions/duration" },
                 "absoluteTimeout": { "$ref": "#/definitions/duration" },
                 "maxPerUser": { "type": "integer", "minimum": 1, "maximum": 50 },
-                "keyRotationInterval": { "$ref": "#/definitions/duration" }
+                "keyRotationInterval": { "$ref": "#/definitions/duration" },
+                "codeValidFor": { "$ref": "#/definitions/duration" }
               }
             },
             "users": {
@@ -587,7 +588,16 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "enabled": { "type": "boolean" }
+              "enabled": { "type": "boolean" },
+              "rescue": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "required": { "type": "boolean" },
+                  "newServers": { "type": "boolean" },
+                  "trustFirstHostKey": { "type": "boolean" }
+                }
+              }
             },
             "required": ["enabled"]
           },

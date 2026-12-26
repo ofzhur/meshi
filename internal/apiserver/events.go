@@ -376,7 +376,12 @@ func (s *Server) encodeEvent(ctx context.Context, e Event) ([]byte, bool) {
 	var obj any
 	switch o := e.Object.(type) {
 	case *v1alpha1.MeshiHost:
-		name, obj = "host", NewHost(o)
+		h := NewHost(o)
+		if err := s.places(ctx, &h); err != nil {
+			s.opts.Log.Error(err, "encoding an event", "type", e.Type, "object", client.ObjectKeyFromObject(o).String())
+			return nil, false
+		}
+		name, obj = "host", h
 	case *v1alpha1.MeshiAccount:
 		a, err := s.accountAnswer(ctx, o)
 		if err != nil {

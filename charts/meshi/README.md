@@ -99,18 +99,34 @@ exposing the UI and clusterctl.
   (`inspection.existingSecret`), a password Secret
   (`inspection.existingPasswordSecret`) or both; a password goes to a
   server whose host key meshi has not recorded only with
-  `inspection.passwordToNewHostKey: true`, which a Hetzner Cloud account
-  also needs to acquire hosts through the rescue system.
+  `inspection.passwordToNewHostKey: true`. To acquire hosts through the
+  rescue system, to leave them there or to install them, a Hetzner Cloud
+  account needs `acquisition.rescue.trustFirstHostKey: true`, by which no
+  password goes anywhere, or that setting.
   `inspection.registerKey: true` has each sync register the public half
   of the key at the ISP when it is not there, so that you can choose it
   when you order a server; without the value the chart leaves the
   setting alone, which is off until somebody turns it on in the UI.
+  The same holds for `inspection.passwordToNewHostKey`; a `false` goes
+  into the account like a `true`. `paused: true` pauses the account; a
+  `false` does not resume one that somebody paused in the UI.
   `acquisition.enabled: true`
   has each server of the account looked at before its host is
   `Available`: those that are there already when somebody asks for it,
   those that come later by meshi itself. Without it an account from
   values has none looked at, `acquisition.enabledForNewAccounts` being
-  for accounts added in the UI or through the API. Helm cannot create objects of a CRD it installs in
+  for accounts added in the UI or through the API.
+  `acquisition.rescue.required: true` has a host of the account be
+  `Available` only while its server waits in the ISP's rescue system, ready
+  for an install. Setting it restarts no server: the hosts whose servers do
+  not wait there become `Pending`, and say why, until somebody moves them.
+  A server that restarts while it waits there is moved back by meshi, at most 3
+  times in 24 hours. It needs `acquisition.enabled: true` and a key; without the value the
+  chart leaves the setting alone. With it,
+  `acquisition.rescue.newServers: true` has meshi move a new server there by
+  itself: one that takes the account's key and holds nothing but a fresh
+  system, which it restarts. It is off without the value, unless somebody
+  turned it on in the UI. Helm cannot create objects of a CRD it installs in
   the same release, so they are rendered once the cluster serves the
   CRDs: on a first install that also installs the CRDs, run `helm
   upgrade` once more (NOTES says so). Deleting an account deletes its
@@ -251,7 +267,7 @@ bindings in the UI.
 | defaultSyncInterval | string | `"15m"` | The sync interval of an account that sets none (`--default-sync-interval`), a Go duration of at least 1m. |
 | maxConcurrentOperations | int | `4` | How many host operation steps run at once (`--max-concurrent-operations`): an operation of one step is one step; one of several takes a worker only while a step runs. |
 | maxAutomaticOperationsPerAccount | int | `2` | How many hosts of an account meshi acquires by itself at once (`--max-automatic-operations-per-account`). All accounts together have one fewer than `maxConcurrentOperations` (at least 1), so that a person's request does not wait for them; with `maxConcurrentOperations: 1` it can. |
-| acquisition.enabledForNewAccounts | bool | `true` | Whether the hosts of an account added in the UI or over the API that does not say so itself (`--acquisition-for-new-accounts`) are acquired: meshi logs in to a host, checks its disks and memory, and makes it Available only then. To the servers that are there when the account is added it logs in only when somebody asks for it, to those that come later by itself. It does not apply to the `accounts` below, which say it themselves, nor to accounts that exist. |
+| acquisition.enabledForNewAccounts | bool | `true` | Whether the hosts of an account added in the UI or over the API that does not say so itself (`--acquisition-for-new-accounts`) are acquired: meshi logs in to a host, checks its disks and memory, and makes it Available only then. To the servers that are there when the account is added it logs in only when somebody asks for it, to those that come later by itself. Such an account with an SSH key also has its servers wait in the ISP's rescue system: a host is Available only there, and meshi moves its server back after a restart. `false` turns both off. It does not apply to the `accounts` below, which say it themselves, nor to accounts that exist. |
 | ump.storage | string | `""` | The storage of the published OS profiles (`--ump-storage`): the base URL, `http` or `https`, of ump's storage or of a mirror of it, readable without credentials. Empty: ump's own, `https://ump.zhurko.de/dl`. |
 | ump.rescueVersion | string | `""` | The version of ump's rescue image an install loads (`--ump-rescue-version`), from the storage above. Its installer must run detached. Empty: the version this meshi was built and tested with. |
 | extraArgs | list | `[]` | Further arguments for meshi, such as `--zap-log-level=debug`. |
@@ -270,10 +286,11 @@ bindings in the UI.
 | api.auth.sessions.absoluteTimeout | string | `"8h"` | Sign out this long after signing in, active or not (15m-24h). |
 | api.auth.sessions.maxPerUser | int | `5` | Sessions per user (1-50); the oldest ends when one more starts. |
 | api.auth.sessions.keyRotationInterval | string | `"720h"` | A new session signing key this often (24h-8760h). Sessions go on across a rotation. |
+| api.auth.sessions.codeValidFor | string | `"15m"` | How long a code from the authenticator app counts after it was typed (15m-1h). For what lets somebody in or gives a right meshi asks for a new one after that. |
 | api.auth.users.inactiveAfter | string | `"2160h"` | Deactivate users without a sign-in for this long (7 to 365 days, or 0s for never; PCI DSS 8.2.6 asks for 90 days at most). |
 | api.auth.throttle.failuresPerAddress | int | `30` | Failed authentications per client address in 10 minutes (5-1000); more get `429`. |
 | api.auth.local.enabled | bool | `false` | Local users, with passwords and TOTP, managed in the UI. |
-| api.auth.local.bootstrap.username | string | `""` | Create this user as the first administrator (`user-admin` and `admin` in all namespaces), with a one-time password in the Secret `meshi-auth-bootstrap`, on a fresh installation (no local user, and no role binding that gives `access.manage`). Remove it once real role bindings exist. |
+| api.auth.local.bootstrap.username | string | `""` | Create this user as the first administrator (`user-admin` and `admin` in all namespaces), with a one-time password in the Secret `meshi-auth-bootstrap`, on a fresh installation (no local user, and no role binding that gives `access.manage`), such as `admin`. meshi gives the user role bindings of their own: after that the name does nothing, and removing or changing it takes no role away. |
 | api.auth.local.mfa.required | bool | `true` | Require TOTP for local users (PCI DSS 8.4). |
 | api.auth.local.password.minLength | int | `12` | The shortest password (8-64; 12 with MFA, 15 without, as the floors). |
 | api.auth.local.password.maxLength | int | `128` | The longest password (64-1024). |
@@ -312,7 +329,7 @@ bindings in the UI.
 | rbac.extraRules | list | `[]` | Further rules for meshi's (Cluster)Role. |
 | crds.install | bool | `true` | Install and upgrade the CRDs with the release: `MeshiAccount`, `MeshiHost`, `MeshiHostDisks` and `MeshiOSProfile`, and `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` of sign-in. They are templates, not in `crds/`, so `helm upgrade` updates them. |
 | crds.keep | bool | `true` | Keep the CRDs when the release is uninstalled (`helm.sh/resource-policy: keep`); deleting a CRD deletes every account, host and OS profile, or every user, role binding and session. |
-| accounts | list | `[]` | Accounts to create with the release, for GitOps. Each names a Secret that exists in its namespace: `{name, namespace, type, existingSecret, description, syncInterval, paused, hostLabels, inspection: {existingSecret, existingPasswordSecret, passwordToNewHostKey, user, port, auto, registerKey}, acquisition: {enabled}, keep}`. `type` is `hetzner-robot` or `hetzner-cloud`; `namespace` defaults to the default namespace; `keep: true` leaves the account (and its hosts) in place when it is removed from this list or the release is uninstalled. `acquisition: {enabled: true}` has the account's hosts acquired before they are Available; without `acquisition` they are not, whatever `acquisition.enabledForNewAccounts` says. `inspection` needs a key Secret (`existingSecret`, key `ssh-privatekey`), a password Secret (`existingPasswordSecret`, key `password`) or both; with both meshi tries the key first. `passwordToNewHostKey: true` lets the password go to a server whose host key no inspection has recorded yet: someone between meshi and the server at that first connection gets the password (docs/security.md). It also trusts the first host key a Hetzner Cloud rescue system shows, which acquiring a host through it needs; no password goes there. `registerKey: true` has each sync register the public half of the account's key at the ISP when it is not there, so that you can choose it when you order a server; without it the chart leaves the setting alone, which is off until somebody turns it on in the UI. Accounts are rendered once the cluster serves the CRDs: on a first install that also installs them, run `helm upgrade` once more (NOTES says so). |
+| accounts | list | `[]` | Accounts to create with the release, for GitOps. Each names a Secret that exists in its namespace: `{name, namespace, type, existingSecret, description, syncInterval, paused, hostLabels, inspection: {existingSecret, existingPasswordSecret, passwordToNewHostKey, user, port, auto, registerKey}, acquisition: {enabled, rescue: {required, newServers, trustFirstHostKey}}, keep}`. `type` is `hetzner-robot` or `hetzner-cloud`; `namespace` defaults to the default namespace; `keep: true` leaves the account (and its hosts) in place when it is removed from this list or the release is uninstalled. `acquisition: {enabled: true}` has the account's hosts acquired before they are Available; without `acquisition` they are not, whatever `acquisition.enabledForNewAccounts` says. `acquisition.rescue.required: true` has a host be Available only while its server waits in the ISP's rescue system, ready for an install: it needs `acquisition.enabled: true` and a key Secret, and the hosts whose servers do not wait there become Pending until somebody moves them; it restarts none. A server that restarts while it waits there is moved back by meshi, at most 3 times in 24 hours. Without the value an account from here never requires it. `acquisition.rescue.newServers: true`, which needs `required: true`, has meshi move a new server there by itself: it restarts one that takes the account's key and holds nothing but a fresh system, which may be erased then. Do not order servers with that key that meshi is not to have (docs/accounts.md, "New servers by themselves"). Without the value meshi moves none, unless somebody turned it on in the UI. `acquisition.rescue.trustFirstHostKey: true` trusts the first host key that a Hetzner Cloud rescue system shows which meshi started: acquiring a host through it, leaving it there and installing need that there, and no password goes anywhere because of it. `inspection` needs a key Secret (`existingSecret`, key `ssh-privatekey`), a password Secret (`existingPasswordSecret`, key `password`) or both; with both meshi tries the key first. `passwordToNewHostKey: true` lets the password go to a server whose host key no inspection has recorded yet: someone between meshi and the server at that first connection gets the password (docs/security.md). It also allows what `acquisition.rescue.trustFirstHostKey` does. `registerKey: true` has each sync register the public half of the account's key at the ISP when it is not there, so that you can choose it when you order a server; without it the chart leaves the setting alone, which is off until somebody turns it on in the UI. The same holds for `passwordToNewHostKey`; a `false` goes into the account like a `true`. `paused: true` pauses the account; a `false` does not resume one that somebody paused in the UI (docs/helm.md, "Accounts from values"). Accounts are rendered once the cluster serves the CRDs: on a first install that also installs them, run `helm upgrade` once more (NOTES says so). |
 | createNamespace | bool | `false` | Make the release's namespace as an object of the chart. Off for `helm install --create-namespace`; on for static manifests (hack/release-manifests.sh). |
 | resources | object | `{"limits":{"memory":"384Mi"},"requests":{"cpu":"50m","memory":"96Mi"}}` | Resources of meshi's container. |
 | podSecurityContext | object | `{"fsGroup":65532,"runAsGroup":65532,"runAsNonRoot":true,"runAsUser":65532,"seccompProfile":{"type":"RuntimeDefault"}}` | The pod's security context. |

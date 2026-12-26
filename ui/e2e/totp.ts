@@ -101,10 +101,11 @@ function writeSteps(steps: Record<string, number>): void {
 /**
  * A code that meshi at server has not taken yet for this secret: the
  * current step, or the next one when the current one went out already;
- * when both did, it waits for the next step.
+ * when both did, it waits for the next step. localhost and 127.0.0.1 with
+ * one port are one server.
  */
 export async function freshCode(server: string, secret: string): Promise<string> {
-  const key = `${server} ${createHash('sha256').update(secret.replace(/\s+/g, '')).digest('hex').slice(0, 16)}`;
+  const key = `${new URL(server).port} ${createHash('sha256').update(secret.replace(/\s+/g, '')).digest('hex').slice(0, 16)}`;
   for (;;) {
     const steps = readSteps();
     const now = Date.now();

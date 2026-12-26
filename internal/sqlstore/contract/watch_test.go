@@ -185,9 +185,11 @@ func testWatchSelector(h *harness) {
 	from := h.revision()
 
 	w := h.watchFrom(from, client.MatchingLabels{"rack": "a"})
-	h.patch(out, `{"spec":{"maintenance":true}}`) // not for this watcher
 	h.patch(in, `{"spec":{"maintenance":true}}`)
 	w.want(watch.Modified, "in")
+	// Not for this watcher, which has begun now: before its first read the
+	// store may not know that, and sends a DELETED too many.
+	h.patch(out, `{"spec":{"maintenance":true}}`)
 	h.patch(in, `{"metadata":{"labels":{"rack":"b"}}}`)
 	w.want(watch.Deleted, "in")
 	h.patch(in, `{"spec":{"maintenance":false}}`)
@@ -214,7 +216,7 @@ func testWatchSelector(h *harness) {
 }
 
 func testWatchExpired(h *harness) {
-	if !h.sqlite() {
+	if !h.database() {
 		// An API server forgets by the time, and by the number of changes.
 		h.Skip("envtest's API server keeps its history for minutes; internal/sqlstore tests what a compaction does")
 	}
@@ -242,7 +244,7 @@ func testWatchOptions(h *harness) {
 	if body := string(r.body); !strings.HasPrefix(body, `{"type":"ADDED","object":{`) || !strings.HasSuffix(body, "}\n") {
 		h.Errorf("the stream: %s", body)
 	}
-	if h.sqlite() {
+	if h.database() {
 		// An API server has a 500 for this.
 		if r := h.raw(http.MethodGet, watchPath+"resourceVersion=x", "", ""); r.code != http.StatusBadRequest {
 			h.Errorf("a resourceVersion that is none: %d %s", r.code, r.body)

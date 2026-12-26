@@ -72,7 +72,9 @@ func (s *Server) uiHandler() http.Handler {
 		}
 		// A missing asset is a 404, never the page: a cached page in place
 		// of a script would break the UI until the cache expires.
-		if strings.HasPrefix(name, "assets/") {
+		// Nor is it the answer to /readyz/ or /readyz/database: a monitor
+		// would take it for a meshi that is ready.
+		if strings.HasPrefix(name, "assets/") || isHealthPath("/"+name) {
 			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return

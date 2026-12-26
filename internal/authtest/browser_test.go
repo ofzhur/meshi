@@ -6,6 +6,7 @@ package authtest
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,10 +15,12 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/ofzhur/meshi/internal/apiserver"
+	"github.com/ofzhur/meshi/internal/auth/httpauth"
 	"github.com/ofzhur/meshi/internal/auth/session"
 )
 
@@ -30,6 +33,35 @@ type browser struct {
 	name string
 	jar  *cookiejar.Jar
 	c    *http.Client
+
+	// page is the value of the page beside the cookies
+	// (httpauth.PageHeader), which the UI keeps for its tab.
+	mu   sync.Mutex
+	page string
+	// factor is the ticket of a second factor (httpauth.FactorHeader),
+	// which the UI keeps in the page's memory.
+	factor string
+}
+
+// factorTicket is the ticket that the browser's page has.
+func (b *browser) factorTicket() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.factor
+}
+
+// setFactor gives the browser's page a ticket ("" for none).
+func (b *browser) setFactor(ticket string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.factor = ticket
+}
+
+// pageValue is the value that the browser's page has.
+func (b *browser) pageValue() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.page
 }
 
 // browser opens a new browser.
@@ -97,7 +129,7 @@ func (a *answer) decode(t testing.TB, v any) {
 }
 
 // oneTimeFields are the fields of the answers that show a secret once.
-var oneTimeFields = []string{"temporaryPassword", "recoveryCodes", "secret", "otpauthURI"}
+var oneTimeFields = []string{"temporaryPassword", "recoveryCodes", "secret", "otpauthURI", "newAppTicket"}
 
 // scrubbed is body without its one-time fields.
 func scrubbed(body string) string {
@@ -110,6 +142,37 @@ func scrubbed(body string) string {
 	}
 	b, _ := json.Marshal(m)
 	return string(b)
+}
+
+// ticketPaths are the requests whose answer may carry a ticket of a second
+// factor: a sign-in in which a code of the app was part, a new app, and the
+// code that a signed-in person types again.
+var ticketPaths = []string{
+	"/api/v1/auth/login/mfa", "/api/v1/auth/login/mfa-enrollment/confirm", "/api/v1/auth/login/password-change",
+	"/api/v1/session/mfa/totp/confirm", "/api/v1/session/factor",
+}
+
+// ticketOf is the ticket in the answer body of a request to path ("" for
+// none).
+func ticketOf(path string, body []byte) string {
+	if !slices.Contains(ticketPaths, path) {
+		return ""
+	}
+	var m struct {
+		Ticket string
+		Factor struct{ Ticket string }
+	}
+	_ = json.Unmarshal(body, &m)
+	return cmp.Or(m.Ticket, m.Factor.Ticket)
+}
+
+// withoutTicket is body without the ticket that an answer of path may carry:
+// the leak check finds one in any other answer.
+func withoutTicket(path, body string) string {
+	if t := ticketOf(path, []byte(body)); t != "" {
+		return strings.ReplaceAll(body, t, "(a ticket)")
+	}
+	return body
 }
 
 // do sends c to r (nil: c.path is absolute) and records the answer.
@@ -136,6 +199,12 @@ func (b *browser) do(r *replica, c call) *answer {
 	}
 	if c.method != http.MethodGet && !c.noCSRF {
 		req.Header.Set(apiserver.CSRFHeader, "1")
+	}
+	if v := b.pageValue(); v != "" {
+		req.Header.Set(httpauth.PageHeader, v)
+	}
+	if v := b.factorTicket(); v != "" {
+		req.Header.Set(httpauth.FactorHeader, v)
 	}
 	for k, v := range c.header {
 		req.Header.Set(k, v)
@@ -165,6 +234,16 @@ func (b *browser) do(r *replica, c call) *answer {
 		}
 	}
 	b.jar.SetCookies(req.URL, resp.Cookies())
+	if v := resp.Header.Get(httpauth.PageHeader); v != "" {
+		b.in.secret("value of a page", v)
+		b.mu.Lock()
+		b.page = v
+		b.mu.Unlock()
+	}
+	if t := ticketOf(req.URL.Path, data); t != "" {
+		b.in.secret("ticket of a second factor", t)
+		b.setFactor(t)
+	}
 	where := "on publicURL"
 	if r != nil {
 		where = "on replica " + r.name
@@ -178,6 +257,7 @@ func (b *browser) do(r *replica, c call) *answer {
 	if c.oneTime {
 		body = scrubbed(body)
 	}
+	body = withoutTicket(req.URL.Path, body)
 	b.in.record(a.what + " " + body)
 	return a
 }

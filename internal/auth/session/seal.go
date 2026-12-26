@@ -41,7 +41,8 @@ var (
 	ErrSealedExpired = errors.New("the sealed cookie expired")
 )
 
-// Sealer seals and opens the login and step cookies: AES-256-GCM with a
+// Sealer seals and opens the login and step cookies, and the ticket of a
+// second factor proved again, which is in no cookie: AES-256-GCM with a
 // random nonce (cipher.NewGCMWithRandomNonce), with a subkey of the
 // keyring's signing key, the cookie's name as additional data, and the
 // time of sealing inside, which Open checks. The value is
@@ -63,14 +64,15 @@ func NewSealer(keys Keys, now func() time.Time) *Sealer {
 }
 
 func sealPurpose(p keyring.Purpose) error {
-	if p != keyring.LoginSeal && p != keyring.StepSeal {
+	if p != keyring.LoginSeal && p != keyring.StepSeal && p != keyring.FactorSeal {
 		return fmt.Errorf("session: %s is not a sealing purpose", p)
 	}
 	return nil
 }
 
 // Seal encodes v as JSON and seals it for the cookie name, with the
-// subkey for purpose (keyring.LoginSeal or keyring.StepSeal).
+// subkey for purpose (keyring.LoginSeal, keyring.StepSeal or
+// keyring.FactorSeal).
 // keyring.ErrUnavailable when there is no ring.
 func (s *Sealer) Seal(purpose keyring.Purpose, name string, v any) (string, error) {
 	if err := sealPurpose(purpose); err != nil {
@@ -124,11 +126,8 @@ func (s *Sealer) Open(ctx context.Context, purpose keyring.Purpose, name, value 
 		return time.Time{}, fmt.Errorf("%w: the data is not base64url", ErrSealedInvalid)
 	}
 	sub, err := s.keys.Key(ctx, keyID, purpose)
-	switch {
-	case errors.Is(err, keyring.ErrUnavailable):
-		return time.Time{}, err
-	case err != nil:
-		return time.Time{}, fmt.Errorf("%w: its key is not in the ring", ErrSealedInvalid)
+	if err != nil {
+		return time.Time{}, sealKeyError(err)
 	}
 	aead, err := newAEAD(sub)
 	if err != nil {
@@ -150,6 +149,14 @@ func (s *Sealer) Open(ctx context.Context, purpose keyring.Purpose, name, value 
 		return time.Time{}, fmt.Errorf("%w: its content does not decode", ErrSealedInvalid)
 	}
 	return at, nil
+}
+
+// sealKeyError maps a keyring error to that of a sealed value.
+func sealKeyError(err error) error {
+	if errors.Is(err, keyring.ErrUnavailable) {
+		return err
+	}
+	return fmt.Errorf("%w: its key is not in the ring", ErrSealedInvalid)
 }
 
 func newAEAD(key []byte) (cipher.AEAD, error) {

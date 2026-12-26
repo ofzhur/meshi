@@ -14,6 +14,8 @@ import type {
   DiskPlanRequest,
   EnrollmentConfirmed,
   ErrorBody,
+  FactorProof,
+  FactorTicket,
   HostDetail,
   HostDisks,
   HostFilters,
@@ -50,6 +52,46 @@ export const API_BASE = '/api/v1';
  * never answers.
  */
 export const CSRF_HEADER = 'X-Meshi-CSRF';
+
+/**
+ * The header with the page value of a local user's session on an http
+ * address: meshi gives it with the answer that sets the cookie, and wants it
+ * with every request (docs/security.md).
+ */
+export const PAGE_HEADER = 'X-Meshi-Page';
+
+/**
+ * The header with the ticket that says the person proved their second factor
+ * in the last minutes. meshi wants it for what lets somebody in or gives a
+ * right (docs/security.md).
+ */
+export const FACTOR_HEADER = 'X-Meshi-Factor';
+
+/** How a person proves their second factor again: the reason of a 403 second_factor_required. */
+export type FactorWay = 'code' | 'sign_in';
+
+/** Keeps the ticket of the tab, and asks the person for one (auth/factor.ts). */
+export interface FactorKeeper {
+  /** The ticket to send; null for none. */
+  ticket: () => string | null;
+  /** Keeps the ticket meshi gave. */
+  keep: (t: FactorTicket) => void;
+  /**
+   * meshi refused a request for want of a ticket, or refused the one sent: gets
+   * one, from another tab or from the person. False when the person declines.
+   */
+  proveFor: (method: string, path: string, way: FactorWay, sent: string | null) => Promise<boolean>;
+}
+
+/** Keeps the page value of the tab (auth/page.ts). */
+export interface PageValueKeeper {
+  /** The value to send with a request for path; null for none. */
+  valueFor: (path: string) => string | null;
+  /** Keeps the value that came with the answer to a request for path. */
+  keep: (path: string, value: string, answer: unknown) => void;
+  /** meshi refused the value sent, or none was sent: one that another tab knows, null when there is none. */
+  another: (path: string, refused: string | null) => Promise<string | null>;
+}
 
 /** What an error answer says beyond its code and message. */
 export interface ApiErrorDetails {
@@ -179,6 +221,7 @@ export function hostsQuery(filters: HostFilters): string {
   list('power', filters.power);
   list('acquisition', filters.acquisition);
   list('disks', filters.disks);
+  list('rescue', filters.rescue);
   one('q', filters.q);
   one('selector', filters.selector);
   const s = p.toString();
@@ -199,6 +242,10 @@ export interface ApiClientOptions {
   onUnavailable?: (err: ApiError) => void;
   /** Called on every answer that is not an error. */
   onAnswer?: () => void;
+  /** Where the page value of the session cookie is; without it none is sent. */
+  page?: PageValueKeeper;
+  /** Where the ticket of the second factor is; without it none is sent, and nobody is asked. */
+  factor?: FactorKeeper;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
 }
@@ -214,6 +261,8 @@ export class ApiClient {
   private readonly onUnauthorized: ((err: ApiError) => void) | undefined;
   private readonly onUnavailable: ((err: ApiError) => void) | undefined;
   private readonly onAnswer: (() => void) | undefined;
+  private readonly page: PageValueKeeper | undefined;
+  private readonly factor: FactorKeeper | undefined;
   private readonly fetchImpl: typeof fetch;
 
   constructor(opts: ApiClientOptions) {
@@ -222,14 +271,48 @@ export class ApiClient {
     this.onUnauthorized = opts.onUnauthorized;
     this.onUnavailable = opts.onUnavailable;
     this.onAnswer = opts.onAnswer;
+    this.page = opts.page;
+    this.factor = opts.factor;
     this.fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
-  /** The headers of every request, the event stream's included: the CSRF header, and the token when there is one. */
-  authHeaders(): Record<string, string> {
+  /**
+   * The headers of every request for path, the event stream's included: the
+   * CSRF header, and the token when there is one, else the page value when
+   * the session has one.
+   */
+  authHeaders(path: string): Record<string, string> {
     const h: Record<string, string> = { [CSRF_HEADER]: '1' };
-    if (this.token) h.Authorization = `Bearer ${this.token}`;
+    if (this.token) {
+      h.Authorization = `Bearer ${this.token}`;
+      return h;
+    }
+    const page = this.page?.valueFor(path);
+    if (page) h[PAGE_HEADER] = page;
     return h;
+  }
+
+  /**
+   * After err, the answer to a request for path with these headers: says
+   * whether the request can be sent again, now with the page value that
+   * another tab knows. meshi did nothing for a request without the right one.
+   */
+  async anotherPage(err: unknown, path: string, headers: Record<string, string>): Promise<boolean> {
+    if (!(err instanceof ApiError) || err.code !== 'page_value_required' || !this.page) return false;
+    return (await this.page.another(path, headers[PAGE_HEADER] ?? null)) !== null;
+  }
+
+  /**
+   * After err, the answer to a request for want of a second factor with the
+   * ticket sent: says whether the request can be sent again, with the ticket
+   * that the person gave meanwhile. meshi did nothing for this one.
+   */
+  private async proved(err: unknown, method: string, path: string, sent: string | null): Promise<boolean> {
+    if (!(err instanceof ApiError) || err.code !== 'second_factor_required' || !this.factor) return false;
+    // A way of a later meshi that this page does not know: its message says it.
+    if (err.reason !== 'code' && err.reason !== 'sign_in') return false;
+    if (await this.factor.proveFor(method, path, err.reason, sent)) return true;
+    throw new ApiError(err.status, err.code, err.reason === 'code' ? NO_CODE : NO_SIGN_IN, { reason: err.reason });
   }
 
   /**
@@ -243,7 +326,14 @@ export class ApiClient {
   }
 
   async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-    const headers: Record<string, string> = { Accept: 'application/json', ...this.authHeaders() };
+    return this.send(method, path, body, signal, { page: 1, factor: 2 });
+  }
+
+  /** again is how often the request may be sent anew, for the page value and for the ticket. */
+  private async send<T>(method: string, path: string, body: unknown, signal: AbortSignal | undefined, again: { page: number; factor: number }): Promise<T> {
+    const headers: Record<string, string> = { Accept: 'application/json', ...this.authHeaders(path) };
+    const ticket = this.token || method === 'GET' ? null : (this.factor?.ticket() ?? null);
+    if (ticket) headers[FACTOR_HEADER] = ticket;
     const init: RequestInit = { method, headers, credentials: 'same-origin', cache: 'no-store' };
     if (signal) init.signal = signal;
     if (body !== undefined) {
@@ -257,23 +347,29 @@ export class ApiClient {
       if (err instanceof DOMException && err.name === 'AbortError') throw err;
       throw new ApiError(0, 'network', `cannot reach the meshi API: ${errorMessage(err)}`);
     }
+    const page = res.headers.get(PAGE_HEADER);
     if (res.status === 204) {
+      if (page) this.page?.keep(path, page, undefined);
       this.onAnswer?.();
       return undefined as T;
     }
     const text = await res.text();
     if (!res.ok) {
       const err = toApiError(res.status, res.statusText, text, res.headers);
+      if (again.page && (await this.anotherPage(err, path, headers))) return this.send<T>(method, path, body, signal, { ...again, page: again.page - 1 });
+      if (again.factor && (await this.proved(err, method, path, ticket))) return this.send<T>(method, path, body, signal, { ...again, factor: again.factor - 1 });
       this.report(err);
       throw err;
     }
     this.onAnswer?.();
-    if (!text) return undefined as T;
+    let answer: T;
     try {
-      return JSON.parse(text) as T;
+      answer = (text ? JSON.parse(text) : undefined) as T;
     } catch {
       throw new ApiError(res.status, 'bad_response', `${method} ${path}: the answer is not JSON`);
     }
+    if (page) this.page?.keep(path, page, answer);
+    return answer;
   }
 
   /** request(), but a 404 (a server without the route) answers null. */
@@ -339,8 +435,20 @@ export class ApiClient {
   startTotp(password: string, code?: string) {
     return this.request<TotpEnrollment>('POST', '/session/mfa/totp', code ? { password, code } : { password });
   }
-  confirmTotp(code: string) {
-    return this.request<RecoveryCodes>('POST', '/session/mfa/totp/confirm', { code });
+  /** startTotp right after a sign-in with a recovery code, with the ticket of that sign-in (newAppTicket). */
+  startRecoveredTotp(ticket: string) {
+    return this.request<TotpEnrollment>('POST', '/session/mfa/totp/recovered', { ticket });
+  }
+  async confirmTotp(code: string) {
+    const answer = await this.request<RecoveryCodes>('POST', '/session/mfa/totp/confirm', { code });
+    if (answer.factor) this.factor?.keep(answer.factor);
+    return answer;
+  }
+  /** Proves the second factor again, and keeps the ticket that comes for it. */
+  async proveFactor(proof: FactorProof) {
+    const ticket = await this.request<FactorTicket>('POST', '/session/factor', proof);
+    this.factor?.keep(ticket);
+    return ticket;
   }
   newRecoveryCodes(password: string, code: string) {
     return this.request<RecoveryCodes>('POST', '/session/mfa/recovery-codes', { password, code });
@@ -409,6 +517,10 @@ export class ApiClient {
   cancelOperation(namespace: string, name: string, id: string) {
     return this.request<OperationAnswer>('DELETE', `/hosts/${seg(namespace)}/${seg(name)}/actions/${seg(id)}`);
   }
+  /** Withdraws a request that waits; an operation that has begun meanwhile goes on, and this is refused (409). */
+  withdrawOperation(namespace: string, name: string, id: string) {
+    return this.request<OperationAnswer>('DELETE', `/hosts/${seg(namespace)}/${seg(name)}/actions/${seg(id)}?waiting=true`);
+  }
   /** Archives a host, with an optional reason. */
   archiveHost(namespace: string, name: string, reason: string) {
     return this.request<HostDetail>('POST', `/hosts/${seg(namespace)}/${seg(name)}/archive`, { reason });
@@ -441,9 +553,13 @@ export class ApiClient {
   syncAccount(namespace: string, name: string) {
     return this.request<Account>('POST', `/accounts/${seg(namespace)}/${seg(name)}/sync`);
   }
-  /** Makes a new SSH key for the account in its Secret <name>-ssh. */
-  newSSHKey(namespace: string, name: string) {
-    return this.request<Account>('POST', `/accounts/${seg(namespace)}/${seg(name)}/ssh-key`);
+  /**
+   * Makes a new SSH key for the account in its Secret <name>-ssh. force does so
+   * although servers wait in the rescue system, which go on letting the old one
+   * in.
+   */
+  newSSHKey(namespace: string, name: string, force = false) {
+    return this.request<Account>('POST', `/accounts/${seg(namespace)}/${seg(name)}/ssh-key`, force ? { force } : undefined);
   }
 
   /** The OS profiles of your own, of a namespace or of all. */
@@ -477,6 +593,10 @@ export class ApiClient {
     return this.request<PublishedProfileFile>('GET', `/osprofile-catalogue/${seg(name)}`, undefined, signal);
   }
 }
+
+/** What the dialog says that asked for the change, once the person declined the question. */
+const NO_CODE = 'Nothing was changed: this needs a code from your authenticator app, and you gave none.';
+const NO_SIGN_IN = 'Nothing was changed: this needs a new sign-in at your identity provider, and you made none.';
 
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
 

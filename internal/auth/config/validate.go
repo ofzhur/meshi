@@ -25,6 +25,7 @@ var (
 	rangeIdleTimeout         = durationRange{time.Minute, 8 * time.Hour}
 	rangeAbsoluteTimeout     = durationRange{15 * time.Minute, 24 * time.Hour}
 	rangeKeyRotationInterval = durationRange{24 * time.Hour, 8760 * time.Hour}
+	rangeCodeValidFor        = durationRange{15 * time.Minute, time.Hour}
 	rangeInactiveAfter       = durationRange{7 * day, 365 * day} // or 0
 	rangeMaxAge              = durationRange{day, 365 * day}     // or 0
 	rangeTemporaryLifetime   = durationRange{time.Hour, 7 * day}
@@ -234,6 +235,7 @@ func validate(f *AuthConfig) []error {
 	p.duration("sessions.absoluteTimeout", s.AbsoluteTimeout.Duration, rangeAbsoluteTimeout, false)
 	p.integer("sessions.maxPerUser", s.MaxPerUser, rangeMaxPerUser)
 	p.duration("sessions.keyRotationInterval", s.KeyRotationInterval.Duration, rangeKeyRotationInterval, false)
+	p.duration("sessions.codeValidFor", s.CodeValidFor.Duration, rangeCodeValidFor, false)
 	p.duration("users.inactiveAfter", f.Users.InactiveAfter.Duration, rangeInactiveAfter, true)
 	p.integer("throttle.failuresPerAddress", f.Throttle.FailuresPerAddress, rangeFailuresPerAddress)
 

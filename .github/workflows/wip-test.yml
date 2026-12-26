@@ -1,0 +1,56 @@
+name: Test run
+on:
+  push:
+    branches: ["wip/**"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+    working-directory: meshi
+jobs:
+  test:
+    name: ui test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: meshi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: meshi/ui/package-lock.json
+      - name: ui test
+        run: |
+          set +e
+          eval "$(cat .wip-store)"; eval "set -- $(cat .wip-args)"; kind=$1; shift; s=0
+          if [ $kind = unit ]; then
+            (cd ui && npm ci --no-audit --no-fund) >/tmp/ci.log 2>&1 || { cat /tmp/ci.log; exit 0; }
+            echo "==== ui test begins"
+            for c in "npm run -s lint" "npm run -s typecheck" "npx vitest run --reporter=default" "npm run -s build"; do
+              echo "-- $c"; case "$c" in *vitest*) (cd ui && NO_COLOR=1 $c "$@") 2>&1 | grep -vE '^ *(✓|·)' ;; *) (cd ui && NO_COLOR=1 $c) 2>&1 | tail -40;; esac; r=${PIPESTATUS[0]}; [ $r = 0 ] || s=$r
+            done
+          else
+            { make ui-deps ui-build && cd ui && npx playwright install --with-deps chromium ${E2E_BROWSERS//,/ }; } >/tmp/ci.log 2>&1 || { tail -80 /tmp/ci.log; exit 0; }
+            [ "${SHOTS:-}" = 1 ] && { printf "import base from './playwright.config';\nexport default { ...base, use: { ...base.use, screenshot: 'on' as const } };\n" > pw-shots.config.ts; set -- -c pw-shots.config.ts "$@"; }
+            [ "$DEV_STORE" = kubernetes ] && { (cd .. && make envtest) >/dev/null 2>&1; KUBEBUILDER_ASSETS=$(ls -d "$PWD"/../bin/k8s/*/ | head -1); export KUBEBUILDER_ASSETS=$(cd "$KUBEBUILDER_ASSETS" && pwd); }
+            echo "==== ui test begins"
+            NO_COLOR=1 npx playwright test --trace off --reporter=list "$@" 2>&1 || s=$?
+          fi
+          echo "==== ui test ends: exit $s"; exit 0
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: out
+          path: |
+            meshi/ui/playwright-report/
+            meshi/ui/test-results/
+          if-no-files-found: ignore
+          retention-days: 1

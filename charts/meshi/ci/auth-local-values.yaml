@@ -17,6 +17,7 @@ api:
       enabled: false
     sessions:
       maxPerUser: 3
+      codeValidFor: 1h
     users:
       inactiveAfter: 0s
     throttle:

@@ -62,6 +62,9 @@ const (
 	// maxSessionsPerUser is sessions.maxPerUser: high, so that repeated
 	// test sign-ins of one user do not end each other's sessions.
 	maxSessionsPerUser = 20
+	// codeValidFor is sessions.codeValidFor, the most there is: the code of a
+	// test sign-in counts for the whole run of the browser tests.
+	codeValidFor = "1h"
 	// failuresPerAddress is throttle.failuresPerAddress, the most there
 	// is: every test signs in from 127.0.0.1, and the lockout tests fail
 	// on purpose.
@@ -207,7 +210,7 @@ func authYAML(publicURL string, idps []*fakeIDP) ([]byte, error) {
 		"apiVersion": authconfig.APIVersion,
 		"kind":       authconfig.Kind,
 		"publicURL":  publicURL,
-		"sessions":   map[string]any{"maxPerUser": maxSessionsPerUser},
+		"sessions":   map[string]any{"maxPerUser": maxSessionsPerUser, "codeValidFor": codeValidFor},
 		"throttle":   map[string]any{"failuresPerAddress": failuresPerAddress},
 		"local": map[string]any{
 			"enabled":   true,
@@ -293,6 +296,7 @@ func prepareAuth(ctx context.Context, c client.Client, idps []*fakeIDP, teamClou
 			Description:    "Team B's project of the fake Cloud API (dev server)",
 			HostLabels:     map[string]string{"pool": "cloud"},
 			CredentialsRef: v1alpha1.SecretReference{Name: secretName},
+			Acquisition:    answered(false),
 		},
 	}
 	if err := c.Create(ctx, acct); err != nil {
@@ -479,10 +483,12 @@ func defaultPublicURL(address string, port int) (string, error) {
 // printAuthBanner prints how to sign in with each method of --auth=all.
 func printAuthBanner(w io.Writer, cfg config, boot *bootstrap, idps []*fakeIDP, authFile string, st *store) {
 	fmt.Fprintf(w, `
-Sign-in sessions are on at %s only; other hosts get the shared tokens.
+Sign-in sessions are on at %s, and at localhost, 127.0.0.1 and
+[::1] with the same port where that is one of them; other hosts get the
+shared tokens.
 Open it and sign in:
 
-  Shared token     the admin or viewer token above: a session of token:admin or token:viewer
+  Shared token     the admin or viewer token above, unless off: a session of token:admin or token:viewer
   Bootstrap user   %s, one-time password %s (until %s);
                    the first sign-in changes it and enrols TOTP
 

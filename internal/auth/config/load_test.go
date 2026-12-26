@@ -156,6 +156,7 @@ func TestDefaults(t *testing.T) {
 		{"absoluteTimeout", d.Sessions.AbsoluteTimeout.Duration, DefaultAbsoluteTimeout},
 		{"maxPerUser", d.Sessions.MaxPerUser, int32(DefaultMaxPerUser)},
 		{"keyRotationInterval", d.Sessions.KeyRotationInterval.Duration, DefaultKeyRotationInterval},
+		{"codeValidFor", d.Sessions.CodeValidFor.Duration, DefaultCodeValidFor},
 		{"inactiveAfter", d.Users.InactiveAfter.Duration, DefaultInactiveAfter},
 		{"failuresPerAddress", d.Throttle.FailuresPerAddress, int32(DefaultFailuresPerAddress)},
 		{"mfa.required", *d.Local.MFA.Required, DefaultMFARequired},
@@ -430,6 +431,7 @@ func TestRefusals(t *testing.T) {
 		{"sessions.absoluteTimeout", "14m", "24h1s"},
 		{"sessions.maxPerUser", "0", "51"},
 		{"sessions.keyRotationInterval", "23h", "8761h"},
+		{"sessions.codeValidFor", "14m", "61m"},
 		{"users.inactiveAfter", "167h", "8761h"},
 		{"throttle.failuresPerAddress", "4", "1001"},
 		{"local.password.minLength", "7", "65"},
@@ -461,6 +463,7 @@ func TestRefusals(t *testing.T) {
 		{"sessions.absoluteTimeout", "15m", "24h"},
 		{"sessions.maxPerUser", "1", "50"},
 		{"sessions.keyRotationInterval", "24h", "8760h"},
+		{"sessions.codeValidFor", "15m", "1h"},
 		{"users.inactiveAfter", "168h", "8760h"},
 		{"throttle.failuresPerAddress", "5", "1000"},
 		{"local.password.minLength", "8", "64"},
@@ -847,8 +850,14 @@ func TestWatcherInvalidAtStart(t *testing.T) {
 	}
 	var logs logLines
 	w := NewWatcher(path, WatcherOptions{Log: logs.logger()})
+	if w.Loaded() {
+		t.Error("the watcher says that it has read the file, and has not")
+	}
 	if c := w.Reload(context.Background()); c.SessionsEnabled() || w.Valid() {
 		t.Error("an invalid file at start turned sessions on, or counts as valid")
+	}
+	if !w.Loaded() { // meshi would wait for the file to be right before it is ready
+		t.Error("an invalid file does not count as read")
 	}
 	if logs.count("shared tokens only until it is fixed") != 1 {
 		t.Errorf("logs:\n%s", strings.Join(logs.lines, "\n"))
@@ -888,7 +897,7 @@ func TestWatcherStart(t *testing.T) {
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	go func() { done <- empty.Start(ctx2) }()
 	cancel2()
-	if err := <-done; err != nil || empty.Current().SessionsEnabled() || !empty.Valid() {
+	if err := <-done; err != nil || empty.Current().SessionsEnabled() || !empty.Valid() || !empty.Loaded() {
 		t.Errorf("no path: %v", err)
 	}
 }

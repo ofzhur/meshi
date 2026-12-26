@@ -86,8 +86,8 @@ const (
 	// it also archives and restores hosts, and, with hosts.operate, sets
 	// their reverse DNS (the action set-rdns), accepts hosts that are not
 	// acquired (the action accept), acquires them through the rescue
-	// system (the action acquire-rescue) and leaves servers alone (the
-	// action hold).
+	// system, or leaves their servers there (the action acquire-rescue),
+	// and leaves servers alone (the action hold).
 	HostsUpdate Permission = "hosts.update"
 	// AccountsSync asks for an account's sync.
 	AccountsSync Permission = "accounts.sync"
@@ -436,20 +436,27 @@ const (
 	CodeInvalidToken       = "invalid_token"       // 401: a bearer token that is no shared token
 	CodeInvalidSession     = "invalid_session"     // 401: a malformed cookie, a wrong secret or MAC
 	CodeSessionEnded       = "session_ended"       // 401: with a Reason
-	CodeInvalidCredentials = "invalid_credentials" // 401: a failed local sign-in, no reason
+	CodePageValueRequired  = "page_value_required" // 401: with an http publicURL, a cookie without the value of its page
+	CodeInvalidCredentials = "invalid_credentials" // 401: a failed local sign-in, no reason; a wrong code of who is signed in
 	CodeUserDisabled       = "user_disabled"       // 401: a local sign-in of a disabled user
 	CodeUserInactive       = "user_inactive"       // 401: a local sign-in of an inactive user
 	CodeForbidden          = "forbidden"           // 403: a permission the principal lacks
 	CodeEscalation         = "escalation"          // 403: a change that gives a permission the caller lacks
 	CodeSelfGrant          = "self_grant"          // 403: a change of a binding that names the caller
 	CodeCSRFHeaderMissing  = "csrf_header_missing" // 403: an unsafe request without X-Meshi-CSRF
-	CodeLastUserAdmin      = "last_user_admin"     // 409: a change that leaves no user-admin
-	CodeMisdirectedHost    = "misdirected_host"    // 421: a Host not in the allowlist
-	CodePasswordPolicy     = "password_policy"     // 422: a new password that breaks a rule
-	CodeUnknownUser        = "unknown_user"        // 422: a binding written through the API names no user
-	CodeTooManyFailures    = "too_many_failures"   // 429: the address or user name throttle
-	CodeTooManyStreams     = "too_many_streams"    // 429: an event stream limit
-	CodeAuthUnavailable    = "auth_unavailable"    // 503: no keyring, or the secret store does not answer
+	// 403: a request that wants a new proof of the person's second factor came
+	// without one; the reason says how to give it.
+	CodeSecondFactorRequired = "second_factor_required"
+	// 403: this person cannot give that proof; the reason says why.
+	CodeSecondFactorUnavailable = "second_factor_unavailable"
+	CodeCodeUsed                = "code_used"         // 409: a code of the app that was used already
+	CodeLastUserAdmin           = "last_user_admin"   // 409: a change that leaves no user-admin
+	CodeMisdirectedHost         = "misdirected_host"  // 421: a Host not in the allowlist
+	CodePasswordPolicy          = "password_policy"   // 422: a new password that breaks a rule
+	CodeUnknownUser             = "unknown_user"      // 422: a binding written through the API names no user
+	CodeTooManyFailures         = "too_many_failures" // 429: the address or user name throttle
+	CodeTooManyStreams          = "too_many_streams"  // 429: an event stream limit
+	CodeAuthUnavailable         = "auth_unavailable"  // 503: no keyring, or the secret store does not answer
 )
 
 // Reasons a session ended (code session_ended, and the audit event
@@ -464,6 +471,7 @@ const (
 	ReasonUserDisabled       = "user_disabled"
 	ReasonUserDeleted        = "user_deleted"
 	ReasonCredentialsChanged = "credentials_changed"
+	ReasonMFARequired        = "mfa_required" // begun without a second factor, which is required now
 	ReasonTokenRotated       = "token_rotated"
 	ReasonKeyRetired         = "key_retired"
 )
