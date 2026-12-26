@@ -198,9 +198,10 @@ the inventory:
 $ kubectl get macct,mhost
 ```
 
-The hosts of an account added in the UI stay `Pending` until meshi
-logged in to their servers and checked them ([from a new account to
-Available hosts](accounts.md#from-a-new-account-to-available-hosts)).
+The hosts of an account added in the UI stay `Pending` until meshi checked their
+servers and somebody moved each one to the ISP's rescue system, ready for an install
+([from a new account to Available
+hosts](accounts.md#from-a-new-account-to-available-hosts)).
 An account you declare has that off unless its `spec.acquisition` turns
 it on.
 

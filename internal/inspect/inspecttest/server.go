@@ -7,7 +7,8 @@
 // server that lets one key in, and a password when it is given one (by
 // password login and by keyboard-interactive), and answers every command
 // with the recording it was given, but for a look at its disks, which has
-// recordings of its own (disks.go).
+// recordings of its own (disks.go), and the question how old its system is
+// (age.go).
 package inspecttest
 
 import (
@@ -150,6 +151,12 @@ type Server struct {
 	disks string
 	look  Look
 	looks []string
+
+	// age is what the server answers when it is asked how old its system is (nil:
+	// UsedForLong), ages how often it was, and log has the logins that it let in.
+	age  *Age
+	ages int
+	log  SSHLog
 }
 
 // Start starts a server that answers with output.
@@ -406,7 +413,7 @@ func (s *Server) SetExitSignal(signal, message string) {
 }
 
 // Commands returns the commands of the exec requests served, without the
-// looks at the disks (Looks).
+// looks at the disks (Looks) and the questions how old the system is (Ages).
 func (s *Server) Commands() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -449,6 +456,7 @@ func (s *Server) handle(conn net.Conn, cfg *ssh.ServerConfig) {
 		return
 	}
 	defer sconn.Close()
+	s.log.Meshi(time.Now())
 	go ssh.DiscardRequests(reqs)
 	sessions := 0
 	for nc := range chans {
@@ -486,6 +494,10 @@ func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request, hangUp func()
 		stdin, _ := io.ReadAll(ch)
 		if exec.Command == LookCommand {
 			s.answerLook(ch, reqs, string(stdin), hangUp)
+			return
+		}
+		if exec.Command == AgeCommand {
+			s.answerAge(ch)
 			return
 		}
 		s.mu.Lock()

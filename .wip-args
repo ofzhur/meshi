@@ -1,0 +1,1 @@
+-race -count=10 -timeout 80m -run TestTakenKeep\$\|TestTakenHoldDisks\|TestHeldAsCheckEnds\|TestLostAnswersKeep ./internal/controller 

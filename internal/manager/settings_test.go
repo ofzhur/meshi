@@ -158,7 +158,7 @@ func TestPackagedSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{"EnvironmentFile=" + command.SettingsFile, "ExecStart=/usr/bin/meshi $" + argsVariable, "Type=notify", "StateDirectory=meshi"} {
+	for _, line := range []string{"EnvironmentFile=" + command.SettingsFile, "ExecStart=/usr/bin/meshi $" + argsVariable, "Type=notify", "TimeoutStartSec=300", "StateDirectory=meshi"} {
 		if !strings.Contains(string(unit), "\n"+line+"\n") {
 			t.Errorf("the unit lacks %s", line)
 		}

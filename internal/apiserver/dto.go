@@ -70,6 +70,14 @@ type Host struct {
 	// Disks is what meshi saw last on the server's disks; null when nobody
 	// looked yet.
 	Disks *DisksSummary `json:"disks"`
+	// Rescue says whether the server waits in the provider's rescue system,
+	// or why not; null while nobody ever moved it there or asked for that,
+	// where its account does not require it.
+	Rescue *HostRescue `json:"rescue"`
+	// MoveFailed says why the last acquire-rescue of the host did not go
+	// through, while its server waits in no rescue system and nobody asked again;
+	// "" for any other, and where somebody cancelled it.
+	MoveFailed string `json:"moveFailed"`
 	// Archive is the host's archive; null when it is not archived.
 	Archive *HostArchive `json:"archive"`
 	// Hold is who holds the host as it is, and why; null when nobody
@@ -83,6 +91,9 @@ type Host struct {
 	HistoryAt  *time.Time  `json:"historyAt"`
 	Conditions []Condition `json:"conditions"`
 	CreatedAt  time.Time   `json:"createdAt"`
+
+	// waitsForMove says that Rescue.Before is to be filled in (Server.places).
+	waitsForMove bool
 }
 
 // HostArchive is a host's spec.archive.
@@ -98,6 +109,48 @@ type HostArchive struct {
 	// Price, else the effective date now. null without either.
 	Since       *string `json:"since"`
 	SinceSource string  `json:"sinceSource"`
+}
+
+// HostRescue is where a host's server is, seen from the provider's rescue
+// system: what its status.waiting says, without the keys of that system and
+// those of the server's own, and the move that is asked for or under way.
+type HostRescue struct {
+	// State is Ready, Moving, NoAnswer or NotThere (v1alpha1.InRescueStates),
+	// and Message what holds. Where the host's account requires that its
+	// servers wait there, the condition InRescue says the same.
+	State   string `json:"state"`
+	Message string `json:"message"`
+	// Runs says of a server that is NotThere whether it may run a rescue system
+	// all the same: Rescue, Unknown, Leaving or one a later meshi wrote; "" for
+	// any other.
+	Runs string `json:"runs"`
+	// Since is since when the state holds, ReadyAt when the rescue system last
+	// let meshi in, to about half an hour.
+	Since   *time.Time `json:"since"`
+	ReadyAt *time.Time `json:"readyAt"`
+	// By is who moved the server there, or took it out; "" where nobody asked
+	// for it, and meshi where it moves the server back by itself.
+	By string `json:"by"`
+	// Returns are the times at which meshi began to move the server back by
+	// itself after it restarted, the oldest first: the last three. It does so at
+	// most three times within 24 hours.
+	Returns []time.Time `json:"returns"`
+	// Undecided says of a server that restarted while it waited, and whose
+	// account has it wait there, that meshi has yet to say whether it moves the
+	// server back.
+	Undecided bool `json:"undecided"`
+	// OwnSystemKnown says whether meshi knows a host key of the server's own
+	// system as it was shut down for the rescue system: meshi moves back no
+	// server that does not show one of those.
+	OwnSystemKnown bool `json:"ownSystemKnown"`
+	// Clean says whether the server's own system shut down before the server was
+	// started into the rescue system; nil where nobody knows, and where that system
+	// may have run since.
+	Clean *bool `json:"clean"`
+	// Before is how many acquire-rescues of the account's hosts wait that
+	// start before this host's; null when this host has none that waits for
+	// its turn.
+	Before *int `json:"before"`
 }
 
 // HostHold is a host's spec.hold.
@@ -253,11 +306,16 @@ type Consumer struct {
 // Operation is an operation asked of a host. Never its checkpoint, its
 // parameters or the steps that started.
 type Operation struct {
-	ID          string     `json:"id"`
-	Action      string     `json:"action"`
-	State       string     `json:"state"`
-	Message     string     `json:"message"`
-	RequestedBy string     `json:"requestedBy"`
+	ID          string `json:"id"`
+	Action      string `json:"action"`
+	State       string `json:"state"`
+	Message     string `json:"message"`
+	RequestedBy string `json:"requestedBy"`
+	// Reason is why meshi asked for it by itself: restarted (a server that
+	// waited in the rescue system restarted, and meshi moves it back), new
+	// server (it is one, and meshi moves it there); "" for what somebody asked
+	// for.
+	Reason      string     `json:"reason"`
 	RequestedAt *time.Time `json:"requestedAt"`
 	StartedAt   *time.Time `json:"startedAt"`
 	FinishedAt  *time.Time `json:"finishedAt"`
@@ -420,6 +478,9 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 		LastOperation:  hostOperation(h),
 		Acquisition:    newHostAcquisition(h),
 		Disks:          newDisksSummary(h),
+		Rescue:         newRescue(h),
+		waitsForMove:   v1alpha1.WaitsForMove(h),
+		MoveFailed:     v1alpha1.MoveFailed(h),
 		Archive:        newArchive(h),
 		Hold:           newHold(h),
 		Conditions:     newConditions(st.Conditions),
@@ -525,9 +586,8 @@ func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDe
 }
 
 // NewAccount converts a MeshiAccount; defaultSyncInterval is the
-// manager's, for an account that sets none. The count of the hosts its
-// acquisition keeps from being Available is the caller's to fill in
-// (Server.accountAnswer).
+// manager's, for an account that sets none. What its hosts say is the
+// caller's to fill in (AccountAcquisition.count).
 func NewAccount(a *v1alpha1.MeshiAccount, defaultSyncInterval time.Duration) Account {
 	out := Account{
 		Namespace:         a.Namespace,
@@ -548,7 +608,7 @@ func NewAccount(a *v1alpha1.MeshiAccount, defaultSyncInterval time.Duration) Acc
 		Capabilities:      append([]string{}, a.Status.Capabilities...),
 		Conditions:        newConditions(a.Status.Conditions),
 		CreatedAt:         a.CreationTimestamp.UTC(),
-		Acquisition:       newAccountAcquisition(a),
+		Acquisition:       newAccountAcquisition(a, defaultSyncInterval),
 		KeysAtISP:         make([]KeyAtISP, 0, len(a.Status.KeysAtISP)),
 	}
 	for _, k := range a.Status.KeysAtISP {
@@ -754,6 +814,7 @@ func pendingOperation(req *v1alpha1.OperationRequest) *Operation {
 		Action:      req.Action,
 		State:       string(v1alpha1.OperationPending),
 		RequestedBy: req.RequestedBy,
+		Reason:      req.Reason,
 	}
 	if !req.RequestedAt.IsZero() {
 		at := req.RequestedAt.UTC()
@@ -772,6 +833,7 @@ func newOperation(op *v1alpha1.OperationStatus) *Operation {
 		State:       string(op.State),
 		Message:     op.Message,
 		RequestedBy: op.RequestedBy,
+		Reason:      op.Reason,
 		RequestedAt: timePtr(op.RequestedAt),
 		StartedAt:   timePtr(op.StartedAt),
 		FinishedAt:  timePtr(op.FinishedAt),
@@ -787,13 +849,21 @@ func newOperation(op *v1alpha1.OperationStatus) *Operation {
 // stepPlace is where an operation of several steps under way is: its
 // step's place (from 1; 0 when it is not there) among the action's steps
 // in the table, or among its cleanup's steps while it cleans up, how
-// many there are, and whether it cleans up.
+// many there are, and whether it cleans up. An acquire-rescue leaves the
+// server in the rescue system or brings it back: it runs one of those steps.
 func stepPlace(op *v1alpha1.OperationStatus) (int, int, bool) {
 	if c := op.Cleanup; c != nil {
 		return slices.Index(c.Steps, op.Step) + 1, len(c.Steps), true
 	}
 	info, _ := lookupAction(op.Action)
 	names := info.StepNames()
+	if op.Action == v1alpha1.ActionAcquireRescue {
+		skipped := v1alpha1.StepStay
+		if op.Params[v1alpha1.ParamThen] == v1alpha1.ThenWait {
+			skipped = v1alpha1.StepBootBack
+		}
+		names = slices.DeleteFunc(names, func(name string) bool { return name == skipped })
+	}
 	return slices.Index(names, op.Step) + 1, len(names), false
 }
 

@@ -126,6 +126,9 @@ func databaseRestore(ctx context.Context, e *Env, c Call, a *Answer) error {
 	}
 	a.line("Passwords, users and sessions are as they were at the backup too. To end every session: meshi keyring rotate")
 	a.line("Operations that waited or ran at the time of the backup can run again when meshi starts, such as a reboot that went through since.")
+	if done.Unseen > 0 {
+		a.line("Servers that waited in the rescue system at the time of the backup may be in use since: meshi moves none of them back there by itself until it has found it there again.")
+	}
 	return nil
 }
 
@@ -164,13 +167,13 @@ func databaseCheck(ctx context.Context, e *Env, _ Call, a *Answer) error {
 // kindNames are the objects that a person knows, in the order in which
 // contents has them.
 var kindNames = []struct{ kind, one string }{
-	{"meshiaccounts.infrastructure.cluster.x-k8s.io", "account"},
-	{"meshihosts.infrastructure.cluster.x-k8s.io", "host"},
+	{kindAccounts, "account"},
+	{kindHosts, "host"},
 	{"meshiosprofiles.infrastructure.cluster.x-k8s.io", "OS profile"},
-	{"meshiusers.auth.meshi.zhurko.de", "user"},
+	{kindUsers, "user"},
 	{"meshirolebindings.auth.meshi.zhurko.de", "role binding"},
 	{"meshisessions.auth.meshi.zhurko.de", "session"},
-	{"secrets", "secret"},
+	{kindSecrets, "secret"},
 }
 
 // contents says how many objects there are of each kind that a person

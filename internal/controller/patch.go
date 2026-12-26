@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/inprocess"
 )
 
 // conflictBackoff is how often a patch is tried again after a conflict.
@@ -29,6 +31,9 @@ var conflictBackoff = wait.Backoff{Steps: 8, Duration: 10 * time.Millisecond, Fa
 type patcher struct {
 	c      client.Client
 	reader client.Reader
+	// before, when set, runs before each try: it reads what mutate decides
+	// from besides the object. Its error ends the write, with nothing sent.
+	before func(ctx context.Context) error
 }
 
 // patchStatus applies mutate to obj and merge-patches the difference of
@@ -50,6 +55,11 @@ func patchMeta[T client.Object](ctx context.Context, p patcher, obj T, lock bool
 func patchWith[T client.Object](ctx context.Context, p patcher, obj T, mutate func(T), status, lock bool) error {
 	key := client.ObjectKeyFromObject(obj)
 	err := retry.RetryOnConflict(conflictBackoff, func() error {
+		if p.before != nil {
+			if err := p.before(ctx); err != nil {
+				return err
+			}
+		}
 		base := obj.DeepCopyObject().(T)
 		mutate(obj)
 		data, err := client.MergeFrom(base).Data(obj)
@@ -138,12 +148,14 @@ func requestOperation(ctx context.Context, p patcher, h *v1alpha1.MeshiHost, req
 
 // requestWhile puts an operation request on a host while due holds on the
 // copy the request is written to; false when it did not. due says no of a
-// host that has a request already.
+// host that has a request already. A write without an answer may be there all the
+// same, so the host is read after it: true with an error says that nobody knows
+// whether the request was ever there. Asking again could then be against somebody
+// who has withdrawn it.
 func requestWhile(ctx context.Context, p patcher, h *v1alpha1.MeshiHost, req v1alpha1.OperationRequest, due func(*v1alpha1.MeshiHost) bool) (bool, error) {
 	added := false
 	err := patchMeta(ctx, p, h, true, func(h *v1alpha1.MeshiHost) {
-		added = due(h)
-		if !added {
+		if added = isAsked(h, req.ID) || due(h); !added {
 			return
 		}
 		if h.Annotations == nil {
@@ -151,5 +163,21 @@ func requestWhile(ctx context.Context, p patcher, h *v1alpha1.MeshiHost, req v1a
 		}
 		h.Annotations[v1alpha1.AnnotationOperation] = req.String()
 	})
-	return added, err
+	if err == nil || !added || !inprocess.MayBeStored(err) {
+		return added && err == nil, err
+	}
+	var now v1alpha1.MeshiHost
+	switch rerr := p.reader.Get(ctx, client.ObjectKeyFromObject(h), &now); {
+	case rerr != nil:
+		return true, errors.Join(err, rerr)
+	case isAsked(&now, req.ID):
+		now.DeepCopyInto(h)
+		return true, nil
+	}
+	return now.ResourceVersion != h.ResourceVersion, err
+}
+
+// isAsked says whether a host has the request id.
+func isAsked(h *v1alpha1.MeshiHost, id string) bool {
+	return requestID(h.Annotations[v1alpha1.AnnotationOperation]) == id
 }

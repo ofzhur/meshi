@@ -2,17 +2,18 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { Archive, Cpu, HardDrive, MemoryStick, ShieldQuestionMark, Wallet } from 'lucide-react';
+import { Archive, Cpu, HardDrive, LifeBuoy, MemoryStick, ShieldQuestionMark, Wallet } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useSummary } from '../../api/queries';
-import { HOST_PHASES, NOT_ACQUIRED, type HostPhase, type Summary } from '../../api/types';
+import { HOST_PHASES, NOT_ACQUIRED, RESCUE_STATES, type HostPhase, type LivePhase, type Summary } from '../../api/types';
 import { Card, Skeleton } from '../../components/ui/misc';
-import { TONE_DOT, TONE_TEXT } from '../../components/ui/tones';
+import { TONE_DOT, TONE_TEXT, type Tone } from '../../components/ui/tones';
 import { ACQUISITION_LABEL, notAcquiredQuery } from '../../lib/acquisition';
 import { decideQuery } from '../../lib/disks';
 import { formatDiskSize, formatMemory, formatMoney, formatNumber, plural } from '../../lib/format';
 import { withNamespace } from '../../lib/namespace';
+import { countText, rescueQuery } from '../../lib/rescueSetting';
 import { PHASE_HELP, PHASE_TONE } from '../../lib/status';
 import { cn } from '../../lib/util';
 
@@ -138,6 +139,33 @@ function Stat({ icon, label, value, sub }: { icon: ReactNode; label: string; val
   );
 }
 
+/**
+ * The hosts of a phase by their colour: of the Available ones only those are
+ * green whose servers wait in the rescue system, as in the list
+ * (availableTone). An older meshi does not count them.
+ */
+function segments({ hosts }: Summary, phase: LivePhase): { n: number; tone: Tone }[] {
+  const n = hosts.byPhase[phase] ?? 0;
+  const ready = phase === 'Available' ? Math.min(hosts.availableReady ?? 0, n) : n;
+  return [
+    { n: ready, tone: PHASE_TONE[phase] },
+    { n: n - ready, tone: 'neutral' as const },
+  ].filter((s) => s.n > 0);
+}
+
+/** The colour of a phase's count: that of its hosts where they have one, neutral for a mixture. */
+function countTone(summary: Summary, phase: LivePhase): Tone {
+  const [first, ...more] = segments(summary, phase);
+  if (more.length > 0) return 'neutral';
+  return first?.tone ?? (phase === 'Available' ? 'neutral' : PHASE_TONE[phase]);
+}
+
+/** How many of the Available hosts are ready, for the title of their count. */
+function readyOf({ hosts }: Summary, phase: LivePhase): string {
+  const { availableReady: ready } = hosts;
+  return phase === 'Available' && ready !== undefined && hosts.byPhase.Available > 0 ? ` ${ready} of ${hosts.byPhase.Available} wait there.` : '';
+}
+
 function HostsByPhase({
   summary,
   namespace,
@@ -150,7 +178,7 @@ function HostsByPhase({
   onTogglePhase: (phase: HostPhase) => void;
 }) {
   const total = summary.hosts.total;
-  const { byAcquisition } = summary.hosts;
+  const { byAcquisition, byRescue } = summary.hosts;
   const notAcquired = NOT_ACQUIRED.reduce((n, s) => n + byAcquisition[s], 0);
   return (
     <div>
@@ -165,24 +193,22 @@ function HostsByPhase({
       </div>
       {total > 0 && (
         <div className="mt-2 flex h-1.5 overflow-hidden rounded-full bg-surface-2" aria-hidden>
-          {HOST_PHASES.map((p) => {
-            const n = summary.hosts.byPhase[p] ?? 0;
-            return n > 0 ? (
-              <span key={p} className={TONE_DOT[PHASE_TONE[p]]} style={{ width: `${(n / total) * 100}%` }} />
-            ) : null;
-          })}
+          {HOST_PHASES.flatMap((p) =>
+            segments(summary, p).map(({ n, tone }) => <span key={`${p} ${tone}`} className={TONE_DOT[tone]} style={{ width: `${(n / total) * 100}%` }} />),
+          )}
         </div>
       )}
       <div className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Filter by phase">
         {HOST_PHASES.map((p) => {
           const n = summary.hosts.byPhase[p] ?? 0;
           const active = phases.includes(p);
+          const tone = countTone(summary, p);
           return (
             <button
               key={p}
               type="button"
               aria-pressed={active}
-              title={`${PHASE_HELP[p]}. Click to ${active ? 'stop filtering' : 'filter'} by ${p}.`}
+              title={`${PHASE_HELP[p]}.${readyOf(summary, p)} Click to ${active ? 'stop filtering' : 'filter'} by ${p}.`}
               onClick={() => onTogglePhase(p)}
               className={cn(
                 'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs transition-colors',
@@ -190,9 +216,9 @@ function HostsByPhase({
                 n === 0 && !active && 'opacity-55',
               )}
             >
-              <span aria-hidden className={cn('size-2 rounded-full', TONE_DOT[PHASE_TONE[p]])} />
+              <span aria-hidden className={cn('size-2 rounded-full', TONE_DOT[tone])} />
               <span className="text-muted">{p}</span>
-              <span className={cn('font-semibold tabular', n > 0 ? TONE_TEXT[PHASE_TONE[p]] : 'text-subtle')}>{n}</span>
+              <span className={cn('font-semibold tabular', n > 0 ? TONE_TEXT[tone] : 'text-subtle')}>{n}</span>
             </button>
           );
         })}
@@ -208,6 +234,24 @@ function HostsByPhase({
             <ShieldQuestionMark className="size-3" aria-hidden />
             <span className="tabular">{formatNumber(notAcquired)}</span> not acquired
           </Link>
+        )}
+        {byRescue && RESCUE_STATES.some((s) => byRescue[s] > 0) && (
+          <span className="inline-flex flex-wrap items-center gap-x-2 px-1.5 py-0.5 text-xs text-muted" data-testid="rescue-counts">
+            <span className="inline-flex items-center gap-1">
+              <LifeBuoy className="size-3" aria-hidden />
+              Rescue system:
+            </span>
+            {RESCUE_STATES.filter((s) => byRescue[s] > 0).map((s) => (
+              <Link
+                key={s}
+                to={rescueQuery(s, { namespace })}
+                className="whitespace-nowrap tabular hover:text-fg hover:underline"
+                title="Hosts by where their servers are, seen from the ISP's rescue system: show these"
+              >
+                {countText(s, byRescue[s])}
+              </Link>
+            ))}
+          </span>
         )}
         {summary.hosts.waitDecision > 0 && (
           <Link

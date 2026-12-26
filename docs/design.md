@@ -59,7 +59,11 @@ how people sign in and what they may do.
   changes no server and adds at most the account's public key at the ISP
   ([the key at the ISP](#the-key-at-the-isp)); an SSH
   inspection only reads; a server boots into a rescue system only when a
-  person asked for that.
+  person asked for that, or in an account that has its servers wait there: when
+  it had waited there and restarted ([back after a
+  restart](#back-after-a-restart)), or, where the account says so, when it is new,
+  holds nothing but a fresh system, and nobody has used it ([new
+  servers](#new-servers)).
 
 ## Objects
 
@@ -81,8 +85,12 @@ enforces), `paused`, `description`, `hostLabels` (at most 64; the CRD
 refuses keys under `meshi.zhurko.de`), and optional `inspection` (an SSH
 key Secret, a password Secret or both, `passwordToNewHostKey`, user,
 port, `auto`, `registerKey`) and `acquisition` (`enabled`: the hosts are
-acquired before they are `Available`, [below](#acquisition)). Both CRDs
-require `spec`.
+acquired before they are `Available`, [below](#acquisition); `rescue`,
+with `required`: they are `Available` only while their servers [wait in
+the rescue system](#available-means-waits-in-the-rescue-system), which CEL
+refuses without `enabled`, with `newServers`: meshi moves [new
+servers](#new-servers) there by itself, which CEL refuses without
+`required`, and with `trustFirstHostKey`). Both CRDs require `spec`.
 
 Status: conditions `Ready` (credentials read, provider built, and the
 provider took the credentials: a listing refused with HTTP 401 makes it
@@ -94,7 +102,9 @@ can do), `ssh` (the public half of the key `sshKeyRef` names, its
 fingerprints, whether meshi made it, or why meshi cannot use it; never
 the private half; and `atISP`, what the last sync found of this key at
 the ISP), `acquisition.enabledSince` (when a sync first brought
-every listed host in line with `spec.acquisition`), `keysAtISP` (the
+every listed host in line with `spec.acquisition`),
+`acquisition.known` (the servers that the account ever had, in an account that has
+meshi move its [new](#new-servers) ones), `keysAtISP` (the
 public keys meshi registered at the ISP, the last `MaxKeysAtISP` = 16;
 the sync worker and the host controller write it). The annotation
 `meshi.zhurko.de/ssh-key` (`generated SHA256:...` or `given
@@ -143,8 +153,11 @@ the host controller only, so the sync, which rewrites `addresses`, never
 drops it), `power`, `price` (decimal string), `hardware`, `details`
 (ump's describe sections as text), `firstSeen`, `lastSeen`,
 `detailsUpdated`, `lastOperation`, `inspection`, `acquisition` (the
-record of the host's acquisitions, [below](#acquisition)), conditions
-`Listed`, `Described`, `Inspected`, `Acquired`, and `history`
+record of the host's acquisitions, [below](#acquisition)), `waiting`
+(whether the server waits in the rescue system,
+[below](#a-server-that-waits-there)), conditions
+`Listed`, `Described`, `Inspected`, `Acquired`, `DisksFree`, `InRescue`,
+and `history`
 (`HistoryEntry`, at most `MaxHistory` = 100, `AppendHistory` drops the
 oldest; written by the controllers only; the type is a pattern, not an
 enum, so later types need no CRD change). The account's listings keep
@@ -155,9 +168,12 @@ the host has just read the power (it is newer); one recorded as
 Phase (`ComputePhase`), the first that applies: `Archived`
 (spec.archive), `Missing` (the last successful listing did not have it,
 condition Listed=False), `Claimed` (consumerRef), `Held` (spec.hold),
-`Maintenance`, `Pending` (details never read, or condition
-Acquired=False), `Available`. A host without the condition `Acquired`
-counts as one whose account's acquisition is off.
+`Maintenance`, `Pending` (details never read, condition
+Acquired=False, or disks that wait for a decision), `Available`. A host
+without the condition `Acquired` counts as one whose account's acquisition
+is off. A host with the condition `InRescue` is `Available` only while that
+is True as well ([below](#available-means-waits-in-the-rescue-system)). The
+phase reads the host alone, never its account.
 
 History: `setPhase` (in `internal/controller`) recomputes the phase
 inside a status patch's mutate and appends an `Archived`, `Restored` or
@@ -186,7 +202,8 @@ What meshi saw on the disks of a host's server
 through on, with the host's name and the host as its controller owner;
 the API makes one with a decision without a look, for a host that has
 none. `spec.decision` is a person's decision about the disks
-([hosts](hosts.md#what-happens-to-a-servers-disks)): `text`, ump's
+([hosts](hosts.md#what-happens-to-a-servers-disks)), or that of the account's rule
+for [new servers](#new-servers): `text`, ump's
 decision as JSON, at most 64 KiB, its `hash`, the `survey` hash it was
 made from, `free`, `source` (`Person`, `Same`, `Policy` or `Release`),
 `like`, `policy`, `by`, `at`, `expires`, `note` and `usedBy`.
@@ -248,11 +265,12 @@ internal/fakehetzner/   fake Hetzner Robot and Cloud APIs (tests, dev server)
 internal/apiserver/     REST API (docs/api.md), the request pipeline, permissions, live events, the UI's files
 internal/auth/          sign-in: principals and permissions, tokens, sessions, providers, local users, audit
 internal/secrets/       the secret store seam: references, Store, the kubernetes and memory backends
-internal/authtest/      end-to-end tests of sign-in: the real manager on envtest or SQLite, several replicas
+internal/authtest/      end-to-end tests of sign-in: the real manager on each store, several replicas
 internal/sqlstore/      meshi's objects in SQLite, behind the Kubernetes client (--database)
 internal/inprocess/     a Kubernetes client configuration whose requests a handler in this process answers
 internal/sdnotify/      tells systemd that meshi is ready, or stops
-internal/testenv/       the store of the tests: envtest or SQLite
+internal/testenv/       the store of the tests: envtest, SQLite or PostgreSQL
+internal/testpostgres/  databases for the tests on a PostgreSQL server
 internal/testport/      ports for the programs that tests start
 ui/                     web UI (Vite, React, TypeScript), embedded with go:embed (ui/embed.go)
 hack/devserver/         local stack: a database or an envtest API server + fakes + meshi, for `make dev` and e2e
@@ -450,7 +468,9 @@ action's permissions.
   a connection in which the password went to the server, and not when
   they hold it; an answer that holds the password, in any letter case,
   is refused: the script's sections as sent and the facts as recorded
-  (`inspect.Run`).
+  (`inspect.Run`). A server that was left in the rescue system is read
+  there while it runs it ([below](#a-server-that-waits-there)); so it is
+  with `acquire`.
 - `acquire`: the login of `inspect`, with the script's acquisition
   mode; `hardware`, `inspection` and the Inspected condition as
   `inspect` writes them, then the checks, the record and the Acquired
@@ -461,7 +481,9 @@ action's permissions.
   `override`; asks neither the server nor the provider anything.
 - `power-on`, `power-off` (ACPI), `power-off-hard`, `reboot` (ACPI),
   `reset` (hard): ump `Power`. Refused on a claimed host unless
-  `force`. The host's power is read again after the action.
+  `force`. The host's power is read again after the action. On a server
+  that waits in the rescue system the write of `Running` says that it
+  leaves it ([below](#a-server-that-waits-there)).
 - `set-rdns` (params `ip`, `name`): checks that `ip` is one of the
   host's public addresses (`HasAddress`: the IPv4, inside the IPv6
   prefix, or an address `reverseDNS` lists), then ump
@@ -551,7 +573,8 @@ actions.
   and is then missing from `started`. A step that waits long writes a
   progress line of its own in between (`progress`), which records
   nothing. The record gives up when the operation is no longer at that
-  step, or (forward steps only) its request was removed or replaced or
+  step, when [another process](#two-processes-at-one-operation) is at it,
+  or (forward steps only) its request was removed or replaced or
   the host archived meanwhile; the step then does nothing. When the API
   server does not take the record, the step does nothing either and
   fails, and the cleanup is chosen from the record that is there.
@@ -583,7 +606,13 @@ actions.
   KiB, so that how the cleanup went fits behind it), the steps and
   `startedAt`. Each cleanup step runs as a
   forward step does; one that fails runs again each minute
-  (`CleanupRetry`), until `CleanupTimeout` (30 minutes). The operation
+  (`CleanupRetry`), or as much later as it says, until `CleanupTimeout` (30
+  minutes). An action may say of
+  its record that the server is owed a start (`owes`): then until `StartTimeout`
+  (6 hours), every 5 minutes after the first 30, and for `CleanupTimeout` at
+  least from when a meshi that was stopped goes on with it (`outOfTime`): the
+  server may have gone off meanwhile, and nobody asked for its start yet. Since
+  when this meshi runs a cleanup it holds in memory only. The operation
   then ends `Failed` with the forward message and `; cleanup: done`, or
   `; cleanup did not finish at <step> (<why>): <what it leaves>; see
   troubleshooting` (also when the account is gone: `meshiaccount ...
@@ -616,6 +645,58 @@ actions.
   after <action>; wait for it`), and refuses to delete the host or its
   account while an operation of several steps is under way or
   requested.
+
+#### Two processes at one operation
+
+One process of meshi runs the operations. But for a moment two may believe
+that they do: one that was paused, or cut off from the API server, goes on
+where it was, while another one has taken over. Both must not send the same
+reboot, or start the same installer twice. So everything that restarts a
+server or writes to it is sent only after a write of `lastOperation` that says
+so, and that write goes only over the record this process knows
+(`internal/controller/taken.go`):
+
+- An operation of one step begins, or is taken up again, only over the
+  `lastOperation` it was decided on. Its end and its waits are written only
+  over the `Running` that this process wrote.
+- Before a move of meshi's own begins, meshi logs in to the server once more
+  ([new servers](#new-servers)). What that finds, and why a move does not begin, is
+  written only over the `lastOperation` that the move was decided on (`over`). The
+  login takes a while, and another process may have begun the move meanwhile, or ended
+  it.
+- A run of a step writes only over the `stepStartedAt` and the `checkpoint` it
+  found, or over those it wrote itself. This is true of its records, its
+  progress lines and its end. A write that failed counts as its own, until a
+  later one is stored: only the answer may be lost.
+- Before a step, the phase of the host may have to be written (`keepPhase`). Where
+  that write finds another record than the one this process has read, no step runs.
+- A `MeshiHostDisks` does not say who runs the operation. So an operation reads
+  the host again before it writes there, and writes only while the operation is
+  its own, and only over the copy it read before that. Otherwise a process that
+  wakes up late could mark a decision as used, and disks as written to, for an
+  install that was cancelled. The next install would then not compare them with
+  the decision.
+- A command that does no harm twice, but does where it comes late, has no write
+  before it: the host is only read again, past the cache (`still`). There are two.
+  One makes the disks of a server that waits writable again
+  ([keeping the data from there](#keeping-the-data-from-there)). The other turns
+  password logins off in the rescue system that a new server was handed over in.
+
+Where another record is there, this process stands aside. It sends nothing,
+writes nothing and tells nobody of a failure; the operation goes on in the
+other process. It looks at the host again after a minute, for an operation of
+one step after as long as that may run, and later while the record moves. When
+nothing moved by then, nobody runs the operation any more, and it is taken up
+as after a restart.
+
+One process alone never stands aside for its own writes: it decides on a copy
+read past the cache, so that a late cache changes nothing.
+
+This does not catch everything. A request that was on its way when its process
+was paused cannot be called back. And a process that reads the host after
+another one recorded the start of a step cannot tell that one from a process
+that crashed: it goes on by the step's resume rule. Two that go on with the same
+step at the same time are caught only where their records differ.
 
 Auto inspection: when the account's inspection has `auto` set, the sync
 worker, at each sync, asks for an `inspect` of every host that is
@@ -709,7 +790,8 @@ with (`NoLogin`).
 - **Two recorded host keys.** What a login of the host's own saw goes into
   `status.inspection.loginHostKey`, never into `hostKey`: the account's
   password goes to that one. A login of the account's that goes through
-  writes `hostKey` and clears the other.
+  writes `hostKey` and clears the other. Neither field takes the key of a
+  system that runs from memory ([inspection](#inspection)).
 - **Passwords that it does not send.** The server may know the account's
   password too. `Target.OtherPasswords` names those: with a login of the
   host's own the account's, and in the look before an install that keeps the
@@ -759,7 +841,8 @@ file of `/sys/class/dmi/id`: sys_vendor, product_name, product_serial,
 product_uuid, board_vendor, board_name, board_serial, bios_vendor,
 bios_version, bios_date; an unreadable file, such as the serials and
 the UUID for a user other than root, gives an empty value),
-`firmware` (`uefi` when `/sys/firmware/efi` exists, else `bios`), and
+`firmware` (`uefi` when `/sys/firmware/efi` exists, else `bios`), `root`
+(`memory` or `disk`, or `unsure` where the system cannot tell), and
 `/sys/class/net/*/{address,speed}` of the interfaces that have a
 `device` (physical ones). Disks: lsblk's type disk; nvme (TRAN nvme or
 name nvme*), ssd (ROTA 0), hdd (ROTA 1); loop, ram, zram, nbd, sr, fd,
@@ -805,10 +888,29 @@ failures, a command that cannot start, or a signal, and read
 `no answer`. The
 BMC's MAC and IPv4 address are kept only as parsed values, never as
 the lines. `Result.Readings` says what the facts were read from:
-`Root`, `MemoryFrom` (`lsmem`, `meminfo` or `""`) and `DisksRead` (an
-`lsblk -J` section was parsed). Only inspections (source `ssh`) fill
+`Root`, `MemoryFrom` (`lsmem`, `meminfo` or `""`), `DisksRead` (an
+`lsblk -J` section was parsed), `InMemory` and `InMemoryUnknown` (the
+section `root` says `memory` or `unsure`). Only inspections (source `ssh`) fill
 the new facts. The host controller's `inspect` runs `ModeInspect`, its
 `acquire` `ModeAcquire`.
+
+**Rescue systems that meshi did not start.** The section `root` asks what
+`/` is on, with ump's function `root_on` (`internal/inspect/root.go`),
+from `/proc/self/mountinfo` and `/etc/ump-rescue-version`. It is a copy:
+ump's library asks over a connection of its own (`install.AskRoot`), and
+the answer has to come from the login whose host key is at stake. A test
+compares it with the one in the ump that meshi is built with. A system
+that runs from memory is a rescue system, or as good as one: its host key
+ends with the next restart. With `InMemory`, `logIn` leaves the recorded
+host keys as they are, and the operation's message says so (`memoryNote`).
+Otherwise the next system would be refused with `HostKeyMismatch`. Where
+the system cannot tell, its key is recorded, as that of any other: else a
+server that never can tell would have none for good. An overlay hides where
+it writes to, so a rescue system cannot tell as soon as somebody mounted a
+disk there. Where that key is the first, the message says that it was
+recorded (`unsureNote`). Everything else is as in any system that runs:
+`via` is `running`, and the look at the disks starts nothing, as somebody
+may be at work there.
 
 ### What is on the disks
 
@@ -944,7 +1046,8 @@ is in `internal/controller/arrival.go`.
   before the sync's write. `enabledSince` comes only after a sync that
   wrote every host, so none is left out: from then on a host that is new
   has no mark. Nothing takes the mark away, and nothing sets it later, but
-  for acquisition turned off and on.
+  for acquisition turned off and on. An account that has meshi move its [new
+  servers](#new-servers) marks each host: `New`, or `Before`.
 - **An account that is deleted and made again** under the same name has
   its first sync while Kubernetes may still have hosts of the one before.
   They go a moment later, and hosts made after `enabledSince` would have
@@ -1005,7 +1108,15 @@ meshi asks for acquisitions itself (`acquisitionQueue.admit` in
 neither archived, claimed, held nor in maintenance, not one whose server
 [was there before](#servers-that-were-there-before), no operation under
 way, the account not paused, and something to log in to that host with:
-its own login, or settings of the account. A host that is not admitted
+its own login, or settings of the account. A power that is unknown does
+not count as on, but for a host that the listing has as `ready`, where the
+account has a key or the host a login of its own, and where the try gives
+nothing away (`triesUnknownPower`): with a password beside the key,
+`passwordToNewHostKey` on and no recorded host key, a server that refuses
+the key would get the password. Only Hetzner Robot has that status: it
+tells no power of servers without a reset, nor of those that a rate limit
+cut off the listing. A login to one that is off fails, which says more than
+a host that waits for a power that may never come. A host that is not admitted
 carries no request: its place in the queue is nowhere but in the order
 below, worked out from the hosts each time.
 
@@ -1045,7 +1156,9 @@ entry.
 ### Acquisition through the rescue system
 
 `acquire-rescue` reads what `acquire` reads in the provider's rescue
-system ([hosts](hosts.md#acquiring-through-the-rescue-system)). A person
+system ([hosts](hosts.md#acquiring-through-the-rescue-system)). Its last
+step starts the server from its disks again (`boot-back`), or leaves it
+there with the parameter `then` `wait` ([`stay`](#a-server-that-waits-there)). A person
 asks for it: no queue, sync or controller writes such a request. The way
 into the rescue system and back is ump's `pkg/install` (`EnterRescue`,
 `LeaveRescue`). `internal/controller/rescue.go` is meshi's part of that
@@ -1067,32 +1180,156 @@ from inside.
 | Step | Limit of a run | After a restart of meshi |
 |---|---|---|
 | `check` | 1 minute | runs again: it only reads |
-| `enter-rescue` | 4 minutes; it looks again every 15 seconds until 15 minutes after the reset, or until [the server's own system](#the-servers-own-system-answers) answers | by ump's checkpoint: what may have gone out is not sent again |
+| `arm-rescue` | 2 minutes | by ump's checkpoint: an arm that may have gone out is not sent again |
+| `shut-down` | 2 minutes, or 5 for a move that meshi began by itself, which may [have to prove something first](#new-servers); it looks again every 15 seconds until 15 minutes after the press, or 5 where the server may be reset | by its own record: the button is not pressed again |
+| `enter-rescue` | 4 minutes; it looks again every 15 seconds until 15 minutes after the start, or until [the server's own system](#the-servers-own-system-answers) answers | by ump's checkpoint: what may have gone out is not sent again |
 | `collect` | 6 minutes 30 seconds, of which the look at the disks has 3 minutes 15 seconds | runs again: it only reads |
 | `leave-rescue` | 1 minute | runs again: it disarms what is still armed |
-| `boot-back` | 2 minutes; it looks again every 15 seconds | by its own record |
+| `stay` (with `then` `wait`) | 30 seconds; it tries again every 15 seconds until 2 minutes after its start, while the server does not answer | runs again: what it changes is the same twice |
+| `boot-back` (without) | 2 minutes; it looks again every 15 seconds | by its own record |
 
-The whole operation has 30 minutes, its cleanup 30 more.
+The whole operation has 60 minutes, its cleanup 30 more, or 6 hours where it
+owes the server a start, and then 30 minutes at least after a stop of meshi.
 
 **The checkpoint** (`rescueAcquisition`) holds the SHA256 fingerprint of
-the account's key, the power the server had, when the reset into the
-rescue system went out, ump's checkpoint (the arm, the keys it
+the account's key, the power the server had, when the start or the reset into
+the
+rescue system went out, the record of the shutdown (`shut`), ump's checkpoint
+(the arm, the keys it
 registered, both host keys), whether the system behind the rescue
 system's key was asked what it runs from (`asked`), when it last
 answered (`answered`), the host keys that the server showed last
 (`shown`, `notAsked`), the server's own system where it answered instead
-(`own`), `boot-back`'s record, and what `collect` read. It holds no
-secret. Every step that logs in reads the key again and fails when it is
-another one: the rescue system lets only that key in that it was armed
+(`own`), what `status.waiting` said before of a server that waited in the
+rescue system (`waited`), `boot-back`'s record, and what `collect` read.
+It holds no secret. Every step that logs in reads the key again and fails when
+it is another one: the rescue system lets only that key in that it was armed
 with. Hardware that leaves the checkpoint less than 2 KiB fails
 `collect`.
 
+<a id="the-old-system-shuts-down-first"></a>
+**The old system shuts down first** (`shutdown.go`). A reset cuts off a database
+in the middle of a write, and an `acquire-rescue` is asked of servers whose
+data is to live. So the way in is: arm, press, wait until the server is off,
+start.
+
+*The split.* The arm comes before the press, so that a refusal of the ISP (its
+rate limit, a token that may only read, somebody else's rescue system) finds a
+server that runs on. ump does both halves in one call. It records its
+checkpoint between them, with the phase of the reset and nothing sent yet, and
+ends with the error that the record returns. `arm` returns `errArmed` there;
+the next call goes on from that checkpoint with the reset. ump does not promise
+this: `TestRescueSplit` fails when it changes.
+
+*The press* is the provider's soft power-off, an ACPI signal at Hetzner Cloud
+and a short press at Robot. It needs no login, and `shut.pressedAt` is written
+before it goes out. It goes out once; a second time only where the provider did
+not say that it took the first, and the server answers or is on 90 seconds
+later. An answer with a status of 5xx does not say that nothing happened: only a
+refusal (4xx) takes `shut.pressedAt` back. The provider's last answer stays in
+`shut.answer` for as long as it did not take the request, for the message at the
+end (`notTaken`). Before the press, `lookRunning` reads the host keys that the
+server shows, without a login, at port 22 and at the port of the server's own
+system: they go into `shut.ownKeys`, and make the look above that system known
+again. There is nothing to press where the provider says "off", where the key of
+the rescue system answers that the server waited in, where the account's key
+gets into a system that runs from memory, and where nothing answers on a server
+whose disks were blank at the last look and on which meshi began no install since
+(`emptyDisks`). In the last three `shut.reset` is
+`nothing`, and `lookRunning` runs once more right before the reset (`toRescue`):
+a server that waited may have restarted meanwhile, as while the provider's rate
+limit held the reset up. Where a system of its own runs then, the operation goes
+back to `shut-down`, and arms the rescue system again before the start. Where
+the armed rescue system runs, by the host key that the provider reported, or by
+one that was not there right before the arming, the server is not reset
+(`shut.restarted`): a reset would start its disks. The operation counts as one
+that restarted it from then on (`restarted`), so that its cleanup brings the
+server back.
+
+*Nobody knows which system runs* on a server whose `status.waiting` says so
+(`runs` is `Unknown`). It counts as the server's own, which may have something to
+lose: what lets nobody in, and what answers nothing, is asked to shut down as any
+other, and is reset only where the operation may (`mayReset`). Its host keys may
+be those of a rescue system all the same. `shut.unplaced` says so, unless the
+server shows a key that meshi knows, says that it runs from a disk, or answers at
+the port of its own login. Until that system went, the keys count for nothing: a
+server that goes on showing them stays `Unknown`, and is not said to run its own
+system. Once it went, they are those of the system on the disks, as each start of
+a rescue system makes new ones.
+
+*Down is only what the provider calls off.* While a host key is shown the server
+is on, and the provider is asked nothing. Else it is asked for the power
+(`lookDue`) every 30 seconds. Robot [counts the
+requests](#the-queue-of-the-moves): there it is 6 times, and then every 5 minutes
+since the press. Each of the limits below falls on such a look. The way back asks
+as seldom (`offDue`), except right before it sends something. Silence never counts: the network goes before a database has
+written everything. A key that is none of the server's own, on a system that runs
+from memory, is the armed rescue system: the server restarted instead of
+stopping, and that start used the arming up (`shut.restarted`).
+
+*Who may be reset* (`mayReset`): with the parameter `hard`; or where a
+decision of the way erase, made from the last look, holds now and leaves no
+data on another disk, or one covers whatever is on the disks
+(`hostdisks.NothingToLose`). It is read again right before the reset, as
+people change their minds. One that would run out meanwhile holds on for a move
+that leaves the server there (`hostdisks.Ends`). Such a server is reset 5 minutes
+after the press.
+Any other runs on: 15 minutes after the press the step ends the operation
+with a sentence that says what a person can do. Where the provider does not
+tell the power, or restarts a server as it arms, nobody could follow a
+press; `check` refuses the server before the arm then, unless it may be
+reset or nothing runs there (`mayShutDown`). Where the provider told the power at
+`check` and does not at the press, it is asked again for 5 minutes
+(`shut.unknownAt`): Hetzner Cloud has states between on and off.
+
+*The start* (`toRescue`) reads the power once more. A server that is off is
+switched on: `rescueProvider` has `off` set and calls `PowerOn` where ump asks
+for the reset, as Robot's reset does nothing to a server that is off. One that
+is on although it was off was started by somebody, with the arming: ump's
+checkpoint gets `Started`, and it waits and sends nothing. ump calls what it
+sends a reset; the progress says that the server is switched on where that is
+what goes out (`startLine`). Where the provider answers the start with an error of
+its own, nobody knows whether it went out. Where it goes on calling the server
+off, the start is sent again 5 minutes later. Robot is asked for the power during
+the first 2 minutes, and then only when the next start is due: 5 minutes after the
+first, and 10 after each other (`startDue`, `startWait`). An operation that a meshi
+before this began has no `shut`, and goes on as it began.
+
+*Is it still armed?* (`armedStill`) A start that meshi did not see uses the
+arming up, and somebody may disarm the rescue system. The server would shut down
+for nothing then, and start its own system again. So right before the press, and
+right before the start or the reset, the provider is asked whether it is armed
+(`RescueEnabled`), where it was armed more than 5 minutes ago. One that is gone is
+armed again, and one older than 45 minutes without asking, as Hetzner drops one
+after an hour.
+
+*How the old system ended* (`shut.clean`) is `true` where the provider called
+the server off after the press, and `false` where meshi reset it, or cut its
+power, while it ran, and the provider took that (`ended`). Nothing is there
+where nobody knows the whole way since: the provider does not tell the power,
+somebody else started the server, or it was off before the operation. The
+history does not say how it went off then: somebody may have started it at the
+provider since a `power-off`. What the host says in the end is `shutKeys`: of a
+server that waited, or that was left in the rescue system once (`shut.before`),
+the host keys that the first move wrote stay, unless this operation found a system
+there; `clean` stays only where the server showed the pinned host key of the
+rescue system that it waited in (`ranThere`). Where nobody could place the
+system that was asked to shut down, only what holds of both is kept: it may be a
+rescue system that a restart did not end.
+
+*What the message says at the end.* While the cleanup watches a server that did
+not shut down, the message says so (`stillRuns`). It ends with the operation:
+`actionEnds.over` takes that sentence out of what the first step's failure said
+(`watchOver`), and `leftText` says what holds then.
+
 **The host key.** Robot reports the fingerprints of the rescue system's
 host keys when it arms it, and ump holds the login to them. Hetzner
-Cloud reports none; there the first key counts if the account's
-`passwordToNewHostKey` is on, and ump refuses the entry before the arm
-if it is off. A server that also shows a key known of its own system
-(`HostKeys`) started from its disks, as it does when somebody disarmed
+Cloud reports none; there the first key counts if the account trusts it
+(`TrustsFirstHostKey`: `acquisition.rescue.trustFirstHostKey`, or the older
+`passwordToNewHostKey`), and ump refuses the entry before the arm if not.
+A server that also shows a key known of its own system
+(`HostKeys`, and those that it showed before the press) started from its disks,
+as it does when somebody disarmed
 the rescue system before the reset: meshi asks for one key of each type,
 once, before it trusts the first one (`notDisks`). And whatever key it is, ump
 asks the system what its root file system is on before it keeps the key:
@@ -1112,8 +1349,8 @@ provider whose rescue system runs from a disk of its own is asked
 whether that one runs (`InDiskRescue`); where it does not say, nothing
 is known. Where the look tells nothing, ump's own answer counts
 (`ErrOwnSystem`). meshi counts what it sees from 90 seconds after the
-reset on, or at once for a server that was off. The first look that
-finds the server's own system records it (`own`), and the second one,
+reset on, or at once for a server that was off as it was started. The first look
+that finds the server's own system records it (`own`), and the second one,
 after another wait, ends the operation. From then on nothing goes out to
 the server: `leave-rescue` disarms the rescue system, but not at a
 provider that restarts the server for that, and `boot-back` leaves the
@@ -1155,7 +1392,7 @@ asked what it runs from (`stranger`).
 |---|---|
 | shows the rescue system | resets it |
 | shows the system on its disks | is done |
-| answers nothing | resets it once that has lasted for 5 minutes, and is done where it sent a reset before: 90 seconds after it, if the provider took it |
+| answers nothing | resets it once that has lasted for 5 minutes, or, in an `acquire-rescue`, switches it on where the provider says that it is off, and resets one that is on only where [nothing is cut off by that](#a-server-that-answers-nothing-after-the-start). Where it sent a reset or a start before and the provider took it, it is done: for an `install` 90 seconds after that, for an `acquire-rescue` after 5 minutes. An `acquire-rescue` switches a server on again that the provider calls off then, whether it took the reset or not |
 | shows a system that nobody can ask, refuses the connection, or takes it and shows no host key; or meshi has no way there | looks for 5 minutes and leaves it then, and the message says so. But where the rescue system let meshi in and the server was on before, meshi waits for the way to come back |
 
 A system that nobody can ask, as it refuses the account's key, counts as
@@ -1198,15 +1435,17 @@ system.
 What `boot-back` sends is recorded before it goes out. It is sent again
 only when the provider did not say that it took it and the server shows
 90 seconds later that it did nothing, or, in a cleanup, when the rescue
-system still answers 5 minutes after the provider took it. Where the
+system still answers 5 minutes after the provider took it. A move at Robot asks
+for the switch-off below again after 5 minutes only. Where the
 provider did not say so, and for 5 minutes nothing shows which system the
 server runs, the step fails: the rescue system may still run, and a
-second reset could hit the server's own system. Where meshi never got
+second reset could hit the server's own system. "It starts from its disks" is
+said of a server only once it answered (`unanswered`). Where meshi never got
 into the rescue system and the provider did not report the host key, a
 system that runs from memory, or cannot tell what it runs from, is reset
 too, but only once: a server that shows the same key 5 minutes after the
-provider took that reset is left, and the message says so. The step does
-not wait for the server's own system, which may have none.
+provider took that reset is left, and the message says so. The server's own
+system is waited for no longer, as it may have none.
 
 A server that was off is switched off instead, by the power the provider
 tells. In the rescue system, which keeps nothing on the disks, its power
@@ -1217,29 +1456,657 @@ minutes nothing that anybody can place (`leaveUnsure`). A server that
 answers nothing for 5 minutes, or that somebody started from its disks
 since, is asked to shut down, and its power is cut when it is still on 5
 minutes later, also when the provider refused to ask it, unless its own
-system answers then, or one that nobody can place. A refusal for the
-rate limit does not count: the system is asked again. A server whose
-reset was never recorded is left as it is.
+system answers then, or one that nobody can place, or, in an `acquire-rescue`,
+nothing does and that may be its own (`mayCut`). So each look decides anew
+(`switchOff`): the power is cut only where that look found the rescue system, or
+`mayCut` allows it, also where an earlier switch-off had gone to the rescue
+system. A refusal for the rate limit does not count: the system is asked again.
+A server that was never pressed, started or reset is left as it is.
+
+<a id="a-server-that-answers-nothing-after-the-start"></a>
+**A server that answers nothing after the start** of an `acquire-rescue` may run
+its own system: the firmware started the disks, or somebody disarmed the rescue
+system, and a firewall drops what meshi sends. That the rescue system let meshi
+in before says nothing: a power cut, or somebody at the provider, starts the
+server from its disks. `wake` resets it only where the operation may (`mayCut`:
+`mayReset`, or disks that were blank at the last look, with no install of
+meshi's and no system that answered since). Else it presses the button once more
+(`shut.silent`), and `watch` does the rest: it starts the server once the
+provider says "off", and leaves it 30 minutes after that press. A rescue system
+that hangs goes off by that too, as its kernel takes the signal, or is left for a
+person to look at.
+Where the provider does not tell the power, nothing is sent, and the server is
+left after 10 minutes of silence. An `install` has no `shut`: a person decided
+about the disks, and it resets.
+
+A server that is left while it answers nothing gets the provider's word on its
+power first (`dark`): on, off and unknown each have a message, and what a person
+has to do differs. So it is for one that waited (`settled`), and for one that had
+shown its own system (`leaveOwn`). That a server "was started from its disks" is
+said only where the provider says that it is on, or a system refused the
+connection: Robot takes a reset of a server that is off, and does nothing. One
+that had not shut down within 5 minutes, and on which the reset did nothing, may
+go off late: it is started again (`lateDown`).
+
+**A server that was asked to shut down** and not started since is watched
+(`watch`), until 30 minutes after the press: one that goes off late would stay
+off, and nobody would know why. Once the provider says "off", `boot-back`
+switches it on, which starts it from its disks, as `leave-rescue` disarmed the
+rescue system before. One that is still on at the end is left. A start that the
+provider refuses, or answers with an error while it goes on calling the server
+off, is owed: the deadline of the operation still ends its forward
+steps, but the cleanup goes on for 6 hours. It asks for the start again a minute
+later, and at Robot every 5 minutes after that (`powerOn`), as each takes three
+requests. A server that answers nothing after a
+start is looked at for 5 minutes (`backLimit`) before the provider is asked for
+its power. Its word may be older than the start, and at Robot a start is a press
+of the button: a server that runs would shut down. If it says "off", the server is
+started again; where it had taken the start before (`back.again`), up to twice
+(`moreStarts`), with a wait of 10 and then 20 minutes, for a word that is older
+still. A server that goes off each time, as with a broken power supply, is left off
+then. `leave-rescue` does not hold
+it up for longer than 65 minutes after the arm, when the arming is gone. A
+server that was off before is not started, and one that waited in the rescue
+system, or may have been there, neither: it stays off, and the host says so.
 
 **Cleanup.** The steps are chosen from the checkpoint: none while no arm
 of the operation may have gone out, so that somebody else's arm stays;
 `leave-rescue` after the arm; `leave-rescue` and `boot-back` once the
-reset may have gone out. An arm that was under way when meshi stopped
-ends the operation and is disarmed.
+press, the start or the reset may have gone out. An arm that was under way when
+meshi stopped ends the operation and is disarmed.
 
 **The key at the ISP.** ump registers the account's key where the ISP
 does not have it, also for an account without
 [`registerKey`](#the-key-at-the-isp), and by the same name. After every
-run of `enter-rescue`, also one that failed or was stopped, the keys ump
+run that arms, also one that failed or was stopped, the keys ump
 registered are added to the account's `status.keysAtISP`. meshi removes
 none. The API refuses to change the
 account's key while an `acquire-rescue` of one of its hosts is requested
-or under way (`checkKeyInUse`).
+or under way (`checkKeyInUse`), and without `force` while a server of the
+account is in a rescue system that lets the old key in
+(`checkOldKeyOpens`). A server that was started with the new key does not
+count (`status.waiting.key`), so a key that comes back needs no `force`.
 
 **The connections.** Every SSH connection of the host controller goes
 through `Options.Dial` (nil: a `net.Dialer`): inspections, acquisitions,
 the rescue entry and the host key look-ups. Tests put servers of their
 own behind it.
+
+### A server that waits there
+
+A server can stay in the rescue system, ready for an install
+([hosts](hosts.md#a-server-that-waits-in-the-rescue-system)):
+`acquire-rescue` with `then` `wait`, which a person asks for.
+`status.waiting` (`HostWaiting`) has what meshi knows of it: the state
+(`Ready`, `NoAnswer` or `NotThere`), the message, who moved it, whether a
+server that is `NotThere` may run a rescue system all the same (`runs`, for
+the UI, the API and the controller alike; nothing decides by the message, but
+that one which says that the server is off goes once it is on, `saysOff`),
+and the address, the pinned host key and the key's fingerprint, by which meshi
+knows that system again. `ownKeys` and `clean` are what the record of the
+shutdown says of the server's own system: the fingerprints of its host keys, and
+how it ended. The move of a server that waits, and shows no system of its own,
+leaves both as they were. `clean` goes once that system may have run, or the server
+was off (`ranSince`, `powerSays`): a look finds another system than the rescue
+system, somebody asks to restart the server or to switch it off, or the provider
+says that it is off. `wentOff` marks a server that went off in the rescue system,
+so that nothing has to read that in the message, and goes once the provider says
+that it is on.
+Whoever may write it decides which host key meshi takes for the rescue system's
+([security](security.md#servers-that-wait-in-the-rescue-system)). It
+stays after the server left. `ComputePhase` does not read it: where the
+account wants its servers there, the condition `InRescue` is made from it
+([below](#available-means-waits-in-the-rescue-system)).
+
+**The step `stay`** (`stay.go`) runs after `leave-rescue`, so that
+nothing is armed any more. It logs in with the pinned key, asks what the
+system runs from (`install.AskRoot`) and goes on only for one that runs
+from memory; so what follows cannot touch a disk. Then it sends a script
+that turns password logins off in the SSH server there: a file whose name
+comes before those of the provider, as the first value that `sshd` reads
+counts; `sshd -t`; a reload; `sshd -T`, which has to say no for both ways
+that take a password; and `*` for `root`'s password hash, which leaves
+logins with a key alone. The configuration says what the service will do,
+and only the service what it does. So the step logs in once more, and
+looks at the ways to log in that the service offers before it does
+(`offers`), for up to 10 seconds, as a reload takes a moment. It tries no
+password itself. When a password is still taken, or the script failed, the
+operation fails, and its cleanup takes the server back.
+
+The last write of the operation has the end of it, `status.waiting` and
+the entry in the history in one, with strict field validation
+(`outcome.strict`), as `hold` has it: a CRD from before `status.waiting`
+would drop the field without a word, and a server would wait there of
+which nobody knows. Where the API server refuses the field, nothing is
+written, and the cleanup starts the server from its disks. A provider
+that restarts a server as its rescue system is disarmed cannot have it
+wait there; `check` refuses that before anything happens (`staysThere`).
+
+**One look** (`lookWaiting`, `waiting.go`) is a login at port 22 as
+`root` with the account's key only and to the pinned host key only, and
+the end of the connection. No password goes anywhere, and nothing is asked
+of the ISP. It has 15 seconds. A server that shows another key is asked
+for one of each type, without a login, to tell its own system
+(`HostKeys` and `ownKeys`) from an unknown one; where nothing answers on port
+22, or an unknown one does, the
+port of the server's own system is tried as well. An unknown one is asked
+what it runs from (`askUnseen`) where the server is `NotThere` and may run a
+rescue system that no operation saw. There are three answers: it runs from
+memory (`Rescue`), it runs from a disk (`runs` goes), and nobody could ask
+it, as it refuses the login or gives no answer (`foundUnasked`: `Unknown`).
+After a power action that asked for the server's own system it counts as that
+one, but only once a restart is over: before, it may be the rescue system,
+and no password is to go there. `Leaving` after an operation of several steps
+does not end so, as the server may never have left the rescue system; the
+history's entry of the operation says which it was (`askedFor`). Only an
+operation that somebody asked for gets there: the loop logs in to no server
+that is `NotThere`, but at the host key that is pinned. A look that nothing answers ends `Leaving` after such a
+power action once the restart is over (`backLimit`, 5 minutes), as the rescue
+system would answer by then; it leaves everything else as it is. Until then a look that finds
+the rescue system does not end `Leaving` either, and changes the message
+only: that system answers until it goes down. After a `power-on` it counts
+at once: a server that was off does not show it again. A failure on meshi's
+own side (no free port, no network, a cancelled context), or a Secret that
+could not be read, says nothing about the server (`foundNothing`).
+
+**The loop** (`waitingLoop`) runs in the leader beside the reconcilers,
+with four workers of its own: a server that does not answer keeps none of
+the operations from running, nor an operation the loop. It reads the
+hosts from the cache once a minute and holds their turns in memory. Each
+server has its turn every 10 minutes, at a second that its name gives
+(`waitingSlot`), so that many are spread; as meshi starts all are due.
+Three looks in a row without an answer, a minute apart and within 5
+minutes, make a server `NoAnswer`, and so does one that lost the account's
+key three times `NotThere`; a server with such tries goes first. The
+loop does not look at a host that is archived or `Missing`, that has an
+operation, or whose account is paused, and drops what it found where an
+operation began meanwhile, which says itself what becomes of the server.
+After `NotThere` it logs in no more. It goes on with a server that may run a
+rescue system which lets in another key than the account's now
+(`OpenToOldKey`), as only a restart ends that and nobody tells meshi of one:
+it reads the host key (`lookAt`), and writes only that the server left. It
+goes on as well where a look said that only the account's key is missing
+(`lacksKey`, by the message): with the Secret's key of that moment it logs in
+at the pinned host key only, once that is the key that the rescue system lets
+in, and `Ready` is back. A refused login ends that. What an operation says of a
+server that it left there stays. The
+write is locked as every status write, and there is none while nothing
+changed, but for `readyAt` each half an hour. A change of the state adds an entry to the history
+(`changeWaiting`) and records an event (`tellWaiting`); the same entry is
+not added twice within a day, so that a bad network does not fill the
+history.
+
+A host that nobody ever left there has no `status.waiting`, and costs the
+loop a glance at the cache, and every operation nothing: no request, no
+login, no write.
+
+**An inspection and an acquisition** of a host with `status.waiting` begin
+with a look (`readServer`, `waiting_inspect.go`). Where the rescue system
+is there, that same login reads the server, as `collect` does. The host's
+own login and its password, the account's password and the recorded host
+keys are for the server's own system, and neither used nor changed. The
+rescue system may be one that an operation left the server in and nobody
+made ready (it has no `readyAt`): it is read as well, and the server stays
+`NotThere`, as only `stay` turns the passwords off. Where
+another system runs, they read that as ever. Where the look saw nothing on
+a server that may be in the rescue system (`MayBeInRescue`), and no host key
+of its own system is known, they end there: a login would take the first
+host key that it sees for the server's own. That of a server that is
+`Leaving` goes on, but the key of a system that says that it runs from
+memory, or does not say, is not recorded. As long as the server may run a
+rescue system (`mayRunThere`), the account's password is held back from a
+new host key (`PasswordHeld`). Either way the look's result goes into the
+same write as the operation's end.
+
+**A power action writes first.** The write that sets the operation to
+`Running` also says that the server leaves the rescue system, and who
+asked (`powerTakesOut`), and sets `arrival` to `Before`: the system that
+starts then may be in somebody's use
+([above](#servers-that-were-there-before)). So an answer that gets lost
+leaves no server that looks as if it waited. It does so on every server
+that may run a rescue system (`mayRunThere`): one that waits, and one that
+is `NotThere` with `runs`. A restart sets `Leaving`, a switch-off `Unknown`,
+as nobody asked for the server's own system with that. A `power-on` of a server
+that is on does nothing, and writes nothing (`onAlready`). The end of the action
+says what became of it (`powerTookOut`): the ISP's word that the server is
+off ends `Unknown`, and nothing but a look, or the next operation, ends
+`Leaving`. A server that the ISP said was off lost the rescue system with
+its power: a `power-on` starts it from its disks, and nothing is open. That
+holds for one that is `Ready` too, so `stay` writes that the server is on:
+the last listing may be from before.
+
+**Taking it out by a reset.** An `acquire-rescue`, and an `install` that
+does not [go on from there](#installs-on-a-server-that-waits), look
+first whether the server is there (`lookWaited`), and record what
+`status.waiting` said (`Waited`). The record that goes before the reset, or
+before the press where the server's own system runs again, or may, says
+`NotThere` in the same write (`takesOut`). The pinned key is then
+one more key that the fresh rescue system must not have (`notDisks`): a
+server that still shows it was not restarted. The key that the server
+showed right before the reset (ump's `HostKeys.Running`) proves the
+server's own system elsewhere, but not here, until this operation saw its
+rescue system: it may be the key of a rescue system that let nobody in. So
+`look` asks that system what it runs from, and the server stays `Unknown`
+where that gives no answer. A cleanup never starts such
+a server from its disks: the old system stopped when the server was moved
+there first, and nobody asked for it since. That holds for the second
+operation in a row that fails as well, as `lookWaited` goes by
+`MayBeInRescue`: `Rescue` and `Unknown` count, `Leaving` does not, unless
+the look finds the rescue system there. The cleanup has only `leave-rescue`,
+which waits for up to 5 minutes until the server shows which system it runs
+before it disarms the rescue system (`settled`): a server that still
+starts, and finds it disarmed, would start from its disks. The end says
+how the server was left (`endWaited`), and restores `status.waiting`
+where no reset went out or none restarted the server. Where the server may
+be in the fresh rescue system, or in ump's, the address, the host key and
+the account's key of that one take the place of the old ones, without
+`readyAt`.
+
+A server that does not wait any more is brought back (`boot-back`), and
+`status.waiting` stays as it was. But where the cleanup ends with a system
+that nobody knows, or does not end (`leftOpen`), `endWaited` writes
+`NotThere` with the operation's sentence: a rescue system may run there,
+which lets the account's key in. So it is for a server that never waited
+(`mayBeLeftThere`), as nothing else would say so after the key was changed.
+`runs` is `Unknown` for a server that was off, so that no later cleanup
+starts it, and `Leaving` for one that was in use, which the next one brings
+back.
+
+An `install` [goes on there](#installs-on-a-server-that-waits), one that keeps
+the data [only where the old system shut down
+before](#keeping-the-data-from-there): else the API refuses it, and `check` again
+(`WaitingKeepProblem`). On a server that is `Unknown` or `Leaving` it is not
+refused by guess: `check` ends it where the rescue system still shows its host key,
+and else it logs in to the system that runs before anything restarts
+(`lookToKeep`), and ends there where that shows that key after all, or runs from
+memory. The latter holds on every server, as somebody may have started a rescue
+system at the ISP, unless an earlier install left the disks half-written. Once that login saw the system on the disks, the server is one like any
+other, and a cleanup starts that again.
+
+### Available means: waits in the rescue system
+
+An account can say that a host is `Available` only while its server waits
+in the rescue system, ready for an install
+([accounts](accounts.md#servers-that-wait-in-the-rescue-system)):
+`spec.acquisition.rescue.required`. The phase stays a function of the host
+alone. What the account wants is in a condition of the host, `InRescue`,
+as `Acquired` has it for the acquisition. The code is in
+`api/v1alpha1/inrescue.go` and `internal/controller/inrescue.go`.
+
+- **The condition** is there only on hosts of an account that wants it
+  (`RescueRequired`). `RescueState` makes it from the host:
+  `status.waiting`, and the move that is asked for or under way. It is True
+  with the reason `Ready`, and False with `Moving`, `NoAnswer` or
+  `NotThere`. The API's `rescue`, its filter, the counts and the metric go
+  by the same function.
+- **The phase.** Without the condition it is what it was before there was
+  the setting (`PhaseWithoutRescue`), so an upgrade changes none. With it,
+  a host is `Available` while it is True and somebody decided about its
+  disks, or they look empty (`installableFrom`). A decision for an
+  installation of one's own is enough there, as it says what an install
+  does. One that keeps the data is enough where that install can start there
+  (`KeepsThere`): with `clean` true.
+- **Who writes it.** Every write that says what a host's phase is, in one
+  patch with it (`phaseWriter`): it reads the account from the cache
+  before each try, so a write that lost against another goes by the setting
+  as it is then. Where the account cannot be read the write fails. An
+  account that is gone leaves the condition as it is.
+- **When the setting changes**, every host of the account is reconciled
+  (`hostsOf`), also where the account is paused or its syncs fail. That
+  writes the condition and the phase, and nothing else: no operation, no
+  login, no request to the ISP. A host that is in line is not written.
+- **The history** has the change of the phase, as any other. When a bad
+  network makes a server come and go, neither its phase nor its waiting is
+  told twice within a day (`repeatsWaiting`).
+- **The decision about the disks** does not run out while meshi sees the
+  server ready there (`hostdisks.Ends`): nothing writes to the disks. It
+  goes by what meshi saw, never by what somebody asked for, nor by silence.
+  `lastEnd` is 30 days after `readyAt`, or the decision's own end where that
+  is later. `readyFrom` is since when meshi has seen the server there again
+  and again: the first counts only where the decision held then, so that one
+  which ran out never comes back. A move under way that began before the end
+  holds the decision until it ends. An older meshi left no `readyFrom`:
+  until the first look the decision's own end counts. An install that jumped
+  and finds the server in the rescue system that it was ready in puts both
+  back (`endWaited`). Where an operation that did not write leaves the
+  server in another one, nobody made that ready: both stay empty, and the
+  decision's own end counts. This holds in every account.
+- **Ready means looked at.** meshi does not look at the server of a host
+  that is archived or `Missing`. So the write that says that the host is one
+  also takes `Ready` from `status.waiting` (`notLookedAt`), and so does the
+  one after a restore where it is there still: the loop looks first
+  (`loopLooks`), and no such host is `Available` by what meshi saw before.
+- **An install** takes a host that is `Pending` for this reason alone: it
+  goes through the rescue system itself. On a server that waits it starts
+  there. The condition stays `Ready` until it jumps, and is `NotThere` after
+  that. The host is `Held` while the install runs and after it went through,
+  and `Pending` after the release, as the server runs its new system. It is
+  no move: it takes no turn in the queue below, and `Moving` never speaks of
+  it.
+- **Nobody answered.** `required` is a pointer: absent, false and true are
+  three things. The UI asks where it is absent, and no controller ever writes
+  it, so an object in git stays what it is.
+- **New accounts have it.** The API turns it on for a new account that does not
+  say, where its acquisition is on and it has a key (`requiredByDefault`,
+  `rescueForNewAccounts`), and the UI's dialog starts with it
+  (`RESCUE_FOR_NEW_ACCOUNTS`). So `Available` has one meaning for the accounts
+  that are added from now on. The trust in the first host key that Hetzner Cloud
+  needs is never assumed: the UI sends it, and says so in the dialog, and the API
+  answers what is missing (`problem`).
+- **What an account lacks** is not in the CRD, but for `enabled`: the key,
+  the ISP's capabilities and the trust in the first host key are checked by
+  the API (`RescueSettingProblem`), which also refuses to take them away.
+  Written otherwise, such an account has no host that becomes `Available`,
+  and its answer says why (`problem`).
+- **An older CRD** would drop the setting without a word. So the API checks
+  a write that has it with a dry run and strict field validation, and
+  answers `500` (`checkRescueSetting`).
+
+### Back after a restart
+
+A server that waits and restarts runs its old system. Where the account requires that
+its servers wait, meshi moves it back ([hosts](hosts.md#when-a-server-that-waits-restarts)).
+Besides that of a [new server](#new-servers) it is the only restart that nobody asks for,
+so its rules go before its comfort: where
+anything is open, the server runs on. The code is in `internal/controller/returns.go`, and
+what a move back is (`IsReturn`), how often it may be (`MaxReturns`) and which of them
+count in `api/v1alpha1/returns.go`.
+
+- **The move is an `acquire-rescue` with `then=wait`**, asked for in the annotation as
+  everybody's, with `requestedBy` `meshi` and the `reason` `restarted`. So it has the
+  clean shutdown, the queue, the checkpoint after a restart of meshi, the cancel and the
+  history of any move. There is no state of its own: `NotThere` is written first, with
+  what runs, and `Moving` follows from the request (`RescueState`).
+- **Whose system it is.** `status.waiting.ownKeys` are the host keys that the system
+  showed right before it was shut down. The look says whether one of them answers
+  (`waitingLook.old`); a system that only shows a key which a login recorded is the
+  server's own too, but not moved.
+- **What this process saw.** `status.waiting.readyAt` says when the server was last
+  found waiting, but a restored database, a copy of one, a cluster or a machine set
+  back to a snapshot say so too, and mean what was. So `returnNotes` keeps in memory
+  which servers this meshi found waiting itself, and when. A server that it has not
+  seen, or not within 2 hours by both, is left to a person. The price: one that
+  restarts while meshi is restarted is not moved back.
+- **What takes a server out of meshi's hands** also takes it out of these notes: its host
+  held, claimed, archived, not listed, in maintenance or deleted, its data to be kept,
+  its account paused, gone or without the setting, every operation that somebody asked
+  for and that does something to the server, and every look that finds it out of the
+  rescue system for something else than its old system, or not ready there (`mindLeft`).
+  When that is over, meshi has to find the server waiting once more. So the reason on the host is in
+  the past: it is what was so when meshi decided.
+- **Undecided.** Whatever finds the restart writes `it restarted: its own system runs
+  again` alone. For 2 hours that means that nobody has decided yet (`ReturnOpen`), and
+  the loop looks at the server within about a minute: it asks for the move, or writes
+  why it does not after these words. The API says so as `rescue.undecided`.
+- **The same server twice.** Right before the start `twin` looks for another account of
+  the namespace with the same ISP and the same server, and ends the move where there is
+  one. Accounts of other namespaces are not compared: their people may not learn of each
+  other.
+- **The rules are asked four times** (`notBack`, `ownMoveStays`): in the look that
+  finds the restart; on the copy of the host that the request is written to; on the copy that the move's
+  start is written to, read from the API server and not from the cache; and with every
+  record until the server was asked to shut down (`ownGuard`). After that only
+  somebody who takes the server stops it, until it starts into the rescue system. Each
+  is a write that is locked to the version it read: who was first wins, and meshi reads
+  again.
+- **The data is to be kept.** The system runs again whose data somebody wants. An
+  install that keeps it starts from there as it is, and shuts it down itself, so
+  nothing is won by a move, and somebody may be at work there. What the
+  host says of its disks does not follow the decision while a move waits or runs
+  (`noteDisks`). So `kept` reads the decision itself, before the move's turn and with
+  every record until the server starts into the rescue system. A person may move it.
+- **`clean` is written as by any other move.** Somebody may decide to keep the data
+  of a server that meshi moved back, and `clean` says then whether an install can
+  [start there](#keeping-the-data-from-there): the system that ran since the restart
+  was shut down, or a decision to erase let meshi reset it.
+- **Right before the shutdown, and before a reset**, the server has to show one of the
+  old keys (`returnsTo`, `mayCutOld`). One that answers nothing, or anything else, is
+  neither pressed nor reset, and one that is off is not started: somebody may have
+  switched it off. The cleanup goes by the same, also a day later, by another meshi or
+  after a restore: a server that is on and answers nothing is left as it is (`wake`),
+  and so is one in a rescue system that may be somebody else's (`somebodysRescue`).
+  Other moves reset such a server where a decision allows it, as a person asked for
+  them.
+- **How often.** `status.waiting.returns` has the starts of the last three, written with
+  the start itself, so that no restart, failure or cancel loses one; the notes count them
+  too, for a clock that is set. A person's move empties the list. A CRD that is older than
+  meshi drops it without a word: the move ends then, before it touches anything.
+- **It ends once.** A move back that is refused, fails or is cancelled is not asked for
+  again: the host says why, and a person decides. The cleanup starts a server that this
+  move had shut down from its disks again, as for one that did not wait: it is never left
+  off.
+- **A request of meshi's stands in nobody's way** until it has its turn: the API writes a
+  person's move, power action, install or hold over it, and archives the host
+  (`takesReturnsPlace`), locked to the request that it replaces. In the queue it comes
+  behind all of theirs, and one of the three moves at a time is meshi's at most
+  (`MaxReturnsAtOnce`). One whose server answers nothing at its turn gives the turn away
+  (`putOff`): it looks once a minute without one, no other waits for it, and it asks for a
+  turn again once the server answers. One that waited for more than the 2 hours ends.
+- **A restored database.** `meshi database restore` empties `readyAt`
+  (`Restored.Unseen`), so that no server counts as seen by its word. `readyFrom` stays, so
+  that the first look makes the host `Ready` again where the server waits.
+- **The walks** (`returns_walks_test.go`) have servers restart at any moment, taken away,
+  given back and moved, and meshi restarted in between, and compare what the ISP was asked
+  for with these rules.
+
+### New servers
+
+An account can have meshi move its new servers into the rescue system by itself
+(`rescue.newServers`, [accounts](accounts.md#new-servers-by-themselves)). As with a move
+back, nobody asks for the restart, so a server runs on wherever anything is open. Here
+the old system is not one that meshi knows: somebody may use it whom nobody told of meshi.
+So being new is something to prove, in two steps, and each answer but the one is `Before`
+for good. The code is in `internal/controller/known_servers.go` (which server may be new),
+`new_servers.go` (the proof, the rule, the move), `internal/inspect/age.go` (the question to
+the system) and `api/v1alpha1/newservers.go` (the limits).
+
+- **The list.** `status.acquisition.known` has the ISP's numbers of all servers that the
+  account ever had since the setting is on, `ids`, and the `secret` that it was listed with
+  (UID and version). `syncKnown` brings it in line with each listing before any host hears
+  of that listing: a meshi that stopped in between would take a server for new again that
+  somebody removed since. The list is read from the API server, not the cache. Numbers are
+  only added. While it is open, `listing` is a hash of what the last complete listing had,
+  and `seenAt` when that came first; `closes` closes it at the second one in a row,
+  `KnownClosesAfter` later. A listing with no server, or one that left some out, begins the
+  row anew. It is begun anew with other credentials, as another token may be another
+  project's, and goes with the setting.
+- **Its size.** At most `MaxKnownServers` (2000) numbers of `MaxKnownID` (32) bytes, so at
+  most about 70 KB in the account's status. An account that ever had more has no new servers any more
+  (`message`): what is left out of the list could not be told from a new one.
+- **What this process saw.** The list says which numbers are known, but not that it still
+  means anything: a restored database or cluster knows nothing of the servers that came
+  since. So `newcomers` keeps in memory when this meshi last listed an account in full, and
+  which servers it then saw come. Without that note no server is new, and a new one that
+  another meshi saw come is left to a person at the next sync, unless it was asked to shut
+  down already. The price: a server that comes while meshi is restarted or updated waits
+  for a person.
+- **Two processes** may list an account at the same time, and one of them may be late
+  ([above](#two-processes-at-one-operation)). A sync writes the list only over the one that
+  it read, and only for an account that still has the setting and the credentials that it was
+  listed with. Else the sync ends there, tells no host of its listing, and comes again after a
+  minute (`errListMoved`). Before it makes the host of a server that may be new, it looks
+  whether another sync went through since its own listing began (`notFirst`). That one may
+  have made the host already, and somebody may have removed it since: the server is `Before`
+  then. The rule's decision, and that a server is left to a person, are written only while no
+  operation began or ended since they were made.
+- **A request without an answer.** meshi asks for its own moves with a write to the host. Where
+  that gets no answer, it looks whether the request is there (`requestWhile`), and then goes
+  on with it. It asks once more only where nobody has written to the host since. Else somebody
+  may have withdrawn the request already, and meshi does not ask again.
+- **Which one may be new** (`notFresh`): the list is closed, the listing is complete, at most
+  `MaxNewServers` (25) unknown servers came with it, no more than 7 days passed since the
+  last sync that went through, and the clock did not go back. Its number had no host yet,
+  and no other account of this meshi with the same ISP has it, in any namespace (the reason
+  on the host names neither). `mark` writes `arrival` `New` with the first write of the host, and `Before` with `arrivalMessage` for one that came and is not.
+  Hosts of such an account without a mark get `Before`.
+- **The question** (`Target.Age`) is asked by the acquisition, in a session of its own on
+  the same connection, so that it is the same server that is looked at. It reads the times
+  at which the SSH host keys and `/etc/machine-id` were written, the uptime and the clock,
+  the fingerprints of the host keys, ump's record of an install, and what shows that
+  somebody used the system: the log of the logins, a shell's history, cloud-init user data, a
+  TCP port on which something else than SSH answers. On the disks a history counts whatever its age,
+  as a copy of another server's disks has one. In a system that runs from memory only one
+  that was written since the start does: Hetzner's rescue system comes with one of examples. The script says of each port whether the
+  SSH service that let meshi in holds it (`sshd=` for `port=`). A second one of those is a
+  change that somebody or an image made, so it counts on the disks; it does not in a system
+  that runs from memory, as Hetzner Cloud's rescue system listens on port 222 too. Ages are worked out by the server's own
+  clock, which may differ from meshi's by 10 minutes. Whatever is missing or not as
+  expected proves nothing.
+- **Who logged in.** `who` and `last` know of terminals only, and an Ansible or a `scp` has
+  none; some systems have neither any more. So the question reads systemd's journal: each
+  `Accepted` of sshd, and each session of `login` at the console. The journal has to begin
+  before the host keys were made, or with the system's first start (below), and to have the
+  very login that asks, by the address and
+  port in `SSH_CONNECTION`: a log that knows of that one would know of others. `newcomers`
+  keeps how many logins meshi has judged and their hash (`Age.Others`). So the next login has
+  to find exactly those and its own. One more, one less or another one is somebody's, and so is
+  one of meshi's own that broke off before it had read the log. No address, name or key that
+  the log has is kept. A log in memory begins at the last start: it proves nothing after a
+  restart. In a rescue system the log has to begin with its start (`Age.Tells`).
+- **A system that an installer made** (`fromFirstStart`). Hetzner Robot's installer unpacks the
+  system in the rescue system and makes its host keys and its machine-id there, some seconds or
+  minutes before the first start. So the journal begins after them. That alone proves nothing: a
+  journal in memory begins so after every restart. But nobody logs in to a system before it runs
+  for the first time, and two folders tell of that start. journald keeps its log on the disks
+  where `/var/log/journal` is, in a folder of the machine-id's name, which it makes as it first
+  writes there. So the first has to be older than the host keys: every start of this system
+  wrote to it. The second has to be from the start that the journal begins with, within
+  `logTakes` (2 minutes) of its first line: no start was before that one. Between the keys and that line
+  is at most `installTakes` (1 hour). When a folder was made is asked of the file system (`stat`,
+  `%W`); one that does not know it proves nothing. The same holds after a later restart, so a
+  move back can ask it again. What it does not tell is who ran the installer: the ISP, or
+  somebody by hand in the rescue system.
+- **The proof** (`provesNew`): the account's key alone let meshi in, as root, on a system
+  that runs from a disk; the host key of the connection is one of its files; and the oldest
+  of these files, and its last start, are younger than the last listing without the server,
+  and than `closedAt`. That is stricter than the closing of the list alone: a server that
+  was moved here from another account, or rebuilt long after the list was closed, was not
+  made while meshi was watching. The disks' word has to be `OldSystem`, and the
+  acquisition's checks have to pass.
+- **The rule's decision** (`decideByRule`) is made with ump from that very look, as a
+  person's with the way `erase` and the depth `listed`, with `source` `Policy`, `policy`
+  `newServers` and `by` `meshi`. It is only written where there is none. It has no end, but
+  counts only while the server is `New` (`hostdisks.Void`), and frees nothing that a later look
+  finds. `dropRule` takes it away once the server is none, unless an install took it. For an
+  install that a person asks for it counts only while the server waits, or did when it last
+  answered (`hostdisks.Elsewhere`): nobody uses the old system then. Outside the rescue
+  system only a move of meshi's own has that proved again. The host may not know yet that the
+  server restarted. So the install's record says that the rule decided (`installRecord.Rule`),
+  and the install ends as it finds the old system there: at the check, and again before it
+  arms a fresh rescue system for a server that did not answer at first.
+- **The move** is an `acquire-rescue` with `then=wait`, `requestedBy` `meshi` and the reason
+  `new server`, with the queue, the cancel, the cleanup and the history of any other. It has
+  its turn behind the moves of people and the moves back, one of meshi's own at a time.
+- **One function says whether it may be** (`ownMoveStays`), for this move and [the one
+  back](#back-after-a-restart): on the copy of the host that the request is written to, on
+  the one that the start is written to, and with each record until the server was asked to
+  shut down (`ownGuard`). It asks for the account (the setting, the pause), the host (hold,
+  maintenance, claim, archive, listed), what this process saw, and the decision itself. After
+  the shutdown went out the setting, the pause, maintenance and everybody who takes the server
+  still stop it, until the start into the rescue system goes out: the cleanup starts the
+  server from its disks.
+- **Right before the start** (`beginNew`) meshi logs in once more: the same proof, the same
+  host keys, another look at the disks, which is written and compared with the decision, and
+  the same server in no other account. One that answers nothing is asked again each minute
+  for 2 hours, and gives its turn away meanwhile.
+- **Right before the shutdown** (`provesStill`) it does all of that again. An ISP that refuses
+  requests for their number keeps a move at this step for up to an hour, and somebody may have
+  begun to use the server by then. Every run of the step that would press the power button asks
+  first, also the second press for a server that did not take the first one. Before that the
+  server has to show one of the proven host keys, without a login (`stillNew`). The press may
+  have to wait for one of the account's requests that go out at the same time. So the answer is
+  looked at once more as its turn comes (`AskOff`): where it is older than `proofHolds` (10
+  seconds), the button is not pressed, and the step begins anew. What is left is that time and
+  the request itself, which at Hetzner Robot is two: ump reads first whether the server can be
+  shut down.
+- **Moved back.** A new server that waited and restarted runs its old system, which somebody
+  may use. The rule freed it because nobody had. So the move back asks the same question as the
+  first one, at both places (`beginNewAgain`); only the age is not asked again.
+  `status.waiting.ownLogins` has what `newcomers` had: the logins of that log as the system was
+  shut down. It is on the host, as a server may wait for weeks. A server that proves nothing
+  is a person's.
+- **No reset.** The decision covers what was on the disks, but not that nobody works on the
+  server by now, and a system that ignores the power button may be busy with exactly that. So
+  `hostdisks.NothingToLose` does not count the rule's decision, and a server that does not
+  shut down within 15 minutes runs on. One that is off, or whose power the ISP does not
+  tell, is not touched.
+- **When it ends** (`arrivalOver`). Every write of a host's status asks it: a person who asks for
+  anything that uses the server, holds, claims or archives it, gives it a login of its own or
+  decides about its disks; maintenance, the pause, the setting; an operation of its own that
+  failed; an install that begins to write; 24 hours. Of a server that waits in the rescue
+  system the setting and the pause take nothing: its old system was shut down, and the rule
+  freed its disks. It ends there when it leaves the rescue system for good, and when a person
+  has it moved again after its old system may have run (`ranInBetween`, in the write of
+  `stay`): such a move asks no log.
+- **After a failure** the cleanup starts the server's fresh system again, the server is left
+  to a person, and the account's next move of a new server waits for an hour
+  (`newPause`), as what stood in the way may stand in the way of all of them. A cancel
+  counts as one, a move that never began does not.
+- **Handed over in the rescue system.** A server that runs from memory is asked the same
+  question, of which only the signs of use count: its `/etc/machine-id` is as old as the ISP's
+  image of that system, and so is the shell history that it comes with. With empty disks `waitsAlready` does what the
+  step `stay` does for a server that was moved: password logins go off, the host key is
+  pinned, and the host is `Ready`. The host is read again right before the first of these.
+  It restarts nothing, so `status.waiting.clean` says nothing.
+- **An older CRD** would drop the list without a word, and each server would be unknown at
+  each sync. So it is written with strict field validation, and the sync ends there
+  (`errKnownUnknown`), before a host is written.
+- **The walks** (`new_servers_walks_test.go`) have servers come, be used, rebuilt, taken and
+  given back at any moment, listings that fail or lie, and meshi restarted in between, and
+  compare what the ISP was asked for with these rules. Those that wait then go through what
+  the other walks do with a server there, and in some somebody decides that its data is to be
+  kept.
+
+### The queue of the moves
+
+An `acquire-rescue` restarts a server and takes 14 to 16 requests at the
+ISP, or up to 28 where the server is slow to go down and answers nothing. One whose
+start or switch-off the ISP refuses, or never answers, takes up to about 50 in an
+hour.
+Somebody who asks for it on forty hosts wants forty of them at once, so they
+start one after another (`moveQueue` in `internal/controller/move_queue.go`;
+the numbers in `api/v1alpha1/moves.go`):
+
+- **At most three of an account at a time** (`MaxMovesAtOnce`). A move has
+  its place from its start to its end, so also for the 15 minutes that a
+  server has to shut down, and while the cleanup brings it back, or asks for
+  the start that the provider refuses: it would refuse that of the others too.
+  Only a cleanup that watches a server which did not shut down has none
+  (`onlyWatched`): that server runs on, and forty of them would hold the
+  queue up for hours.
+- **On Hetzner Robot, as many an hour as the limit leaves room for**
+  (`MovesAnHour`): 200 requests less 40 in reserve and less what the syncs
+  take, divided by 20 (`RequestsAMove`), and 1 where that is less. It is 0 where
+  the syncs leave fewer than 30 (`slowMove`): meshi would shut a server down, and
+  Robot would refuse its start. So something is left
+  for what people do also where each of these servers is slow, and where Robot
+  refuses to start three of them: `TestRequestsOfAMove` counts the requests.
+  Robot counts for each account and shuts out all requests above that for a
+  while, so the queue is there in every account, and for moves with
+  `then=back` too.
+- **A move that waits** is an operation in state `Pending`, as one that
+  waits for a rate limit: it holds no worker, it can be withdrawn, and it
+  asks again after 15 seconds when it is among the next three, after a
+  minute otherwise. Its message says how many are before it and what it waits
+  for: which servers are being moved, or, with the limit of an hour, when the
+  next move can start. It is written where it changed. The API works out a
+  move's place anew for each answer (`MovesInLine`), and does not wait for
+  that.
+- **The order** is that in which people asked, then the name; the moves that
+  meshi asked for come after all of them, first those [back after a
+  restart](#back-after-a-restart), then those of [new servers](#new-servers), of which
+  none starts within an hour after one failed. It is worked
+  out from the hosts each time, and nowhere stored.
+- **What counts.** The queue remembers the moves that this process started
+  within the hour, as the cache may lack them for a moment. Those before it
+  are read from the hosts, from the last operation and the history, by when
+  they began (`startedAt`), so that a restart of meshi starts no more than it
+  may. One that began before that hour counts as long as it has a place
+  (`onlyWatched` has none): it goes on asking the ISP. One that never began asked
+  nothing of the ISP and does not count: it was withdrawn as it waited, or refused. An entry of an older meshi says
+  only when the move ended, and counts by that where it went through.
+- **A move that cannot work** (`RescueProblem`) asks for no turn, and its
+  first step says why.
 
 ### OS installs
 
@@ -1366,6 +2233,151 @@ installable. The API's `checkInstall` adds what depends on the host: the
 account lists it, it is not `Pending` for another reason than its disks,
 the architecture, and the decision rules.
 
+### Installs on a server that waits
+
+An install that erases starts in the rescue system that a server was left in
+([hosts](hosts.md#an-install-on-a-server-that-waits)). The table of the
+actions is the same; `enter-provider-rescue` is not run.
+`internal/controller/install_waiting.go` has what is otherwise.
+
+`check` looks there before it asks the provider anything (`lookThere`), as
+the check every 10 minutes does: only to the pinned host key, with the
+account's key. Where the server is `Ready` after that look, the record gets
+the `status.waiting` that holds (`Waited`) and a checkpoint of ump's at its
+step `load-image`, with the pinned host key as the rescue system's: ump goes
+on from there as if it had entered that system itself. `startsThere` compares
+the two keys, so a record says by itself which way it went. The provider is
+not asked for the power, for what stands in the way or for anything else, and
+nothing is armed. The next step after `look` is `load-image`.
+
+**The jump** is what the reset is on another server. ump saves its checkpoint
+right before ump's rescue system may start; the same write says `NotThere` and
+sets `resetAt` (`noteJump`). From then on (`jumped`) no step looks for the
+server in the old rescue system, and nothing resets it, whatever answers or
+does not: it may run ump's system, or the installer. Only ump's own word that
+its script ended without a jump (`notLoaded`) takes that back. After a
+restart of meshi the step goes on at ump's checkpoint, which looks for the
+image and jumps no second time while that may run.
+
+**When the server is not there**, `check` decides by what the look found:
+
+| The look | `check` |
+|---|---|
+| nothing answered | looks again for 2 minutes (`Silent`; the time that meshi was away does not count), then goes the way through the provider |
+| the server's own system; a rescue system that refuses the key; another key of the account by now; one that nobody made ready; a restart that somebody asked for less than 5 minutes ago | goes the way through the provider at once |
+| a host key that is not known of this server | writes `NotThere`, and the install ends (`endsThere`). The record keeps it (`Stranger`), so that a step that runs again ends too |
+| a refused connection, or one that shows no host key (`closed`): some system runs | looks again for 2 minutes (`Closed`), as one that starts takes no connection for a moment. Then it writes `NotThere` with `runs` `Unknown`, and the install ends in the same way |
+| meshi could not look at all | looks again for 2 minutes (`Blind`), then the install ends |
+
+The way through the provider is the one of every install, in the same step.
+The record keeps why (`Anew`), and the progress says it up to the reset.
+`look` and `load-image` give the server back to `check` (`checkAgain`) where
+they do not get in there any more, before the jump; `look` also where a server
+that was to be reset answers there again. After three times the install ends.
+
+**Between `check` and the reset** a system may come up on a server that did
+not answer. `look` sees it, and `enter-provider-rescue` looks once more before
+it calls ump (`beforeArm`). Both decide in the same way (`cameUp`): a host key
+that nobody knows ends the install, and a system that takes no connection, or
+the rescue system itself, goes back to `check`. If meshi stopped between the
+arm and the reset, `enter-provider-rescue` looks again as well. Then nothing
+goes back to `check`, which would forget the arm: a system that nobody knows
+ends the install, and the cleanup disarms the rescue system.
+
+**Cleanup.** Before the jump there is only the hold to restore, and
+`status.waiting` was not touched. After it `leave-rescue` waits until the
+server shows which system runs (`settled`, counted from the cleanup's start),
+and disarms nothing at the provider, as nothing was armed. Only where nothing
+answers for 5 minutes it asks the provider for the power (`dark`). There is no
+`boot-back`. `endWaited` pins the host key of ump's rescue system, without
+`readyAt`: a next look knows it, and nothing but a restart into a fresh rescue
+system makes the server ready. Where the installer may have written, the
+cleanup is that of any install.
+
+`clean` and `ownKeys` stay as the move there wrote them, where the server is in
+ump's rescue system in the end: its own system did not run (`neverRan`). Of one
+that went off only `ownKeys` stay. An install that had to reset the server first
+does not know what ran before that, as it shuts nothing down; it leaves `clean`
+only where ump read the pinned host key right before the arm (`ranThere`). Once
+the installer may have written, `clean` goes, and after an install that went
+through `ownKeys` go too.
+
+#### Keeping the data from there
+
+An install that keeps the data starts there too
+([hosts](hosts.md#keep-on-waiting)), with the same checkpoint and the same jump.
+`internal/controller/install_keep_waiting.go` has what is otherwise.
+
+**The condition is `clean`.** `status.waiting.clean` is the only thing that says
+that the old system wrote its data out. So every write of it is a promise: `stay`
+writes `true` only where the ISP said that the server was off after the press, and
+where nothing said that this was another system than the one on the disks
+(`Unplaced`, `Other`), a
+move of a server that waits keeps it only where the server still shows the pinned
+host key, whose private half is in the memory of that one rescue system, and
+whatever may start another system takes it away. A look that finds a rescue system
+which no operation saw takes it away too, and so does an operation that ends in one
+that it is not known to have started (`leftInOwn`): ump's library kept no host key of
+it, and the ISP reported another one, or none. The old system may have run in between. `WaitingKeepWhy` is the one place
+that turns it into words, for the API, `check`, the condition `DisksFree` and so the
+UI. The loop and the listing write what they found without the decision, so a write
+that changes these words brings a reconcile of the host (`keepsElsewhere`).
+
+**No way out restarts the server.** An install that erases resets a server that
+does not answer there, as its decision covers whatever runs. Here the data may be
+mounted by then. So `check` (`lookThereToKeep`) ends instead, and `Ended` in the
+record keeps why, so that a step which runs again ends too. The one exception is
+the server's own system, known by `ownKeys` or by a login's host key: then the
+install is one on a server that runs, which logs in, looks and shuts it down
+(`Anew`, up to the reset in the progress). For a server that answers nothing the
+ISP is asked once whether it is on, to say what a person does next.
+
+**Nobody else may write as the server jumps.** The kexec ends the rescue system
+without a shutdown, and somebody may have logged in there. `inspect.LookAtDiskUse`
+runs a script there that reads `/proc` and `/sys`: mounts of every process's
+namespace that are for writing, file systems that are in use and mounted nowhere,
+swap, arrays and volumes that are worked on, and block devices that a process has
+open for writing. ump's survey does not say these. `look` asks once, before it
+starts arrays itself. The second time is in ump's record right before its entry
+script goes out (`holdDisks`): that script downloads ump's rescue system for a
+minute or more before it jumps, and somebody may mount a volume meanwhile. So the
+same script has the kernel refuse writes from then on (`blockdev --setro` for each
+disk, partition, array, volume and loop device over one that was writable), looks
+again, and takes that back where something was faster. What somebody activates later
+is a device of its own that this does not cover: the script finds devices by their
+numbers, under any name and in any `chroot`, but only those there are. A kernel ends with the kexec, and the flag with
+it. Where nothing jumped, `leave-rescue`, or the step itself before it looks again,
+takes it back (`releaseDisks`). The step may not get that far: the server may refuse
+the login, or nobody can say whose the install is. So `Held` stays in the record when
+`check` looks again, and an install that ends there has `leave-rescue` too, although
+nothing was armed. Both scripts go out only while the install is this
+process's own ([above](#two-processes-at-one-operation)): a late one would make the
+disks of a server read-only that waits on, or writable right before another install
+jumps. So the login comes first. Then the record gets `Held` right before the script
+that holds, each time (`noteHold`), and the host is read again right before the one
+that takes it back (`still`).
+
+**What the disks say of `clean`.** The script also reads the first bytes of the
+file systems that are not mounted: whether the journal of ext4, the log of xfs or
+the log tree of btrfs holds something. Where that is one that the old system
+mounted (`hostdisks.NotUnmounted`), the install ends and writes `clean: false`: the
+ISP's word was wrong. ump's installer says the same of the old root in its plan's
+warnings, which its library lets pass. `notePlan` keeps such a warning in the
+record, also of an install that somebody cancels right then; an install that started
+there ends on it before the decision is taken (`uncleanInPlan`). Where it ends before
+that for another reason, its message says it at the end (`asItWasNote`): the host has
+`clean: false` from then on. Any other has shut the old system down itself or found the
+server off, so that starting it once more changes nothing: it goes on, and the
+warning is in the progress and in the message at the end (`Warned`).
+
+**After the jump** all is as for any install that keeps the data, but for the
+cleanup: `keepCleanup` has no `boot-back` where the server waited. An install that
+wrote leaves the server in ump's rescue system, and the next one goes on there
+(`resumed`). If the server is in the ISP's rescue system by then, `check` refuses:
+neither starting it from its disks nor installing from there is right, as what the
+installer saved is gone. The way on is a server that is switched off
+(`hostdisks.HalfWritten`).
+
 ### Installs that keep the data
 
 A decision with ump's way `keep` replaces the system in its partitions
@@ -1404,7 +2416,7 @@ reset out of the rescue system. Hetzner Robot reports them. Hetzner Cloud
 does not, and an unknown key proves nothing: the old system may hang with
 its volumes mounted while something else answers on port 22, or somebody
 rebuilt the server. So `boot-back` leaves such a server, whatever the
-account's `passwordToNewHostKey` says, and the message says so. It also
+account trusts, and the message says so. It also
 leaves one of which nobody can say whether it runs, after its limit.
 After a restart of meshi in the shutdown
 the step goes on by ump's checkpoint, which never sends a reset to a
@@ -1630,6 +2642,38 @@ attempt: when another write landed meanwhile, the patch changes nothing
 and the answer is `409`, so the annotation names the key the Secret
 holds.
 
+### Adding an account
+
+`POST /api/v1/accounts` writes the Secrets first and then the account, so that
+no account is there without its credentials
+(`internal/apiserver/accounts_add.go`). When the account is refused, the Secrets
+are deleted again. But an error does not always say that nothing was written:
+the API server, or the database, may have stored the account and then failed, or
+its answer got lost (`inprocess.MayBeStored`). The Secrets may then hold the
+only copy of a key. So the handler looks first, past the cache and for up to ten
+seconds:
+
+| The account | The Secrets | The answer |
+|---|---|---|
+| is there, as sent | stay, and get their owner | `201` |
+| is not there | are deleted | the error; `503` where the database gave no answer |
+| of that name is another one | are deleted, but one that the other account names | `409` |
+| cannot be read either | stay | `503`, which names them |
+
+A database may still be busy with a write that got no answer, and a read does
+not show it. So the look begins with a dry run of a write, which waits for the
+one before it. An API server has nothing like that: an account that it stores
+only after the look is there without its Secrets.
+
+When an account that is there cannot be made the owner of its Secrets, the
+account is deleted again, and the Secrets only once it is gone. An account that
+the handler only found there stays, with its Secrets: somebody else may have
+made the same one at the same time.
+
+A Secret whose own write got no answer is not deleted, only named: it may be
+somebody else's. A Secret is deleted only as meshi wrote it. What cannot be
+deleted is named in the answer and in the log.
+
 ### API server
 
 Described in [api.md](api.md). Runs in every replica (not leader
@@ -1673,7 +2717,7 @@ may not do, and the API refuses it anyway.
 `internal/sqlstore` keeps meshi's objects in an SQLite file instead of
 in Kubernetes. `--database sqlite:<file>` runs meshi on it ([what that
 changes](#meshi-on-the-store)); [installation](install.md#without-kubernetes)
-is the guide for people. The tests run on both stores
+is the guide for people. The tests run on each store
 ([testing](#testing)). What comes next is in the
 [roadmap](roadmap.md#soon-a-database-instead-of-kubernetes).
 
@@ -1696,7 +2740,8 @@ handler over it.
   `--database` (and `$MESHI_DATABASE`) it changes nothing.
 - `OpenDatabase` opens the store, registers its metrics
   (`meshi_database_*`) and makes what is missing: the database, its key
-  file, and the token files. `cmd/meshi` prints its errors as one line.
+  file, and the [shared tokens](#the-shared-tokens). `cmd/meshi` prints its
+  errors as one line.
   It never asks for a cluster's configuration then: only a start without
   a database does.
 - `Database.Run` is the same `Run` as on Kubernetes, on the store's
@@ -1711,9 +2756,9 @@ handler over it.
 - `internal/manager/settings.go` finds the database of the service for
   them.
 
-`/readyz` fails while the database cannot be read, and the log has the
-cause. `/healthz` does not: a restart would not mend it. When the
-database fails a request, the store answers `503`, or `500` when the
+`/readyz` ([ready](#ready)) fails while the database cannot be read, and
+the log has the cause. `/healthz` does not: a restart would not mend it.
+When the database fails a request, the store answers `503`, or `500` when the
 file or an object in it is damaged or nobody has thought of the cause;
 `inprocess.IsFailure` knows both, and also a request whose time was over
 before the store answered: writes go one after the other, and one may
@@ -1722,6 +2767,56 @@ sign-in then answer `503 unavailable` with a fixed text, and the cause
 is in the log only.
 With a full disk reads go on and writes fail that way until there is
 space again.
+
+### The shared tokens
+
+With SQLite the first start makes the token files `admin` and `viewer` beside
+the database. Several meshis on one database on PostgreSQL need the same tokens.
+So the first start is to make them in the database there: as the Secret
+`meshi-api-tokens` in meshi's own namespace, with the name and the keys that the
+chart gives it in a cluster. Of two first starts at once, one makes it. Nothing
+turns that on yet, as with the rest of PostgreSQL.
+
+Each meshi reads the Secret (`token.Secret`) every 5 seconds, whether somebody
+asks or not. (Files are read when a request needs them.) So a token that is
+changed or taken away ends within 5 seconds on all of them. A new one works
+within a second: before a meshi says that a token is wrong, it reads the Secret
+again, unless it has done so in the last second. A database can be away for a
+while, and that says nothing about the tokens:
+
+- The tokens that were read last stay valid, and so do the sessions that were
+  made with them.
+- A token that is not among them may be a new one. Nobody can tell, so the answer
+  is `503 auth_unavailable` and not `401`: no failure is recorded or counted
+  against the address.
+- A meshi that does not know the tokens answers every token so. That is one that
+  has never read them, or one that stood still for 15 seconds or more, as on a
+  machine that slept, and then finds the database away: a token may have been
+  taken away meanwhile.
+- So it is, too, when the database answers, but the Secret cannot be opened: its
+  key has not reached the key file here yet, or it is damaged. That can last until
+  a person does something. A damaged one keeps no meshi from starting; the log
+  says what is wrong.
+- Once the Secret can be read again, what it says counts, also that a role has no
+  token.
+
+A request waits for the database for 3 seconds at most, and only one at a time
+does. When nobody has read them for 10 seconds, all of them wait for the first:
+the tokens of then may be out of date.
+
+A database that goes back to an older state brings back the tokens of then. A
+token that was replaced or taken away after a backup works again once that backup
+is put back, and also when a standby takes over that lacks the last writes. So
+somebody has to replace the shared tokens after that. The same goes for passwords
+that were changed since then, and sessions that were ended.
+
+A person's activity is stored in the session's record, and a session ends 15
+minutes after the last activity. While the database is away nobody can store
+any. So on PostgreSQL the time without it (`Store.Absences`) counts as activity,
+for every session that had not ended when it began. After less than a minute
+without it, a session only goes on for one more minute at least. Otherwise a
+network that fails for a moment again and again would keep sessions that nobody
+uses. The absolute limit holds all the time.
 
 ### What it copies from the API server
 
@@ -1748,11 +2843,11 @@ space again.
   statement and no key; the cause is in the log.
 
 A contract test (`internal/sqlstore/contract`) runs on a real API server
-and on SQLite, and compares what can be tested on both. Tested on SQLite
-only, because they need a changed CRD or a database that has forgotten
-something: defaults for what an older version wrote, changes of an object
-that a stricter CRD would refuse as a whole, `410 Expired`, and the end
-of old Events.
+and on the database, and compares what can be tested on both. Tested on the
+database only, because they need a changed CRD or a database that has
+forgotten something: defaults for what an older version wrote, changes of an
+object that a stricter CRD would refuse as a whole, `410 Expired`, and the
+end of old Events.
 
 **A new kind needs its CRD file and a new [version of the
 objects](#versions), and no other code in the store.** The store reads
@@ -1793,6 +2888,42 @@ object's key and revision; what is in it is the business of the CRDs.
 | `tombstones` | the deletions of the last hour, for the watches |
 | `compactions` | per kind, up to which revision the deletions are forgotten: a watch from before gets `410` |
 
+The statements on them are plain SQL, and the rules of the API above them
+know nothing of the database. What only one database has is behind one
+interface, `dialect` in `internal/sqlstore`: opening it, transactions and
+their revisions, the tables and their updates, the write-ahead log, and what
+an error means. A test keeps each database's driver to the files of its side.
+There is a side for PostgreSQL too, on which the tests run; nothing selects
+it yet, and `--database` takes only SQLite. It has one more table, `commits`,
+with a row for each write of the last hour: when a connection breaks while a
+write ends, that row says whether it is stored. Several processes can work on
+one such database: each write takes a lock first, which gives all of them one
+order, and announces itself to the watches of the other processes. The row of
+`meta` also says there on which server, and in which copy of the database, the
+revisions were counted. When that changes, because a standby has taken over, a
+backup was put back or the server was started again, the revisions jump, and
+every watch gets `410` and reads its list again. And a meshi that finds that a
+newer one has updated the tables stores nothing more, and ends.
+
+Each process there has a copy of [the key file](#the-files). The row of `meta`
+names the key that seals, so that all of them seal with the same one, whatever
+comes first in the files. A new key comes in two steps. `Store.AddKey` adds it to
+the file here, and a person copies the file to the other machines. A meshi that
+runs reads the file again by itself. `Store.SwitchKey` then has the new key seal,
+and seals every Secret again. It refuses to while a meshi is connected that does
+not have the key: each shows the ids of its keys in the name of its sessions. Old
+keys stay in the files, so every meshi can read every Secret at any moment.
+
+A second step that is cut off is finished by the next one, on any machine, and no
+other key can be added before that. In the first 30 seconds after a restart of the
+server, or after another one has taken over, `SwitchKey` refuses: not every meshi
+may be connected again. A meshi that lacks a key answers `503` for the Secrets
+under it until its file has the key, and it is not ready while that is the key
+that seals. No command calls the two steps yet.
+
+The comment of the package (`doc.go`) says what a second process sees, and when,
+and what nobody notices.
+
 ### The files
 
 - **The database**, with SQLite's write-ahead log beside it. A write is
@@ -1814,7 +2945,12 @@ object's key and revision; what is in it is the business of the CRDs.
   key file, the first
   start makes one and says in the log that it needs a backup apart from
   the database: nobody can read the Secrets without it. A key file that
-  lacks a key the database needs is refused.
+  lacks a key the database needs is refused. A database whose key is lost
+  can still be read: everything but the Secrets' data is plain.
+  `File.Lost` names what the key had sealed, and says why the key is most
+  likely not lost at all when a file has it, or may have it and cannot be
+  read, or when the key file is another database's. It looks at each line
+  of a key file: one that is damaged takes no other key with it.
 
 All of them are readable and writable for their user only (`0600`),
 whatever the umask; from files that others have rights on, meshi takes
@@ -1837,6 +2973,13 @@ before and after its state was fixed. `File.Restore` needs the lock. It
 looks at the whole backup and its keys in a copy beside the database,
 links the old database to a second name, and then renames the copy into
 place, so that there is a whole database under the name at each moment.
+`File.ForgetKey` needs the lock too. It keeps a copy of the database as it
+is, deletes the Secrets of a lost key in one transaction, together with
+what other objects say about them, and makes the new key file last:
+killed before the end, there is the old database, or a new one without
+Secrets, for which the next start makes a key. When the transaction fails,
+the copy goes again, unless the database was an older meshi's and has been
+brought up to date before: then only the copy is as it was.
 
 ### The commands
 
@@ -1854,9 +2997,10 @@ nothing itself. Two ways lead to it:
 - **meshi is stopped.** The program takes the lock, opens the store, and
   calls the same function. It makes no key file: one that is missing has
   another name, and a Secret sealed with a new key would keep meshi from
-  starting. Only the reading commands, `database backup` and `database
+  starting. Only `database forget-key`, which leaves no other Secret, makes
+  one. Only the reading commands, `database backup` and `database
   check`, run in the program also while meshi runs, and `database
-  restore` is refused then. Beside a running meshi the program makes no
+  restore` and `database forget-key` are refused then. Beside a running meshi the program makes no
   file there and changes none, not even the lock's: it may be root's, and
   the directory another user's. `database backup` writes its target only.
 
@@ -1936,6 +3080,11 @@ follows no link in the place of one of its files.
   rest, and a port that is taken would end a meshi that had just said it
   was ready. Without that variable, as in a container or a terminal,
   `internal/sdnotify` does nothing.
+- **A start has five minutes** (`TimeoutStartSec`), and not the 90 seconds
+  that systemd gives by itself. An update may have to change the whole
+  database, in one transaction, and with sign-in sessions a start may wait
+  a minute for them. A start that is ended in the middle would begin again
+  from nothing, each time.
 - **A user of its own**, `meshi`, that stays. A user that systemd makes
   for each start (`DynamicUser=`) would be nobody's the moment meshi is
   stopped, and then nobody could run a command on the database. Whoever is
@@ -1957,30 +3106,81 @@ follows no link in the place of one of its files.
 The database says which tables and which objects it holds. A meshi that
 knows less than that refuses to open it, instead of dropping fields it
 does not know; one that knows more brings it up to date when it opens
-it, in one transaction.
+it, in one transaction, and makes a copy of it first.
 
 - **The version of the tables** is the number of migrations
   (`version.go`). Change a table by adding a migration at the end. One
   that a release has run never changes.
-- **The version of the objects** (`objectVersion`). Raise it when a CRD
-  changes so that an older meshi would drop, misread or leave behind
-  something: a new kind (an older meshi would not delete its objects with
-  their owner), a new field, a new value of an enum, a wider range,
-  another meaning. A description, a narrower rule or a new default needs
-  no new number: defaults are applied when an object is read.
+- **The version of the objects.** It goes up by one when a CRD changes so
+  that an older meshi would drop, misread or leave behind something: a new
+  kind (an older meshi would not delete its objects with their owner), a
+  new field, a new value of an enum, a wider range, another meaning. A
+  description, a narrower rule or a new default needs no new number:
+  defaults are applied when an object is read. The first releases did not
+  keep to this: v0.1.0-rc.2 to v0.1.0-rc.4 all have objects of version 1,
+  and v0.1.0-rc.2 drops the fields that the later two have added.
 
-`TestObjectVersion` compares the CRDs with a recorded hash and fails
-when they change, until somebody has decided about the number; its
-message says how.
+**The copy** (`update.go`). The packages start a new version on the
+database by themselves, and people have to be able to go back. So before
+an update there is a copy beside the database,
+`<database>.for-<release>-<time>`, named for the newest release that opens
+it ([going back](install.md#update-and-go-back)). It is what `database
+backup` writes, and `database restore` takes it.
 
-Both numbers are 1 so far, so no meshi has changed the database of an
-older one yet. The release candidates before v0.1.0 keep the version of
-the objects at 1, new fields too: v0.1.0-rc.2 opens the database of a
-later candidate and drops at its first write of an object the fields it
-does not know, such as the decisions about the disks ([going
-back](install.md#update-and-go-back)). The first that does has to leave a copy beside it before:
-the package starts a new version on the database by itself, and people
-have to be able to go back. `TestNoRewrite` fails until that is there.
+- It is made while the transaction of the update has the lock on writing,
+  so it is the database that the update changes. It is whole and on the
+  disk under its name before the update is stored.
+- When it cannot be made, as on a full disk, there is no update: meshi
+  ends, says why, and the older version still opens the database.
+- An update that fails takes its copy away again, or a service that is
+  started again and again would fill the disk. A killed one leaves the
+  database as it was, or the updated one with its copy.
+- meshi deletes no copy of an update that went through, and never writes
+  over a file.
+
+**One step for each release.** Only what a release has written has to be
+told apart, so all changes between two releases share one number. The table
+`formats` in `version.go` has a line for each release: the two versions,
+the hash of its CRDs, the release before it, and its name. Before them is
+the line of these sources. Whether its version is released is in that line:
+
+- **It has no name of a release**: no release has written this version. A
+  change of the CRDs sets the hash in it anew. The number goes up only when
+  it is still that of the last release, and an older meshi would drop,
+  misread or leave behind something after this change.
+- **It has a name**: that line stays as it is, and the change puts a new one
+  in front of it, with the next number or the same.
+
+`TestObjectVersion` compares the CRDs with the hash of the first line. When
+they differ, it fails, says which of these cases it is, and prints the line
+to write. A release writes its name into the first line before its tag
+([releasing](development.md#releasing)); `TestFormats` fails in the
+release's own checks when it is not there.
+
+**When pull requests meet.** Every line is one line of the file, so git
+reports a conflict when two pull requests change the CRDs, or when a release
+came in between. Whoever resolves it takes the lines of `main`, runs the
+test again, and decides for all that has changed since the last release.
+Git takes any other resolution too, so the tests look for the wrong ones:
+
+- **The number was decided before a release that came in between.** That
+  release has the same number then, and would open the newer database. A
+  line names the release that it was decided after, and `TestObjectVersion`
+  fails when a newer one has a line.
+- **The line of a release has changed, or is lost.** A release writes its
+  line into `testdata/releases.txt` as well, which no other change touches.
+  `TestFormats` compares the two.
+- **Two lines have no name of a release.** `TestObjectVersion` says which
+  one is left over.
+
+Two builds of `main` between the same releases have the same number. The
+older one opens the database of the newer one, and drops the fields that it
+does not know.
+
+**With Kubernetes** there is nothing of this. The CRDs are the cluster's,
+and the API server drops what the installed ones lack when an object is
+written next. Going back means older CRDs, and what they drop is gone
+([CRDs and new fields](install.md#crds-and-new-fields)).
 
 ### Reads after writes
 
@@ -2018,7 +3218,7 @@ below runs: no cookie, no informer of the auth kinds, no object.
 | Package | Holds |
 |---|---|
 | `internal/auth/authz` | the principal (`user:<name>`, `token:<role>`, `proxy:<name>`, `anonymous`), the permissions and the four roles, grants per namespace, the rules for changing access, the `BindingAuthorizer` |
-| `internal/auth/token` | the shared tokens from their files (SHA-256 only, at least 32 characters, or a `sha256:` verifier), bearer token checks, the throttle per client address |
+| `internal/auth/token` | the shared tokens from their files or from [the database](#the-shared-tokens) (SHA-256 only, at least 32 characters, or a `sha256:` verifier), bearer token checks, the throttle per client address |
 | `internal/auth/config` | `auth.yaml` (kind `AuthConfig`): loading, validation, provider presets, the floors of the password policy; reread every 10 seconds |
 | `internal/auth/keyring` | the keyring of at most three keys, HKDF subkeys per purpose, the rotation |
 | `internal/auth/session` | `MeshiSession` records, the session cookie, the checks on every request, activity, the sealed login and step cookies, the clean-up |
@@ -2069,6 +3269,33 @@ Every request, on every path, passes in this order:
 
 In auth mode `none` step 7 makes every request `admin`'s, named by
 `--proxy-user-header` when a trusted proxy sends it.
+
+### Ready
+
+`/readyz` asks whether this process can serve people, and has the same
+checks on both ports (`internal/manager/readiness.go`):
+
+- **The probe port** is controller-runtime's. It runs the checks for each
+  request, waits for them without a limit, and names those that failed.
+- **The API port** is open to anybody, and a load balancer asks there, so
+  that the port that people use is the one that is asked. It answers `ok`
+  or `not ready`. All who ask within a second share one run of the checks,
+  and a caller who goes away does not end it. The request's context has no
+  say at all: Go ends it also for a client that has only closed its sending
+  side and waits for the answer. After 3 seconds the answer is `not ready`,
+  whatever still hangs, and no second run starts beside a run that does.
+- **The log** has each change, with the check and its cause. Requests to
+  `/readyz` are no errors in it, whatever they got.
+
+The checks ask for reads, not for writes. A replica that cannot write still
+shows everything to the shared tokens, and to a sign-in session until it
+ends. That is soon: the activity of a session is a write, so a session ends
+`sessions.idleTimeout` after the last one that could be stored, and there
+is no new one. If the replica said no, a full disk would take the UI and
+the API from everybody at once, and from the tokens too. Nor do the checks
+ask who leads. A replica that does not lead takes requests as the leader
+does, so it is ready too, and says so to systemd ([the
+service](#the-service)).
 
 ### Sessions across replicas
 
@@ -2158,7 +3385,7 @@ begins with a word is [a command](#the-commands), with flags of its own
 | `--default-sync-interval` | `15m` | an account's syncInterval when it sets none |
 | `--max-concurrent-operations` | `4` | host operation steps that run at once |
 | `--max-automatic-operations-per-account` | `2` | hosts of an account meshi acquires by itself at once, at least 1 ([the queue](#the-queue)) |
-| `--acquisition-for-new-accounts` | true | accounts created through the API or in the UI that do not say have `spec.acquisition.enabled`; not those of kubectl or the chart |
+| `--acquisition-for-new-accounts` | true | accounts created through the API or in the UI that do not say have `spec.acquisition.enabled`, and with an SSH key also `rescue.required`; not those of kubectl or the chart |
 | `--ump-storage` | `https://ump.zhurko.de/dl` | base URL of ump's storage, where the published OS profiles are read; `http` or `https`, without an `@` (a user or a password), `?` or `#` |
 | `--ump-rescue-version` | `2026.12.16` (`DefaultRescueVersion`) | the version of ump's rescue image an install loads; letters, digits, dots, hyphens and underscores, at most 64; its installer must run detached |
 | `--auth-mode` | `token` | `token` or `none` |
@@ -2178,16 +3405,28 @@ with `-ldflags -X`.
 
 - Unit tests next to the code: conversions, names, phase, parsers,
   handlers (controller-runtime's fake client), auth.
-- The tests that need a store run on both: envtest (a real
+- The tests that need a store run on each: envtest (a real
   kube-apiserver and etcd; `make envtest` downloads them with
-  setup-envtest) and [SQLite](#the-store-in-sqlite).
+  setup-envtest), [SQLite](#the-store-in-sqlite), and PostgreSQL, for which
+  `MESHI_TEST_POSTGRES` names a server.
   `internal/testenv` starts the one that `MESHI_TEST_STORE` selects, and
-  `make test` runs them on both. A test about Kubernetes itself skips on
-  SQLite and says why.
-- The store (`internal/sqlstore`): the contract on both stores, and on
-  SQLite alone what only a database has: versions, keys, the lock, a
-  process killed in the middle of its writes, a full disk, a damaged
-  row, slow and late watches, a backup while others write.
+  `make test` runs them on all that are there. A test about Kubernetes
+  itself skips on a database and says why.
+- The store (`internal/sqlstore`): the contract on each store, and on the
+  databases alone what only they have: versions, keys, a full disk, a
+  damaged row, slow and late watches; on SQLite also the lock, a process
+  killed in the middle of its writes or of an update, a database of
+  v0.1.0-rc.4, a backup while others write; on PostgreSQL also broken
+  connections, a COMMIT without an answer, a crash of the server, several
+  first starts at once, several processes that write and watch while one
+  of them is killed, stopped or cut off from the network in the middle of a
+  write, standbys that take over without the last writes, a backup that is put
+  back beneath a running meshi, an older and a newer meshi together, and a new
+  key that comes to several processes while they write. In `internal/manager`,
+  two meshis share the tokens on it while one of them is without the database
+  for a minute, which is longer than its sessions may be idle. Another one starts
+  with tokens that it cannot open. And a leak test looks for passwords, keys and
+  tokens in all that meshi says when everything fails.
 - The commands: each one on a stopped meshi and through the socket of a
   running one, in `internal/command`, and again with the real binary in
   `cmd/meshi`, where `database rotate-key` and `database restore` are
@@ -2208,7 +3447,9 @@ with `-ldflags -X`.
   `fakehetzner` passes a server's arm, resets and power on to the Machine
   a test gives it (`SetMachine`), `Options.Dial` the connections; ump's
   real providers talk to the fake APIs in between. Without a Machine the
-  fakes keep what a server runs themselves (`Booted`).
+  fakes keep what a server runs themselves (`Booted`). The Machine takes
+  keys only; the tests of `stay` put an SSH server before it that takes the
+  password which the provider gave out.
 - UI: Vitest and Testing Library for components; Playwright end to end
   against `hack/devserver` (with `--auth=all`: fake providers and local
   users, in Chromium, Firefox and WebKit).

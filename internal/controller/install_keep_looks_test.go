@@ -39,6 +39,26 @@ func (d *rescueHost) through(wrap func(way dialer) dialer) {
 	d.restart()
 }
 
+// hides has every connection to the server fail with err while hidden says so,
+// which goes by the system that the server runs. That one can change while a
+// connection is made, so it is asked before and after.
+func (d *rescueHost) hides(hidden func() bool, err error) {
+	d.t.Helper()
+	d.through(func(way dialer) dialer {
+		return func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if hidden() {
+				return nil, dialError(network, err)
+			}
+			conn, failed := way(ctx, network, addr)
+			if failed == nil && hidden() {
+				_ = conn.Close()
+				return nil, dialError(network, err)
+			}
+			return conn, failed
+		}
+	})
+}
+
 func dialError(network string, err error) error {
 	return &net.OpError{Op: "dial", Net: network, Err: err}
 }

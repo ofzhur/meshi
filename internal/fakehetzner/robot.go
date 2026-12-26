@@ -54,6 +54,9 @@ type RobotServer struct {
 	// Power is the operating status GET /reset/{number} reports:
 	// running (when empty) or shut off.
 	Power string
+	// NoStatus: Robot does not tell the operating status ("not supported"),
+	// as with some servers.
+	NoStatus bool
 	// ResetTypes are the reset types the server takes; sw, hw, man,
 	// power and power_long when empty.
 	ResetTypes []string
@@ -505,7 +508,8 @@ func (r *Robot) listResets(w http.ResponseWriter) {
 // down) and one that is off on; a long press (power_long) switches it
 // off; a software or hardware reset reboots a running server and does
 // nothing to one that is off. A server that boots starts its rescue system
-// once when it is armed, else its disks.
+// once when it is armed, which uses the arming up, else its disks. A server
+// whose system ignores the button (IgnoreButton) runs on.
 func (r *Robot) reset(w http.ResponseWriter, req *http.Request, number string) {
 	s := r.lookup(w, number)
 	if s == nil {
@@ -519,7 +523,7 @@ func (r *Robot) reset(w http.ResponseWriter, req *http.Request, number string) {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"reset": map[string]any{
 			"server_ip": s.IPv4, "server_ipv6_net": s.IPv6Net, "server_number": s.Number,
-			"type": s.ResetTypes, "operating_status": s.operatingStatus(),
+			"type": s.ResetTypes, "operating_status": s.told(),
 		}})
 	case http.MethodPost:
 		typ := req.PostForm.Get("type")
@@ -537,7 +541,9 @@ func (r *Robot) reset(w http.ResponseWriter, req *http.Request, number string) {
 		}
 		switch typ {
 		case "power":
-			s.setPower(!s.on())
+			if !s.on() || !s.boots.ignores {
+				s.setPower(!s.on())
+			}
 		case "power_long":
 			s.setPower(false)
 		case "sw", "hw":

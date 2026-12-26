@@ -92,11 +92,13 @@ function DialogInner({
     if (!d) return;
     const previous = document.activeElement as HTMLElement | null;
     if (!d.open) d.showModal();
-    // Focus the first field, else the dialog itself (not the close button).
-    const first =
-      d.querySelector<HTMLElement>('[data-autofocus]') ??
-      d.querySelector<HTMLElement>('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea, select');
-    (first ?? d).focus();
+    // Focus what the dialog chose, else the first field, else the dialog itself
+    // (not the close button). A long dialog may have that field at its end, below
+    // what is to be read first: it scrolls once somebody types, or goes on with Tab.
+    const chosen = d.querySelector<HTMLElement>('[data-autofocus]');
+    const first = d.querySelector<HTMLElement>('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea, select');
+    if (chosen) chosen.focus();
+    else (first ?? d).focus({ preventScroll: true });
     const onCancel = (e: Event) => {
       e.preventDefault();
       if (!busyRef.current) onCloseRef.current();
