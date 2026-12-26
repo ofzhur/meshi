@@ -36,12 +36,15 @@ import {
   totalDiskBytes,
 } from '../../lib/format';
 import { disksVersion } from '../../lib/disks';
-import { installCancelLabel, installCancelSentence, installKeeps, writtenBefore } from '../../lib/install';
+import { installCancelLabel, installCancelSentence, installKeeps, installStaysThere, writtenBefore } from '../../lib/install';
 import { LOGIN_HELP, LOGIN_MISSING, loginProblem, loginText, noLoginText, removeLoginProblem } from '../../lib/login';
 import { useMultiNamespace } from '../../lib/namespace';
 import { ispPriceText } from '../../lib/price';
+import { busyProblem } from '../../lib/power';
 import { groupPTRs } from '../../lib/rdns';
-import { ACTION_LABEL, isCancellable, isOperationActive, stepsActive, stepText } from '../../lib/status';
+import { CANCELLED_RETURN, isReturn } from '../../lib/returns';
+import { shutdownCancelSentence } from '../../lib/shutdown';
+import { ACTION_LABEL, isCancellable, isOperationActive, stepLabel, stepsActive, stepText } from '../../lib/status';
 import { cn } from '../../lib/util';
 import { InstallEnd, InstallProgress } from './InstallProgress';
 import { LoginDialog } from './LoginDialog';
@@ -49,6 +52,7 @@ import { PriceDialog } from './PriceDialog';
 import { RefusedInspect } from './RefusedInspect';
 import { RemoveLoginDialog } from './RemoveLoginDialog';
 import { ReverseDNSDialog } from './ReverseDNSDialog';
+import { ShutdownEnd } from './ShutdownEnd';
 import { SinceDialog } from './SinceDialog';
 
 function Sub({ icon, children }: { icon: ReactNode; children: ReactNode }) {
@@ -181,7 +185,7 @@ function HardwareBody({ hw, kind }: { hw: Hardware; kind: string }) {
   const machine = machineFacts(hw);
   return (
     <div className="space-y-5">
-      <div className="grid gap-5 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
         <div>
           <Sub icon={<Cpu className="size-3.5" />}>Processor and memory</Sub>
           <DefinitionList
@@ -330,9 +334,6 @@ function HardwareBody({ hw, kind }: { hw: Hardware; kind: string }) {
   );
 }
 
-/** Why the reverse DNS buttons are off while an operation runs, as the host's action buttons are. */
-const OPERATION_RUNNING = 'An operation is running on this host';
-
 /**
  * The reverse DNS name of an address under it, and for those who may set
  * it a pencil that opens the dialog. notRead: meshi has not read the
@@ -343,13 +344,14 @@ function PTRLine({
   name,
   notRead = false,
   onEdit,
-  busy = false,
+  busy,
 }: {
   address: string;
   name: string | undefined;
   notRead?: boolean;
   onEdit?: () => void;
-  busy?: boolean;
+  /** Why the buttons are off while another operation waits or runs. */
+  busy?: string | undefined;
 }) {
   return (
     <span className="flex flex-wrap items-center gap-1 text-xs text-muted" data-testid="ptr" data-address={address}>
@@ -362,7 +364,7 @@ function PTRLine({
         <span className="text-subtle">none</span>
       )}
       {onEdit && (
-        <EditButton label={`Edit the reverse DNS of ${address}`} onClick={onEdit} disabledReason={busy ? OPERATION_RUNNING : undefined} />
+        <EditButton label={`Edit the reverse DNS of ${address}`} onClick={onEdit} disabledReason={busy} />
       )}
     </span>
   );
@@ -376,7 +378,7 @@ function AddressValue({
   notRead = false,
   onEdit,
   onAdd,
-  busy = false,
+  busy,
 }: {
   value: string;
   what: string;
@@ -384,7 +386,8 @@ function AddressValue({
   notRead?: boolean;
   onEdit?: (address: string) => void;
   onAdd?: () => void;
-  busy?: boolean;
+  /** Why the buttons are off while another operation waits or runs. */
+  busy?: string | undefined;
 }) {
   return (
     <div className="grid gap-0.5">
@@ -412,8 +415,8 @@ function AddressValue({
             size="sm"
             variant="ghost"
             className="-ml-2"
-            disabled={busy}
-            title={busy ? OPERATION_RUNNING : undefined}
+            disabled={busy !== undefined}
+            title={busy}
             onClick={onAdd}
           >
             Add a reverse DNS entry
@@ -449,7 +452,7 @@ export function OverviewPanel({
   const notRead = host.reverseDNS.length === 0;
   // As the host's action buttons: off while an operation runs (the API
   // would refuse the request).
-  const busy = isOperationActive(host.lastOperation?.state);
+  const busy = busyProblem(host);
   const onEdit = canSetRDNS ? (address: string) => setRDNS(address) : undefined;
   return (
     <Panel title="Server" data-testid="overview-panel">
@@ -565,7 +568,7 @@ export function ProviderDetailsPanel({ host }: { host: HostDetail }) {
       {host.details.length === 0 ? (
         <p className="text-sm text-muted">Not read yet. Refresh reads the provider&apos;s details.</p>
       ) : (
-        <div className="grid gap-5 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
           {host.details.map((section) => (
             <section key={section.name} aria-label={section.name}>
               <h3 className="mb-2 text-xs font-semibold tracking-wide text-muted uppercase">{section.name}</h3>
@@ -739,8 +742,9 @@ export function InspectionPanel({ host, canOperate, canUpdate }: { host: HostDet
  * permission in the host's namespace). An install shows where it is
  * and how it ended with the host's detail (detail), and offers the next
  * step to a principal with hosts.operate and hosts.install (canInstall).
- * Where an earlier install wrote to the disks, cancelling one before
- * its line brings no old system back either, and it says so.
+ * Where an earlier install wrote to the disks, or the server was in the
+ * rescue system before, or may have been, cancelling one before its line
+ * brings no old system back either, and it says so.
  */
 export function OperationStrip({
   host,
@@ -760,12 +764,18 @@ export function OperationStrip({
   const disks = useHostDisks(host.namespace, host.name, install ? disksVersion(install) : null);
   const before = install ? writtenBefore(install, op.id, disks.data?.written) : false;
   const keeps = install ? installKeeps(install, op, disks.data?.decision) : false;
+  const waited = install ? installStaysThere(install, op, keeps) : false;
   const took = formatDuration(op.startedAt, op.finishedAt);
   const step = stepText(op);
   const announced = `Last operation ${ACTION_LABEL[op.action] ?? op.action}: ${op.state}${step ? `, ${step}` : ''}${op.message ? `. ${op.message}` : ''}`;
   // The operation the user chose to cancel, as it was then: the strip
   // follows the host, the dialog stays with that operation.
   const [cancelling, setCancelling] = useState<Operation | null>(null);
+  let cancelExtra = '';
+  if (cancelling && cancelling.state !== 'Pending') {
+    if (install && cancelling.action === 'install') cancelExtra = installCancelSentence(op, before, keeps, waited, install.rescue?.state === 'Ready');
+    else if (detail && cancelling.id === op.id) cancelExtra = shutdownCancelSentence(op, detail);
+  }
   return (
     <div
       data-testid="last-operation"
@@ -785,17 +795,18 @@ export function OperationStrip({
       <span className="font-medium text-muted">Last operation</span>
       <OperationBadge op={op} />
       <span className="text-muted">
-        requested by {op.requestedBy || 'unknown'} <RelativeTime time={op.requestedAt} />
+        requested by {op.requestedBy || 'unknown'}
+        {op.reason === 'restarted' && ', as the server restarted while it waited,'} <RelativeTime time={op.requestedAt} />
       </span>
       {took && <span className="text-muted">took {took}</span>}
       {step && (
-        <span data-testid="operation-step" className="font-medium text-fg">
+        <span data-testid="operation-step" className="font-medium text-fg" title={op.step}>
           {step}
         </span>
       )}
       {canCancel && isCancellable(op) && (
         <Button size="sm" variant="ghost" className="ml-auto" icon={<CircleStop className="size-3.5" />} onClick={() => setCancelling(op)}>
-          {install && op.state !== 'Pending' ? installCancelLabel(op, before) : 'Cancel…'}
+          {install && op.state !== 'Pending' ? installCancelLabel(op, before, waited) : 'Cancel…'}
         </Button>
       )}
       {install && stepsActive(op) && <InstallProgress host={install} op={op} before={before} keeps={keeps} />}
@@ -811,12 +822,13 @@ export function OperationStrip({
       )}
       {install && <InstallEnd host={install} op={op} canInstall={canInstall} />}
       {detail && op.action === 'inspect' && <RefusedInspect host={detail} op={op} />}
+      {detail && op.action === 'acquire-rescue' && <ShutdownEnd host={detail} op={op} />}
       {cancelling && (
         <CancelOperationDialog
           host={host}
           op={cancelling}
           live={op}
-          extra={install && cancelling.action === 'install' && cancelling.state !== 'Pending' ? installCancelSentence(op, before, keeps) : ''}
+          extra={cancelExtra}
           onClose={() => setCancelling(null)}
         />
       )}
@@ -887,17 +899,18 @@ function CancelOperationDialog({
       ) : (
         <>
           <p>
-            {label} stops after its current step{op.step ? ` (${op.step})` : ''} and runs its cleanup: meshi undoes what the steps
+            {label} stops after its current step{op.step ? ` (${stepLabel(op)})` : ''} and runs its cleanup: meshi undoes what the steps
             that started left behind. The operation then ends as failed, with what the cleanup did in its message.
           </p>
           <p>The step under way is not interrupted, and the cleanup cannot be cancelled.</p>
           {extra && (
-            <p className="font-medium" data-testid="cancel-install">
+            <p className="font-medium" data-testid={`cancel-${op.action}`}>
               {extra}
             </p>
           )}
         </>
       )}
+      {isReturn(op) && <p data-testid="cancel-return">{CANCELLED_RETURN}</p>}
       {changed && (
         <p data-testid="cancel-changed" className="text-amber-700 dark:text-amber-300">
           {changed}

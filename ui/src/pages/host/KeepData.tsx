@@ -16,7 +16,8 @@ import { cn } from '../../lib/util';
  * possible on this server, in ump's words. plan is that of the choice as
  * it starts, null while it is asked for; now the one of what is chosen,
  * null while something else is. A volume group is named only where all of it
- * but the old root stays.
+ * but the old root stays. there says why no install that keeps the data starts in
+ * the rescue system that the server is in, and what to do; '' where one can.
  */
 export function KeepHelp({
   survey,
@@ -24,12 +25,14 @@ export function KeepHelp({
   plan,
   now,
   error,
+  there,
 }: {
   survey: DiskSurvey;
   keep: DiskWishKeep;
   plan: DiskPlan | null;
   now: DiskPlan | null;
   error: string | null;
+  there: string;
 }) {
   if (error) return <>Could not ask whether its data can be kept: {error}</>;
   if (!plan) return <>Asking whether its data can be kept…</>;
@@ -41,8 +44,20 @@ export function KeepHelp({
       </>
     );
   }
+  const notThere = there !== '' && (
+    <span className="mt-1 block text-amber-800 dark:text-amber-200" data-testid="keep-not-there">
+      The server is in the rescue system, and an install that keeps its data cannot start there: {there}.
+    </span>
+  );
   const system = keep.keepRoot ? "The old system's files move to a folder of the new one." : 'The old root is formatted.';
-  if (keep.format.length > 0) return <>{system} What you chose to erase is formatted. Everything else stays and is mounted where it was.</>;
+  if (keep.format.length > 0) {
+    return (
+      <>
+        {system} What you chose to erase is formatted. Everything else stays and is mounted where it was.
+        {notThere}
+      </>
+    );
+  }
   const root = oldRoot(now ?? plan, keep);
   const gone = new Set((now ?? plan).gone.map((i) => i.key));
   const groups = survey.groups.filter((g) => g.kind === 'lvm' && !g.members.some((m) => m !== root && gone.has(m)));
@@ -56,6 +71,7 @@ export function KeepHelp({
         </span>
       ))}
       {groups.length > 0 && (groups.length > 1 ? ` with their ${volumes}` : ` and its ${volumes}`)} stay and are mounted where they were.
+      {notThere}
     </>
   );
 }

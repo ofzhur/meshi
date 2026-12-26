@@ -1,0 +1,44 @@
+name: Test run
+on:
+  push:
+    branches: ["wip/**"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+    working-directory: meshi
+jobs:
+  test:
+    name: go test
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: meshi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: |
+            meshi/go.sum
+            meshi/go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v4.3.3
+      - name: go test
+        run: |
+          store=$(cat .wip-store); eval "set -- $(cat .wip-args)"
+          if [ "$store" = envtest ]; then make envtest >/dev/null; export KUBEBUILDER_ASSETS=$(ls -d "$PWD"/bin/k8s/*/ | head -1); KUBEBUILDER_ASSETS=${KUBEBUILDER_ASSETS%/}; fi
+          export MESHI_TEST_STORE=$store KUBECONFIG=/dev/null
+          pg=$(cat .wip-pg)
+          if [ -n "$pg" ]; then
+            docker run -d --name pg -e POSTGRES_PASSWORD=meshi-test -p 127.0.0.1:5432:5432 "postgres:$pg-trixie" >/dev/null
+            for i in $(seq 1 60); do docker exec pg pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 1; done
+            docker exec pg psql -h 127.0.0.1 -U postgres -Atc 'select version()'
+            export MESHI_TEST_POSTGRES='postgres://postgres:meshi-test@127.0.0.1:5432/postgres?sslmode=disable'
+          fi
+          echo "==== go test begins"
+          go test -count=1 "$@" 2>&1 || s=$?
+          echo "==== go test ends: exit ${s:-0}"; exit 0

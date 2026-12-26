@@ -81,7 +81,8 @@ func Run(ctx context.Context, cfg *rest.Config, opts Options) error {
 }
 
 // New builds meshi's manager with everything registered; Start runs it.
-// ctx bounds the API's event source (cancel it when the manager stops).
+// ctx bounds the API's event source and the checks that it asks for /readyz
+// (cancel it when the manager stops).
 //
 // In auth mode token with --auth-config, New also makes the sign-in
 // (authStack), which watches the users, role bindings and sessions in
@@ -160,8 +161,9 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
 		return nil, fmt.Errorf("adding the liveness check: %w", err)
 	}
-	if err := mgr.AddReadyzCheck("ping", healthz.Ping); err != nil {
-		return nil, fmt.Errorf("adding the readiness check: %w", err)
+	ready := newReadiness(ctx, mgr, log.WithName("readiness"))
+	if err := ready.add("ping", healthz.Ping); err != nil {
+		return nil, err
 	}
 	// The cache check leaves out the sign-in kinds: their informers start
 	// when sign-in sessions do, which may be long after the replica is
@@ -170,8 +172,8 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 	if sysCache != nil {
 		synced = sysCache.main
 	}
-	if err := mgr.AddReadyzCheck("cache", cacheSynced(synced)); err != nil {
-		return nil, fmt.Errorf("adding the cache readiness check: %w", err)
+	if err := ready.add("cache", cacheSynced(synced)); err != nil {
+		return nil, err
 	}
 
 	// The audit log is always on (docs/design.md, "Audit"): in auth mode
@@ -217,10 +219,11 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		Client:              mgr.GetClient(),
 		APIReader:           mgr.GetAPIReader(),
 		Events:              events,
+		Ready:               ready.answer,
 		BindAddress:         opts.APIBindAddress,
 		AuthMode:            opts.AuthMode,
 		TokensDir:           opts.TokensDir,
-		TokenFiles:          opts.tokenSource(),
+		TokenFiles:          opts.tokenSource(mgr.GetAPIReader()),
 		AllowedHosts:        opts.AllowedHosts,
 		TrustedProxies:      opts.TrustedProxies,
 		ProxyUserHeader:     opts.ProxyUserHeader,
@@ -239,12 +242,14 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		AcquisitionForNewAccounts: opts.AcquisitionForNewAccounts,
 	}
 	var stack *authStack
+	var authReady healthz.Checker // nil: there is no auth.yaml to wait for
 	switch {
 	case opts.signInPossible():
 		if stack, err = newAuthStack(mgr, opts, rec, log.WithName("auth")); err != nil {
 			return nil, fmt.Errorf("setting up the sign-in: %w", err)
 		}
 		stack.apiOptions(&apiOpts)
+		authReady = stack.ready
 	case opts.AuthConfig != "":
 		// Auth mode none takes allowedHosts, trustedProxies and the audit
 		// settings of auth.yaml; it serves no sign-in.
@@ -255,6 +260,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 			return nil, fmt.Errorf("adding the auth configuration's watcher to the manager: %w", err)
 		}
 		apiOpts.AuthConfig = w
+		authReady = configLoaded(w)
 	}
 	srv, err := apiserver.New(apiOpts)
 	if err != nil {
@@ -263,16 +269,16 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 	if err := mgr.Add(srv); err != nil {
 		return nil, fmt.Errorf("adding the API server to the manager: %w", err)
 	}
-	if err := mgr.AddReadyzCheck("api", apiListening(srv)); err != nil {
-		return nil, fmt.Errorf("adding the API readiness check: %w", err)
+	if err := ready.add("api", apiListening(srv)); err != nil {
+		return nil, err
 	}
-	if stack != nil {
-		if err := mgr.AddReadyzCheck("auth", stack.ready); err != nil {
-			return nil, fmt.Errorf("adding the sign-in readiness check: %w", err)
+	if authReady != nil {
+		if err := ready.add("auth", authReady); err != nil {
+			return nil, err
 		}
 	}
 	if opts.database != nil {
-		if err := addDatabase(mgr, opts, srv, stack, rec, log); err != nil {
+		if err := addDatabase(mgr, opts, ready, srv, stack, rec, log); err != nil {
 			return nil, err
 		}
 	}
@@ -327,12 +333,24 @@ func podNamespace() (string, error) {
 	return ns, nil
 }
 
-// apiListening is a readiness check that passes once the API server
+// apiListening is a readiness check that passes while the API server
 // listens.
 func apiListening(srv *apiserver.Server) healthz.Checker {
 	return func(*http.Request) error {
-		if srv.Addr() == nil {
-			return errors.New("the API server does not listen yet")
+		if !srv.Listening() {
+			return errors.New("the API server does not listen")
+		}
+		return nil
+	}
+}
+
+// configLoaded is a readiness check that passes once auth.yaml has been
+// read. Before that a proxy that only the file trusts is a stranger: what
+// its people do would be in the audit log as anonymous.
+func configLoaded(w *config.Watcher) healthz.Checker {
+	return func(*http.Request) error {
+		if !w.Loaded() {
+			return errors.New("auth.yaml has not been read yet")
 		}
 		return nil
 	}

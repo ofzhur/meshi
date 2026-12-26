@@ -78,6 +78,11 @@ export function describeEntry(e: HistoryEntry): { text: string; detail: string; 
     case 'Installed':
       // The message names the system, the host name, the profile and the host key.
       return { text: `Installed${e.by ? `, asked by ${e.by}` : ''}`, detail: e.message, failed: false };
+    // The message says how; where nobody asked for it, by is empty.
+    case 'InRescue':
+      return { text: `In the rescue system${e.by ? `, asked by ${e.by}` : ''}`, detail: e.message, failed: false };
+    case 'LeftRescue':
+      return { text: `Left the rescue system${e.by ? `, asked by ${e.by}` : ''}`, detail: e.message, failed: false };
   }
   // A type of a later meshi.
   return { text: e.type, detail: e.message, failed: false };

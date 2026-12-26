@@ -777,6 +777,20 @@ roleBindings:
 	m.checkTokenWorks()
 }
 
+// TestConfigLoaded: in auth mode none meshi is not ready before it has read
+// auth.yaml.
+func TestConfigLoaded(t *testing.T) {
+	w := config.NewWatcher(filepath.Join(t.TempDir(), "auth.yaml"), config.WatcherOptions{})
+	check := configLoaded(w)
+	if check(nil) == nil {
+		t.Error("ready before auth.yaml was read")
+	}
+	w.Reload(t.Context())
+	if err := check(nil); err != nil {
+		t.Errorf("not ready after auth.yaml was read: %v", err)
+	}
+}
+
 // TestAuthModeNone: auth mode none takes trustedProxies from
 // --auth-config and the person's name from --proxy-user-header into the
 // audit log; it mounts no sign-in route and watches no auth kind.
@@ -823,6 +837,11 @@ func TestAuthModeNone(t *testing.T) {
 		}
 		return nil
 	})
+
+	// Ready includes that auth.yaml has been read: only it trusts the proxy.
+	if code, body, _ := get("http://"+healthAddr+"/readyz/auth", ""); code != http.StatusOK {
+		t.Errorf("the readiness check of auth.yaml: %d %s", code, body)
+	}
 
 	api := "http://" + apiAddr
 	if code, body, _ := get(api+"/api/v1/auth/methods", ""); code != http.StatusNotFound {

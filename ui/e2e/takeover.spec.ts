@@ -39,6 +39,11 @@ async function firstDay(request: APIRequestContext) {
   const enabledSince = async () => (await read<{ acquisition: { enabledSince: string | null } | null }>(request, ACCOUNT_API)).acquisition?.enabledSince ?? null;
   await set({ acquisition: { enabled: false } });
   await expect.poll(enabledSince, { timeout: OPERATION_TIMEOUT }).toBeNull();
+  // The API says so at once. The sync that turns it off comes after that, and
+  // would make a host anew that is gone by then: as one that waits for nobody.
+  for (const h of [SHOP_WEB, SHOP_DB]) {
+    await expect.poll(async () => (await read<HostAnswer>(request, hostAPI(h))).acquisition.state, { timeout: OPERATION_TIMEOUT }).toBe('notRequired');
+  }
   await set({ paused: true });
   for (const h of [SHOP_WEB, SHOP_DB]) {
     if ((await read<HostAnswer>(request, hostAPI(h))).hold) {

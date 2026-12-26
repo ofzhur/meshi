@@ -70,9 +70,10 @@ func (r *AccountReconciler) markUnlisted(ctx context.Context, acct *v1alpha1.Mes
 	}
 	now := r.now()
 	var change phaseChange
-	err := patchStatus(ctx, arrivalPatcher(r.patcher(), acct), h, func(h *v1alpha1.MeshiHost) {
+	phases := phasesOf(r.Client, h)
+	err := patchStatus(ctx, phases.with(arrivalPatcher(r.patcher(), acct)), h, func(h *v1alpha1.MeshiHost) {
 		syncAcquired(h, acct, r.Options, now)
-		change = setPhase(h, now)
+		change = phases.setPhase(h, now)
 	})
 	if err != nil {
 		return arrivalError(err)

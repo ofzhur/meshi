@@ -32,6 +32,9 @@ const (
 	maxHistoryBy        = 256
 	maxHistoryAction    = 32
 	maxHistoryOperation = 64
+	// maxReason is the longest reason of an operation that meshi asked for by
+	// itself.
+	maxReason = 64
 )
 
 // phaseChange is a change of a host's phase; zero when it did not change.
@@ -52,7 +55,9 @@ func (c phaseChange) restored() bool {
 // archived, a Restored entry when the archive is removed, a Phase entry
 // for the other changes, except those to and from Missing, which the
 // sync's Missing and Listed entries tell. A host's first phase is no
-// change. It seeds the history of a host that has none.
+// change. It seeds the history of a host that has none. The writes of the
+// controllers go through phaseWriter.setPhase, which brings the condition in
+// line that the phase follows.
 //
 // It runs inside patchStatus's mutate, which may run again on a fresh
 // copy after a conflict: it decides from the host it is given only.
@@ -79,7 +84,10 @@ func setPhase(h *v1alpha1.MeshiHost, now time.Time) phaseChange {
 		v1alpha1.AppendHistory(h, v1alpha1.HistoryEntry{Time: at, Type: v1alpha1.HistoryRestored, Phase: to})
 	case to == v1alpha1.HostMissing, from == v1alpha1.HostMissing:
 	default:
-		v1alpha1.AppendHistory(h, v1alpha1.HistoryEntry{Time: at, Type: v1alpha1.HistoryPhase, Phase: to})
+		// a server that answers now and then would fill the history
+		if e := (v1alpha1.HistoryEntry{Time: at, Type: v1alpha1.HistoryPhase, Phase: to}); !repeatsWaiting(h, e) {
+			v1alpha1.AppendHistory(h, e)
+		}
 	}
 	return phaseChange{from: from, to: to}
 }
@@ -114,6 +122,9 @@ func recordOperation(h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, st
 	e, ok := operationEntry(opReq, state, msg, now)
 	if !ok || repeatsAutomaticFailure(h.Status.History, e) {
 		return false
+	}
+	if op := h.Status.LastOperation; op != nil && op.ID == opReq.ID {
+		e.StartedAt = op.StartedAt.DeepCopy()
 	}
 	v1alpha1.AppendHistory(h, e)
 	return true

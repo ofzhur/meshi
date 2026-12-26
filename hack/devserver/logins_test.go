@@ -27,8 +27,8 @@ import (
 	"github.com/ofzhur/meshi/internal/sshkey"
 )
 
-// startTestSSH starts the SSH servers of the existingServers and the
-// takeoverServers until the test ends.
+// startTestSSH starts the SSH servers of the existingServers, the
+// takeoverServers and the rescueServers until the test ends.
 func startTestSSH(t *testing.T) *sshServers {
 	t.Helper()
 	s, err := startSSH(t.TempDir())
@@ -40,6 +40,9 @@ func startTestSSH(t *testing.T) *sshServers {
 		t.Fatal(err)
 	}
 	if err := s.startTakeover(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.startRescue(newExistingRobot(rescueServers()), key); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

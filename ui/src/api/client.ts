@@ -179,6 +179,7 @@ export function hostsQuery(filters: HostFilters): string {
   list('power', filters.power);
   list('acquisition', filters.acquisition);
   list('disks', filters.disks);
+  list('rescue', filters.rescue);
   one('q', filters.q);
   one('selector', filters.selector);
   const s = p.toString();
@@ -409,6 +410,10 @@ export class ApiClient {
   cancelOperation(namespace: string, name: string, id: string) {
     return this.request<OperationAnswer>('DELETE', `/hosts/${seg(namespace)}/${seg(name)}/actions/${seg(id)}`);
   }
+  /** Withdraws a request that waits; an operation that has begun meanwhile goes on, and this is refused (409). */
+  withdrawOperation(namespace: string, name: string, id: string) {
+    return this.request<OperationAnswer>('DELETE', `/hosts/${seg(namespace)}/${seg(name)}/actions/${seg(id)}?waiting=true`);
+  }
   /** Archives a host, with an optional reason. */
   archiveHost(namespace: string, name: string, reason: string) {
     return this.request<HostDetail>('POST', `/hosts/${seg(namespace)}/${seg(name)}/archive`, { reason });
@@ -441,9 +446,13 @@ export class ApiClient {
   syncAccount(namespace: string, name: string) {
     return this.request<Account>('POST', `/accounts/${seg(namespace)}/${seg(name)}/sync`);
   }
-  /** Makes a new SSH key for the account in its Secret <name>-ssh. */
-  newSSHKey(namespace: string, name: string) {
-    return this.request<Account>('POST', `/accounts/${seg(namespace)}/${seg(name)}/ssh-key`);
+  /**
+   * Makes a new SSH key for the account in its Secret <name>-ssh. force does so
+   * although servers wait in the rescue system, which go on letting the old one
+   * in.
+   */
+  newSSHKey(namespace: string, name: string, force = false) {
+    return this.request<Account>('POST', `/accounts/${seg(namespace)}/${seg(name)}/ssh-key`, force ? { force } : undefined);
   }
 
   /** The OS profiles of your own, of a namespace or of all. */

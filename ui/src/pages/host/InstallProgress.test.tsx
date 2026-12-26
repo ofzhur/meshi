@@ -7,7 +7,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { DiskPlanRequest, HostDetail, HostInstall, Operation, Permission, Session } from '../../api/types';
 import { START_ORDER_HELP } from '../../lib/install';
-import { newHostKeyLabel } from '../../lib/rescue';
+import { FIRST_HOST_KEY_LABEL } from '../../lib/rescue';
 import { installEntry, looked } from '../../test/fixtures';
 import { createMockState, mutations, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { mockDecision, mockPlan, noteDisks } from '../../test/mockDisks';
@@ -231,7 +231,7 @@ describe('how an installation ends', () => {
     const button = await within(screen.getByTestId('install-end')).findByRole('button', { name: 'Install again…' });
     await waitFor(() => expect(button).toBeDisabled());
     expect(screen.getByTestId('install-end-problem')).toHaveTextContent(
-      `Hetzner Cloud reports no host key for its rescue system: ${words} "${newHostKeyLabel(false)}" in the account's SSH settings`,
+      `Hetzner Cloud reports no host key for its rescue system: ${words} "${FIRST_HOST_KEY_LABEL}" in the account's settings`,
     );
   });
 

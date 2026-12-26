@@ -86,8 +86,8 @@ const (
 	// it also archives and restores hosts, and, with hosts.operate, sets
 	// their reverse DNS (the action set-rdns), accepts hosts that are not
 	// acquired (the action accept), acquires them through the rescue
-	// system (the action acquire-rescue) and leaves servers alone (the
-	// action hold).
+	// system, or leaves their servers there (the action acquire-rescue),
+	// and leaves servers alone (the action hold).
 	HostsUpdate Permission = "hosts.update"
 	// AccountsSync asks for an account's sync.
 	AccountsSync Permission = "accounts.sync"

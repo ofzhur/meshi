@@ -13,10 +13,13 @@ import { useToast } from '../../components/ui/toast-context';
 import { hostTitle } from '../../lib/host';
 import { LOGIN_HELP, loginProblem, onlyPasswordKeptBack } from '../../lib/login';
 import { beforeStep, NEXT_STEP_PLACE } from '../../lib/phaseWords';
-import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
+import { busyProblem } from '../../lib/power';
+import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
+import { rescueRequired } from '../../lib/waiting';
 import { AcceptDialog } from './AcceptDialog';
 import { LoginDialog } from './LoginDialog';
 import { HoldDialog } from './HoldPanels';
+import { MakeReady } from './MakeReady';
 
 const STEP = {
   look: {
@@ -37,6 +40,14 @@ const INSTEAD_HELP = {
   accept: 'meshi logs in over IPv4 only, so it cannot look at this server. Accept takes the server as it is.',
 } as const;
 
+/** The same in an account that requires the rescue system, where being taken is not enough. */
+const REQUIRED_HELP = {
+  decide:
+    "Made ready, it waits in the ISP's rescue system: meshi has it shut down and starts it there. Whatever runs on it stops, and its disks stay as they are. A server that is left alone stays as it is: nothing is installed on it, and no cluster claims it.",
+  accept:
+    'meshi needs an IPv4 address to look at a server, and to have it wait in the rescue system. So this one is never Available while its account requires that: leave it alone.',
+} as const;
+
 /** What helps where the message says that the step's own action cannot work; null where it can. */
 function instead(host: HostDetail, account: Account | undefined): keyof typeof INSTEAD_HELP | null {
   // Without an address no login helps.
@@ -49,8 +60,9 @@ function instead(host: HostDetail, account: Account | undefined): keyof typeof I
  * What a person does next with a server that was there when its account's
  * acquisition was turned on, below the host's title: look at it, then
  * take it or leave it alone. Without a login that can work, the server's
- * own comes first; a server that meshi cannot reach is accepted as it is.
- * Nothing for every other host.
+ * own comes first; a server that meshi cannot reach is accepted as it is. In an
+ * account that requires the rescue system, taking it is making it ready there,
+ * and one that meshi cannot reach can only be left alone. Nothing for every other host.
  */
 export function NextStep({ host }: { host: HostDetail }) {
   const { can } = useAuth();
@@ -60,9 +72,13 @@ export function NextStep({ host }: { host: HostDetail }) {
   const way = instead(host, accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account));
   const canOperate = can('hosts.operate', host.namespace);
   const canUpdate = can('hosts.update', host.namespace);
-  const busyReason = isOperationActive(host.lastOperation?.state) ? 'An operation is running on this host' : undefined;
+  const busyReason = busyProblem(host);
+  const holdReason = busyProblem(host, true);
   const loginReason = loginProblem(host);
   const { message } = host.acquisition;
+  const required = rescueRequired(host);
+  const makeReady = required && step === 'decide' && way !== 'accept';
+  const help = way === 'accept' && required ? REQUIRED_HELP.accept : makeReady ? REQUIRED_HELP.decide : way ? INSTEAD_HELP[way] : step && STEP[step].help;
   // A dialog stays, whatever becomes of the host meanwhile: somebody types in it.
   if (!step && !dialog) return null;
   return (
@@ -74,15 +90,18 @@ export function NextStep({ host }: { host: HostDetail }) {
           role="group"
           aria-label="Next step"
           data-testid="next-step"
-          className="mt-3 scroll-mt-36 rounded-lg border border-accent/30 bg-accent-soft/50 px-3 py-2 text-sm md:scroll-mt-20"
+          className="mt-3 scroll-mt-52 rounded-lg border border-accent/30 bg-accent-soft/50 px-3 py-2 text-sm md:scroll-mt-28 xl:scroll-mt-20"
         >
           <p className="break-words" data-testid="next-step-message">
             {message.charAt(0).toUpperCase() + message.slice(1)}.
           </p>
-          {canOperate && <p className="mt-0.5 text-xs text-muted">{way ? INSTEAD_HELP[way] : STEP[step].help}</p>}
+          {canOperate && <p className="mt-0.5 text-xs text-muted">{help}</p>}
           <div className="mt-2 flex flex-wrap items-center gap-2 empty:hidden">
-            {canOperate && !way && <Ask host={host} step={step} busyReason={busyReason} />}
-            {canUpdate && way === 'login' && (
+            {canOperate && canUpdate && makeReady && (
+              <MakeReady host={host} variant="primary" canWriteAccount={can('accounts.write', host.namespace)} />
+            )}
+            {canOperate && !way && !makeReady && <Ask host={host} step={step} busyReason={busyReason} />}
+            {canUpdate && way === 'login' && !makeReady && (
               <Button
                 size="sm"
                 variant="primary"
@@ -94,7 +113,7 @@ export function NextStep({ host }: { host: HostDetail }) {
                 Enter login…
               </Button>
             )}
-            {canOperate && canUpdate && way === 'accept' && (
+            {canOperate && canUpdate && way === 'accept' && !required && (
               <Button
                 size="sm"
                 variant="primary"
@@ -110,8 +129,8 @@ export function NextStep({ host }: { host: HostDetail }) {
               <Button
                 size="sm"
                 icon={<Hand className="size-3.5" />}
-                disabled={busyReason !== undefined}
-                title={busyReason ?? ACTION_HELP.hold}
+                disabled={holdReason !== undefined}
+                title={holdReason ?? ACTION_HELP.hold}
                 onClick={() => setDialog('hold')}
               >
                 Leave alone…

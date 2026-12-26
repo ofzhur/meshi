@@ -91,7 +91,9 @@ func acquisitionRecord(h *v1alpha1.MeshiHost) *v1alpha1.HostAcquisition {
 //   - On for the first time (no sync has finished with it on yet,
 //     status.acquisition.enabledSince of the account): the server was there
 //     before (noteArrival). A host without an acquisition that is Available
-//     stays so (Grandfathered); any other waits for one.
+//     stays so (Grandfathered); any other waits for one. Whether its server
+//     waits in the rescue system is another question (syncInRescue): it
+//     needs no acquisition then either.
 //   - On since: a host without an acquisition waits for one.
 //
 // A host that waits gets the message that says what for; every other
@@ -108,7 +110,7 @@ func syncAcquired(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opts Optio
 		return
 	}
 	switch {
-	case unacquired(h) && !switchedOn(acct) && v1alpha1.ComputePhase(h) == v1alpha1.HostAvailable:
+	case unacquired(h) && !switchedOn(acct) && v1alpha1.PhaseWithoutRescue(h) == v1alpha1.HostAvailable:
 		msg := "the host was Available when the account's acquisition was turned on"
 		rec := acquisitionRecord(h)
 		if rec.Result == v1alpha1.AcquisitionRuledOut {
@@ -161,7 +163,7 @@ func waitsFor(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 		return waitsForAddress
 	case h.Status.Power == v1alpha1.PowerOff:
 		return "the server is off: meshi acquires it once it is on"
-	case h.Status.Power != v1alpha1.PowerOn:
+	case h.Status.Power != v1alpha1.PowerOn && !triesUnknownPower(h, acct):
 		return "the power is unknown: ask for acquire"
 	case !own && in.SSHKeyRef == nil && !in.PasswordToNewHostKey && v1alpha1.KnownHostKey(h) == "":
 		return waitsForHostKey
@@ -169,6 +171,33 @@ func waitsFor(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 		return waitsForSync
 	}
 	return ""
+}
+
+// statusReady is the status that a listing has of a Hetzner Robot server
+// that was handed over and whose power Robot did not tell; it says "running"
+// or "off" otherwise. A server that is still being made has another one ("in
+// process"), and so have one that is cancelled and one of Hetzner Cloud on
+// its way from one state to the next.
+const statusReady = "ready"
+
+// triesUnknownPower says whether meshi acquires a host whose power is not
+// known by itself all the same: one that its ISP handed over (statusReady),
+// where the account has a key or the host a login of its own, and where such a
+// try gives nothing away. A key does not, and the password of a host's own
+// login goes to its confirmed host key only. But with PasswordToNewHostKey, a
+// server without a recorded host key that refuses the account's key gets the
+// account's password, whoever answers there. That, and an account with a
+// password alone, is for a person to ask. A server that is off fails the try:
+// that says more than a host that waits for a word that may never come.
+func triesUnknownPower(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) bool {
+	if h.Status.Provider.Status != statusReady {
+		return false
+	}
+	if h.Spec.Login != nil {
+		return true
+	}
+	in := acct.Spec.Inspection
+	return in != nil && in.SSHKeyRef != nil && (in.PasswordRef == nil || !in.PasswordToNewHostKey || v1alpha1.KnownHostKey(h) != "")
 }
 
 // notDue says why meshi's own acquire of a host is not due, or no longer;
@@ -355,9 +384,9 @@ func (r *HostReconciler) skipAcquire(acct *v1alpha1.MeshiAccount, why string) ou
 // the provider says the server has. finish writes the record and the
 // condition from the checks (endAcquisition).
 func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
-	in, err := r.logIn(ctx, h, acct, inspect.ModeAcquire, opReq)
+	in, look, err := r.readServer(ctx, h, acct, inspect.ModeAcquire, opReq)
 	if err != nil {
-		return r.loginFailed(err)
+		return look.with(r, r.loginFailed(err))
 	}
 	facts := acquisitionFacts{hw: in.hw, readings: in.readings}
 	if rec := h.Status.Acquisition; rec != nil {
@@ -372,17 +401,18 @@ func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, 
 				out = rateLimited("reading the hardware", err)
 			}
 			out.mutate = in.record
-			return out
+			return look.with(r, out)
 		}
 		facts.expected = asked
 	}
 	checks := checkAcquisition(facts)
 	ruledOut, why := verdict(checks)
-	msg := fmt.Sprintf("acquired: %s; %s", in.summary, why)
+	msg := fmt.Sprintf("acquired%s: %s; %s", in.where(), in.summary, why)
 	if ruledOut {
-		msg = fmt.Sprintf("ruled out: %s (%s)", why, in.summary)
+		msg = fmt.Sprintf("ruled out%s: %s (%s)", in.where(), why, in.summary)
 	}
-	return outcome{
+	msg += in.note
+	return look.with(r, outcome{
 		message: msg,
 		arch:    in.hw.Arch,
 		checks:  checks,
@@ -392,7 +422,7 @@ func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, 
 				rec.Expected = asked.DeepCopy()
 			}
 		},
-	}
+	})
 }
 
 // askExpected asks the provider what hardware the server has, for a host

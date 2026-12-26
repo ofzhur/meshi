@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { CircleAlert, KeyRound, Pause, Pencil, Play, RefreshCw, Trash2 } from 'lucide-react';
+import { useRef } from 'react';
 import { Link } from 'react-router';
 import { errorMessage } from '../../api/client';
 import { usePatchAccount, useSyncAccount } from '../../api/queries';
@@ -17,8 +18,10 @@ import { notAcquiredQuery } from '../../lib/acquisition';
 import { formatGoDuration, plural } from '../../lib/format';
 import { useMultiNamespace, withNamespace } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
+import { requiresRescue } from '../../lib/rescueSetting';
 import { ACCOUNT_STATE, accountState } from '../../lib/status';
 import { cn } from '../../lib/util';
+import { AccountRescueInfo } from './AccountRescueInfo';
 import { SSHKeyBlock } from './SSHKey';
 
 /** How the account logs in: "key", "password" or "key and password". */
@@ -42,6 +45,7 @@ export function AccountCard({
   onDelete: () => void;
 }) {
   const toast = useToast();
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const sync = useSyncAccount();
   const pause = usePatchAccount();
   const state = accountState(account);
@@ -54,12 +58,14 @@ export function AccountCard({
   const hostsLink = multi ? `${withNamespace('/', account.namespace)}&${accountParam}` : `/?${accountParam}`;
 
   return (
-    <Card className="flex flex-col" aria-label={`Account ${account.name}`} data-testid="account-card">
+    <Card className="flex flex-col wrap-anywhere" aria-label={`Account ${account.name}`} data-testid="account-card">
       <div className="flex items-start gap-3 px-4 pt-4">
         <ProviderMark type={account.type} size="lg" />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="truncate text-base font-semibold">{account.name}</h2>
+            <h2 ref={headingRef} tabIndex={-1} className="truncate text-base font-semibold focus:outline-none">
+              {account.name}
+            </h2>
             <Badge tone={st.tone} dot data-testid="account-state">
               {st.label}
             </Badge>
@@ -130,6 +136,8 @@ export function AccountCard({
         </div>
       </dl>
 
+      <AccountRescueInfo account={account} canWrite={canWrite} onAnswered={() => headingRef.current?.focus()} />
+
       <div className="mx-4 mb-3 mt-3 space-y-1.5 text-xs">
         {account.capabilities.length > 0 && (
           <div className="flex flex-wrap items-center gap-1" aria-label="Capabilities">
@@ -163,6 +171,11 @@ export function AccountCard({
               : 'off'}
           </span>
           <span data-testid="account-acquisition">Acquisition: {account.acquisition?.enabled ? 'on' : 'off'}</span>
+          {requiresRescue(account) && (
+            <span data-testid="account-rescue-required" title="A host is Available only while its server waits in the ISP's rescue system">
+              Rescue system: required
+            </span>
+          )}
         </p>
         <SSHKeyBlock account={account} canWrite={canWrite} onEdit={onEdit} className="pt-1" />
       </div>

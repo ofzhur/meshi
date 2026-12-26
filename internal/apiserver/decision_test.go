@@ -107,6 +107,9 @@ func TestDecideErase(t *testing.T) {
 	if c := got.Condition; c == nil || c.Status != "False" || c.Reason != "Decided" || c.Message != "decided by token:admin: ready to install" {
 		t.Errorf("condition %+v", got.Condition)
 	}
+	if !got.NothingToLose {
+		t.Error("everything may go, and the answer does not say so")
+	}
 	s := e.stored().Spec.Decision
 	if s == nil || s.Hash != p.Hash || s.Survey != kept.Status.Survey.Hash || s.Source != v1alpha1.DecisionByPerson || !s.At.Time.Equal(t0) {
 		t.Fatalf("stored %+v", s)
@@ -150,7 +153,7 @@ func TestDecideErase(t *testing.T) {
 		"token:admin decided about worker-2345678 just now: erase everything")
 	rec = e.admin(http.MethodDelete, decisionPath+"?resourceVersion="+url.QueryEscape(gone), nil)
 	expectStatus(t, rec, http.StatusOK)
-	if got := decode[HostDisks](t, rec); got.Decision != nil || got.Condition.Reason != "Undecided" {
+	if got := decode[HostDisks](t, rec); got.Decision != nil || got.Condition.Reason != "Undecided" || got.NothingToLose {
 		t.Errorf("after taking it back: %+v", got)
 	}
 	if e.stored().Spec.Decision != nil {
@@ -305,7 +308,7 @@ func TestDecideWithoutLook(t *testing.T) {
 	rec := e.admin(http.MethodPut, decisionPath, saveBody(blank, p, nil))
 	expectStatus(t, rec, http.StatusOK)
 	got := decode[HostDisks](t, rec)
-	if got.Decision == nil || got.Decision.Allow != "ifBlank" || got.Decision.Survey != "" || got.Condition.Reason != "Decided" {
+	if got.Decision == nil || got.Decision.Allow != "ifBlank" || got.Decision.Survey != "" || got.Condition.Reason != "Decided" || got.NothingToLose {
 		t.Errorf("answer %+v", got)
 	}
 	d := e.stored()

@@ -293,6 +293,7 @@ func prepareAuth(ctx context.Context, c client.Client, idps []*fakeIDP, teamClou
 			Description:    "Team B's project of the fake Cloud API (dev server)",
 			HostLabels:     map[string]string{"pool": "cloud"},
 			CredentialsRef: v1alpha1.SecretReference{Name: secretName},
+			Acquisition:    answered(false),
 		},
 	}
 	if err := c.Create(ctx, acct); err != nil {

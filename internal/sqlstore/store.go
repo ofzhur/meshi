@@ -6,7 +6,6 @@ package sqlstore
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -22,13 +21,20 @@ import (
 	"github.com/ofzhur/meshi/internal/inprocess"
 )
 
-// Options configure a Store. File, KeyFile and CRDs are required.
+// Options configure a Store. File or Postgres, KeyFile and CRDs are
+// required.
 type Options struct {
 	// File is the database's file. Open makes it when it is missing, but
 	// not its directory.
 	File string
+	// Postgres is the database when it is not a file. It must be there, and
+	// Open makes the tables in it when it is empty. Several processes may have
+	// it open, with the same keys in their KeyFile.
+	Postgres *Postgres
 	// KeyFile holds the keys of the Secrets (Keys). Open makes it, with
-	// one new key, when it is missing and the database holds no Secret.
+	// one new key, when it is missing and the database holds no Secret. For a
+	// database on PostgreSQL it does so only together with the tables, and
+	// every other process needs a copy of the file.
 	KeyFile string
 	// KeyFileMustExist has Open refuse a KeyFile that is missing, whatever
 	// the database holds. It is for a caller who may have got the wrong
@@ -40,31 +46,35 @@ type Options struct {
 	// Log gets what callers must not see: the causes of failures. The
 	// zero value logs nothing.
 	Log logr.Logger
+
+	// lost are the keys that the database needs and KeyFile may lack, for
+	// File.ForgetKey, which deletes what they have sealed.
+	lost []string
 }
 
-// Store keeps Kubernetes objects in an SQLite file. See the package's
-// comment.
+// Store keeps Kubernetes objects in a database. See the package's comment.
 type Store struct {
 	log   logr.Logger
 	kinds kinds
-	// keys are those of keyFile. RotateKey, one at a time, changes both.
-	keys     atomic.Pointer[Keys]
-	keyFile  string
+	// keys are the keys of the Secrets. What changes them, or their file, does
+	// it one at a time.
+	keys     keyring
 	rotating sync.Mutex
-	lock     *fileLock
-	// writer has one connection, so writes run one after the other.
-	// readers has several: in WAL mode they never wait for a write, nor a
-	// write for them. The one exception is emptyLog, which waits a moment
-	// for the reads that are running and holds the writer meanwhile.
-	writer, readers *sql.DB
-	server          *inprocess.Server
-	changes         hub
-	metrics         *storeMetrics
+	// db is the database, and readers runs single statements on it
+	// (dialect.open).
+	db      dialect
+	readers querier
+	server  *inprocess.Server
+	changes hub
+	metrics *storeMetrics
+	// over is Over, and end ends it.
+	over context.Context
+	end  context.CancelCauseFunc
 	// unreadable says that the last Ping failed.
 	unreadable atomic.Bool
-	// logWaits says that the write-ahead log may hold deleted Secrets, and
-	// that keepLogClean has yet to empty it.
-	logWaits atomic.Bool
+	// watchesAway is how many watches cannot read the database at the moment
+	// (outage).
+	watchesAway atomic.Int32
 
 	// stop ends the background work, which done waits for.
 	stop   context.CancelFunc
@@ -73,8 +83,9 @@ type Store struct {
 }
 
 // Open opens the database, makes it when it is missing, and brings an
-// older one up to date. One process at a time can have a file open: the
-// error for a second one is an ErrInUse.
+// older one up to date, a file with a copy beside it of how it was. One
+// process at a time can have a file open: the error for a second one is an
+// ErrInUse.
 func Open(ctx context.Context, opts Options) (*Store, error) { return openWith(ctx, opts, nil) }
 
 // openWith is Open for a caller that may have the database's lock already.
@@ -83,14 +94,22 @@ func openWith(ctx context.Context, opts Options, lock *fileLock) (*Store, error)
 	if opts.Log.GetSink() == nil {
 		opts.Log = logr.Discard()
 	}
-	s := &Store{log: opts.Log, lock: lock, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
+	s := &Store{log: opts.Log, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
+	s.over, s.end = context.WithCancelCause(context.Background())
+	s.keys.log = opts.Log
+	if opts.Postgres != nil {
+		s.keys.shared = true
+		s.db = newPostgresDialect(*opts.Postgres, &s.keys, opts.Log, &s.changes, s.end)
+	} else {
+		s.db = &sqliteDialect{log: opts.Log, file: opts.File, lock: lock}
+	}
 	if err := s.open(ctx, opts); err != nil {
-		return nil, errors.Join(advise(err), s.Close())
+		return nil, errors.Join(s.db.advise(err), s.Close())
 	}
 	background, stop := context.WithCancel(context.Background())
 	s.stop = stop
 	s.done.Go(func() { s.compactRegularly(background) })
-	s.done.Go(func() { s.keepLogClean(background, emptyLogInterval) })
+	s.done.Go(func() { s.db.background(background) })
 	return s, nil
 }
 
@@ -99,54 +118,32 @@ func (s *Store) open(ctx context.Context, opts Options) (err error) {
 	if s.kinds, err = loadKinds(opts.CRDs); err != nil {
 		return fmt.Errorf("the kinds of the database: %w", err)
 	}
-	file, err := databaseFile(opts.File)
-	if err != nil {
-		return err
-	}
-	if s.lock == nil {
-		if s.lock, err = lockDatabase(file); err != nil {
+	if opts.KeyFile != "" {
+		if s.keys.file, err = filepath.Abs(opts.KeyFile); err != nil {
 			return err
 		}
 	}
-	if err := checkRights(file); err != nil {
-		return fmt.Errorf("opening the database %s: %w", file, err)
-	}
-	if err := checkForeign(ctx, file); err != nil {
-		return fmt.Errorf("opening the database %s: %w", file, err)
-	}
-	if err := makePrivate(file, s.log); err != nil {
+	if s.readers, err = s.db.open(ctx); err != nil {
 		return err
 	}
-	if s.writer, s.readers, err = connect(file); err != nil {
-		return err
-	}
-	s.metrics.file = file
-	if err := migrate(ctx, s.writer, migrations, objectVersion); err != nil {
-		return fmt.Errorf("opening the database %s: %w", file, err)
-	}
-	used, err := usedKeys(ctx, s.writer)
-	if err != nil {
-		return fmt.Errorf("opening the database %s: %w", file, err)
-	}
+	s.metrics.sizes, s.metrics.own = s.db.sizes, s.db.metrics()
+	// Before the update: a wrong name is no reason for one.
 	if _, err := os.Stat(opts.KeyFile); opts.KeyFileMustExist && errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("there is no key file %s: name the one that meshi is started with (--database-key-file), or put it back from its backup", opts.KeyFile)
+		return fmt.Errorf("there is no key file %s: name the one that meshi is started with (--database-key-file), or put it back from its backup%s", opts.KeyFile, lostKeyAdvice)
 	}
-	keys, err := openKeys(opts.KeyFile, used, s.log)
-	if err != nil {
+	if err := s.db.update(ctx); err != nil {
+		return fmt.Errorf("opening the database %s: %w", s.db.name(), err)
+	}
+	var keys Keys
+	if len(opts.lost) > 0 {
+		keys = readKeyRing(opts.KeyFile).keys // none where there is no such file
+	} else if keys, err = s.db.openKeys(ctx, opts.KeyFile); err != nil {
 		return err
 	}
-	s.keys.Store(&keys)
-	if s.keyFile, err = filepath.Abs(opts.KeyFile); err != nil {
-		return err
-	}
-	// A crash may have left deleted Secrets in the write-ahead log.
-	err = s.emptyLog(ctx)
-	if errors.Is(err, errLogInUse) {
-		s.logWaits.Store(true) // a program that reads the database, such as a backup, is no reason not to start
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("opening the database %s: %w", file, err)
+	s.keys.hold(keys)
+	// A crash may have come between a write and what cleans up after it.
+	if err := s.db.clean(ctx); err != nil {
+		return fmt.Errorf("opening the database %s: %w", s.db.name(), err)
 	}
 	return nil
 }
@@ -158,11 +155,14 @@ func (s *Store) RESTConfig(fieldManager string) *rest.Config {
 	return s.server.Config(&endpoint{store: s, fieldManager: fieldManager})
 }
 
-// pingTimeout bounds Ping.
+// pingTimeout bounds Ping, and what else only asks whether the database
+// answers.
 const pingTimeout = 2 * time.Second
 
 // Ping reads a little from the database, and fails when that is not
-// possible. It says nothing about writes: with a full disk, reads go on.
+// possible. It says nothing about writes: with a full disk, reads go on. But it
+// fails, too, while this process lacks the key that seals: other processes store
+// Secrets then that it cannot read, and it can store none.
 //
 // A failure counts in the metrics like that of any read, and its cause
 // goes to the log here: the readiness check that asks shows it to nobody.
@@ -171,10 +171,16 @@ const pingTimeout = 2 * time.Second
 func (s *Store) Ping(ctx context.Context) error {
 	limited, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
-	err := s.read(limited, func(tx *sql.Tx) error {
-		_, err := revision(limited, tx)
+	err := s.read(limited, func(tx snapshot) error {
+		at, err := tx.at(limited)
+		if err == nil && at.seals != "" {
+			_, err = s.keys.find(at.seals)
+		}
 		return err
 	})
+	if err == nil {
+		err = s.db.together()
+	}
 	switch {
 	case err == nil:
 		if s.unreadable.Swap(false) {
@@ -190,6 +196,36 @@ func (s *Store) Ping(ctx context.Context) error {
 	return err
 }
 
+// Over is a context that ends when this process must not go on with the
+// database, which refuses it from then on. Its cause says why, for who runs
+// meshi. A newer meshi has taken over a database on PostgreSQL, say. The
+// caller then ends the process, as when somebody stops it.
+func (s *Store) Over() context.Context { return s.over }
+
+// LostAt is when the database may have lost writes the last time that were
+// answered, by its own clock: when a standby has taken over, or a backup was
+// put back. It is the zero time if that has never been noticed, and always for
+// a file. It is later than every write that is still there from before, so it
+// may be ahead of the clock now, if that of an earlier server was. Each new one
+// is later than the last. Compare it with what it was, not with another clock.
+func (s *Store) LostAt(ctx context.Context) (lostAt time.Time, err error) {
+	ctx, cancel := s.limited(ctx, accessRead)
+	defer cancel()
+	err = s.read(ctx, func(tx snapshot) error {
+		at, err := tx.at(ctx)
+		lostAt = at.lostAt
+		return err
+	})
+	return lostAt, err
+}
+
+// Absences are the times in which the database did not answer this process, the
+// oldest first: each from the last moment at which it did, to when it did again,
+// or to now while it is away. There are none for a file, and none from before
+// this process. They are for whoever counts time by what is stored, as nobody
+// could store anything then.
+func (s *Store) Absences() [][2]time.Time { return s.db.absences() }
+
 // Close ends the running requests, the watches among them, and closes the
 // database. Requests that come later are refused.
 func (s *Store) Close() error {
@@ -198,42 +234,9 @@ func (s *Store) Close() error {
 		s.server.Close()
 		s.stop()
 		s.done.Wait()
-		err = s.closeConnections()
-		if s.lock != nil {
-			err = errors.Join(err, s.lock.release())
-		}
+		err = s.db.close()
 	})
 	return err
-}
-
-// closeConnections closes every connection to the database, the writer's
-// last: the last one to close empties the write-ahead log into the
-// database and removes it. Nothing new begins on them any more.
-func (s *Store) closeConnections() error {
-	var err error
-	if s.readers != nil {
-		waitUnused(s.readers)
-		err = s.readers.Close()
-	}
-	if s.writer != nil {
-		waitUnused(s.writer)
-		// A connection whose statement was interrupted leaves the log when it
-		// closes. The driver has dropped such a one, and Ping makes another.
-		// Should that fail, the next start empties the log.
-		_ = s.writer.PingContext(context.Background())
-		err = errors.Join(err, s.writer.Close())
-	}
-	return err
-}
-
-// waitUnused waits until no connection of db is in use. database/sql rolls
-// the transaction of a cancelled request back in the background (endedBy),
-// and db.Close does not wait for that: the file would still be open when
-// the lock is released.
-func waitUnused(db *sql.DB) {
-	for db.Stats().InUse > 0 {
-		time.Sleep(time.Millisecond)
-	}
 }
 
 // How long the store keeps what is gone.
@@ -247,20 +250,22 @@ const (
 	eventTTL = time.Hour
 )
 
-// compactRegularly removes old deletions and Events until ctx ends.
+// compactRegularly removes old deletions and Events until ctx ends. It has as
+// much time as a request, for other writes wait for it. Each process that has
+// the database open does it.
 func (s *Store) compactRegularly(ctx context.Context) {
-	tick := time.NewTicker(compactInterval)
-	defer tick.Stop()
 	for {
-		now := time.Now()
-		if err := s.compact(ctx, now.Add(-tombstoneTTL), now.Add(-eventTTL)); err != nil && ctx.Err() == nil {
+		limited, cancel := s.limited(ctx, accessWrite)
+		err := s.compact(limited, tombstoneTTL, eventTTL)
+		cancel()
+		if err != nil && ctx.Err() == nil {
 			s.metrics.failed(accessWrite)
 			s.log.Error(err, "removing old deletions and events from the database; trying again later")
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-time.After(s.db.untilCompaction()):
 		}
 	}
 }
