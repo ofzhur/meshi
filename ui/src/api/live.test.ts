@@ -3,11 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accounts, hosts, ONE_STEP } from '../test/fixtures';
+import { accounts, hosts, ONE_STEP, rescue } from '../test/fixtures';
 import { ApiClient } from './client';
 import { qk } from './keys';
-import { applyAccountEvent, applyHostEvent, backoffMs, changesNotAcquired, LiveConnection } from './live';
+import { applyAccountEvent, applyHostEvent, backoffMs, changesAccountCounts, LiveConnection } from './live';
 import type { LiveMode } from './live-context';
 import { recordOperation, toHost } from './queries';
 import type { AccountList, Host, HostDetail, HostList, Operation } from './types';
@@ -106,7 +107,7 @@ describe('applyHostEvent', () => {
       applyHostEvent(qc, { type: 'MODIFIED', object: toHost(server) });
       answers[0]?.(before);
       answers[1]?.(server);
-      await vi.waitFor(() => expect(qc.getQueryState(key)?.fetchStatus).toBe('idle'));
+      await waitFor(() => expect(qc.getQueryState(key)?.fetchStatus).toBe('idle'));
       expect(qc.getQueryData<HostDetail>(key)?.maintenance).toBe(true);
     } finally {
       unsubscribe();
@@ -164,26 +165,37 @@ describe('applyHostEvent', () => {
   });
 });
 
-describe('changesNotAcquired', () => {
+describe('changesAccountCounts', () => {
   const waiting = { state: 'waiting', message: 'the server is off', arrival: '' } as const;
 
   it('says when an event changes whether its account counts the host', () => {
     const { qc, detail } = setup();
     const host = toHost(detail);
-    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...host, power: 'off' } })).toBe(false);
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: { ...host, power: 'off' } })).toBe(false);
     const pending: Host = { ...host, phase: 'Pending', acquisition: waiting };
-    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: pending })).toBe(true);
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: pending })).toBe(true);
 
     applyHostEvent(qc, { type: 'MODIFIED', object: pending });
-    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...pending, acquisition: { state: 'inProgress', message: '', arrival: '' } } })).toBe(false);
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: { ...pending, acquisition: { state: 'inProgress', message: '', arrival: '' } } })).toBe(false);
     // The listing no longer has it: kept by that, not by its acquisition.
-    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...pending, phase: 'Missing' } })).toBe(true);
-    expect(changesNotAcquired(qc, { type: 'DELETED', object: pending })).toBe(true);
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: { ...pending, phase: 'Missing' } })).toBe(true);
+    expect(changesAccountCounts(qc, { type: 'DELETED', object: pending })).toBe(true);
+  });
+
+  it('says when an event changes where its server is, seen from the rescue system', () => {
+    const { qc, detail } = setup();
+    const waits: Host = { ...toHost(detail), rescue: rescue() };
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: waits })).toBe(true);
+    applyHostEvent(qc, { type: 'MODIFIED', object: waits });
+    // The rescue system let meshi in once more: that is no news for the account.
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: { ...waits, rescue: rescue({ readyAt: '2026-12-12T10:20:00Z' }) } })).toBe(false);
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: { ...waits, rescue: rescue({ state: 'NoAnswer' }) } })).toBe(true);
+    expect(changesAccountCounts(qc, { type: 'DELETED', object: waits })).toBe(true);
   });
 
   it('cannot say of a host no list has: it may', () => {
     const { qc, detail } = setup();
-    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...toHost(detail), name: 'robot-main-9' } })).toBe(true);
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: { ...toHost(detail), name: 'robot-main-9' } })).toBe(true);
   });
 });
 
@@ -248,8 +260,8 @@ describe('LiveConnection', () => {
       refreshDelayMs: 10,
     });
     conn.start();
-    await vi.waitFor(() => expect(modes).toContain('live'));
-    await vi.waitFor(() =>
+    await waitFor(() => expect(modes).toContain('live'));
+    await waitFor(() =>
       expect(listOf(qc)?.items.find((h) => h.name === detail.name)?.description).toBe('rack 4'),
     );
     const [url, init] = fetchImpl.mock.calls[0]!;
@@ -264,7 +276,7 @@ describe('LiveConnection', () => {
     const modes: LiveMode[] = [];
     conn = new LiveConnection({ client, queryClient: new QueryClient(), onMode: (m) => modes.push(m), onUnauthorized: () => {}, fetchImpl });
     conn.start();
-    await vi.waitFor(() => expect(modes).toContain('live'));
+    await waitFor(() => expect(modes).toContain('live'));
     const init = fetchImpl.mock.calls[0]![1];
     expect(new Headers(init?.headers).get('Authorization')).toBeNull();
     expect(new Headers(init?.headers).get('X-Meshi-CSRF')).toBe('1');
@@ -283,7 +295,7 @@ describe('LiveConnection', () => {
     const client = new ApiClient({ token: 'vitest-admin-token-for-the-mock-api-only', onUnauthorized: () => {}, fetchImpl });
     conn = new LiveConnection({ client, queryClient: qc, onMode: () => {}, onUnauthorized: () => {}, fetchImpl, refreshDelayMs: 10 });
     conn.start();
-    await vi.waitFor(() => expect(isInvalid(qc, ['info', 'vitest-admin-token-for-the-mock-api-only'])).toBe(true));
+    await waitFor(() => expect(isInvalid(qc, ['info', 'vitest-admin-token-for-the-mock-api-only'])).toBe(true));
   });
 
   it("reads the hosts' details again when an account is added or deleted elsewhere", async () => {
@@ -304,7 +316,7 @@ describe('LiveConnection', () => {
     const modes: LiveMode[] = [];
     conn = new LiveConnection({ client, queryClient: qc, onMode: (m) => modes.push(m), onUnauthorized: () => {}, fetchImpl, refreshDelayMs: 10 });
     conn.start();
-    await vi.waitFor(() => expect(modes).toContain('live'));
+    await waitFor(() => expect(modes).toContain('live'));
     // What ready asked for has been read again.
     qc.setQueryData(key, detail);
     qc.setQueryData(qk.hosts({ namespace: '' }), listOf(qc));
@@ -312,12 +324,12 @@ describe('LiveConnection', () => {
 
     // A changed account leaves the details alone.
     push(`event: account\ndata: ${JSON.stringify({ type: 'MODIFIED', object: account })}\n\n`);
-    await vi.waitFor(() => expect(isInvalid(qc, qk.hosts({ namespace: '' }))).toBe(true));
+    await waitFor(() => expect(isInvalid(qc, qk.hosts({ namespace: '' }))).toBe(true));
     expect(isInvalid(qc, key)).toBe(false);
 
     // A deleted one does not: an archived host gets no event of its own.
     push(`event: account\ndata: ${JSON.stringify({ type: 'DELETED', object: account })}\n\n`);
-    await vi.waitFor(() => expect(isInvalid(qc, key)).toBe(true));
+    await waitFor(() => expect(isInvalid(qc, key)).toBe(true));
   });
 
   it("reads the accounts again when a host's acquisition changes their count", async () => {
@@ -337,7 +349,7 @@ describe('LiveConnection', () => {
     const modes: LiveMode[] = [];
     conn = new LiveConnection({ client, queryClient: qc, onMode: (m) => modes.push(m), onUnauthorized: () => {}, fetchImpl, refreshDelayMs: 10 });
     conn.start();
-    await vi.waitFor(() => expect(modes).toContain('live'));
+    await waitFor(() => expect(modes).toContain('live'));
     const list = qk.hosts({ namespace: '' });
     const fresh = () => {
       qc.setQueryData(qk.accounts(''), { items: accounts() });
@@ -348,13 +360,13 @@ describe('LiveConnection', () => {
     fresh();
     const host = toHost(detail);
     push(`event: host\ndata: ${JSON.stringify({ type: 'MODIFIED', object: { ...host, power: 'off' } })}\n\n`);
-    await vi.waitFor(() => expect(isInvalid(qc, list)).toBe(true));
+    await waitFor(() => expect(isInvalid(qc, list)).toBe(true));
     expect(isInvalid(qc, qk.accounts(''))).toBe(false);
 
     fresh();
     const waiting: Host = { ...host, phase: 'Pending', acquisition: { state: 'waiting', message: '', arrival: '' } };
     push(`event: host\ndata: ${JSON.stringify({ type: 'MODIFIED', object: waiting })}\n\n`);
-    await vi.waitFor(() => expect(isInvalid(qc, qk.accounts(''))).toBe(true));
+    await waitFor(() => expect(isInvalid(qc, qk.accounts(''))).toBe(true));
   });
 
   it('signs out when the stream answers 401, with the reason', async () => {
@@ -371,7 +383,7 @@ describe('LiveConnection', () => {
     const client = new ApiClient({ token: 'expired', onUnauthorized: () => {}, fetchImpl });
     conn = new LiveConnection({ client, queryClient: qc, onMode: () => {}, onUnauthorized, fetchImpl });
     conn.start();
-    await vi.waitFor(() => expect(onUnauthorized).toHaveBeenCalledOnce());
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledOnce());
     expect(onUnauthorized.mock.calls[0]?.[0]).toMatchObject({ code: 'session_ended', reason: 'revoked' });
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
@@ -455,6 +467,6 @@ describe('LiveConnection', () => {
     const client = new ApiClient({ token: 'vitest-admin-token-for-the-mock-api-only', onUnauthorized: () => {}, fetchImpl });
     conn = new LiveConnection({ client, queryClient: qc, onMode: (m) => modes.push(m), onUnauthorized: () => {}, fetchImpl });
     conn.start();
-    await vi.waitFor(() => expect(modes).toEqual(['polling']));
+    await waitFor(() => expect(modes).toEqual(['polling']));
   });
 });

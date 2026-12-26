@@ -20,10 +20,13 @@ import (
 // the order of design section 2.4:
 //
 //  1. An Authorization header, of any scheme, means a bearer token: a
-//     shared token's principal, or a 401 invalid_token (the token
-//     authenticator decides). A cookie on the same request is ignored.
+//     shared token's principal, or a 401 invalid_token, or a 503 while
+//     nobody can tell (the token authenticator decides). A cookie on the
+//     same request is ignored.
 //  2. Otherwise, on the host of publicURL, the session cookie: the
-//     session's principal, or the session check's 401, 429 or 503.
+//     session's principal, or the session check's 401, 429 or 503. With an
+//     http publicURL a local user's session needs its page's value too
+//     (PageHeader).
 //  3. Otherwise authz.ErrNoCredentials: a 401 unauthorized.
 //
 // Auth mode none does not use it: the API server finds that principal
@@ -46,17 +49,21 @@ func (a *Authenticator) Authenticate(r *http.Request) (*authz.Principal, error) 
 	if token.HasAuthorization(r) {
 		p, err := s.tokens.Authenticate(r)
 		var ae *authz.AuthError
-		if errors.As(err, &ae) && ae.Code != authz.CodeUnauthorized {
+		if errors.As(err, &ae) && ae.Code != authz.CodeUnauthorized && ae.Code != authz.CodeAuthUnavailable {
 			failures.WithLabelValues(string(authz.MethodToken), ae.Code).Inc()
 		}
 		return p, err
 	}
-	sess, err := s.checkSessionCookie(r, s.config(), false)
+	c := s.config()
+	sess, err := s.checkSessionCookie(r, c, false)
 	if err != nil {
 		return nil, err
 	}
 	if sess == nil {
 		return nil, authz.ErrNoCredentials
+	}
+	if err := s.checkPage(r, c, sess.Record, false); err != nil {
+		return nil, err
 	}
 	if !safeMethod(r.Method) {
 		if err := s.sessions.Touch(r.Context(), sess); err != nil {
@@ -68,8 +75,8 @@ func (a *Authenticator) Authenticate(r *http.Request) (*authz.Principal, error) 
 
 // Recheck implements authz.Rechecker for an event stream before each
 // write: a bearer token's principal through the token authenticator, a
-// session's with the cookie again, from the cache only. It counts no
-// failure and is no activity.
+// session's with the cookie and its page's value again, from the cache only.
+// It counts no failure and is no activity.
 func (a *Authenticator) Recheck(r *http.Request, p *authz.Principal) error {
 	s := a.s
 	if p == nil || p.SessionID == "" {
@@ -90,16 +97,17 @@ func (a *Authenticator) Recheck(r *http.Request, p *authz.Principal) error {
 	if sess.Name() != p.SessionID {
 		return invalidSession("the session cookie names another session")
 	}
-	return nil
+	return s.checkPage(r, c, sess.Record, true)
 }
 
-// checkSessionCookie checks r's session cookie: nil, nil when sessions
-// are off, r is for another host than publicURL's, or r has no session
-// cookie. A cookie that fails as invalid_session is recorded as
-// auth.session.failure (the first 10 per address and minute one by one)
-// and counts for the address's throttle, which answers 429 past its
-// limit. A session that ended is no failure: it is the 401 with its
-// reason.
+// checkSessionCookie checks r's session cookie, and not the value of its
+// page: enough to end the session, or to let the browser start a test
+// sign-in. nil, nil when sessions are off, r is for another host than
+// publicURL's, or r has no session cookie. A cookie that fails as
+// invalid_session is recorded as auth.session.failure (the first 10 per
+// address and minute one by one) and counts for the address's throttle,
+// which answers 429 past its limit. A session that ended is no failure: it
+// is the 401 with its reason.
 func (s *Service) checkSessionCookie(r *http.Request, c *config.Config, cached bool) (*session.Session, error) {
 	if !sessionsHere(r, c) {
 		return nil, nil

@@ -187,7 +187,7 @@ local:
 		if out := s.must("", "user", "list", withAuth); !regexp.MustCompile(`(?m)^alice +Disabled +\S.*admin\(\*\)`).MatchString(out) {
 			t.Errorf("%s, the users are\n%s", when, out)
 		}
-		s.refuses("there is no one-time password of a first administrator", "user", "initial-password", withAuth)
+		s.refuses("there is no one-time password: alice has used it, .*: meshi user reset-password alice --reason WHY", "user", "initial-password", withAuth)
 		s.must("", "user", "enable", "alice", withAuth)
 		s.refuses("With --yes, the password of alice stops working", "user", "reset-password", "alice", "--reason=ticket 123", withAuth)
 		password := strings.TrimSpace(s.must("", "user", "reset-password", "alice", "--yes", "--reason=ticket 123", withAuth))

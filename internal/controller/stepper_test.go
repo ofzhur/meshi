@@ -688,7 +688,7 @@ func TestStepsRateLimit(t *testing.T) {
 		t.Errorf("%+v", op)
 	}
 
-	// refused again and again: the deadline ends it
+	// refused again and again: the deadline ends it, and the message says why
 	d = s.stepsHost(t, true, nil)
 	d.m.set(func(m *fakeMachine) { m.rateLimited["arm"] = 5 })
 	req = d.request(false)
@@ -698,7 +698,7 @@ func TestStepsRateLimit(t *testing.T) {
 		t.Fatalf("second refusal: %+v", res)
 	}
 	h := d.finish(res, 10)
-	d.expectEnd(h, req, v1alpha1.OperationFailed, "test-steps did not finish within 10m0s; cleanup: done", audit.OperationFailed, "done")
+	d.expectEnd(h, req, v1alpha1.OperationFailed, "test-steps did not finish within 10m0s: the ISP takes no more requests for now, for its rate limit; cleanup: done", audit.OperationFailed, "done")
 	if c := h.Status.LastOperation.Cleanup; c == nil || c.Reason != v1alpha1.CleanupTimedOut {
 		t.Errorf("cleanup %+v", c)
 	}

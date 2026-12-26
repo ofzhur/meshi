@@ -35,6 +35,7 @@ import (
 	"github.com/ofzhur/meshi/internal/apiserver"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/config"
+	"github.com/ofzhur/meshi/internal/auth/httpauth"
 	"github.com/ofzhur/meshi/internal/auth/idp/oidctest"
 	"github.com/ofzhur/meshi/internal/auth/local"
 	"github.com/ofzhur/meshi/internal/auth/local/password"
@@ -399,6 +400,8 @@ type browser struct {
 	t *testing.T
 	m *authMeshi
 	c *http.Client
+	// page is the value of the page beside the cookies.
+	page string
 }
 
 func (m *authMeshi) browser() *browser {
@@ -438,11 +441,17 @@ func (b *browser) do(method, target string, body any) (int, string, string) {
 	if method != http.MethodGet {
 		req.Header.Set(apiserver.CSRFHeader, "1")
 	}
+	if b.page != "" {
+		req.Header.Set(httpauth.PageHeader, b.page)
+	}
 	resp, err := b.c.Do(req)
 	if err != nil {
 		b.t.Fatalf("%s %s: %v", method, req.URL.Path, err)
 	}
 	defer resp.Body.Close()
+	if v := resp.Header.Get(httpauth.PageHeader); v != "" {
+		b.page = v
+	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		b.t.Fatal(err)
@@ -450,12 +459,15 @@ func (b *browser) do(method, target string, body any) (int, string, string) {
 	return resp.StatusCode, resp.Header.Get("Location"), string(data)
 }
 
-// cookies are the values of the browser's cookies for meshi.
+// cookies are the values of the browser's cookies for meshi, and of its page.
 func (b *browser) cookies() []string {
 	var out []string
 	u, _ := http.NewRequest(http.MethodGet, b.m.api, nil)
 	for _, c := range b.c.Jar.Cookies(u.URL) {
 		out = append(out, c.Value)
+	}
+	if b.page != "" {
+		out = append(out, b.page)
 	}
 	return out
 }
@@ -777,6 +789,20 @@ roleBindings:
 	m.checkTokenWorks()
 }
 
+// TestConfigLoaded: in auth mode none meshi is not ready before it has read
+// auth.yaml.
+func TestConfigLoaded(t *testing.T) {
+	w := config.NewWatcher(filepath.Join(t.TempDir(), "auth.yaml"), config.WatcherOptions{})
+	check := configLoaded(w)
+	if check(nil) == nil {
+		t.Error("ready before auth.yaml was read")
+	}
+	w.Reload(t.Context())
+	if err := check(nil); err != nil {
+		t.Errorf("not ready after auth.yaml was read: %v", err)
+	}
+}
+
 // TestAuthModeNone: auth mode none takes trustedProxies from
 // --auth-config and the person's name from --proxy-user-header into the
 // audit log; it mounts no sign-in route and watches no auth kind.
@@ -823,6 +849,11 @@ func TestAuthModeNone(t *testing.T) {
 		}
 		return nil
 	})
+
+	// Ready includes that auth.yaml has been read: only it trusts the proxy.
+	if code, body, _ := get("http://"+healthAddr+"/readyz/auth", ""); code != http.StatusOK {
+		t.Errorf("the readiness check of auth.yaml: %d %s", code, body)
+	}
 
 	api := "http://" + apiAddr
 	if code, body, _ := get(api+"/api/v1/auth/methods", ""); code != http.StatusNotFound {

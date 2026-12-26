@@ -359,10 +359,10 @@ func TestAcquireRescueOwnPort(t *testing.T) {
 				d := s.rescueHost(t, rescueSetup{typ: typ, login: true})
 				ending := 0
 				d.atWrite = func(cp *rescueAcquisition) error {
-					switch resets := d.srv.Count("reset"); {
-					case cp.ResetAt != nil && resets == 0:
+					switch starts := d.srv.Count("power-on"); {
+					case cp.ResetAt != nil && starts == 0:
 						d.srv.Disarm()
-					case archived && cp.Rescue == nil && resets > 0:
+					case archived && cp.Rescue == nil && starts > 0:
 						if ending++; ending == 1 {
 							d.cancel()
 							return context.Canceled
@@ -371,7 +371,7 @@ func TestAcquireRescueOwnPort(t *testing.T) {
 					return nil
 				}
 				d.request(false)
-				d.until("the reset", func(*v1alpha1.MeshiHost) bool { return d.srv.Count("reset") > 0 })
+				d.until("the start", func(*v1alpha1.MeshiHost) bool { return d.srv.Count("power-on") > 0 })
 				if archived {
 					d.archive()
 					d.withdraw()
@@ -381,8 +381,8 @@ func TestAcquireRescueOwnPort(t *testing.T) {
 					t.Errorf("ended %s: %s", op.State, op.Message)
 				}
 				d.expectServer(installtest.SystemRunning)
-				if len(d.restarted) != 1 {
-					t.Errorf("the provider was asked for %q, want the one reset", d.restarted)
+				if len(d.restarted) != 2 {
+					t.Errorf("the provider was asked for %q, want the shutdown and the start", d.restarted)
 				}
 				d.expectLogin(true, true)
 				if !archived {

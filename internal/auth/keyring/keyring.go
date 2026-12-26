@@ -71,10 +71,13 @@ const (
 	TokenFingerprint Purpose = "token-fingerprint"
 	// AuditName keys the hash of names in the audit log.
 	AuditName Purpose = "audit-name"
+	// PageValue makes the value that only the page of a cookie has, with an
+	// http publicURL.
+	PageValue Purpose = "page-value"
 )
 
 // Purposes are every purpose.
-var Purposes = []Purpose{SessionMAC, ActivityMAC, LoginSeal, StepSeal, TokenFingerprint, AuditName}
+var Purposes = []Purpose{SessionMAC, ActivityMAC, LoginSeal, StepSeal, TokenFingerprint, AuditName, PageValue}
 
 func (p Purpose) index() int { return slices.Index(Purposes, p) }
 

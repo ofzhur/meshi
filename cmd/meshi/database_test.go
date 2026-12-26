@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/internal/apiserver"
+	"github.com/ofzhur/meshi/internal/auth/httpauth"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/manager"
 	"github.com/ofzhur/meshi/internal/testport"
@@ -191,11 +192,13 @@ type site struct {
 	api, health, metrics string // addresses
 	secrets              map[string]string
 	logs                 []*lockedBuffer
+	// pages are the values of the browsers' pages beside their cookies.
+	pages map[*http.Client]string
 }
 
 func newSite(t *testing.T) *site {
 	t.Helper()
-	s := &site{t: t, home: t.TempDir(), dir: shortDir(t), secrets: map[string]string{}}
+	s := &site{t: t, home: t.TempDir(), dir: shortDir(t), secrets: map[string]string{}, pages: map[*http.Client]string{}}
 	s.api, s.health, s.metrics = testport.Addr(t), testport.Addr(t), testport.Addr(t)
 	return s
 }
@@ -235,8 +238,10 @@ func (s *site) start(env []string, more ...string) *meshi {
 		}
 		return nil
 	})
-	if code, body := s.do(http.DefaultClient, http.MethodGet, "http://"+s.health+"/readyz", nil); code != http.StatusOK {
-		s.t.Fatalf("readiness: %d %s", code, body)
+	for _, port := range []string{s.health, s.api} {
+		if code, body := s.do(http.DefaultClient, http.MethodGet, "http://"+port+"/readyz", nil); code != http.StatusOK || body != "ok" {
+			s.t.Fatalf("readiness, %s: %d %s", port, code, body)
+		}
 	}
 	return m
 }
@@ -264,11 +269,18 @@ func (s *site) do(c *http.Client, method, target string, body any) (int, string)
 	if api && c.Jar == nil {
 		req.Header.Set("Authorization", "Bearer "+s.secrets["the admin token"])
 	}
+	if v := s.pages[c]; v != "" {
+		req.Header.Set(httpauth.PageHeader, v)
+	}
 	resp, err := c.Do(req)
 	if err != nil {
 		s.t.Fatalf("%s %s: %v", method, target, err)
 	}
 	defer resp.Body.Close()
+	if v := resp.Header.Get(httpauth.PageHeader); v != "" {
+		s.pages[c] = v
+		s.secrets[fmt.Sprintf("the value of a page %d", len(s.secrets))] = v
+	}
 	answer, err := io.ReadAll(resp.Body)
 	if err != nil {
 		s.t.Fatal(err)

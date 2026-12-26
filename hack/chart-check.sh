@@ -13,8 +13,7 @@
 #   hack/chart-check.sh            # make chart-check
 #
 # HELM, KUBECONFORM and K8S_VERSION override the tools and the Kubernetes
-# version validated against. kubeconform reads the built-in kinds' schemas
-# from raw.githubusercontent.com.
+# version validated against. hack/kubeconform.sh runs kubeconform.
 
 set -euo pipefail
 
@@ -50,10 +49,8 @@ diff -r config/crd/bases "$CHART/files/crds" >/dev/null ||
 step "JSON schemas of the CRDs for kubeconform"
 go run ./hack/crdschema -out "$work/schemas" config/crd/bases/*.yaml
 
-# command: with KUBECONFORM=kubeconform, the function must not call itself.
 kubeconform() {
-	command "$KUBECONFORM" -strict -ignore-missing-schemas -summary \
-		-kubernetes-version "$K8S_VERSION" \
+	KUBECONFORM=$KUBECONFORM K8S_VERSION=$K8S_VERSION KUBECONFORM_CACHE=$work/cache hack/kubeconform.sh \
 		-schema-location default \
 		-schema-location "$work/schemas/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json" \
 		-schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{ .Group }}/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json' \
@@ -173,16 +170,35 @@ if grep -q 'passwordToNewHostKey' "$work/robot-main.yaml"; then fail "full: want
 grep -A1 -x '    passwordRef:' "$work/cloud-main.yaml" | has '      name: cloud-main-root-password' - ||
 	fail "full: want cloud-main's passwordRef"
 has '    passwordToNewHostKey: true' "$work/cloud-main.yaml" || fail "full: want cloud-main's passwordToNewHostKey"
+has '  paused: true' "$work/cloud-main.yaml" || fail "full: want cloud-main paused"
+if grep -q 'paused' "$work/robot-main.yaml"; then fail "full: want no paused on robot-main, which does not say"; fi
 if grep -q 'sshKeyRef' "$work/cloud-main.yaml"; then fail "full: want no sshKeyRef on cloud-main, which has a password only"; fi
 # robot-main has its key kept at the ISP; for cloud-main, which does not say,
 # the chart writes nothing.
 has '    registerKey: true' "$work/robot-main.yaml" || fail "full: want robot-main's registerKey"
 if grep -q 'registerKey' "$work/cloud-main.yaml"; then fail "full: want no registerKey on cloud-main"; fi
 # A false is written: helm leaves alone what the chart does not name, so the
-# values could not turn off what the UI turned on.
+# values could not turn off what the UI turned on. Not that of paused: an
+# upgrade must not resume an account that somebody paused in the UI.
+off='accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].paused=false'
+off+=',accounts[0].inspection.existingSecret=k,accounts[0].inspection.passwordToNewHostKey=false,accounts[0].inspection.registerKey=false'
 "$HELM" template "$RELEASE" "$CHART" -n "$NAMESPACE" "${KUBE_VERSION[@]}" "${API_VERSIONS[@]}" \
-	--set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].inspection.existingSecret=k,accounts[0].inspection.registerKey=false' >"$work/register-off.yaml"
-has '    registerKey: false' "$work/register-off.yaml" || fail "registerKey=false: want it in the account"
+	--set "$off" >"$work/off.yaml"
+for line in '    passwordToNewHostKey: false' '    registerKey: false'; do
+	has "$line" "$work/off.yaml" || fail "a value that is false: want \"$line\" in the account"
+done
+if grep -qx '  paused: .*' "$work/off.yaml"; then fail "paused=false: want no paused in the account"; fi
+# Whether meshi restarts new servers by itself is what the values say. Where they
+# say nothing the chart leaves it alone, and required=false turns it off, as the
+# CRD takes no newServers without it.
+has '      newServers: true' "$work/robot-main.yaml" || fail "full: want robot-main's newServers"
+if grep -q 'newServers' "$work/cloud-main.yaml"; then fail "full: want no newServers on cloud-main"; fi
+for required in true false; do
+	"$HELM" template "$RELEASE" "$CHART" -n "$NAMESPACE" "${KUBE_VERSION[@]}" "${API_VERSIONS[@]}" \
+		--set "$off,accounts[0].acquisition.enabled=true,accounts[0].acquisition.rescue.required=$required" >"$work/rescue-$required.yaml"
+done
+if grep -q '      newServers: ' "$work/rescue-true.yaml"; then fail "required=true: want no newServers where the values have none"; fi
+has '      newServers: false' "$work/rescue-false.yaml" || fail "required=false: want newServers: false"
 # robot-main has its hosts acquired; cloud-main does not say, so the chart
 # writes nothing, whatever the default for new accounts is.
 grep -A1 -x '  acquisition:' "$work/robot-main.yaml" | has '    enabled: true' - ||
@@ -222,7 +238,89 @@ has '--tokens-dir=' "$work/args" || fail "auth-local: want --tokens-dir= (no sha
 if grep -q 'mountPath: /etc/meshi/tokens' "$work/auth-local.yaml"; then fail "auth-local: want no tokens volume"; fi
 
 step "meshi takes the auth.yaml the chart renders (hack/authconfig)"
-go run ./hack/authconfig "$work/auth-oidc.yaml" "$work/auth-local.yaml"
+go run ./hack/authconfig "$work/auth-oidc.yaml" "$work/auth-local.yaml" "$work/two-factor.yaml" "$work/password.yaml"
+
+step "api.auth.signIn: people, with an app code or without, and the token wherever the chart cannot know"
+# What asks the cluster is in hack/authconfig/signin_test.go, with a
+# kube-apiserver, and in hack/kind-test.sh.
+#
+# sign_in WHAT FILE SIGN_IN ADDRESS TOKENS: people sign in to the rendered
+# FILE at ADDRESS as api.auth.signIn SIGN_IN has it, and shared tokens are
+# accepted when TOKENS is tokens; tokens-only: with the shared tokens alone.
+sign_in() {
+	local what=$1 file=$2 sign_in=$3 address=${4:-} tokens=${5:-}
+	args "$file" >"$work/args"
+	if [[ $sign_in == tokens-only ]]; then
+		has '--tokens-dir=/etc/meshi/tokens' "$work/args" || fail "$what: want the shared tokens"
+		if grep -q -- '--auth-config' "$work/args"; then fail "$what: want no --auth-config"; fi
+		if grep -q 'auth.meshi.zhurko.de/sign-in: \(two-factor\|password\)' "$file"; then fail "$what: want no mark of people"; fi
+		if grep -q '^    publicURL: ' "$file"; then fail "$what: want no auth.yaml"; fi
+		return
+	fi
+	has '--auth-config=/etc/meshi/auth/auth.yaml' "$work/args" || fail "$what: want --auth-config"
+	# On the Deployment and on the ConfigMap.
+	[[ $(grep -cxF -- "    auth.meshi.zhurko.de/sign-in: $sign_in" "$file") == 2 ]] || fail "$what: want the mark $sign_in on the Deployment and the ConfigMap"
+	has "    publicURL: \"$address\"" "$file" || fail "$what: want publicURL $address"
+	grep -A1 -x '    local:' "$file" | has '      enabled: true' - || fail "$what: want local users"
+	grep -A1 -x '      mfa:' "$file" | has "        required: $([[ $sign_in == two-factor ]] && echo true || echo false)" - ||
+		fail "$what: want an app code for two-factor and none for password"
+	if [[ $tokens == tokens ]]; then
+		has '--tokens-dir=/etc/meshi/tokens' "$work/args" || fail "$what: want the shared tokens"
+	else
+		has '--tokens-dir=' "$work/args" || fail "$what: want no shared tokens"
+		if grep -q 'mountPath: /etc/meshi/tokens' "$file"; then fail "$what: want no tokens volume"; fi
+		[[ $(count Secret "$file") == 0 ]] || fail "$what: want no tokens Secret"
+	fi
+}
+# signs_in WHAT SIGN_IN ADDRESS TOKENS ARGS...: sign_in of what ARGS render.
+signs_in() {
+	local what=$1 sign_in=$2 address=$3 tokens=$4
+	shift 4
+	"$HELM" template "$RELEASE" "$CHART" -n "$NAMESPACE" "${KUBE_VERSION[@]}" "$@" >"$work/out.yaml" 2>"$work/err" ||
+		fail "$what: $(cat "$work/err")"
+	sign_in "$what" "$work/out.yaml" "$sign_in" "$address" "$tokens"
+}
+two_factor=(--set api.auth.signIn=two-factor)
+tls=(--set ingress.enabled=true --set 'ingress.tls[0].secretName=tls')
+local_address=http://localhost:8080
+sign_in two-factor "$work/two-factor.yaml" two-factor "$local_address"
+has "$want_hosts" <(args "$work/two-factor.yaml") || fail "two-factor: want --allowed-hosts as without people"
+has '        username: "admin"' "$work/two-factor.yaml" || fail "two-factor: want the first administrator admin"
+sign_in password "$work/password.yaml" password https://meshi.example.com tokens
+[[ $(count Secret "$work/password.yaml") == 1 ]] || fail "password: want the tokens Secret for api.auth.tokens.enabled"
+has '        username: "alice"' "$work/password.yaml" || fail "password: want the first administrator of the values"
+has '        minLength: 15' "$work/password.yaml" || fail "password: want passwords of 15 characters, the only factor"
+signs_in "password, longer" password "$local_address" "" --set api.auth.signIn=password --set api.auth.local.password.minLength=20
+has '        minLength: 20' "$work/out.yaml" || fail "password: want the length of the values"
+# The address: the Ingress' first host with TLS, by its name or a wildcard;
+# else the port-forward; and what the values say, before both.
+signs_in "an Ingress with TLS" two-factor https://meshi.example.com "" "${two_factor[@]}" "${tls[@]}" --set 'ingress.tls[0].hosts[0]=Meshi.example.com'
+signs_in "an Ingress with a wildcard certificate" two-factor https://meshi.example.com "" "${two_factor[@]}" "${tls[@]}" --set 'ingress.tls[0].hosts={a.example.org,*.example.com}'
+signs_in "a certificate of the parent domain" two-factor "$local_address" "" "${two_factor[@]}" "${tls[@]}" --set 'ingress.tls[0].hosts[0]=example.com'
+signs_in "TLS for no host" two-factor "$local_address" "" "${two_factor[@]}" "${tls[@]}"
+signs_in "an Ingress without TLS" two-factor "$local_address" "" "${two_factor[@]}" --set ingress.enabled=true
+signs_in "a wildcard host" two-factor "$local_address" "" "${two_factor[@]}" "${tls[@]}" --set 'ingress.hosts[0].host=*.example.com' --set 'ingress.tls[0].hosts[0]=*.example.com'
+signs_in "no Ingress host" two-factor "$local_address" "" "${two_factor[@]}" --set ingress.enabled=true --set-json 'ingress.hosts=[]'
+signs_in "an address of one's own" two-factor https://meshi.internal.example.com "" "${two_factor[@]}" "${tls[@]}" --set 'ingress.tls[0].hosts[0]=meshi.example.com' \
+	--set api.auth.publicURL=https://meshi.internal.example.com
+# Tokens for scripts: when asked for, and those of a Secret of one's own.
+signs_in "tokens for scripts" two-factor "$local_address" tokens "${two_factor[@]}" --set api.auth.tokens.enabled=true
+[[ $(count Secret "$work/out.yaml") == 1 ]] || fail "tokens for scripts: want the tokens Secret"
+signs_in "tokens of one's own" two-factor "$local_address" tokens "${two_factor[@]}" --set api.auth.existingSecret=mine
+volume api-tokens "$work/out.yaml" | has '            secretName: mine' - || fail "tokens of one's own: want the Secret mine"
+[[ $(count Secret "$work/out.yaml") == 0 ]] || fail "tokens of one's own: want no Secret of the chart"
+signs_in "a Secret of one's own, tokens off" two-factor "$local_address" "" "${two_factor[@]}" --set api.auth.existingSecret=mine --set api.auth.tokens.enabled=false
+# Empty is the shared tokens where nobody asks the cluster, on an install and
+# on an upgrade, also when Helm is told the cluster's APIs (Argo CD).
+for args in "" --is-upgrade "--api-versions auth.meshi.zhurko.de/v1alpha1/MeshiUser --api-versions rbac.authorization.k8s.io/v1/ClusterRole"; do
+	# shellcheck disable=SC2086 # the words of $args
+	signs_in "nothing said ($args)" tokens-only "" "" $args
+	if grep -q 'auth.meshi.zhurko.de/sign-in:' "$work/out.yaml"; then fail "nothing said ($args): want no mark: the chart did not choose"; fi
+done
+signs_in "token" tokens-only "" "" --set api.auth.signIn=token
+[[ $(grep -cxF -- '    auth.meshi.zhurko.de/sign-in: token' "$work/out.yaml") == 1 ]] || fail "token: want the mark on the Deployment"
+# helm upgrade --reuse-values after a release without the values.
+signs_in "the values of a release before api.auth.signIn" tokens-only "" "" --set api.auth.signIn=null --set api.auth.tokens.enabled=null
 
 step "api.auth.existingConfigMap: mounted as optional, the Role, nothing rendered"
 "$HELM" template "$RELEASE" "$CHART" -n "$NAMESPACE" "${KUBE_VERSION[@]}" --set api.auth.existingConfigMap=my-auth >"$work/existing.yaml"
@@ -275,6 +373,7 @@ grep -q '^NOTE: no maxAuthAge for the provider(s) keycloak:' "$work/notes" || fa
 grep -q '^NOTE: networkPolicy.egress is on' "$work/notes" || fail "NOTES auth-oidc: want the egress note"
 notes auth-local -f "$CHART/ci/auth-local-values.yaml"
 grep -q "get secret meshi-auth-bootstrap -o jsonpath='{.data.password}'" "$work/notes" || fail "NOTES auth-local: want the bootstrap command"
+has '     On a fresh installation meshi makes the first administrator admin.' "$work/notes" || fail "NOTES auth-local: want that only a fresh installation makes the first administrator"
 grep -q 'port-forward svc/meshi 8080:80$' "$work/notes" || fail "NOTES auth-local: want the port-forward to publicURL's port"
 grep -q '^  api.auth.local.password.composition=none, floor letters-and-digits' "$work/notes" || fail "NOTES auth-local: want the settings below their floor"
 if grep -q 'meshi-api-tokens' "$work/notes"; then fail "NOTES auth-local: want no token command (tokens are off)"; fi
@@ -285,6 +384,65 @@ notes "an account in another namespace" --set 'accounts[0].name=a,accounts[0].ty
 has '  kubectl get macct,mhost -A' "$work/notes" || fail "NOTES with an account in infra: want kubectl get -A"
 notes "a wildcard Ingress host" --set ingress.enabled=true --set 'ingress.hosts[0].host=*.example.com'
 grep -q '^NOTE: the Ingress host \*.example.com is a wildcard' "$work/notes" || fail "NOTES: want the wildcard Ingress host note"
+
+# says WHAT TEXT...: NOTES say each TEXT, wherever their lines break.
+says() {
+	local what=$1 text
+	shift
+	tr -s ' \n' ' ' <"$work/notes" >"$work/flat"
+	for text in "$@"; do
+		grep -qF -- "$text" "$work/flat" || fail "NOTES of $what: want \"$text\""
+	done
+}
+# no_secret WHAT: NOTES hold no value of the Secrets rendered with them.
+no_secret() {
+	local value
+	while read -r value; do
+		value=$(base64 -d <<<"$value")
+		if [[ -n $value ]] && grep -qF -- "$value" "$work/notes"; then fail "NOTES of $1: want no token"; fi
+	done < <(awk '/^kind: Secret$/ { s = 1 } /^---/ { s = 0 } s && /^  (admin|viewer): / { gsub(/"/, "", $2); print $2 }' "$work/install")
+}
+password_command="kubectl -n $NAMESPACE get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo"
+token_command="kubectl -n $NAMESPACE get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo"
+port_forward="kubectl -n $NAMESPACE port-forward svc/meshi 8080:80"
+notes two-factor "${two_factor[@]}"
+says two-factor "makes the first administrator admin." "$password_command" "Open $local_address/ through a port-forward" "$port_forward" \
+	"No shared token is accepted. api.auth.tokens.enabled: true makes one for scripts."
+if grep -q 'meshi-api-tokens\|no second factor\|No second factor' "$work/notes"; then fail "NOTES of two-factor: want nothing of a token, and a second factor"; fi
+notes password -f "$CHART/ci/password-values.yaml"
+says password "no second factor" "makes the first administrator alice." "$password_command" "Open https://meshi.example.com/" "$token_command" \
+	"It has no name and no second factor. api.auth.tokens.enabled: false turns the shared tokens off."
+no_secret password
+notes "two-factor with an Ingress without TLS" "${two_factor[@]}" --set ingress.enabled=true
+says "two-factor with an Ingress without TLS" "Open $local_address/ through a port-forward" "People sign in at this address only." "The Ingress has no TLS for meshi.example.com"
+# keeps WHAT WHY ARGS...: a release with ARGS keeps to the shared tokens, and
+# NOTES say that it has no second factor, WHY, and what to set.
+keeps() {
+	local what=$1 why=$2
+	shift 2
+	signs_in "$what" tokens-only "" "" "$@"
+	notes "$what" "$@"
+	says "$what" "No second factor: whoever has the token is admin" "$why" "sign in with a password and a code from an authenticator app when you set: api.auth.signIn: two-factor"
+	no_secret "$what"
+}
+without_cluster="Helm did not look into the cluster"
+keeps "a render without the cluster" "$without_cluster"
+says "a render without the cluster" "$token_command" "$port_forward"
+keeps "the token by its name" "api.auth.signIn is token." --set api.auth.signIn=token
+keeps "an Ingress without TLS" "name the host in ingress.tls, or set api.auth.publicURL to the https:// address" --set ingress.enabled=true
+keeps "a wildcard host with TLS" "The Ingress' first host is *.example.com, which is no address to sign in at" "${tls[@]}" --set 'ingress.hosts[0].host=*.example.com' --set 'ingress.tls[0].hosts[0]=*.example.com'
+keeps "names of one's own" "api.allowedHosts says that people open meshi at an address that the chart does not know: set api.auth.publicURL to it" --set 'api.allowedHosts={meshi.example.com}'
+keeps "a load balancer" "The Service is of the type LoadBalancer, where the network reaches meshi over plain http" --set service.type=LoadBalancer
+keeps "accounts in the release's namespace" "Accounts go to the namespace $NAMESPACE, which would hold the users and their Secrets too" --set "defaultNamespace=$NAMESPACE"
+keeps "tokens of one's own" "api.auth.existingSecret names tokens of yours. They go on working for scripts." --set api.auth.existingSecret=mine
+keeps "flags of one's own" "extraArgs say how people sign in, or at which names" --set 'extraArgs={--allowed-hosts=meshi.example.com}'
+keeps "no rights from the chart" "rbac.create is false: give meshi's ServiceAccount the rights of sign-in yourself" --set rbac.create=false
+keeps "nothing cluster-wide" "Sign-in brings ClusterRoles for people" --set 'watchNamespaces={infra}' --set crds.install=false
+keeps "a cluster without the CRDs" "the cluster does not know MeshiUser: apply the CRDs of this version first" --set crds.install=false
+keeps "an Ingress with TLS, without the cluster" "$without_cluster" "${tls[@]}" --set 'ingress.tls[0].hosts[0]=meshi.example.com'
+# Whoever set an address or providers says it themselves.
+notes "an address of one's own" --set api.auth.publicURL=https://meshi.example.com
+grep -q 'Sign in at https://meshi.example.com/ with:' "$work/notes" || fail "NOTES of an address of one's own: want it"
 fi
 
 step "accounts wait for a cluster that serves the CRDs"
@@ -320,6 +478,7 @@ refuse "/multiNamespace" --set multiNamespace=maybe
 refuse "/maxAutomaticOperationsPerAccount" --set maxAutomaticOperationsPerAccount=0
 refuse "/acquisition/enabledForNewAccounts" --set acquisition.enabledForNewAccounts=maybe
 refuse "/accounts/0/acquisition" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s' --set-json 'accounts[0].acquisition={}'
+refuse "/accounts/0/acquisition/rescue/newServers" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].acquisition.enabled=true,accounts[0].acquisition.rescue.required=true,accounts[0].acquisition.rescue.newServers=maybe'
 refuse "/ump/storage" --set ump.storage=ftp://storage.example.com
 refuse "/ump/storage" --set ump.storage=https://ops@storage.example.com/dl
 refuse "/ump/storage" --set 'ump.storage=https://ops:12345/x@storage.example.com/dl'
@@ -403,6 +562,16 @@ refuse "/api/auth/roleBindings/0/subjects/0" "${url[@]}" \
 	--set-json 'api.auth.roleBindings=[{"name":"admins","role":"admin","namespaces":["*"],"subjects":[{"kind":"Group","name":"admins"}]}]'
 refuse "/api/auth/sessions/maxPerUser" "${url[@]}" --set api.auth.sessions.maxPerUser=0
 refuse "/api/auth/local/password/maxAge" "${url[@]}" --set api.auth.local.password.maxAge=90d
+# api.auth.signIn: what contradicts it, and nothing that would need the
+# cluster to know.
+refuse "/api/auth/signIn" --set api.auth.signIn=sso
+refuse "api.auth.mode none comes with api.auth.signIn two-factor" "${two_factor[@]}" --set api.auth.mode=none --set api.auth.allowUnrestrictedNone=true
+refuse "api.auth.existingConfigMap my-auth comes with api.auth.signIn password" --set api.auth.signIn=password --set api.auth.existingConfigMap=my-auth
+refuse "api.auth.signIn two-factor comes with api.auth.local.mfa.required false: set signIn password" "${two_factor[@]}" --set api.auth.local.mfa.required=false
+refuse 'api.auth.publicURL "http://meshi.example.com" is not https://' "${two_factor[@]}" --set api.auth.publicURL=http://meshi.example.com
+refuse "people sign in to meshi itself (api.auth.signIn) while accounts added without a namespace go to the release's namespace \"$NAMESPACE\"" "${two_factor[@]}" --set "defaultNamespace=$NAMESPACE"
+refuse "accounts: robot is in the release's namespace \"$NAMESPACE\" while people sign in to meshi itself (api.auth.signIn)" "${two_factor[@]}" \
+	--set "accounts[0].name=robot,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].namespace=$NAMESPACE"
 refuse "/api/allowedHosts/0" --set 'api.allowedHosts={https://meshi.example.com}'
 refuse "/api/trustedProxies/0" --set 'api.trustedProxies={proxy.example.com}'
 

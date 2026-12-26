@@ -12,7 +12,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,6 +29,7 @@ import (
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/secrets"
+	"github.com/ofzhur/meshi/internal/sshkey"
 )
 
 // testKey is an SSH private key, OpenSSH form; with a passphrase when one
@@ -482,10 +485,71 @@ func TestPatchAccountCredentialsOnExistingSecret(t *testing.T) {
 	rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", map[string]any{"credentials": map[string]string{"login": "x", "password": "y"}})
 	expectError(t, rec, http.StatusConflict, CodeConflict)
 
-	// A missing Secret.
+	// One of a name of its own that is not there.
+	acct = robotAccount()
+	acct.Spec.CredentialsRef.Name = "my-robot"
 	e = newEnv(t, acct)
 	rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", map[string]any{"credentials": map[string]string{"login": "x", "password": "y"}})
-	expectError(t, rec, http.StatusConflict, CodeConflict, "is not there")
+	expectError(t, rec, http.StatusConflict, CodeConflict, "uses the existing secret default/my-robot, which is not there")
+	for _, name := range []string{"my-robot", "robot-main-credentials"} {
+		if _, ok := e.getSecret("default", name); ok {
+			t.Errorf("there is a Secret %s", name)
+		}
+	}
+}
+
+// TestPatchAccountCredentialsGone: new credentials make the API's own
+// Secret again when it is gone, such as with the lost key of a database.
+// The account gets one like that of a new account, and is synced.
+func TestPatchAccountCredentialsGone(t *testing.T) {
+	t.Run("without a store", func(t *testing.T) { patchCredentialsGone(t, newEnv(t, robotAccount())) })
+	t.Run("on a store", func(t *testing.T) {
+		c := crdClient(t)
+		acct := robotAccount(func(a *v1alpha1.MeshiAccount) { a.UID, a.CreationTimestamp = "", metav1.Time{} })
+		if err := c.Create(t.Context(), acct); err != nil {
+			t.Fatal(err)
+		}
+		tokens := t.TempDir()
+		writeFile(t, filepath.Join(tokens, "admin"), adminToken)
+		srv, err := New(Options{Client: c, TokensDir: tokens, DefaultNamespace: ns, Version: "v0.1.0-test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		patchCredentialsGone(t, &testEnv{t: t, srv: srv, client: c, handler: srv.Handler(), dir: tokens})
+	})
+}
+
+// patchCredentialsGone is the test on the account robot-main of e, which
+// has no Secret.
+func patchCredentialsGone(t *testing.T, e *testEnv) {
+	t.Helper()
+	uid := e.getAccount("default", "robot-main").UID
+	body := func(password string) map[string]any {
+		return map[string]any{"credentials": map[string]string{"login": "#ws+new", "password": password}}
+	}
+	rec := e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", map[string]any{"credentials": map[string]string{"login": "x"}})
+	expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid, "credentials.password: is required")
+	if _, ok := e.getSecret("default", "robot-main-credentials"); ok {
+		t.Fatal("a refused request has made the Secret")
+	}
+	for _, password := range []string{"planted-password", "planted-password-2"} { // made, then replaced
+		rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", body(password))
+		expectStatus(t, rec, http.StatusOK)
+		if strings.Contains(rec.Body.String(), password) {
+			t.Error("the answer has the password")
+		}
+		sec, ok := e.getSecret("default", "robot-main-credentials")
+		if !ok || string(sec.Data["login"]) != "#ws+new" || string(sec.Data["password"]) != password || len(sec.Data) != 2 {
+			t.Fatalf("the Secret %+v", sec.ObjectMeta)
+		}
+		if !maps.Equal(sec.Labels, managedLabels("robot-main")) || sec.Type != corev1.SecretTypeOpaque || !sshkey.ManagedSecret(sec, e.getAccount("default", "robot-main")) ||
+			len(sec.OwnerReferences) != 1 || sec.OwnerReferences[0].UID != uid {
+			t.Errorf("the Secret is %+v, type %s", sec.ObjectMeta, sec.Type)
+		}
+	}
+	if e.getAccount("default", "robot-main").Annotations[v1alpha1.AnnotationSyncRequested] == "" {
+		t.Error("no sync was asked for")
+	}
 }
 
 func TestPatchAccountInspection(t *testing.T) {

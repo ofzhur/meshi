@@ -502,10 +502,19 @@ func TestAdminUserActions(t *testing.T) {
 	if got := decode[User](t, root.get("/api/v1/users/vera")); got.State != "PendingPasswordChange" || !got.PasswordMustChange {
 		t.Errorf("reset user %+v", got)
 	}
-	expectStatus(t, uma.post("/api/v1/users/vera/mfa-reset", map[string]string{"reason": "new phone"}), http.StatusNoContent)
-	if ev := h.lastEvent(audit.MFAReset); ev.Reason != "new phone" {
-		t.Errorf("auth.mfa.reset %+v", ev)
+	// The second factor alone gives a one-time password as well.
+	again := decode[TemporaryPassword](t, uma.post("/api/v1/users/vera/mfa-reset", map[string]string{"reason": "new phone"}))
+	h.secret(again.TemporaryPassword)
+	if again.TemporaryPassword == "" || again.TemporaryPassword == tp.TemporaryPassword || !again.ExpiresAt.After(h.clock.Now()) {
+		t.Errorf("reset of the second factor until %v", again.ExpiresAt)
 	}
+	for _, name := range []string{audit.MFAReset, audit.PasswordReset} {
+		if ev := h.lastEvent(name); ev.Reason != "new phone" || ev.Actor.Name != "user:uma" {
+			t.Errorf("%s %+v", name, ev)
+		}
+	}
+	h.clock.Add(time.Second)
+	expectError(t, h.browser().post("/api/v1/auth/login/password", map[string]string{"username": "vera", "password": tp.TemporaryPassword}), http.StatusUnauthorized, authz.CodeInvalidCredentials)
 
 	// Not of oneself.
 	deniedBefore := len(h.events(audit.AccessDenied))
@@ -526,7 +535,7 @@ func TestAdminUserActions(t *testing.T) {
 		ev.Target == nil || ev.Target.Kind != "MeshiUser" || ev.Target.Name != "uma" || ev.Details["path"] != "/api/v1/users/uma/password-reset" {
 		t.Errorf("access.denied of an escalation %+v", ev)
 	}
-	if n := len(h.events(audit.PasswordReset)); n != 1 {
+	if n := len(h.events(audit.PasswordReset)); n != 2 {
 		t.Errorf("%d auth.password.reset events", n)
 	}
 }
@@ -962,6 +971,24 @@ func TestAdminSessions(t *testing.T) {
 		t.Errorf("the session cookie stays")
 	}
 	errorOf(t, root1.del("/api/v1/sessions/"+r1), http.StatusUnauthorized, authz.CodeUnauthorized)
+}
+
+// TestListWithoutEndedSessions: a session that ended as a second factor is
+// required now is in nobody's list, though its record is there for a while.
+func TestListWithoutEndedSessions(t *testing.T) {
+	h := newAdminHarness(t)
+	vera := h.person("vera").sessionName()
+	alice := h.browser()
+	redirect(t, alice.providerSignIn("corp", "alice", ""))
+	for _, required := range []bool{false, true} {
+		cfg := *h.cfg
+		cfg.File.Local.MFA.Required = &required
+		h.svc.SetConfig(&cfg)
+		listed := slices.ContainsFunc(decode[SessionList](t, alice.get("/api/v1/sessions")).Items, func(s SessionInfo) bool { return s.Name == vera })
+		if listed == required {
+			t.Errorf("a second factor required: %v, vera's session listed: %v", required, listed)
+		}
+	}
 }
 
 func TestAdminProviders(t *testing.T) {

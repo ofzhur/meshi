@@ -29,6 +29,9 @@ var conflictBackoff = wait.Backoff{Steps: 8, Duration: 10 * time.Millisecond, Fa
 type patcher struct {
 	c      client.Client
 	reader client.Reader
+	// before, when set, runs before each try: it reads what mutate decides
+	// from besides the object. Its error ends the write, with nothing sent.
+	before func(ctx context.Context) error
 }
 
 // patchStatus applies mutate to obj and merge-patches the difference of
@@ -50,6 +53,11 @@ func patchMeta[T client.Object](ctx context.Context, p patcher, obj T, lock bool
 func patchWith[T client.Object](ctx context.Context, p patcher, obj T, mutate func(T), status, lock bool) error {
 	key := client.ObjectKeyFromObject(obj)
 	err := retry.RetryOnConflict(conflictBackoff, func() error {
+		if p.before != nil {
+			if err := p.before(ctx); err != nil {
+				return err
+			}
+		}
 		base := obj.DeepCopyObject().(T)
 		mutate(obj)
 		data, err := client.MergeFrom(base).Data(obj)

@@ -48,7 +48,7 @@ func newSettleEnv(t *testing.T, delay time.Duration) *settleEnv {
 	}
 	env := &testenv.Environment{
 		CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "crd", "bases")}, Scheme: scheme,
-		Store: testenv.SQLite, FeedDelay: delay,
+		Store: testenv.Database(), FeedDelay: delay,
 	}
 	cfg, err := env.Start()
 	if err != nil {
@@ -349,7 +349,7 @@ func TestClientOfTheStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, settles := mgr.GetClient().(*settlingClient); settles != testenv.OnSQLite() {
-		t.Errorf("on the store %v the client is a %T", testenv.OnSQLite(), mgr.GetClient())
+	if _, settles := mgr.GetClient().(*settlingClient); settles != testenv.OnDatabase() {
+		t.Errorf("on the store %v the client is a %T", testenv.OnDatabase(), mgr.GetClient())
 	}
 }

@@ -464,16 +464,13 @@ func TestExternalChangeStart(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		users, bindings = informers.get("MeshiUser"), informers.get("MeshiRoleBinding")
-		if bindings != nil && bindings.handler() != nil {
+		if users != nil && users.handler() != nil && bindings != nil && bindings.handler() != nil {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("Start registered no handler")
+			t.Fatal("Start registered no handler for MeshiUsers, or none for MeshiRoleBindings")
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-	if users == nil || users.handler() == nil {
-		t.Fatal("no handler for MeshiUsers")
 	}
 
 	// Objects in the initial list are not changes.

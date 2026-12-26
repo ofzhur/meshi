@@ -27,7 +27,7 @@ test('Google-like: alice is an admin, bob a viewer', async ({ page, baseURL }) =
   await providerSignIn(page, 'Google (fake)', 'alice');
   await expect(page.getByTestId('user-menu')).toBeVisible();
   await expect(page.getByTestId('role-badge')).toHaveText('admin');
-  expect((await currentSession(page.request, baseURL!))?.principal).toMatch(/^user:google-alice/);
+  expect((await currentSession(page, baseURL!))?.principal).toMatch(/^user:google-alice/);
   const menu = await openUserMenu(page);
   await expect(menu).toContainText('Alice Example');
   await expect(menu).toContainText('Signed in with Google (fake)');
@@ -97,7 +97,7 @@ test('a provider sign-in in a browser that has a session ends the old session', 
   await providerSignIn(page, 'Google (fake)', 'alice');
   await expect(page.getByTestId('user-menu')).toBeVisible();
   const old = (await context.cookies()).find((c) => c.name === 'meshi-session');
-  const oldName = (await currentSession(page.request, baseURL!))?.name;
+  const oldName = (await currentSession(page, baseURL!))?.name;
   expect(old).toBeDefined();
 
   // A second sign-in started while the first session holds (a typed
@@ -106,7 +106,7 @@ test('a provider sign-in in a browser that has a session ends the old session', 
   await page.getByRole('button', { name: 'alice', exact: true }).click();
   await page.waitForURL((u) => u.origin === baseURL);
   await expect(page.getByTestId('user-menu')).toBeVisible();
-  const now = await currentSession(page.request, baseURL!);
+  const now = await currentSession(page, baseURL!);
   expect(now?.name).not.toBe(oldName);
 
   const replay = await page.request.get('/api/v1/session', { headers: { Cookie: `meshi-session=${old!.value}` } });

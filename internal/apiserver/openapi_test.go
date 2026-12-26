@@ -231,6 +231,7 @@ func TestOpenAPINamesEveryCode(t *testing.T) {
 			CodeBadRequest, CodeUnauthorized, CodeForbidden, CodeNotFound, CodeMethodNotAllowed,
 			CodeConflict, CodeInvalid, CodeInternal, CodeUnavailable,
 			authz.CodeUnauthorized, authz.CodeInvalidToken, authz.CodeInvalidSession, authz.CodeSessionEnded,
+			authz.CodePageValueRequired,
 			authz.CodeInvalidCredentials, authz.CodeUserDisabled, authz.CodeUserInactive, authz.CodeForbidden,
 			authz.CodeEscalation, authz.CodeSelfGrant, authz.CodeCSRFHeaderMissing, authz.CodeLastUserAdmin,
 			authz.CodeMisdirectedHost, authz.CodePasswordPolicy, authz.CodeUnknownUser, authz.CodeTooManyFailures,
@@ -242,7 +243,7 @@ func TestOpenAPINamesEveryCode(t *testing.T) {
 		want: []string{
 			authz.ReasonIdle, authz.ReasonAbsolute, authz.ReasonSignedOut, authz.ReasonRevoked,
 			authz.ReasonEvicted, authz.ReasonReplaced, authz.ReasonUserDisabled, authz.ReasonUserDeleted,
-			authz.ReasonCredentialsChanged, authz.ReasonTokenRotated, authz.ReasonKeyRetired,
+			authz.ReasonCredentialsChanged, authz.ReasonMFARequired, authz.ReasonTokenRotated, authz.ReasonKeyRetired,
 		},
 	}, {
 		name: "sign-in error codes",
@@ -284,7 +285,7 @@ func permissionNames() []string {
 
 func TestOpenAPISchemas(t *testing.T) {
 	doc, raw := loadOpenAPI(t)
-	for _, name := range []string{"Host", "HostDetail", "Hardware", "Disk", "HostDMI", "HostBMC", "Account", "AccountSSH", "KeyAtISP", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HostHold", "HostLogin", "HostLoginInput", "HostKeyRequest", "HostKeyAnswer", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "AcceptParams", "InstallParams", "HoldParams", "HostInstall", "HostAcquisition", "AcquisitionRecord", "AccountAcquisition", "AcquisitionInput", "PTRRecord", "OSProfile", "OSProfileValid", "OSProfileList", "OSProfileCreate", "OSProfilePatch", "OSProfileCatalogue", "PublishedProfile", "PublishedProfileFile", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
+	for _, name := range []string{"Host", "HostDetail", "Hardware", "Disk", "HostDMI", "HostBMC", "Account", "AccountSSH", "KeyAtISP", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HostHold", "HostLogin", "HostLoginInput", "HostKeyRequest", "HostKeyAnswer", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "AcceptParams", "InstallParams", "HoldParams", "AcquireRescueParams", "HostRescue", "HostInstall", "HostAcquisition", "AcquisitionRecord", "AccountAcquisition", "AcquisitionInput", "PTRRecord", "OSProfile", "OSProfileValid", "OSProfileList", "OSProfileCreate", "OSProfilePatch", "OSProfileCatalogue", "PublishedProfile", "PublishedProfileFile", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
 		if doc.Components.Schemas[name] == nil {
 			t.Errorf("schema %s is missing", name)
 		}
@@ -349,7 +350,7 @@ func TestOpenAPISchemas(t *testing.T) {
 		"InfoAuth":      InfoAuth{BelowFloor: []config.BelowFloor{{}}},
 		"BelowFloor":    config.BelowFloor{},
 		// The sign-in routes' answers (internal/auth/httpauth).
-		"AuthMethods":    httpauth.AuthMethods{PublicURL: "https://meshi.example.com", Local: &httpauth.LocalMethod{}},
+		"AuthMethods":    httpauth.AuthMethods{PublicURL: "https://meshi.example.com", Local: &httpauth.LocalMethod{}, IdentityProvidersAt: "http://localhost:8080"},
 		"LocalMethod":    httpauth.LocalMethod{},
 		"ProviderButton": httpauth.ProviderButton{},
 		"Session":        httpauth.Session{Session: &httpauth.SessionInfo{}},
@@ -377,18 +378,20 @@ func TestOpenAPISchemas(t *testing.T) {
 	if props, got := schemaProperties(t, raw, "AccountSSH"), jsonFields(t, AccountSSH{}); !slices.Equal(sorted(props), sorted(got)) {
 		t.Errorf("schema AccountSSH names %v, the API sends %v", props, got)
 	}
-	// So are a host's hold, login and installs, and a host's and an
-	// account's acquisition.
+	// So are a host's hold, login, installs and wait in the rescue system, and
+	// a host's and an account's acquisition.
 	for name, v := range map[string]any{
 		"HostLogin":           HostLogin{},
 		"HostKeyAnswer":       HostKeyAnswer{},
 		"HostHold":            HostHold{},
+		"HostRescue":          HostRescue{},
 		"HostInstall":         HostInstall{},
 		"HostAcquisition":     HostAcquisition{},
 		"AcquisitionRecord":   AcquisitionRecord{},
 		"AcquisitionCheck":    AcquisitionCheck{},
 		"AcquisitionOverride": AcquisitionOverride{},
 		"AccountAcquisition":  AccountAcquisition{},
+		"AccountRescue":       AccountRescue{},
 		"KeyAtISP":            KeyAtISP{},
 	} {
 		if props, got := schemaProperties(t, raw, name), jsonFields(t, v); !slices.Equal(sorted(props), sorted(got)) {
@@ -474,6 +477,8 @@ func TestOpenAPISchemas(t *testing.T) {
 		"HostKeyRequest":  hostKeyRequest{},
 
 		"AcquisitionInput": acquisitionInput{},
+		"RescueInput":      rescueInput{},
+		"NewSSHKey":        newKeyRequest{},
 	} {
 		props := schemaProperties(t, raw, name)
 		got := jsonFields(t, v)

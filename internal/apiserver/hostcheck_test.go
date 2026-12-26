@@ -128,6 +128,17 @@ func TestHostCheckConfigHosts(t *testing.T) {
 	if c.allowed("public.example.com") || c.allowed("extra.example.com") || !c.allowed("127.0.0.1:9090") || !c.allowed("meshi") {
 		t.Error("the configuration's hosts were not replaced")
 	}
+	// The three names of this machine are one place for an http publicURL,
+	// and not for one of another machine.
+	for _, h := range []string{"localhost:9090", "[::1]:9090"} {
+		if !c.allowed(h) {
+			t.Errorf("%q not allowed beside http://127.0.0.1:9090", h)
+		}
+	}
+	c.setConfigHosts("https://public.example.com", nil)
+	if c.allowed("localhost") || c.allowed("127.0.0.1") {
+		t.Error("the names of this machine are allowed beside an https publicURL")
+	}
 	c.setConfigHosts("", nil)
 	if c.allowed("127.0.0.1") {
 		t.Error("the host of a removed publicURL is still allowed")

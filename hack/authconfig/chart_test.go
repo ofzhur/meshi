@@ -75,10 +75,11 @@ func chartSetting(b config.BelowFloor) string {
 }
 
 // TestChartValueSets renders the chart with each value set of
-// charts/meshi/ci: a set with api.auth.publicURL renders an auth.yaml
-// meshi takes, whose settings below their floor are those NOTES.txt
-// lists (none for the identity providers' set); a set without it
-// renders no auth.yaml, as before authentication.
+// charts/meshi/ci: a set with api.auth.publicURL, or with an
+// api.auth.signIn for people, renders an auth.yaml meshi takes, whose
+// settings below their floor are those NOTES.txt lists (none for the
+// identity providers' set, nor for two-factor, which a new release has); a
+// set without them renders no auth.yaml, as before authentication.
 func TestChartValueSets(t *testing.T) {
 	bin := helmBinary(t)
 	sets, err := filepath.Glob(filepath.Join(chartDir, "ci", "*-values.yaml"))
@@ -96,6 +97,7 @@ func TestChartValueSets(t *testing.T) {
 				API struct {
 					Auth struct {
 						PublicURL string `json:"publicURL"`
+						SignIn    string `json:"signIn"`
 					} `json:"auth"`
 				} `json:"api"`
 			}
@@ -109,7 +111,8 @@ func TestChartValueSets(t *testing.T) {
 			listed := floorLines(notes)
 
 			reports, err := Check([]byte(manifests))
-			if values.API.Auth.PublicURL == "" {
+			auth := values.API.Auth
+			if auth.PublicURL == "" && auth.SignIn == "" {
 				if err == nil || !strings.Contains(err.Error(), "no ConfigMap") {
 					t.Errorf("without publicURL: %v, want no auth.yaml (reports %v)", err, reports)
 				}
@@ -137,8 +140,8 @@ func TestChartValueSets(t *testing.T) {
 			if !slices.Equal(got, listed) {
 				t.Errorf("below their floor:\n  meshi warns of %q\n  NOTES lists    %q", got, listed)
 			}
-			if name == "auth-oidc" && len(got) > 0 {
-				t.Errorf("the identity providers' set warns of %q, want no warning", got)
+			if (name == "auth-oidc" || auth.SignIn == "two-factor") && len(got) > 0 {
+				t.Errorf("the set warns of %q, want no warning", got)
 			}
 		})
 	}

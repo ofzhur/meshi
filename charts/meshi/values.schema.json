@@ -353,6 +353,7 @@
           "additionalProperties": false,
           "properties": {
             "mode": { "enum": ["token", "none"] },
+            "signIn": { "enum": ["", "two-factor", "password", "token"] },
             "existingSecret": {
               "anyOf": [{ "const": "" }, { "$ref": "#/definitions/secretName" }]
             },
@@ -361,7 +362,7 @@
             "tokens": {
               "type": "object",
               "additionalProperties": false,
-              "properties": { "enabled": { "type": "boolean" }, "uiSignIn": { "type": "boolean" } }
+              "properties": { "enabled": { "type": ["boolean", "null"] }, "uiSignIn": { "type": "boolean" } }
             },
             "publicURL": { "type": "string", "pattern": "^(https?://.+)?$" },
             "existingConfigMap": {
@@ -587,7 +588,16 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "enabled": { "type": "boolean" }
+              "enabled": { "type": "boolean" },
+              "rescue": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "required": { "type": "boolean" },
+                  "newServers": { "type": "boolean" },
+                  "trustFirstHostKey": { "type": "boolean" }
+                }
+              }
             },
             "required": ["enabled"]
           },

@@ -5,9 +5,12 @@ SPDX-License-Identifier: Apache-2.0
 */}}
 {{- $fullname := include "meshi.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
-{{- $auth := .Values.api.auth -}}
+{{- $auth := include "meshi.auth" . | fromJson -}}
+{{- $release := $auth.release -}}
 {{- $token := eq $auth.mode "token" -}}
-{{- $tokens := and $token $auth.tokens.enabled -}}
+{{- $tokens := $auth.tokens.enabled -}}
+{{- $persons := or $auth.identityProviders $auth.local.enabled $auth.existingConfigMap -}}
+{{- $hinders := include "meshi.hindersSignIn" . -}}
 {{- $portForward := printf "kubectl -n %s port-forward svc/%s 8080:%v" $ns $fullname .Values.service.port -}}
 meshi {{ .Chart.AppVersion }} (CAPSHI, the Cluster API infrastructure provider meshi) is
 {{ if .Release.IsUpgrade }}upgraded{{ else }}installed{{ end }} in the namespace {{ $ns }}. Step 1: the inventory of your ISP
@@ -56,16 +59,23 @@ key does unless you say otherwise.{{ end }}
 {{- end }}
 {{- if $auth.local.enabled }}
 
-   - a local user's name and password{{ if $auth.local.mfa.required }}, and a TOTP code{{ end }}.
+   - a local user's name and password{{ if $auth.local.mfa.required }}, and a code from an authenticator app
+     (TOTP){{ else }}, no second factor{{ end }}.
 {{- with $auth.local.bootstrap.username }}
-     The first administrator is {{ . }}: once meshi runs, read the one-time
+     On a fresh installation meshi makes the first administrator {{ . }}.
+     Once meshi runs, and until they have signed in, read the one-time
      password (valid for {{ $auth.local.password.temporaryLifetime }}; you choose a new one{{ if $auth.local.mfa.required }} and set up TOTP{{ end }} at the
      first sign-in):
 
   kubectl -n {{ $ns }} get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
 
-     Give people their roles (role bindings), then remove
-     api.auth.local.bootstrap.username.
+     They get role bindings of their own. Once this version has started
+     with api.auth.local.bootstrap.username, changing or removing it
+     makes no other user and takes no role away. Give other people their
+     roles under Administration.
+
+     Where local users of an earlier release are there (kubectl -n {{ $ns }}
+     get muser), meshi makes nobody: sign in as one of them.
 {{- end }}
 {{- end }}
 {{- if $tokens }}
@@ -74,6 +84,15 @@ key does unless you say otherwise.{{ end }}
      the sign-in page has no token field){{ end }}:
 
   kubectl -n {{ $ns }} get secret {{ include "meshi.tokensSecretName" . }} -o jsonpath='{.data.admin}' | base64 -d; echo
+{{- if $release.people }}
+
+     It has no name and no second factor. api.auth.tokens.enabled: false turns
+     the shared tokens off.
+{{- end }}
+{{- else if $release.people }}
+
+   No shared token is accepted. api.auth.tokens.enabled: true makes one for
+   scripts.
 {{- end }}
 {{- if $auth.roleBindings }}
 
@@ -94,15 +113,20 @@ key does unless you say otherwise.{{ end }}
 {{- if not .Values.ingress.enabled }}
    once meshi is reachable there (ingress.enabled, or a load balancer of your own).
 {{- end }}
-   Through a port-forward meshi takes shared tokens only: sign-in sessions
+   Through a port-forward {{ if $tokens }}meshi takes shared tokens only{{ else }}nobody can sign in{{ end }}: sign-in sessions
    belong to the host {{ $u.host }}.
 {{- end }}
 {{- else if $token }}
+{{- if $tokens }}
 
 1. Read the admin token (the key "viewer" holds the read-only one):
 
   kubectl -n {{ $ns }} get secret {{ include "meshi.tokensSecretName" . }} -o jsonpath='{.data.admin}' | base64 -d; echo
-{{- if $auth.existingSecret }}
+{{- else }}
+
+1. No shared token is accepted (api.auth.tokens.enabled).
+{{- end }}
+{{- if and $tokens $auth.existingSecret }}
 
    The Secret {{ $auth.existingSecret }} is yours (api.auth.existingSecret); until it exists
    with the keys admin and viewer, the API refuses every request.
@@ -116,7 +140,7 @@ key does unless you say otherwise.{{ end }}
    minute or two of a change.
 {{- end }}
 
-2. Open the UI and sign in with the token:
+2. Open the UI and sign in{{ if $tokens }} with the token{{ end }}:
 {{- if .Values.ingress.enabled }}
 {{- range .Values.ingress.hosts }}
 
@@ -148,6 +172,34 @@ key does unless you say otherwise.{{ end }}
    Do not port-forward to meshi in this mode: a port-forward skips the proxy,
    so while it runs every program on your machine, and any web page open in
    your browser (by DNS rebinding), can act as admin.
+{{- end }}
+
+{{- if and $tokens (not $persons) }}
+
+   No second factor: whoever has the token is admin, and the audit log knows no
+   name.
+{{- $why := $release.why }}
+{{- $reasons := list (include "meshi.signInReason" (list . $why)) }}
+{{- if and (ne $why $hinders) (not (has $hinders (list "" "secret"))) }}
+{{- $reasons = append $reasons (include "meshi.signInReason" (list . $hinders)) }}
+{{- end }}
+{{ wrap 74 (join " " $reasons) | indent 3 }}
+{{ wrap 74 (printf "%s sign in with a password and a code from an authenticator app when you set:" (ternary "People" "After that people" (has $hinders (list "" "secret")))) | indent 3 }}
+
+     api.auth.signIn: two-factor
+{{- if ne $why "cluster" }}
+
+   The token goes on working for scripts until api.auth.tokens.enabled is false.
+{{- end }}
+{{- end }}
+{{- if and $release.people (has $hinders (list "ingress" "service" "hosts")) }}
+
+   People sign in at this address only.
+{{ wrap 74 (include "meshi.signInReason" (list . $hinders)) | indent 3 }}
+{{- else if and $release.people (has $hinders (list "rbac" "crds")) }}
+
+   Before people can sign in:
+{{ wrap 74 (include "meshi.signInReason" (list . $hinders)) | indent 3 }}
 {{- end }}
 
 3. Add an ISP account (Hetzner Robot or Hetzner Cloud) in the UI under Accounts,

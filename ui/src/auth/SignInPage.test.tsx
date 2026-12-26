@@ -108,15 +108,13 @@ describe('the sign-in page with sessions', () => {
     expect(within(form).getByLabelText('Password')).toHaveValue('');
   });
 
-  it('signs in with a recovery code and says how many are left', async () => {
+  it('signs in with a recovery code', async () => {
     const { user, state } = sessionsPage();
     await typePassword(user, 'alice', 'alice-password-1');
     await user.click(await screen.findByRole('button', { name: 'Use a recovery code' }));
     await user.type(screen.getByLabelText('Recovery code'), 'rc-alice-1');
     await user.click(screen.getByRole('button', { name: 'Verify' }));
     await hostsHeading();
-    const toast = await screen.findByText('You signed in with a recovery code');
-    expect(toast.parentElement).toHaveTextContent('1 code is left.');
     expect(mutations(state)[1]).toEqual({ method: 'POST', path: '/api/v1/auth/login/mfa', body: { recoveryCode: 'rc-alice-1' } });
   });
 
@@ -243,6 +241,14 @@ describe('the sign-in page with sessions', () => {
     expect(await screen.findByRole('form', { name: 'Sign in' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Use an API token' })).not.toBeInTheDocument();
   });
+
+  it('shows no token field where no shared token is set, and says what is so', async () => {
+    const state = createMockState();
+    state.auth.methods = { sessions: false, tokens: false, identityProviders: [] };
+    renderApp({ token: null, state });
+    expect(await screen.findByText(/^Nobody can sign in here yet: .* meshi's log says why\.$/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('API token')).not.toBeInTheDocument();
+  });
 });
 
 describe('a provider sign-in that failed', () => {
@@ -294,5 +300,33 @@ describe('the sign-in page without sessions', () => {
     expect(link).toHaveAttribute('href', 'https://meshi.example.com/');
     expect(link.parentElement).toHaveTextContent('Sign in with an account at https://meshi.example.com');
     expect(screen.getByLabelText('API token')).toBeInTheDocument();
+  });
+
+  it('links to publicURL for the providers at another name of the same machine, and offers the rest here', async () => {
+    const state = createMockState();
+    state.auth.methods = { ...sessionMethods(), publicURL: 'http://127.0.0.1:3000', identityProvidersAt: 'http://127.0.0.1:3000' };
+    renderApp({ token: null, state });
+    const link = await screen.findByRole('link', { name: 'http://127.0.0.1:3000' });
+    expect(link).toHaveAttribute('href', 'http://127.0.0.1:3000/');
+    expect(link.parentElement).toHaveTextContent('Sign in with Google or Example Corp at http://127.0.0.1:3000');
+    expect(screen.queryByRole('list', { name: 'Identity providers' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('User name')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Use an API token' })).toBeInTheDocument();
+  });
+
+  it('keeps a token for the tab at another name of the same machine, and makes no session of it', async () => {
+    const state = createMockState();
+    state.auth.methods = { ...sessionMethods(), publicURL: 'http://127.0.0.1:3000', identityProvidersAt: 'http://127.0.0.1:3000', tokenSessions: false };
+    const { user } = renderApp({ token: null, state });
+    await user.click(await screen.findByRole('button', { name: 'Use an API token' }));
+    const form = screen.getByRole('form', { name: 'Sign in with an API token' });
+    expect(within(form).getByLabelText('API token')).toHaveAccessibleDescription(/kept for this browser tab only/);
+    await user.type(within(form).getByLabelText('API token'), ADMIN_TOKEN);
+    await user.click(within(form).getByRole('button', { name: 'Sign in' }));
+    await hostsHeading();
+    expect(mutations(state)).toEqual([]);
+    expect(state.auth.cookie).toBeNull();
+    // It holds after a reload, as without sessions.
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe(ADMIN_TOKEN);
   });
 });

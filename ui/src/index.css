@@ -148,6 +148,12 @@ SPDX-License-Identifier: Apache-2.0
     backdrop-filter: blur(1px);
   }
 
+  /* A box that scrolls sideways holds what is placed absolutely in it, too:
+     the hidden words of a table (sr-only) would widen the page else. */
+  .overflow-x-auto {
+    position: relative;
+  }
+
   .tabular {
     font-variant-numeric: tabular-nums;
   }

@@ -47,13 +47,36 @@ export const SHOP_DB = {
   password: 'Cobalt-orchard-2026',
 };
 
+// The servers of the account rescue-demo (hack/devserver/rescue.go), which
+// restart, and start the ISP's rescue system. STUBBORN does not shut down when
+// it is asked to. Nobody said for this account what Available is to mean: the UI
+// asks.
+export const RESCUE_ACCOUNT = 'rescue-demo';
+export const SPARE = { namespace: 'default', name: `${RESCUE_ACCOUNT}-2345721`, title: 'rack-spare-01' };
+export const STUBBORN = { namespace: 'default', name: `${RESCUE_ACCOUNT}-2345722`, title: 'rack-spare-02' };
+
+// The fake ISP of these servers, as it says itself (webServer.wait in
+// playwright.config.ts), and the login it takes: for somebody who restarts a
+// server there, and not in meshi.
+export const rescueISP = () => process.env.MESHI_E2E_RESCUE_ISP ?? '';
+export const ROBOT_LOGIN = 'dev-robot-login';
+export const ROBOT_PASSWORD = 'dev-robot-password';
+
+// The account new-servers-demo (hack/devserver/arrival.go): meshi moves its new
+// servers to the rescue system by itself. Its fake project, whose address comes
+// from the banner too, takes orders: whoever has its token gets a server.
+export const ARRIVAL_ACCOUNT = 'new-servers-demo';
+export const ARRIVAL_TOKEN = 'dev-new-servers-token';
+export const arrivalISP = () => process.env.MESHI_E2E_ARRIVAL_ISP ?? '';
+
 // The sign-in suites (E2E_SUITE=auth, the auth-*.spec.ts files) run
 // against dev servers of their own:
 //
 //   AUTH_PORT   --auth=all: sign-in sessions, local users, fake identity
 //               providers, the shared tokens above
 //   IDLE_PORT   --auth=all with an idle limit of IDLE_MINUTES, for
-//               auth-idle.spec.ts only (it shortens every session there)
+//               auth-idle.spec.ts (it shortens every session there), and
+//               without shared tokens, for auth-factor.spec.ts
 //   NONE_PORT   --auth=none with a proxy user header, behind the test
 //               proxy on PROXY_PORT (e2e/auth-proxy.mjs), for
 //               auth-proxy.spec.ts

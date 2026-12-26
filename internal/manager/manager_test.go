@@ -237,7 +237,7 @@ func TestRun(t *testing.T) {
 		t.Errorf("info: %s (%v)", body, err)
 	}
 	storage := apiserver.StorageKubernetes
-	if testenv.OnSQLite() {
+	if testenv.OnDatabase() {
 		storage = apiserver.StorageSQLite
 	}
 	if info.Storage != storage {
