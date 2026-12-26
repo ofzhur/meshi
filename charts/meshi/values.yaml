@@ -168,6 +168,10 @@ api:
       # -- A new session signing key this often (24h-8760h). Sessions go on
       # across a rotation.
       keyRotationInterval: 720h
+      # -- How long a code from the authenticator app counts after it was
+      # typed (15m-1h). For what lets somebody in or gives a right meshi asks
+      # for a new one after that.
+      codeValidFor: 15m
     users:
       # -- Deactivate users without a sign-in for this long (7 to 365 days,
       # or 0s for never; PCI DSS 8.2.6 asks for 90 days at most).

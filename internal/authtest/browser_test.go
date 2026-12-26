@@ -6,6 +6,7 @@ package authtest
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -37,6 +38,23 @@ type browser struct {
 	// (httpauth.PageHeader), which the UI keeps for its tab.
 	mu   sync.Mutex
 	page string
+	// factor is the ticket of a second factor (httpauth.FactorHeader),
+	// which the UI keeps in the page's memory.
+	factor string
+}
+
+// factorTicket is the ticket that the browser's page has.
+func (b *browser) factorTicket() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.factor
+}
+
+// setFactor gives the browser's page a ticket ("" for none).
+func (b *browser) setFactor(ticket string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.factor = ticket
 }
 
 // pageValue is the value that the browser's page has.
@@ -126,6 +144,37 @@ func scrubbed(body string) string {
 	return string(b)
 }
 
+// ticketPaths are the requests whose answer may carry a ticket of a second
+// factor: a sign-in in which a code of the app was part, a new app, and the
+// code that a signed-in person types again.
+var ticketPaths = []string{
+	"/api/v1/auth/login/mfa", "/api/v1/auth/login/mfa-enrollment/confirm", "/api/v1/auth/login/password-change",
+	"/api/v1/session/mfa/totp/confirm", "/api/v1/session/factor",
+}
+
+// ticketOf is the ticket in the answer body of a request to path ("" for
+// none).
+func ticketOf(path string, body []byte) string {
+	if !slices.Contains(ticketPaths, path) {
+		return ""
+	}
+	var m struct {
+		Ticket string
+		Factor struct{ Ticket string }
+	}
+	_ = json.Unmarshal(body, &m)
+	return cmp.Or(m.Ticket, m.Factor.Ticket)
+}
+
+// withoutTicket is body without the ticket that an answer of path may carry:
+// the leak check finds one in any other answer.
+func withoutTicket(path, body string) string {
+	if t := ticketOf(path, []byte(body)); t != "" {
+		return strings.ReplaceAll(body, t, "(a ticket)")
+	}
+	return body
+}
+
 // do sends c to r (nil: c.path is absolute) and records the answer.
 func (b *browser) do(r *replica, c call) *answer {
 	b.t.Helper()
@@ -153,6 +202,9 @@ func (b *browser) do(r *replica, c call) *answer {
 	}
 	if v := b.pageValue(); v != "" {
 		req.Header.Set(httpauth.PageHeader, v)
+	}
+	if v := b.factorTicket(); v != "" {
+		req.Header.Set(httpauth.FactorHeader, v)
 	}
 	for k, v := range c.header {
 		req.Header.Set(k, v)
@@ -188,6 +240,10 @@ func (b *browser) do(r *replica, c call) *answer {
 		b.page = v
 		b.mu.Unlock()
 	}
+	if t := ticketOf(req.URL.Path, data); t != "" {
+		b.in.secret("ticket of a second factor", t)
+		b.setFactor(t)
+	}
 	where := "on publicURL"
 	if r != nil {
 		where = "on replica " + r.name
@@ -201,6 +257,7 @@ func (b *browser) do(r *replica, c call) *answer {
 	if c.oneTime {
 		body = scrubbed(body)
 	}
+	body = withoutTicket(req.URL.Path, body)
 	b.in.record(a.what + " " + body)
 	return a
 }

@@ -54,6 +54,9 @@ type SignInStep struct {
 	// (POST /api/v1/session/mfa/totp/recovered). It is in no cookie: a
 	// session that is taken is not enough.
 	NewAppTicket string `json:"newAppTicket,omitempty"`
+	// Factor comes with done when a code of the app was part of the sign-in:
+	// nobody types two codes in a row.
+	Factor *FactorTicket `json:"factor,omitempty"`
 }
 
 // handlePasswordLogin answers POST /api/v1/auth/login/password, the
@@ -198,6 +201,9 @@ func (s *Service) answerStep(w http.ResponseWriter, r *http.Request, res *local.
 			// new app too.
 			s.log.Error(err, "no new authenticator app can be offered after a sign-in with a recovery code", "user", in.User.Name)
 		}
+	}
+	if !in.ProvedAt.IsZero() {
+		out.Factor = s.ticketFor(c, sess.Name(), in.User, in.ProvedAt)
 	}
 	s.log.Info("signed in", "principal", authz.UserName(in.User.Name), "method", authz.MethodLocal, "session", sess.Name(), "address", o.Address, "requestID", o.RequestID)
 	writeJSON(w, http.StatusOK, out)

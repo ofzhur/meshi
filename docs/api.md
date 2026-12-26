@@ -141,6 +141,9 @@ Some carry more fields:
   permission needed in all namespaces),
 - `reason` on a `401 session_ended`, why the session ended (`idle`,
   `absolute`, `revoked`, ...),
+- `reason` on a `403 second_factor_required` and a `403
+  second_factor_unavailable`
+  ([a second factor again](#a-second-factor-again)),
 - `rules` on a `422 password_policy`, each `{"rule", "message"}`.
 
 A `401` carries `WWW-Authenticate: Bearer realm="meshi"`; a `429` and a
@@ -150,10 +153,10 @@ A `401` carries `WWW-Authenticate: Bearer realm="meshi"`; a `429` and a
 |---|---|
 | 400 | `bad_request` (malformed JSON, unknown field, bad query) |
 | 401 | `unauthorized`, `invalid_token`, `invalid_session`, `session_ended`, `page_value_required`, `invalid_credentials`, `user_disabled`, `user_inactive` |
-| 403 | `forbidden`, `escalation`, `self_grant`, `csrf_header_missing` |
+| 403 | `forbidden`, `escalation`, `self_grant`, `csrf_header_missing`, `second_factor_required`, `second_factor_unavailable` |
 | 404 | `not_found` |
 | 405 | `method_not_allowed` (a known path, another method; `Allow` names the methods it takes) |
-| 409 | `conflict` (already exists, an operation request is not done, a host is claimed or held (or, to release it, is not held), a host is archived (or, to restore it, is not), its account does not list the server any more, the account is paused or missing, the Secret is not meshi's, a stale `resourceVersion`, a binding of `auth.yaml`), `last_user_admin` |
+| 409 | `conflict` (already exists, an operation request is not done, a host is claimed or held (or, to release it, is not held), a host is archived (or, to restore it, is not), its account does not list the server any more, the account is paused or missing, the Secret is not meshi's, a stale `resourceVersion`, a binding of `auth.yaml`), `last_user_admin`, `code_used` |
 | 421 | `misdirected_host` |
 | 422 | `invalid` (validation: the message names the field), `unknown_user`, `password_policy` |
 | 429 | `too_many_failures`, `too_many_streams` |
@@ -2051,7 +2054,9 @@ from step to step. After a recovery code the answer has
 `recoveryCodesLeft`; after a TOTP set-up, `recoveryCodes`, shown once.
 With `done` after a recovery code it has a `newAppTicket` too, with which
 the new session can set up another app for ten minutes
-([Own session](#own-session)).
+([Own session](#own-session)). With `done` after a code of the app, or
+after a set-up, it has `factor`, `{"ticket", "validUntil"}`: the proof that
+[a second factor again](#a-second-factor-again) is about.
 
 - A wrong password, an unknown user name and a locked user give the
   same answers in the same steps: with MFA required, `next: mfa`, then
@@ -2084,8 +2089,9 @@ token.
 | `POST /api/v1/session/password` | `{"currentPassword", "newPassword", "code"}` | `204`; the session cookie is set again |
 | `POST /api/v1/session/mfa/totp` | `{"password", "code"}` | `{"secret", "otpauthURI"}`; the step cookie is set |
 | `POST /api/v1/session/mfa/totp/recovered` | `{"ticket"}` | as `totp`, right after a sign-in with a recovery code |
-| `POST /api/v1/session/mfa/totp/confirm` | `{"code"}` | `{"recoveryCodes"}`, shown once; the session cookie is set again |
+| `POST /api/v1/session/mfa/totp/confirm` | `{"code"}` | `{"recoveryCodes", "factor"}`, the codes shown once; the session cookie is set again |
 | `POST /api/v1/session/mfa/recovery-codes` | `{"password", "code"}` | `{"recoveryCodes"}`, shown once |
+| `POST /api/v1/session/factor` | `{"code", "for", "host"}` | `{"ticket", "validUntil"}` ([a second factor again](#a-second-factor-again)) |
 
 Session:
 
@@ -2124,6 +2130,80 @@ already; start it again.
 password and a code. The ticket works for ten minutes, in the session of
 that sign-in only, and until the user's credentials change; after that it
 is `409 conflict`, and `totp` is the way. `totp/confirm` ends both.
+
+### A second factor again
+
+Some changes need a second factor that is at most `sessions.codeValidFor`
+old ([why, and who is asked](authentication.md#asking-again-for-the-second-factor)):
+`POST` and `PUT` of a role binding, `POST /api/v1/users`, a `PATCH` of a
+user that sets `disabled` to `false` for a disabled one, `reactivate`,
+`password-reset`, `mfa-reset`, and `DELETE` of a user of an identity provider
+who is disabled or inactive. The proof is a ticket in the header
+`X-Meshi-Factor`:
+
+```json
+{"ticket": "<an opaque string>", "validUntil": "2026-12-12T10:15:00Z"}
+```
+
+It comes from a sign-in with a code of the app, from the set-up of a new
+app, or from `POST /api/v1/session/factor`. It counts in the session it was
+given to, until `validUntil`, a change of the user's password or app, or the
+end of the session. Keep it as secret as the cookie, and apart from it.
+
+Without a ticket that counts such a change is `403 second_factor_required`,
+and nothing was changed. `reason` says how the person gets one:
+
+| `reason` | How |
+|---|---|
+| `code` | `POST /api/v1/session/factor` with a `code` of the app |
+| `sign_in` | a new sign-in at their identity provider, and then `POST /api/v1/session/factor` without a `code`, in the first 60 seconds after it |
+
+Everything else that would refuse the change is checked before: a request
+that gets this answer goes through with a ticket, unless something changed
+meanwhile. Who has no second factor that meshi can check is not asked, and
+the change goes through without. One of them is refused: who showed a second
+factor at a provider that is not in `auth.yaml` any more gets `403
+second_factor_unavailable` with the `reason` `provider_gone`, and signs in in
+another way.
+
+`POST /api/v1/session/factor` takes, all of them optional:
+
+- `code`: the 6 digits of the app. A recovery code does not count here.
+- `for`: a word for the audit log, at most 40 lower-case letters, digits and
+  `-`, which begins with a letter. The UI sends `role-binding`, `new-user`,
+  `enable-user`, `reactivate-user`, `delete-user`, `password-reset` or
+  `factor-reset`.
+- `host`: a host as `namespace/name`, for the audit log too.
+
+`for` and `host` change nothing else, a ticket is good for each of the
+changes above. The answers beside `200`:
+
+- `401 invalid_credentials`: a wrong code, or a locked user; the answer
+  never says which. It counts toward the lockout.
+- `409 code_used`: this code was used already, also at the sign-in. It does
+  not count toward the lockout; wait for the next one.
+- `409 conflict`: the password or the app changed at the same moment.
+- `403 second_factor_unavailable`, with a `reason`:
+
+  | `reason` | Why there is no ticket |
+  |---|---|
+  | `shared_token`, `not_signed_in` | a shared token, or auth mode `none`: no person signed in |
+  | `no_app` | a local user without an authenticator app |
+  | `provider` | GitHub and Google do not tell of a second factor |
+  | `no_max_auth_age` | the provider has no `maxAuthAge` in `auth.yaml` |
+  | `not_shown` | the provider showed no second factor at this sign-in |
+  | `provider_gone` | the person showed a second factor at a provider that is not in `auth.yaml` any more: sign in in another way |
+  | `sign_in` | the sign-in is more than 60 seconds ago: sign in again |
+  | `too_many_codes` | this session had as many wrong codes as lock an account (`lockout.attempts`), and gets no ticket for a code any more: sign in again |
+
+- `422 invalid` for a code that is not 6 digits, and a `for` or `host` in
+  another form.
+- `429 too_many_failures`: more than one attempt a second for this user, or
+  the throttle of the address.
+
+A bearer token needs none of this: no shared token may make these changes. A
+script that makes them with the cookie of a local user's session sends the
+`ticket` of its sign-in along.
 
 ## Access
 
@@ -2199,6 +2279,10 @@ The rules:
   `password-reset` with it: whoever loses the second factor gets a new
   password with it, so that the old one alone sets up no app. Every
   session of the user ends.
+- Making, enabling and reactivating a user, both resets, and deleting a
+  user of an identity provider who is disabled or inactive need [a second
+  factor](#a-second-factor-again) that is not old (`403
+  second_factor_required`).
 - `403 escalation` when the user holds a permission the caller lacks,
   and when creating a user whom role bindings already name with
   permissions the caller lacks.
@@ -2241,6 +2325,8 @@ binding as a `MeshiRoleBinding` manifest. Subjects are as in
   a stale `resourceVersion`.
 - `409 last_user_admin` for a change or deletion that leaves no enabled
   user with `access.manage`.
+- `POST` and `PUT` need [a second factor](#a-second-factor-again) that is
+  not old (`403 second_factor_required`); `DELETE` does not.
 
 ### Identity providers
 

@@ -300,6 +300,7 @@ sessions:
   absoluteTimeout: 8h
   maxPerUser: 5
   keyRotationInterval: 720h
+  codeValidFor: 15m
 users:
   inactiveAfter: 2160h
 throttle:
@@ -532,7 +533,11 @@ These hold for every change through the UI or the API:
    or two-factor reset needs every permission the target user holds; a
    new local user needs every permission that existing bindings already
    give that name. Otherwise `403 escalation`.
-6. Every change is an audit event (`binding.created`,
+6. **A second factor that is not old.** Who can prove one is asked for it
+   again before these changes
+   ([asking again](#asking-again-for-the-second-factor)). Otherwise `403
+   second_factor_required`.
+7. Every change is an audit event (`binding.created`,
    `binding.updated`, `binding.deleted`, `user.*`) with the person, the
    binding before and after, and the reason when one is asked for.
 
@@ -570,6 +575,7 @@ commands as the user who runs meshi can do all of this
 | `sessions.absoluteTimeout` | `8h` | `15m`–`24h` | sign out this long after signing in, active or not |
 | `sessions.maxPerUser` | `5` | 1–50 | sessions per user; a new one ends the oldest |
 | `sessions.keyRotationInterval` | `720h` | `24h`–`8760h` | a new signing key this often; sessions go on across it |
+| `sessions.codeValidFor` | `15m` | `15m`–`1h` | a second factor counts this long before meshi [asks for it again](#asking-again-for-the-second-factor) |
 
 (In the values they are under `api.auth.sessions`.)
 
@@ -631,6 +637,96 @@ replica that already holds the keyring goes on serving sessions. A
 replica that never read it answers `503 auth_unavailable`, never `401`:
 the UI keeps the session, shows "meshi cannot check sign-ins right
 now; retrying" and tries again. Shared tokens work throughout.
+
+### Asking again for the second factor
+
+Whoever gets hold of an open session, or copies its cookie, could
+otherwise make a second administrator with an app of their own, and stay.
+So being signed in is not enough for what lets somebody in or gives
+somebody a right:
+
+- making or changing a role binding, also when the change takes something
+  away,
+- making a user, enabling a disabled one and reactivating an inactive
+  one,
+- resetting a user's password or second factor,
+- deleting a person of a provider who is disabled or inactive: after that
+  the provider can sign them in again, as somebody new.
+
+meshi then wants a second factor that was shown to it at most
+`sessions.codeValidFor` ago, 15 minutes by default. Deleting a binding or
+anybody else, disabling, unlocking and signing somebody out never ask, so
+that nobody looks for a phone while they stop somebody.
+
+| Who | What meshi asks for |
+|---|---|
+| A local user with an app | a code of the app. The one of the sign-in counts too, so nobody types two in a row |
+| A person of a provider with `maxAuthAge` that told meshi of a second factor at the sign-in | another sign-in there. It opens in a new tab, and the page they came from goes on by itself. The sign-in they came with counts too, for the first 15 minutes |
+| A local user without an app; people of GitHub, of Google, of a provider without `maxAuthAge`, or of one that told of no second factor | nothing: they go on as before, since meshi has nothing to ask them for |
+| A person who showed a second factor at a provider that is not in `auth.yaml` any more | another sign-in, in another way. Until then these changes are refused, as there is nobody left to ask |
+| A shared token | it cannot make these changes at all |
+
+The question comes when the change is sent, in a dialog above it: what was
+typed stays, and after the answer the change goes through. **Cancel**
+changes nothing.
+
+- **The proof belongs to this session and to this browser.** The page keeps
+  it in its memory and gives it to the other tabs of meshi that are open;
+  it is in no cookie and no storage. So a page that is loaded anew, with no
+  other tab open, asks again.
+- **A code counts once**, as at the sign-in. For one that was used already,
+  perhaps at the sign-in a moment ago, the dialog says "This code was used
+  already. Wait for the next one.", and it does not count toward the
+  [lockout](#lockout-and-throttles). A wrong code does.
+- **A session gets as many wrong codes as lock an account**
+  (`lockout.attempts`, 10). After that meshi takes no code in it any more,
+  also when somebody has unlocked the account: sign in again. Everything
+  else goes on in that session, and other sessions of the person too.
+- **While the account is locked** meshi takes no code here either. What was
+  proved before goes on until its time is over: whoever types wrong
+  passwords for somebody's name does not stop their work.
+- **A recovery code does not count here.** Without the phone, sign in with
+  a recovery code and [set up a new app](#two-factor-authentication); the
+  first code of the new app counts.
+- **A change of the password or of the app** ends what was proved before.
+  The first code of a new app counts; after **Change password** meshi asks
+  at the next of these changes.
+
+To have the people of a provider asked too, set `maxAuthAge`, and have the
+provider say in `amr` that it asked for a second factor (`requireMFA`
+refuses who comes without one), or in `acr` with one of the values of
+`requireACR`. Without `maxAuthAge` a provider may answer from its own
+session without asking for anything, and that proves nothing. The page
+fetches its proof by itself in the first minute after the sign-in; later
+meshi gives none for that sign-in.
+
+**With `maxAuthAge` the provider may still answer without asking**, from a
+sign-in there that is at most `maxAuthAge` old. So a change can rest on a
+second factor that was shown to the provider `maxAuthAge` plus
+`sessions.codeValidFor` ago: with `15m` and `15m` half an hour, with `12h`
+half a day, and then **Sign in again** may be one click. Write `15m`. When
+`maxAuthAge` is the longer one of the two, meshi says so in its log at the
+start and whenever the file changes (`WARNING: the maxAuthAge of an identity
+provider is longer than sessions.codeValidFor`).
+
+When the provider shows no second factor at the new sign-in, the page goes
+on all the same: that person has nothing that meshi can check any more, and
+is treated as everybody without. `requireMFA` refuses such a sign-in.
+
+The audit log has the person, the session and what for with each proof
+(`auth.mfa.success`, `auth.mfa.failure`), and a change that was refused for
+want of one as `access.denied` with the reason `second_factor_required`.
+
+A script that signs in as a local user with an app, and makes these
+changes with the session's cookie, sends the proof along
+([API](api.md#a-second-factor-again)). Nothing changes for scripts with a
+bearer token.
+
+**Going back to an older meshi:** one that does not know
+`sessions.codeValidFor` refuses the whole `auth.yaml` when it is in it, and
+then takes shared tokens only. Take the setting out of a file of your own
+first, and with the chart go back to the older chart, not only to the older
+image: the chart always writes the setting.
 
 ## Local users
 
@@ -707,6 +803,8 @@ longer at sign-in, without checking them, until a reset.
   the next sign-in: the UI shows a QR code and the secret in groups of
   four, then asks for a code. Without it, a user can turn TOTP on under
   **Two-factor authentication** in the user menu.
+- meshi asks for a code at the sign-in, and [again before a person lets
+  somebody in or gives a right](#asking-again-for-the-second-factor).
 - With the set-up come 10 recovery codes, shown once, like
   `3-7KQ2M-9TX4H-PDZ8W`. Each works once, in place of a code: **Use a
   recovery code** on the code step. New codes need the password and a
@@ -1004,7 +1102,7 @@ Settings every preset has:
 | Field | What it does |
 |---|---|
 | `clientSecretExpires` | the date (`YYYY-MM-DD`) the client secret expires; the UI warns 30 days before, and `meshi_auth_provider_client_secret_expiry_timestamp_seconds` lets an alert do the same |
-| `maxAuthAge` | sends `max_age` and refuses a sign-in whose `auth_time` is older (`auth_too_old`); refused for GitHub |
+| `maxAuthAge` | sends `max_age` and refuses a sign-in whose `auth_time` is older (`auth_too_old`); refused for GitHub. With it, and a second factor in `amr` or a value of `requireACR`, a sign-in counts when meshi [asks again](#asking-again-for-the-second-factor); so keep it at `15m` |
 | `requireMFA` | refuses a sign-in whose `amr` does not show two factors (`mfa_required`); refused for Google and GitHub |
 | `requireACR` | refuses a sign-in whose `acr` is not one of these values (`mfa_required`); refused for GitHub |
 | `logout` | `local` (default) ends meshi's session; `provider` also sends the browser to the provider's logout page, with `<publicURL>/` to come back to; refused for Google and GitHub |
@@ -1279,6 +1377,7 @@ api:
         clientID: 6731de76-14a6-49ae-97bc-6eba6914391e
         clientSecretRef: {name: meshi-idp-corp, key: client-secret}
         clientSecretExpires: "2027-06-30"
+        requireMFA: true  # leave it out until a test sign-in shows amr
         maxAuthAge: 15m
     roleBindings:
       - name: platform-admins
@@ -1309,8 +1408,9 @@ api:
   administrators, so meshi shows them and never binds on them: `Email`
   bindings are refused for Entra ID.
 - MFA belongs in Conditional Access. Whether Entra's ID tokens carry
-  `amr` depends on the tenant: run a test sign-in before you set
-  `requireMFA`.
+  `amr` depends on the tenant, and `requireMFA` refuses everybody whose
+  token has none. So begin without it, run a test sign-in, and set it once
+  `amr` shows two factors.
 - Client secrets expire (at most 24 months). Set `clientSecretExpires`
   and alert on
   `meshi_auth_provider_client_secret_expiry_timestamp_seconds`.
@@ -1448,7 +1548,8 @@ api:
   with Okta's API Access Management) uses the org authorization server:
   `authorizationServer: ""`. There the `groups` scope exists, and the
   groups claim filter is in the application's **Sign On** tab.
-- Okta sends `amr`, so `requireMFA` works; check it with a test sign-in.
+- Okta sends `amr`, so `requireMFA` works once Okta's policy asks for two
+  factors; check it with a test sign-in.
 
 ### Keycloak
 
@@ -1491,6 +1592,7 @@ api:
         clientID: meshi
         clientSecretRef: {name: meshi-idp-keycloak, key: client-secret}
         caConfigMap: {name: sso-ca, key: ca.crt}
+        requireMFA: true  # leave it out until a test sign-in shows amr
         maxAuthAge: 15m
     roleBindings:
       - name: platform-admins
@@ -1511,7 +1613,9 @@ api:
 - `caConfigMap` is for a Keycloak with a private CA; leave it out
   otherwise.
 - `requireMFA` or `requireACR` follow the `amr` and `acr` your realm's
-  authentication flows set.
+  authentication flows set. A realm that sets no `amr` has everybody
+  refused by `requireMFA`: begin without it, run a test sign-in, and set it
+  once `amr` shows two factors.
 - Without `id_token_hint`, Keycloak asks the person to confirm a
   `logout: provider`.
 - Keycloak also brokers SAML providers and federates LDAP. meshi then
@@ -1969,8 +2073,11 @@ line "provider sign-in refused" with the failed check and its message.
 | `403 escalation` | a change that would give someone a permission the caller lacks | someone who holds it makes the change |
 | `403 self_grant` | a change of a binding that names the caller | another user-admin makes it |
 | `403 csrf_header_missing` | a change without `X-Meshi-CSRF: 1` and without a bearer token | add the header |
+| `403 second_factor_required` | the change lets somebody in or gives a right, and the last [second factor](#asking-again-for-the-second-factor) is too old, or this page has none | answer the page's question; when it asks nothing, reload it. A script sends `X-Meshi-Factor` |
+| `403 second_factor_unavailable` | meshi cannot check a second factor of this person, or their sign-in is too long ago; `reason` says which | [who is asked for what](#asking-again-for-the-second-factor) |
 | `409 last_user_admin` | the change would leave no user-admin | grant `user-admin` to someone else first |
 | `409 conflict` | a configuration binding, a stale `resourceVersion`, a name taken | change configuration bindings in the values |
+| `409 code_used` | the code of the app was used already, perhaps at the sign-in | wait for the next one |
 | `421 misdirected_host` | a host name meshi does not answer | add it to `api.allowedHosts`, or use the Ingress host |
 | `422 password_policy` | a new password breaks a rule; the rules are listed | choose another |
 | `422 unknown_user` | a binding names a `User` that does not exist | bind a provider user by `Subject` first |
@@ -2031,6 +2138,10 @@ More symptoms:
   user-admin stays.
 - Changes made with kubectl skip the rules of the API; they are
   recorded as `auth.external-change`.
+- Who has no second factor that meshi can check is not [asked
+  again](#asking-again-for-the-second-factor): a local user without an app,
+  people of GitHub and Google, and of a provider without `maxAuthAge`. An
+  open session of such a user-admin is still enough to let somebody in.
 - The throttles live in each replica's memory: several replicas
   multiply them. The lockout counter is in the user's status and
   shared.

@@ -123,6 +123,10 @@ type Options struct {
 	Providers Providers
 	// Local signs local users in; nil: local users are off.
 	Local *local.Service
+	// Terminals says whether meshi gives terminals on hosts; nil: it does
+	// not. While it does, whoever cannot prove their second factor lets
+	// nobody in and gives no right (accessProof).
+	Terminals func() bool
 	// NameKey keys the hash of a provider's subject in the audit log
 	// (the keyring); nil records "hmac:unavailable".
 	NameKey audit.NameKey
@@ -152,6 +156,7 @@ type Service struct {
 	bindings  Bindings
 	providers Providers
 	local     *local.Service
+	terminals func() bool
 	hasher    *audit.NameHasher
 	rec       audit.Recorder
 	origin    func(*http.Request) token.Origin
@@ -203,6 +208,9 @@ func New(opts Options) (*Service, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	if opts.Terminals == nil {
+		opts.Terminals = func() bool { return false }
+	}
 	nameKey := opts.NameKey
 	if nameKey == nil {
 		nameKey = audit.NameKeyFunc(func() ([]byte, bool) { return nil, false })
@@ -217,6 +225,7 @@ func New(opts Options) (*Service, error) {
 		bindings:  opts.Bindings,
 		providers: opts.Providers,
 		local:     opts.Local,
+		terminals: opts.Terminals,
 		hasher:    audit.NewNameHasher(nameKey),
 		rec:       opts.Recorder,
 		origin:    opts.Origin,

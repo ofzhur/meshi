@@ -218,7 +218,7 @@ func (s *Service) handleOwnPassword(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	if err := s.renewSession(w, r, p, u, p.MFA); err != nil {
+	if _, err := s.renewSession(w, r, p, u, p.MFA); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -243,6 +243,9 @@ type TOTPEnrollment struct {
 // RecoveryCodes are new recovery codes, shown once.
 type RecoveryCodes struct {
 	RecoveryCodes []string `json:"recoveryCodes"`
+	// Factor comes with the codes of a new authenticator: its first code is a
+	// proof that the person has it.
+	Factor *FactorTicket `json:"factor,omitempty"`
 }
 
 // handleOwnTOTP answers POST /api/v1/session/mfa/totp: after the
@@ -317,10 +320,13 @@ func (s *Service) handleOwnTOTPConfirm(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 	clearCookie(w, c, session.StepCookie)
-	if err := s.renewSession(w, r, p, done.User, true); err != nil {
+	sess, err := s.renewSession(w, r, p, done.User, true)
+	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, RecoveryCodes{RecoveryCodes: done.RecoveryCodes})
+	writeJSON(w, http.StatusOK, RecoveryCodes{
+		RecoveryCodes: done.RecoveryCodes, Factor: s.ticketFor(c, sess.Name(), done.User, s.now()),
+	})
 	return nil
 }
 
@@ -363,7 +369,7 @@ func (s *Service) ownPrincipal(r *http.Request) (*authz.Principal, error) {
 // of their credentials, which ended every session of u: the request's
 // record is deleted (reason replaced) and a session with the same sign-in
 // time (so the same absolute end) is made, its cookie set.
-func (s *Service) renewSession(w http.ResponseWriter, r *http.Request, p *authz.Principal, u *authv1alpha1.MeshiUser, mfa bool) error {
+func (s *Service) renewSession(w http.ResponseWriter, r *http.Request, p *authz.Principal, u *authv1alpha1.MeshiUser, mfa bool) (*session.Session, error) {
 	ctx := r.Context()
 	o := s.origin(r)
 	if rec, err := s.sessionRecord(ctx, p.SessionID); err == nil && rec != nil {
@@ -375,9 +381,12 @@ func (s *Service) renewSession(w http.ResponseWriter, r *http.Request, p *authz.
 		User: u, Method: authv1alpha1.MethodLocal, MFA: mfa, AuthTime: p.AuthTime, Origin: o,
 	})
 	if err != nil {
-		return unavailable(err)
+		return nil, unavailable(err)
 	}
-	return s.giveSession(w, r, s.config(), sess, cookie)
+	if err := s.giveSession(w, r, s.config(), sess, cookie); err != nil {
+		return nil, err
+	}
+	return sess, nil
 }
 
 // giveSession answers with a new session's cookie, and with the value for its

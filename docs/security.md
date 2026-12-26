@@ -68,7 +68,7 @@ ones these defences are for. People with Kubernetes rights in
 | Learning which user names exist, or which factor was right | One answer for unknown names, wrong passwords, provider users and locked users; a dummy hash for those without a password; the password step answers no sooner than 300 ms; with TOTP required, a wrong password still leads to the code step, which then fails | Timing under heavy load |
 | A lost or stolen phone, a stolen password | A new app needs the password and a code of the app or a recovery code; a reset by somebody else gives a new password with it, so that the old one alone sets up no app | Whoever has the password **and one** recovery code can sign in and set up an app of their own: keep the codes apart from the password. A reset of the user ends it |
 | Guessing shared tokens | At least 32 characters; failures counted per client address, throttled and recorded | None in practice: the length makes guessing impractical |
-| A stolen session (cross-site scripting, a copied cookie, a shared machine) | An `HttpOnly`, `SameSite=Strict` cookie, `Secure` with the `__Host-` prefix on https; a strict CSP without inline scripts; 15 minutes idle, 8 hours absolute; sessions listed with address and times; revocation at once | A copied cookie works from anywhere until one of these ends it. meshi does not bind sessions to addresses, which change on mobile networks and behind proxies |
+| A stolen session (cross-site scripting, a copied cookie, a shared machine) | An `HttpOnly`, `SameSite=Strict` cookie, `Secure` with the `__Host-` prefix on https; a strict CSP without inline scripts; 15 minutes idle, 8 hours absolute; sessions listed with address and times; revocation at once; [a second factor again](#a-second-factor-again) before anything that lets somebody in or gives a right | A copied cookie works from anywhere until one of these ends it, for everything else the person may do. A user-admin whom meshi cannot ask (without an app, from GitHub or Google) is not asked. meshi does not bind sessions to addresses, which change on mobile networks and behind proxies |
 | Cross-site request forgery | `http.CrossOriginProtection`; `X-Meshi-CSRF: 1` on every change without a bearer token, sign-in and sign-out included; JSON bodies only; no CORS | None known |
 | Forced sign-in, login CSRF, session fixation | The sign-in routes need the CSRF header; a provider sign-in started from another site is sent to the sign-in page instead; a new session name and secret at every sign-in; the session the browser had is ended; the login state is sealed and bound to `state` | On an `http` loopback `publicURL` (no `__Host-` prefix) any web server on the same machine can read and set meshi's cookies: browsers do not keep cookies apart by port. The cookie of a local user then opens nothing [without its page's value](#over-http-the-value-of-the-page) |
 | A `Host` header for another name (DNS rebinding, cache poisoning) | `421 misdirected_host` for names not allowed; redirect URIs come from `publicURL`, never from `Host` | |
@@ -391,6 +391,79 @@ cookie:
 With `https` there is no value and no header: the cookie goes to meshi's
 own address only.
 
+### A second factor again
+
+A session lasts for hours, and its cookie can be copied. It must not be
+enough for a second administrator, who stays when the session is long over.
+So meshi wants a second factor that was shown to it at most
+`sessions.codeValidFor` ago (15 minutes; 15 minutes to an hour) before a
+role binding is made or changed, a user is made, enabled or reactivated, a
+password or a second factor is reset, or a disabled or inactive person of a
+provider is deleted, whom the provider can sign in again after that ([who is
+asked for what](authentication.md#asking-again-for-the-second-factor)).
+
+- **The ticket.** `POST /api/v1/session/factor` takes a code of the app and
+  gives the page a ticket, which it sends with these changes in
+  `X-Meshi-Factor`. A sign-in in which a code of the app was part gives one
+  with its last answer, and so does the first code of a new app. A recovery
+  code gives none.
+- **What it holds.** The session, the user with their UID and their
+  credential generation, the kind of proof and when it was given and ends.
+  It is sealed with AES-256-GCM under a subkey of [the
+  keyring](#the-keyring) of its own (`factor-seal`). meshi stores nothing:
+  every replica can check it, and it ends with its session, with a change
+  of the password or the app, with the user, and with the key. It says
+  nothing about what it was fetched for, and is good for each of these
+  changes until it ends.
+- **What meshi checks.** That the ticket opens, that it is of this session,
+  and that the user, read from the store and not from the cache, is still
+  the same with the same credentials and not disabled. Lowering
+  `codeValidFor` counts at once also for tickets that are out; raising it
+  makes none of them longer.
+- **Where the page keeps it.** In its memory. It gives it to other tabs over
+  a `BroadcastChannel`, which only pages of the same origin hear. It is in
+  no cookie, address, storage, log or event. So a copied cookie is not
+  enough, also not together with the [value of the
+  page](#over-http-the-value-of-the-page).
+- **Guessing** a code here is as hard as at the sign-in: a wrong one counts
+  toward the lockout and the throttle of the address, a code works once
+  across replicas, a locked user gets no ticket, and a replica takes one
+  attempt a second per user. A code that was used already says so (`409
+  code_used`) and does not count toward the lockout: only somebody who has
+  the session and that very code learns it. It counts toward the throttle.
+  And one session gets only as many wrong codes as lock an account: whoever
+  has the session of a user-admin could otherwise unlock its user after
+  every nine, and go on. After that meshi takes no code in this session any
+  more (`too_many_codes`), whoever unlocks. Each replica counts that for
+  itself, in memory, so with three replicas it is three times as many, and
+  a restart begins anew.
+- **A lockout does not end a ticket.** Whoever types wrong passwords could
+  otherwise stop an administrator in the middle of their work.
+- **People of a provider** get a ticket without a code, in the first 60
+  seconds after a sign-in in which the provider showed a second factor
+  (`amr`, or an `acr` of `requireACR`), when it has `maxAuthAge`: without
+  that it may have answered from its own session. The page fetches it right
+  after the sign-in. **The provider may have asked for that factor
+  `maxAuthAge` before the sign-in**, so a change can rest on one that is
+  `maxAuthAge` plus `codeValidFor` old. Write `15m`; meshi warns in its log
+  when `maxAuthAge` is longer than `codeValidFor`. When such a provider is
+  gone from `auth.yaml`, its people cannot be asked, and these changes are
+  refused to them until they sign in in another way.
+- **What it does not cover.** A user-admin without an app, of GitHub or
+  Google, of a provider without `maxAuthAge` or that showed no second factor
+  goes on as before, as there is nothing to ask for: their session alone is
+  enough for these changes. Set up apps for local users, and `maxAuthAge` with
+  `requireMFA` for a provider. A cookie of a provider's user that is copied
+  and used in the first 60 seconds gets a ticket too. Whoever controls the
+  page itself, as by cross-site scripting, has what the page has. Unlocking
+  an account asks for nothing, so that nobody who is locked out has to
+  wait: whoever has the session of a user-admin and also knows the password
+  of an account can unlock it after every nine wrong codes at the sign-in,
+  and is slowed down only by the throttle of the address and by one attempt
+  a second. The audit log has each `auth.unlock`. And
+  kubectl, `auth.yaml` and meshi's commands ask for nothing: they have
+  rights of their own ([below](#rights-in-meshis-namespace)).
+
 ### The session record
 
 The `MeshiSession` holds who signed in, how (method, provider, groups,
@@ -449,6 +522,7 @@ is `503 auth_unavailable`. The UI keeps the session and tries again.
 | `absoluteTimeout` | `8h` | `15m`–`24h` |
 | `maxPerUser` | `5` | 1–50; a new session ends the oldest |
 | `keyRotationInterval` | `720h` | `24h`–`8760h` |
+| `codeValidFor` | `15m` | `15m`–`1h`; how old [a second factor](#a-second-factor-again) may be |
 
 - Only changes and `POST /api/v1/session/activity` count as activity;
   reads and the event stream do not.
@@ -613,7 +687,8 @@ The keyring is the Secret `meshi-auth-keyring` in `meshi-system`, key
 `keys`: at most three random keys of 32 bytes, named `k-<ULID>`. meshi
 derives a subkey per purpose from each key with HKDF-SHA256: the MACs of
 session records and of their activity, the sealed login and step
-cookies, [the values of pages](#over-http-the-value-of-the-page), the
+cookies, [the values of pages](#over-http-the-value-of-the-page), [the
+tickets of a second factor](#a-second-factor-again), the
 fingerprints of shared tokens in token sessions, and the hash of unknown
 names in the audit log.
 
@@ -664,7 +739,7 @@ administrators cannot change them.
 |---|---|
 | `audit.started`, `audit.stopping` | meshi starts and stops |
 | `auth.login.success`, `auth.login.failure` | a sign-in, with method, provider and reason code |
-| `auth.mfa.success`, `auth.mfa.failure`, `auth.recovery_code.used` | the code step of a local sign-in |
+| `auth.mfa.success`, `auth.mfa.failure`, `auth.recovery_code.used` | the code step of a local sign-in. The first two also when meshi [asked again](#a-second-factor-again): then the actor is the person with their session, and `details` says what for (`for`, `host`), as the page gave it |
 | `auth.mfa.enrollment.started` | a person began to set up a new app right after a sign-in with a recovery code (`after: recovery_code` in `details`), or was refused |
 | `auth.mfa.enrolled`, `auth.mfa.reset`, `auth.recovery_codes.renewed`, `auth.password.changed`, `auth.password.reset` | credentials changed, with the reason a person gave; `auth.mfa.enrolled` has `after: recovery_code` where the app was set up after one |
 | `auth.lockout`, `auth.unlock` | a local user locked and unlocked |

@@ -14,6 +14,8 @@ import type {
   DiskPlanRequest,
   EnrollmentConfirmed,
   ErrorBody,
+  FactorProof,
+  FactorTicket,
   HostDetail,
   HostDisks,
   HostFilters,
@@ -57,6 +59,30 @@ export const CSRF_HEADER = 'X-Meshi-CSRF';
  * with every request (docs/security.md).
  */
 export const PAGE_HEADER = 'X-Meshi-Page';
+
+/**
+ * The header with the ticket that says the person proved their second factor
+ * in the last minutes. meshi wants it for what lets somebody in or gives a
+ * right (docs/security.md).
+ */
+export const FACTOR_HEADER = 'X-Meshi-Factor';
+
+/** How a person proves their second factor again: the reason of a 403 second_factor_required. */
+export type FactorWay = 'code' | 'sign_in';
+
+/** Keeps the ticket of the tab, and asks the person for one (auth/factor.ts). */
+export interface FactorKeeper {
+  /** The ticket to send; null for none. */
+  ticket: () => string | null;
+  /** Keeps the ticket meshi gave. */
+  keep: (t: FactorTicket) => void;
+  /**
+   * meshi refused a request for want of a ticket, or refused the one sent: gets
+   * one, from another tab or from the person. True when the request goes again;
+   * false when the person declines.
+   */
+  proveFor: (method: string, path: string, way: FactorWay, sent: string | null) => Promise<boolean>;
+}
 
 /** Keeps the page value of the tab (auth/page.ts). */
 export interface PageValueKeeper {
@@ -219,6 +245,8 @@ export interface ApiClientOptions {
   onAnswer?: () => void;
   /** Where the page value of the session cookie is; without it none is sent. */
   page?: PageValueKeeper;
+  /** Where the ticket of the second factor is; without it none is sent, and nobody is asked. */
+  factor?: FactorKeeper;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
 }
@@ -235,6 +263,7 @@ export class ApiClient {
   private readonly onUnavailable: ((err: ApiError) => void) | undefined;
   private readonly onAnswer: (() => void) | undefined;
   private readonly page: PageValueKeeper | undefined;
+  private readonly factor: FactorKeeper | undefined;
   private readonly fetchImpl: typeof fetch;
 
   constructor(opts: ApiClientOptions) {
@@ -244,6 +273,7 @@ export class ApiClient {
     this.onUnavailable = opts.onUnavailable;
     this.onAnswer = opts.onAnswer;
     this.page = opts.page;
+    this.factor = opts.factor;
     this.fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
@@ -274,6 +304,19 @@ export class ApiClient {
   }
 
   /**
+   * After err, the answer to a request for want of a second factor with the
+   * ticket sent: says whether the request can be sent again, with the ticket
+   * that the person gave meanwhile. meshi did nothing for this one.
+   */
+  private async proved(err: unknown, method: string, path: string, sent: string | null): Promise<boolean> {
+    if (!(err instanceof ApiError) || err.code !== 'second_factor_required' || !this.factor) return false;
+    // A way of a later meshi that this page does not know: its message says it.
+    if (err.reason !== 'code' && err.reason !== 'sign_in') return false;
+    if (await this.factor.proveFor(method, path, err.reason, sent)) return true;
+    throw new ApiError(err.status, err.code, err.reason === 'code' ? NO_CODE : NO_SIGN_IN, { reason: err.reason });
+  }
+
+  /**
    * Tells the client's callbacks about an error of a request made
    * without request(), such as the event stream's.
    */
@@ -284,11 +327,14 @@ export class ApiClient {
   }
 
   async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-    return this.send(method, path, body, signal, true);
+    return this.send(method, path, body, signal, { page: 1, factor: 2 });
   }
 
-  private async send<T>(method: string, path: string, body: unknown, signal: AbortSignal | undefined, again: boolean): Promise<T> {
+  /** again is how often the request may be sent anew, for the page value and for the ticket. */
+  private async send<T>(method: string, path: string, body: unknown, signal: AbortSignal | undefined, again: { page: number; factor: number }): Promise<T> {
     const headers: Record<string, string> = { Accept: 'application/json', ...this.authHeaders(path) };
+    const ticket = this.token || method === 'GET' ? null : (this.factor?.ticket() ?? null);
+    if (ticket) headers[FACTOR_HEADER] = ticket;
     const init: RequestInit = { method, headers, credentials: 'same-origin', cache: 'no-store' };
     if (signal) init.signal = signal;
     if (body !== undefined) {
@@ -311,7 +357,8 @@ export class ApiClient {
     const text = await res.text();
     if (!res.ok) {
       const err = toApiError(res.status, res.statusText, text, res.headers);
-      if (again && (await this.anotherPage(err, path, headers))) return this.send<T>(method, path, body, signal, false);
+      if (again.page && (await this.anotherPage(err, path, headers))) return this.send<T>(method, path, body, signal, { ...again, page: again.page - 1 });
+      if (again.factor && (await this.proved(err, method, path, ticket))) return this.send<T>(method, path, body, signal, { ...again, factor: again.factor - 1 });
       this.report(err);
       throw err;
     }
@@ -393,8 +440,20 @@ export class ApiClient {
   startRecoveredTotp(ticket: string) {
     return this.request<TotpEnrollment>('POST', '/session/mfa/totp/recovered', { ticket });
   }
-  confirmTotp(code: string) {
-    return this.request<RecoveryCodes>('POST', '/session/mfa/totp/confirm', { code });
+  async confirmTotp(code: string) {
+    const answer = await this.request<RecoveryCodes>('POST', '/session/mfa/totp/confirm', { code });
+    if (answer.factor) this.factor?.keep(answer.factor);
+    return answer;
+  }
+  /** Proves the second factor again, and keeps the ticket that comes for it. */
+  async proveFactor(proof: FactorProof) {
+    const ticket = await this.factorTicket(proof);
+    this.factor?.keep(ticket);
+    return ticket;
+  }
+  /** Proves the second factor again; the ticket is the caller's to keep. */
+  factorTicket(proof: FactorProof) {
+    return this.request<FactorTicket>('POST', '/session/factor', proof);
   }
   newRecoveryCodes(password: string, code: string) {
     return this.request<RecoveryCodes>('POST', '/session/mfa/recovery-codes', { password, code });
@@ -539,6 +598,10 @@ export class ApiClient {
     return this.request<PublishedProfileFile>('GET', `/osprofile-catalogue/${seg(name)}`, undefined, signal);
   }
 }
+
+/** What the dialog says that asked for the change, once the person declined the question. */
+const NO_CODE = 'Nothing was changed: this needs a code from your authenticator app, and you gave none.';
+const NO_SIGN_IN = 'Nothing was changed: this needs a new sign-in at your identity provider, and you made none.';
 
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
 

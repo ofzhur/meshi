@@ -420,7 +420,8 @@ func errConfigurationBinding(name string) error {
 // the caller lacks (403 escalation), no binding that names the caller
 // (403 self_grant), user-admin in all namespaces only, no name of a
 // binding of the configuration (409), User subjects that exist (422
-// unknown_user). It records binding.created with the spec.
+// unknown_user), and the caller's second factor from now (accessProof). It
+// records binding.created with the spec.
 func (s *Service) handleCreateBinding(w http.ResponseWriter, r *http.Request) error {
 	p, err := caller(r)
 	if err != nil {
@@ -448,6 +449,9 @@ func (s *Service) handleCreateBinding(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 	if err := snap.CheckBindingChange(p, nil, &after, users, s.now()); err != nil {
+		return err
+	}
+	if err := s.accessProof(r, p); err != nil {
 		return err
 	}
 	if err := s.client.Create(ctx, obj, ownWrite); err != nil {
@@ -535,6 +539,9 @@ func (s *Service) handleUpdateBinding(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 	if err := snap.CheckBindingChange(p, &before, &after, users, s.now()); err != nil {
+		return err
+	}
+	if err := s.accessProof(r, p); err != nil {
 		return err
 	}
 	if err := s.client.Update(ctx, updated, ownWrite); err != nil {

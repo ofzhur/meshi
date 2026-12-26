@@ -420,6 +420,7 @@ refuse "/api/auth/roleBindings/0/name" "${url[@]}" \
 refuse "/api/auth/roleBindings/0/subjects/0" "${url[@]}" \
 	--set-json 'api.auth.roleBindings=[{"name":"admins","role":"admin","namespaces":["*"],"subjects":[{"kind":"Group","name":"admins"}]}]'
 refuse "/api/auth/sessions/maxPerUser" "${url[@]}" --set api.auth.sessions.maxPerUser=0
+refuse "/api/auth/sessions/codeValidFor" "${url[@]}" --set api.auth.sessions.codeValidFor=15
 refuse "/api/auth/local/password/maxAge" "${url[@]}" --set api.auth.local.password.maxAge=90d
 refuse "/api/allowedHosts/0" --set 'api.allowedHosts={https://meshi.example.com}'
 refuse "/api/trustedProxies/0" --set 'api.trustedProxies={proxy.example.com}'

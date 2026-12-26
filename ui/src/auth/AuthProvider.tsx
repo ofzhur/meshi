@@ -4,13 +4,14 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CloudAlert } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ApiClient, ApiError, errorMessage, isAuthUnavailable, isUnauthorized, retryAfterMs } from '../api/client';
 import { qk } from '../api/keys';
 import type { Session } from '../api/types';
 import { Mascot } from '../components/Mascot';
 import { Button } from '../components/ui/Button';
 import { Spinner } from '../components/ui/Spinner';
+import { ToastContext } from '../components/ui/toast-context';
 import {
   AuthContext,
   canIn,
@@ -30,17 +31,24 @@ import {
   type SignInError,
   type SignInValue,
 } from './auth-context';
+import { signInErrorText } from './errors';
+import { Factors, signedInJustNow } from './factor';
+import { FactorDialog } from './FactorDialog';
 import { openSessionChannel, type SessionChannel } from './idle';
 import { LoginPage } from './LoginPage';
 import { storeNewApp } from './newApp';
 import { PageValues } from './page';
-import { tokenBecomesSession } from './signin';
+import { rememberedProvider, tokenBecomesSession } from './signin';
 
 const UNAVAILABLE = 'meshi cannot check sign-ins right now; retrying';
 const SIGNED_OUT_ELSEWHERE = 'You signed out in another tab.';
 
 function openInBrowser(url: string): void {
   window.location.assign(url);
+}
+
+function reloadPage(): void {
+  window.location.reload();
 }
 
 function signInErrorOfPage(): SignInError | null {
@@ -58,6 +66,8 @@ export interface AuthProviderProps {
   children: ReactNode;
   /** Opens a page outside meshi (the identity provider's sign-out); tests replace it. */
   openExternal?: (url: string) => void;
+  /** Reads the page anew; tests replace it. */
+  reload?: () => void;
 }
 
 /**
@@ -73,7 +83,7 @@ export interface AuthProviderProps {
  * it for one (tokenBecomesSession). On an http address a
  * local user's session needs the page value too (page.ts).
  */
-export function AuthProvider({ children, openExternal = openInBrowser }: AuthProviderProps) {
+export function AuthProvider({ children, openExternal = openInBrowser, reload = reloadPage }: AuthProviderProps) {
   const queryClient = useQueryClient();
   const [token, setToken] = useState<string | null>(storedToken);
   // The number of this tab's sign-in: every sign-in and sign-out counts
@@ -94,10 +104,17 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
   // With a page value from before a reload, or with https, no other tab is asked.
   const [askTabs, setAskTabs] = useState(() => window.location.protocol === 'http:' && !page.has());
 
+  const [factors] = useState(() => new Factors());
+  const question = useSyncExternalStore(factors.subscribe, factors.asked);
+
   useEffect(() => {
     page.open();
-    return () => page.close();
-  }, [page]);
+    factors.open();
+    return () => {
+      page.close();
+      factors.close();
+    };
+  }, [page, factors]);
 
   // The address keeps no signin_error: a reload would show it again.
   useEffect(() => {
@@ -128,6 +145,7 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
       sessionRef.current = null;
       storeToken(keepToken ? nextToken : null);
       storeNewApp(null);
+      factors.forget();
       setAskTabs(false);
       clearUnavailable();
       queryClient.clear();
@@ -137,7 +155,7 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
       setSignInError(null);
       return n;
     },
-    [queryClient, clearUnavailable],
+    [queryClient, clearUnavailable, factors],
   );
 
   /** Forgets this tab's credentials and shows the sign-in page, saying why. */
@@ -199,9 +217,11 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
         onUnavailable: (err) => markUnavailable(signInNo, err),
         onAnswer: () => markAnswered(signInNo),
         page,
+        factor: factors,
       }),
-    [token, signInNo, endFor, markUnavailable, markAnswered, page],
+    [token, signInNo, endFor, markUnavailable, markAnswered, page, factors],
   );
+  const backFromSignIn = useCallback(() => void factors.back(client), [factors, client]);
   // The sign-in routes need no principal: no token, no callbacks.
   const publicClient = useMemo(() => new ApiClient({ token: null, page }), [page]);
 
@@ -319,14 +339,33 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
       signOut,
       sessionEnded,
       refreshSession,
+      factors,
     };
-  }, [client, info, credential, session, sessionQuery.isPending, sessionRefused, token, unavailable, signOut, sessionEnded, refreshSession]);
+  }, [client, info, credential, session, sessionQuery.isPending, sessionRefused, token, unavailable, signOut, sessionEnded, refreshSession, factors]);
 
   useEffect(() => {
     credentialRef.current = credential;
     sessionRef.current = session;
     if (value) shown.current = true;
   });
+
+  // Whose tickets count in this tab. A sign-in at a provider gives its ticket
+  // in the first minute only: it is fetched before anybody needs it.
+  useEffect(() => {
+    if (!value || credential !== 'session') return;
+    factors.setUser(session?.principal.user ?? null);
+    if (session?.session && signedInJustNow(session)) void factors.afterSignIn(client, session.session.name, 'sign-in');
+  }, [value, credential, session, client, factors]);
+
+  // A sign-in in this tab that failed while the session before it goes on:
+  // there is no sign-in page to say so.
+  const toast = useContext(ToastContext);
+  useEffect(() => {
+    if (!value || !signInError) return;
+    const why = signInErrorText(signInError, rememberedProvider(methods?.identityProviders));
+    toast?.error('The sign-in failed', why.ref ? `${why.text} Reference: ${why.ref}.` : why.text);
+    setSignInError(null);
+  }, [value, signInError, methods, toast]);
 
   const signInValue = useMemo<SignInValue>(() => {
     // Why the session cookie this tab came with does not hold.
@@ -356,18 +395,29 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
         const n = begin(t, null, !exchange);
         queryClient.setQueryData(qk.info(t, n), tokenInfo);
       },
-      signedIn: (newApp) => {
+      signedIn: (newApp, factor) => {
         begin(null, null, false);
         storeNewApp(newApp ?? null);
+        if (factor) factors.keep(factor);
       },
     };
-  }, [methods, notice, signInError, publicClient, begin, leave, queryClient, token, sessionRefused, sessionQuery.error, infoQuery.error]);
+  }, [methods, notice, signInError, publicClient, begin, leave, factors, queryClient, token, sessionRefused, sessionQuery.error, infoQuery.error]);
 
   if (value) {
     return (
       <AuthContext.Provider value={value}>
         {unavailable && <UnavailableBanner />}
         {children}
+        {question && (
+          <FactorDialog
+            question={question}
+            client={client}
+            provider={methods?.identityProviders.find((p) => p.id === session?.principal.provider) ?? null}
+            onDecline={factors.decline}
+            onBack={backFromSignIn}
+            onReload={reload}
+          />
+        )}
       </AuthContext.Provider>
     );
   }

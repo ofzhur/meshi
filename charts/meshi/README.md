@@ -201,7 +201,7 @@ api:
         clientSecretRef:
           name: meshi-idp-corp
           key: client-secret
-        maxAuthAge: 12h
+        maxAuthAge: 15m
         entra:
           tenantID: 5b1d7c2a-3e4f-4a6b-8c9d-0e1f2a3b4c5d
           allowedGroups:
@@ -286,6 +286,7 @@ bindings in the UI.
 | api.auth.sessions.absoluteTimeout | string | `"8h"` | Sign out this long after signing in, active or not (15m-24h). |
 | api.auth.sessions.maxPerUser | int | `5` | Sessions per user (1-50); the oldest ends when one more starts. |
 | api.auth.sessions.keyRotationInterval | string | `"720h"` | A new session signing key this often (24h-8760h). Sessions go on across a rotation. |
+| api.auth.sessions.codeValidFor | string | `"15m"` | How long a code from the authenticator app counts after it was typed (15m-1h). For what lets somebody in or gives a right meshi asks for a new one after that. |
 | api.auth.users.inactiveAfter | string | `"2160h"` | Deactivate users without a sign-in for this long (7 to 365 days, or 0s for never; PCI DSS 8.2.6 asks for 90 days at most). |
 | api.auth.throttle.failuresPerAddress | int | `30` | Failed authentications per client address in 10 minutes (5-1000); more get `429`. |
 | api.auth.local.enabled | bool | `false` | Local users, with passwords and TOTP, managed in the UI. |

@@ -201,6 +201,49 @@ answer), the session stays: a note at the bottom of the page says
 `meshi cannot check sign-ins right now; retrying`, and the UI tries
 again.
 
+### When meshi asks for your second factor again
+
+Being signed in is not enough to let somebody in or to give a right. When
+you save a role binding, create, enable or reactivate a user, or reset
+somebody's password or app, and your last code is older than 15 minutes, a
+dialog opens above what you are doing. It says what it is for:
+
+> **Enter a code from your app**
+>
+> To create a user, meshi asks again for your second factor: being signed
+> in is not enough to let somebody in or to give a right. After that it
+> does not ask again for a while.
+
+- Type the 6 digits that your app shows now, and **Continue**: the change
+  goes through, and nothing you typed before is lost.
+- **Cancel** changes nothing. The dialog below stays open with what you
+  typed, and says `Nothing was changed: this needs a code from your
+  authenticator app, and you gave none.`
+- `This code was used already. Wait for the next one.`: a code works once,
+  also the one of the sign-in. After a wrong code the dialog says so, and
+  how many failed attempts lock an account. After as many in one session it
+  takes no code there any more, and asks you to sign in again.
+- **Without your phone**, sign in again with a recovery code, and set up a
+  new app then. A recovery code does not count in this dialog.
+
+People of an identity provider sign in there again instead, when their
+sign-in is older than that: the dialog **Sign in again** opens the provider
+in a new tab, and this page waits. The new tab says `You are signed in
+again as …` when it is done; the page before goes on by itself, and you can
+close the new one. When you sign in there as somebody else, nothing is
+changed, and the first page offers to load itself anew. When the provider
+tells of no second factor this time, the new tab says so, and the first page
+goes on as for everybody whom meshi cannot ask.
+
+meshi asks also when you delete a person of an identity provider who is
+disabled or inactive: the provider can sign them in again after that, as
+somebody new. It asks for no other delete.
+
+Your other tabs of meshi do not ask again, nor one that you open later. A
+page that you load anew does, when no other tab of meshi is open. Who is
+asked, and who is not, is in
+[authentication](authentication.md#asking-again-for-the-second-factor).
+
 ### Behind an authenticating proxy
 
 With `--auth-mode none` (meshi behind a proxy that signs people in)
@@ -1983,6 +2026,10 @@ sessions; the shared tokens never manage access. Its tabs are **Users**,
 **Settings**. What the API checks behind each change is in
 [authentication](authentication.md#rules-for-changing-access); every
 change is in the audit log.
+
+Whatever lets somebody in or gives a right asks for [your second
+factor](#when-meshi-asks-for-your-second-factor-again) again when the last
+one is not from the last 15 minutes.
 
 Each change to a user asks for a **Reason** (3 to 500 characters, such
 as a ticket number), which the audit log keeps with your name. A user-admin cannot reset, disable or delete

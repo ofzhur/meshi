@@ -236,14 +236,18 @@ func TestOpenAPINamesEveryCode(t *testing.T) {
 			authz.CodeEscalation, authz.CodeSelfGrant, authz.CodeCSRFHeaderMissing, authz.CodeLastUserAdmin,
 			authz.CodeMisdirectedHost, authz.CodePasswordPolicy, authz.CodeUnknownUser, authz.CodeTooManyFailures,
 			authz.CodeTooManyStreams, authz.CodeAuthUnavailable,
+			authz.CodeSecondFactorRequired, authz.CodeSecondFactorUnavailable, authz.CodeCodeUsed,
 		},
 	}, {
-		name: "session end reasons",
+		name: "session end reasons, and those about the second factor",
 		keys: append(slices.Clone(errorProps), "reason"),
 		want: []string{
 			authz.ReasonIdle, authz.ReasonAbsolute, authz.ReasonSignedOut, authz.ReasonRevoked,
 			authz.ReasonEvicted, authz.ReasonReplaced, authz.ReasonUserDisabled, authz.ReasonUserDeleted,
 			authz.ReasonCredentialsChanged, authz.ReasonMFARequired, authz.ReasonTokenRotated, authz.ReasonKeyRetired,
+			httpauth.FactorByCode, httpauth.FactorBySignIn, httpauth.FactorSharedToken, httpauth.FactorNotSignedIn,
+			httpauth.FactorNoApp, httpauth.FactorProvider, httpauth.FactorNoMaxAuthAge, httpauth.FactorNotShown,
+			httpauth.FactorProviderGone, httpauth.FactorTooManyCodes,
 		},
 	}, {
 		name: "sign-in error codes",

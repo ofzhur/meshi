@@ -81,7 +81,7 @@ export function LoginPage() {
     setStartError(why);
   };
 
-  const done = (ticket: string | undefined) => {
+  const done = ({ newAppTicket: ticket, factor }: SignInStep) => {
     const used = recoveryUsed.current;
     if (ticket) {
       s.signedIn({ ticket, codesLeft: used?.left ?? null, until: Date.now() + NEW_APP_MS });
@@ -93,14 +93,14 @@ export function LoginPage() {
         `${used.left === null ? 'It cannot be used again.' : `${used.left} ${used.left === 1 ? 'code is' : 'codes are'} left.`} Make new ones under Two-factor authentication in your account menu.`,
       );
     }
-    s.signedIn();
+    s.signedIn(null, factor);
   };
 
   /** Goes to the step the API asked for; a sentence when that failed. */
   const advance = async (answer: SignInStep): Promise<string | null> => {
     switch (answer.next) {
       case 'done':
-        done(answer.newAppTicket);
+        done(answer);
         return null;
       case 'mfa':
         setStep({ kind: 'mfa' });
@@ -155,7 +155,7 @@ export function LoginPage() {
   const confirmEnrollment = async (code: string): Promise<string | null> => {
     try {
       const answer = await s.client.confirmMfaEnrollment(code);
-      setStep({ kind: 'codes', codes: answer.recoveryCodes, after: { next: answer.next } });
+      setStep({ kind: 'codes', codes: answer.recoveryCodes, after: { next: answer.next, factor: answer.factor } });
       return null;
     } catch (err) {
       if (err instanceof ApiError && err.status === 401 && err.code === 'invalid_credentials') {

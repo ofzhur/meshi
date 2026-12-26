@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { RouteObject } from 'react-router';
+import { SIGNED_IN_AGAIN } from './auth/factor';
 import { AppShell } from './components/layout/AppShell';
 import { AccountsPage } from './pages/accounts/AccountsPage';
 import { ArchivePage } from './pages/archive/ArchivePage';
@@ -19,8 +20,11 @@ import { HostsPage } from './pages/hosts/HostsPage';
 import { HostsRedirect } from './pages/HostsRedirect';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { ProfilesPage } from './pages/profiles/ProfilesPage';
+import { SignedInAgainPage } from './pages/SignedInAgainPage';
 
 export const routes: RouteObject[] = [
+  // Where another sign-in at a provider ends that a change was waiting for.
+  { path: SIGNED_IN_AGAIN, element: <SignedInAgainPage /> },
   {
     element: <AppShell />,
     children: [

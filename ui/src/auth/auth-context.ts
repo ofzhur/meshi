@@ -10,11 +10,13 @@ import {
   INVENTORY_WRITE_PERMISSIONS,
   PERMISSIONS,
   type AuthMethods,
+  type FactorTicket,
   type Info,
   type Permission,
   type PermissionMap,
   type Session,
 } from '../api/types';
+import type { Factors } from './factor';
 import type { NewAppOffer } from './newApp';
 
 export const TOKEN_KEY = 'meshi.token';
@@ -75,6 +77,8 @@ export interface AuthValue {
    * In auth mode none it does nothing.
    */
   sessionEnded: (why?: unknown) => void;
+  /** The ticket of the person's second factor, and the question for one (factor.ts). */
+  factors: Factors;
   /** Reads GET /api/v1/session again (idleExpiresAt before the idle warning); a read, not activity. */
   refreshSession: () => Promise<Session | null>;
 }
@@ -122,9 +126,10 @@ export interface SignInValue {
   /**
    * A local sign-in step answered next "done": reads the new session and
    * shows the app, with the offer to set up a new authenticator app when the
-   * sign-in was with a recovery code.
+   * sign-in was with a recovery code, or with the ticket of the code that was
+   * part of it.
    */
-  signedIn: (newApp?: NewAppOffer) => void;
+  signedIn: (newApp?: NewAppOffer | null, factor?: FactorTicket | null) => void;
 }
 
 export const SignInContext = createContext<SignInValue | null>(null);

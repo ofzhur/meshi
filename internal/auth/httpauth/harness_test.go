@@ -454,6 +454,11 @@ type browser struct {
 	// page is the value of the page (PageHeader), which it keeps and sends
 	// as the UI does.
 	page string
+	// factor is the ticket of a second factor proved again (FactorHeader),
+	// which the page of the UI keeps in its memory.
+	factor string
+	// handler takes its requests; nil is the harness's.
+	handler http.Handler
 }
 
 func (h *harness) browser() *browser {
@@ -494,11 +499,18 @@ func (b *browser) do(method, target string, body any, mutate ...func(*http.Reque
 	if b.page != "" {
 		req.Header.Set(PageHeader, b.page)
 	}
+	if b.factor != "" {
+		req.Header.Set(FactorHeader, b.factor)
+	}
 	for _, m := range mutate {
 		m(req)
 	}
 	rr := httptest.NewRecorder()
-	b.h.handler.ServeHTTP(rr, req)
+	handler := b.handler
+	if handler == nil {
+		handler = b.h.handler
+	}
+	handler.ServeHTTP(rr, req)
 	for _, c := range rr.Result().Cookies() {
 		if c.MaxAge < 0 || c.Value == "" {
 			delete(b.cookies, c.Name)
@@ -510,6 +522,13 @@ func (b *browser) do(method, target string, body any, mutate ...func(*http.Reque
 	if v := rr.Header().Get(PageHeader); v != "" {
 		b.page = v
 		b.h.secret(v)
+	}
+	var tickets struct {
+		FactorTicket
+		Factor FactorTicket `json:"factor"`
+	}
+	if json.Unmarshal(rr.Body.Bytes(), &tickets) == nil {
+		b.h.secret(tickets.Ticket, tickets.Factor.Ticket)
 	}
 	return rr
 }

@@ -138,8 +138,9 @@ export function RecoveryCodesView({ codes, account = null, onContinue }: Recover
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted">
-        Each code signs you in once, in place of a code from your app, when you do not have your phone. Keep them somewhere
-        safe: meshi shows them only now.
+        Each code signs you in once, in place of a code from your app, when you do not have your phone. With your password,
+        one of them is worth as much as the phone: it can set up a new app. Keep them safe, and apart from the password.
+        meshi shows them only now.
       </p>
       <ol
         aria-label="Recovery codes"

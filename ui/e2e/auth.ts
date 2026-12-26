@@ -55,9 +55,22 @@ export async function pageHeader(page: Page): Promise<Record<string, string>> {
   return value ? { [PAGE_HEADER]: value } : {};
 }
 
-/** Every page and request of the context has the page value, as a tab that signed in. */
-async function givePageValue(context: BrowserContext, server: string, value: string): Promise<void> {
-  await context.setExtraHTTPHeaders({ [PAGE_HEADER]: value });
+/**
+ * The header with the ticket of a second factor (ui/src/auth/factor.ts): meshi
+ * wants it for what lets somebody in or gives a right. The page keeps it in
+ * its memory only.
+ */
+export const FACTOR_HEADER = 'X-Meshi-Factor';
+
+/** What a sign-in gives beside the cookies: the page value, and the ticket of the code ("" without one). */
+export interface PageSecrets {
+  value: string;
+  ticket: string;
+}
+
+/** Every page and request of the context has the page value, as a tab that signed in, and sends the ticket if there is one. */
+export async function givePageSecrets(context: BrowserContext, server: string, { value, ticket }: PageSecrets): Promise<void> {
+  await context.setExtraHTTPHeaders({ [PAGE_HEADER]: value, ...(ticket ? { [FACTOR_HEADER]: ticket } : {}) });
   await context.addInitScript(
     ({ origin, key, value }) => {
       if (window.location.origin === origin) window.sessionStorage.setItem(key, value);
@@ -74,14 +87,16 @@ export function uniqueName(prefix: string, browser: string): string {
 /** The answer of a sign-in step. */
 interface Step {
   next: string;
+  factor?: { ticket: string };
 }
 
 /**
  * Signs a local user in through the API, as the sign-in page does: the
  * password, then a code. The session cookie lands in the context's cookie
- * jar, and its pages and requests have the page value, which it returns.
+ * jar, and its pages and requests have the page value and the ticket of the
+ * code, which it returns.
  */
-export async function apiSignIn(context: BrowserContext, server: string, user: LocalUser): Promise<string> {
+export async function apiSignIn(context: BrowserContext, server: string, user: LocalUser): Promise<PageSecrets> {
   const pw = await context.request.post(`${server}/api/v1/auth/login/password`, {
     headers: CSRF,
     data: { username: user.name, password: user.password },
@@ -101,8 +116,9 @@ export async function apiSignIn(context: BrowserContext, server: string, user: L
   }
   expect(step.next, `sign-in of ${user.name}`).toBe('done');
   expect(value, `page value of ${user.name}`).not.toBe('');
-  await givePageValue(context, server, value);
-  return value;
+  const secrets = { value, ticket: step.factor?.ticket ?? '' };
+  await givePageSecrets(context, server, secrets);
+  return secrets;
 }
 
 /** The local user form of the sign-in page. */
@@ -245,7 +261,7 @@ export interface AuditEvent {
   time: string;
   event: string;
   outcome: string;
-  actor: { name: string; kind: string; method?: string };
+  actor: { name: string; kind: string; method?: string; session?: string };
   reason?: string;
   target?: { kind: string; namespace?: string; name: string };
   details?: Record<string, string>;
@@ -269,8 +285,8 @@ export async function freshContext(browser: Browser, baseURL: string = AUTH_URL)
 }
 
 interface AuthWorkerFixtures {
-  /** The cookies of a session of alice-<browser> at AUTH_URL and its page value, made once per worker. */
-  adminState: { storageState: Awaited<ReturnType<BrowserContext['storageState']>>; value: string };
+  /** The cookies of a session of alice-<browser> at AUTH_URL, its page value and the ticket of its code, made once per worker. */
+  adminState: { storageState: Awaited<ReturnType<BrowserContext['storageState']>>; secrets: PageSecrets };
 }
 
 interface AuthTestFixtures {
@@ -286,16 +302,16 @@ export const test = base.extend<AuthTestFixtures, AuthWorkerFixtures>({
   adminState: [
     async ({ browser, browserName }, use) => {
       const context = await browser.newContext({ baseURL: AUTH_URL });
-      const value = await apiSignIn(context, AUTH_URL, aliceOf(browserName));
+      const secrets = await apiSignIn(context, AUTH_URL, aliceOf(browserName));
       const storageState = await context.storageState();
       await context.close();
-      await use({ storageState, value });
+      await use({ storageState, secrets });
     },
     { scope: 'worker' },
   ],
   adminPage: async ({ browser, adminState }, use) => {
     const context = await browser.newContext({ baseURL: AUTH_URL, storageState: adminState.storageState });
-    await givePageValue(context, AUTH_URL, adminState.value);
+    await givePageSecrets(context, AUTH_URL, adminState.secrets);
     const page = await context.newPage();
     await use(page);
     await context.close();

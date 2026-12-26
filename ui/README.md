@@ -86,6 +86,14 @@ which meshi asks of changes that come without a bearer token. On an http
 address a local user's requests also carry `X-Meshi-Page`, a value that the
 tabs of the page give each other (`src/auth/page.ts`).
 
+For what lets somebody in or gives a right meshi wants the second factor
+again, and answers `403 second_factor_required`. No page has to know that:
+the client then asks `src/auth/factor.ts`, which opens the dialog
+(`src/auth/FactorDialog.tsx`), and sends the request again with the ticket
+that the answer gave. When the person cancels, the page gets an error like
+any other. Only the sentence of the question knows the routes (`purposeOf`):
+add a new one there. The mock API asks for it with `asksAgain`.
+
 The API shows an operation request in a host's `lastOperation` only once
 the host controller takes it up. Until then the UI shows the operation
 it requested as `Pending`, for at most ten minutes (`src/api/queries.ts`,

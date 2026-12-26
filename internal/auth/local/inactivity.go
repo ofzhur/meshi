@@ -161,6 +161,8 @@ type ReactivateInput struct {
 	// Reason is required: 3 to 500 characters.
 	Reason string
 	Origin token.Origin
+	// Proof is as that of ResetInput.
+	Proof func(ctx context.Context) error
 }
 
 // Reactivate lets an inactive user sign in again: inactivity counts
@@ -175,6 +177,9 @@ func (s *Service) Reactivate(ctx context.Context, in ReactivateInput) (*authv1al
 	}
 	u, err := s.adminUser(ctx, in.Name, false)
 	if err != nil {
+		return nil, err
+	}
+	if err := prove(ctx, in.Proof); err != nil {
 		return nil, err
 	}
 	done, was, err := s.reactivate(ctx, u)
