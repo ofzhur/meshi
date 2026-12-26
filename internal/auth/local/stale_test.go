@@ -373,3 +373,62 @@ func TestChangedDuringALaterStep(t *testing.T) {
 		})
 	}
 }
+
+// The database loses the reset of a password (docs/design.md, "After a
+// failover"), and somebody does it again: the user has the generation of
+// the lost one then. Whoever had passed the password step with the lost
+// temporary password starts again (401 invalid_session) at the code step,
+// which takes nothing: the same code works with the password that counts.
+func TestStepOfALostPassword(t *testing.T) {
+	e := newEnv(t, authYAML("mfa: {required: true}", adminBinding))
+	e.addUser("admin", userSpec{})
+	alice := e.addUser("alice", userSpec{totp: true})
+	reset := func() string {
+		tp, err := e.svc.ResetPassword(e.ctx, ResetInput{Caller: e.manager("admin"), Name: "alice", Reason: "ticket 7", Origin: origin})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.secret(tp.Password)
+		return tp.Password
+	}
+	before, data := e.user("alice"), e.credentials(alice.uid)
+	step := e.mustPassword("alice", reset())
+	if step.Next != NextMFA {
+		t.Fatalf("next %q", step.Next)
+	}
+	gen := e.user("alice").Status.CredentialGeneration
+
+	u, ref := e.user("alice"), e.svc.credentialsRef(alice.uid)
+	u.Status = before.Status
+	if err := e.c.Status().Update(e.ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := e.store.Head(e.ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.Update(e.ctx, ref, data, e.svc.ownerOf(u), meta.Version); err != nil {
+		t.Fatal(err)
+	}
+	again := reset()
+	if got := e.user("alice").Status.CredentialGeneration; got != gen {
+		t.Fatalf("generation %d after the second reset, %d after the lost one", got, gen)
+	}
+
+	code := e.code(alice.seed)
+	for _, in := range []MFAInput{{Code: code}, {RecoveryCode: alice.codes[0]}} {
+		in.Step, in.Origin = step.Step, origin
+		res, err := e.svc.MFA(e.ctx, in)
+		if err == nil {
+			t.Fatalf("the step of the lost password went on: next %q", res.Next)
+		}
+		wantAuthError(t, err, http.StatusUnauthorized, authz.CodeInvalidSession)
+	}
+	if st := e.user("alice").Status; st.FailedAttempts != 0 || st.MFA.RecoveryCodesLeft != before.Status.MFA.RecoveryCodesLeft {
+		t.Errorf("the refused codes counted: %+v", st)
+	}
+	res, err := e.svc.MFA(e.ctx, MFAInput{Step: e.mustPassword("alice", again).Step, Code: code, Origin: origin})
+	if err != nil || res.Next != NextPasswordChange {
+		t.Fatalf("with the password that counts: %+v, %v", res, err)
+	}
+}

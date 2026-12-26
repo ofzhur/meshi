@@ -231,26 +231,34 @@ func (d *postgresDialect) beginWrite(ctx context.Context) (transaction, error) {
 // lets the write see what the one before it has stored, for which it may have
 // waited; with REPEATABLE READ it would fail. before is what this process has
 // seen until now.
+//
+// Who waits in vain has to hear it from the server, and not from the end of his
+// own time: only then the session that is in the way is ended (endAbandoned).
+// So a write that has less time than lockTimeout waits for a part of it only.
+// The writes of the Lease are such ones, and often there are no others.
 func (d *postgresDialect) lock(ctx context.Context, before sight) (*postgresWrite, error) {
-	// The server ends what this process cannot end any more.
-	statement, whole := "0", "0"
-	if end, ok := ctx.Deadline(); ok {
-		statement, whole = milliseconds(time.Until(end)), milliseconds(time.Until(end)+idleTimeout)
-	}
-	asked := time.Now()
-	tx, results, err := d.begin(ctx, d.writer, `BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE; `+abandonedSettings+
-		`SET LOCAL lock_timeout = `+milliseconds(lockTimeout)+`; SET LOCAL statement_timeout = `+statement+`; `+
-		// Servers before 17 do not have this one.
-		`SELECT set_config('transaction_timeout', '`+whole+`', true) WHERE current_setting('server_version_num')::int >= 170000; `+
-		// With off, a crash of the server could lose a write that was answered.
-		// Whether a write waits for a standby is up to who runs the server.
-		`SELECT set_config('synchronous_commit', 'local', true) WHERE current_setting('synchronous_commit') = 'off'; `+
-		lockMeta(before.last))
+	asked, patience := time.Now(), lockTimeout
+	tx, results, err := d.beginWith(ctx, d.writer, func() string {
+		// The server ends what this process cannot end any more.
+		statement, whole := "0", "0"
+		if end, ok := ctx.Deadline(); ok {
+			left := time.Until(end)
+			statement, whole, patience = milliseconds(left), milliseconds(left+idleTimeout), min(patience, left*3/4)
+		}
+		return `BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE; ` + abandonedSettings +
+			`SET LOCAL lock_timeout = ` + milliseconds(patience) + `; SET LOCAL statement_timeout = ` + statement + `; ` +
+			// Servers before 17 do not have this one.
+			`SELECT set_config('transaction_timeout', '` + whole + `', true) WHERE current_setting('server_version_num')::int >= 170000; ` +
+			// With off, a crash of the server could lose a write that was answered.
+			// Whether a write waits for a standby is up to who runs the server.
+			`SELECT set_config('synchronous_commit', 'local', true) WHERE current_setting('synchronous_commit') = 'off'; ` +
+			lockMeta(before.last)
+	})
 	if inVain := sqlState(err) == lockNotAvailable; err == nil || inVain || ctx.Err() != nil {
 		d.lockWait.Observe(time.Since(asked).Seconds())
 		if inVain {
 			sessions := d.endAbandoned(context.WithoutCancel(ctx), `usename = current_user AND backend_xid IS NOT NULL`)
-			d.log.Info("a write waited in vain for the one before it to end; these sessions are in a write", "waited", lockTimeout.String(), "sessions", sessions)
+			d.log.Info("a write waited in vain for the one before it to end; these sessions are in a write", "waited", patience.String(), "sessions", sessions)
 		}
 	}
 	if err != nil {
@@ -338,12 +346,18 @@ type postgresTx struct {
 // begin sends statements, which begin a transaction, on a connection of
 // its own.
 func (d *postgresDialect) begin(ctx context.Context, pool *sql.DB, statements string) (*postgresTx, []*pgconn.Result, error) {
+	return d.beginWith(ctx, pool, func() string { return statements })
+}
+
+// beginWith is begin for statements that say how much time is left once the
+// connection is there: whoever has it may keep it for a while.
+func (d *postgresDialect) beginWith(ctx context.Context, pool *sql.DB, statements func() string) (*postgresTx, []*pgconn.Result, error) {
 	conn, err := pool.Conn(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	tx := &postgresTx{conn: conn}
-	results, err := tx.send(ctx, statements)
+	results, err := tx.send(ctx, statements())
 	if err != nil {
 		_ = tx.Rollback()
 		return nil, nil, err

@@ -101,8 +101,9 @@ type stepState struct {
 	UID  types.UID `json:"u"`
 	Gen  int64     `json:"g"`
 	// Version is the version of the user's credentials this sign-in last
-	// read or wrote: an enrolment or a password change writes only on it,
-	// so that of two sign-ins at once only one changes the credentials.
+	// read or wrote: a code counts only with it, and an enrolment or a
+	// password change writes only on it, so that of two sign-ins at once
+	// only one changes the credentials.
 	Version string `json:"v"`
 	// Failed is 1 when the password step failed: the code step then
 	// fails without checking or counting anything.
@@ -606,6 +607,11 @@ func (s *Service) MFA(ctx context.Context, in MFAInput) (*Result, error) {
 		return nil, errStepInvalid
 	case err != nil:
 		return nil, s.storeError(ctx, err, u, in.Origin)
+	case c.meta.Version != st.Version:
+		// The generation alone (stepUser) does not say that the password still
+		// counts: it is a number that comes again once a database has lost its
+		// last changes.
+		return nil, errStepInvalid
 	}
 	f, err := s.secondFactor(ctx, u, c, code, rc, in.Origin)
 	if err != nil {

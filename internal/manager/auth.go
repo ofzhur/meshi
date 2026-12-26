@@ -168,7 +168,7 @@ func newAuthStack(mgr ctrl.Manager, opts Options, rec audit.Recorder, log logr.L
 		Namespace: ns, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Secrets: store,
 		Sealer:   local.StepCookie(a.sessions.Sealer(), func() string { return a.svc.StepCookieName() }),
 		Throttle: a.throttle, Bindings: a.authorizer, NameKey: a.ring, Recorder: rec, Log: log.WithName("local"),
-		Hash: opts.passwordHash, Alone: opts.database != nil && !opts.tokenSecret,
+		Hash: opts.passwordHash, Alone: opts.alone(),
 	})
 	if err != nil {
 		return nil, err

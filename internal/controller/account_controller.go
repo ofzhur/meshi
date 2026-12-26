@@ -672,7 +672,7 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 		st.LastSeen = ptrTime(now)
 		setCondition(&st.Conditions, v1alpha1.ConditionListed, metav1.ConditionTrue, ReasonListed,
 			fmt.Sprintf("account %s lists server %s", acct.Name, m.ID), h.Generation, now)
-		arrived.mark(h, first, now)
+		arrived.mark(h, first, r.Options, now)
 		syncAcquired(h, acct, r.Options, now)
 		notLookedAt(h, now)
 		syncInRescue(h, phases.account, now) // the phase of the entry
@@ -708,7 +708,7 @@ func (r *AccountReconciler) markMissing(ctx context.Context, acct *v1alpha1.Mesh
 	err := patchStatus(ctx, phases.with(arrivalPatcher(r.patcher(), acct)), h, func(h *v1alpha1.MeshiHost) {
 		seedHistory(h)
 		noteArrival(h, acct, now)
-		arrived.mark(h, false, now)
+		arrived.mark(h, false, r.Options, now)
 		was = !meta.IsStatusConditionFalse(h.Status.Conditions, v1alpha1.ConditionListed)
 		// A host stored before meshi kept no name for an unnamed Robot
 		// server may still have its number as its name.

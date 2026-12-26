@@ -399,7 +399,7 @@ func (r *HostReconciler) acquiredNew(ctx context.Context, h *v1alpha1.MeshiHost,
 	case in == nil:
 		why = refusesNew(out.err)
 	case !seen:
-		why = leftAnew
+		why = r.Options.leftAnew(h, now)
 	default:
 		if why = provesNew(h, n, closedAt(acct), in); why == "" {
 			why = v1alpha1.RescueProblem(h, acct)
@@ -707,7 +707,7 @@ func (r *HostReconciler) newStays(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAcc
 	case free == nil || free.Reason != v1alpha1.DisksFreePolicy:
 		return leftNoRule
 	}
-	return r.Options.newcomers.unproven(h, id, now)
+	return r.Options.unproven(h, id, now)
 }
 
 // asks notes the ID of the move that meshi asks for; "" where the request was not
@@ -724,11 +724,11 @@ func (c *newcomers) decides(key types.NamespacedName, wrote bool) {
 
 // unproven says why meshi does not know, now, that a server is new; "" where this
 // meshi saw that itself. id is as in newStays.
-func (c *newcomers) unproven(h *v1alpha1.MeshiHost, id string, now time.Time) string {
-	n, seen := c.of(h)
+func (o Options) unproven(h *v1alpha1.MeshiHost, id string, now time.Time) string {
+	n, seen := o.newcomers.of(h)
 	switch {
 	case !seen:
-		return leftAnew
+		return o.leftAnew(h, now)
 	case len(n.hostKeys) == 0:
 		return "it had not proved that it is new"
 	case now.Before(n.came):
@@ -768,7 +768,7 @@ func (r *HostReconciler) beginNew(ctx context.Context, h *v1alpha1.MeshiHost, ac
 	key, notes, start := client.ObjectKeyFromObject(h), r.Options.newcomers, r.now()
 	n, seen := notes.of(h)
 	if !seen {
-		return &outcome{err: errors.New(leftAnew)}
+		return &outcome{err: errors.New(r.Options.leftAnew(h, start))}
 	}
 	out, in := r.proves(ctx, h, acct, opReq.ID, n.hostKeys, w)
 	now := r.now()
@@ -839,7 +839,7 @@ func (r *HostReconciler) disproves(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAc
 	default:
 		n, seen := r.Options.newcomers.of(h)
 		if !seen {
-			return leftAnew
+			return r.Options.leftAnew(h, r.now())
 		}
 		why = provesNew(h, n, closedAt(acct), in)
 	}

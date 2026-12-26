@@ -68,9 +68,13 @@ func Unfinished(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks) *v1alpha1.Dis
 
 // HalfWritten says whether an earlier install may have left the host's disks
 // half-written: status.written names one that did not go through, whatever
-// decision it wrote by. What an install that did go through wrote is the system
-// that runs.
+// decision it wrote by, or the host is held for one (a database that lost its last
+// changes may have lost what the installer was to write to). What an install that did
+// go through wrote is the system that runs.
 func HalfWritten(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks) bool {
+	if v1alpha1.HalfWritten(h) {
+		return true
+	}
 	if d == nil || d.Status.Written == nil || d.Status.Written.OperationID == "" {
 		return false
 	}

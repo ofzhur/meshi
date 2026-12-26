@@ -139,6 +139,9 @@ type rescueRecord struct {
 	// Shut is the record of the shutdown of the system that the server ran
 	// before; nil for an action that asks for none in this way.
 	Shut *shutRecord `json:"shut,omitempty"`
+	// Lost is there once the database may have lost what the operation did last
+	// (lost.go): the rest of the record says how the server was before.
+	Lost *lostRecord `json:"lostChanges,omitempty"`
 	// Back is the way back: bootBack's record.
 	Back *rescueBack `json:"back,omitempty"`
 	// Left is how the cleanup left the server (leftRuns and the like), for

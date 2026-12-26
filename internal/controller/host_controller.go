@@ -192,6 +192,9 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if !cached.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
+	if err := r.leaveLost(ctx, &cached); err != nil {
+		return ctrl.Result{}, err
+	}
 	if last := cached.Status.LastOperation; cached.Annotations[v1alpha1.AnnotationOperation] == "" && (last == nil || isFinal(last.State)) {
 		res, err := r.syncPhase(ctx, &cached)
 		// also after an error: no operation is under way here either way
@@ -222,12 +225,19 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		// until it ended
 		return r.runSteps(ctx, &h, value)
 	}
+	if opReq, at := r.lostWithdrawn(&h, value); opReq != nil {
+		return r.endLost(ctx, &h, value, opReq, at)
+	}
 	if value == "" {
 		return r.syncPhase(ctx, &h)
 	}
 	opReq, err := v1alpha1.ParseOperationRequest(value)
 	if err != nil {
 		return r.reject(ctx, &h, value, err)
+	}
+	if at, lost := r.Options.lostChanges(opReq.RequestedAt); lost && !repeatableLost(opReq.Action) && !ended(&h, opReq.ID) {
+		// also without a record that it ran: the database may have lost that
+		return r.endLost(ctx, &h, value, opReq, at)
 	}
 	if last := h.Status.LastOperation; last != nil && last.ID == opReq.ID {
 		switch {
@@ -250,6 +260,12 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	return r.run(ctx, &h, value, opReq)
 }
 
+// ended says whether the host has the record of how a request's operation ended.
+func ended(h *v1alpha1.MeshiHost, id string) bool {
+	last := h.Status.LastOperation
+	return last != nil && last.ID == id && isFinal(last.State)
+}
+
 func isFinal(s v1alpha1.OperationState) bool {
 	return s == v1alpha1.OperationSucceeded || s == v1alpha1.OperationFailed
 }
@@ -257,10 +273,10 @@ func isFinal(s v1alpha1.OperationState) bool {
 // repeatableActions are the actions an operation that was interrupted
 // while it ran may simply run again from the start: the reads (an
 // acquisition only reads), accepting a host, switching the power on or
-// off (the providers do nothing to a server already in that state),
-// setting a reverse DNS entry (setting it again sets the same), and
-// taking and ending a hold (a hold names its operation, and a host
-// without one is released). Not a reboot or reset, whose second run
+// off (the providers do nothing to a server that they know to be in that
+// state already), setting a reverse DNS entry (setting it again sets the
+// same), and taking and ending a hold (a hold names its operation, and a
+// host without one is released). Not a reboot or reset, whose second run
 // reboots the server again, nor acquire-rescue, which resumes step by
 // step, nor any action added later unless it is put here.
 var repeatableActions = []string{

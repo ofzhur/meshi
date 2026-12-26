@@ -213,21 +213,32 @@ func (s *Store) Ping(ctx context.Context) error {
 // caller then ends the process, as when somebody stops it.
 func (s *Store) Over() context.Context { return s.over }
 
+// Shared says that other processes may have the database open too. Those of
+// meshi then have to agree on which of them does what must be done once
+// (AsLeader).
+func (s *Store) Shared() bool {
+	_, alone := s.db.(*sqliteDialect)
+	return !alone
+}
+
 // LostAt is when the database may have lost writes the last time that were
 // answered, by its own clock: when a standby has taken over, or a backup was
 // put back. It is the zero time if that has never been noticed, and always for
 // a file. It is later than every write that is still there from before, so it
 // may be ahead of the clock now, if that of an earlier server was. Each new one
 // is later than the last. Compare it with what it was, not with another clock.
-func (s *Store) LostAt(ctx context.Context) (lostAt time.Time, err error) {
+//
+// ago is how long ago that was by the clock of the database, at least, and
+// negative while lostAt is ahead of it.
+func (s *Store) LostAt(ctx context.Context) (lostAt time.Time, ago time.Duration, err error) {
 	ctx, cancel := s.limited(ctx, accessRead)
 	defer cancel()
 	err = s.read(ctx, func(tx snapshot) error {
 		at, err := tx.at(ctx)
-		lostAt = at.lostAt
+		lostAt, ago = at.lostAt, at.clock.Sub(at.lostAt)
 		return err
 	})
-	return lostAt, err
+	return lostAt, ago, err
 }
 
 // Absences are the times in which the database did not answer this process, the

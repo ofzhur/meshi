@@ -590,6 +590,9 @@ func TestPostgresUpdateDeadlock(t *testing.T) {
 		if text := log.String(); strings.Contains(text, deadlockDetected) || strings.Contains(text, lockNotAvailable) {
 			t.Errorf("they waited for each other:\n%s", text)
 		}
+		for _, s := range stores {
+			closeTest(t, s) // or the rounds together need more connections than the server has
+		}
 	}
 }
 

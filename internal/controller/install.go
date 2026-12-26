@@ -90,6 +90,7 @@ var installCode = actionCode{
 		}
 		return rec.cleanup(slices.Contains(op.Started, v1alpha1.StepHold))
 	},
+	owes: func(op *v1alpha1.OperationStatus) (owed, off bool) { return lostOwed(op), false },
 	ends: &actionEnds{note: rescueNote(installNote), record: endInstall, audit: installAudit, systemGone: oldSystemGone},
 }
 
@@ -449,6 +450,15 @@ func holdsFor(h *v1alpha1.MeshiHost, id string) bool {
 	return hold != nil && hold.Reason == v1alpha1.HoldInstall && hold.OperationID == cutBytes(id, v1alpha1.MaxHoldOperationID)
 }
 
+// heldHalfWritten says whether the hold that an install found on the host was that of
+// an earlier one which may have left the disks half-written. status.written says so as
+// well, unless the database lost that with its last changes (endLostInstall).
+func heldHalfWritten(h *v1alpha1.MeshiHost, before *v1alpha1.HostHold) bool {
+	was := h.DeepCopy()
+	was.Spec.Hold = before
+	return v1alpha1.HalfWritten(was)
+}
+
 // takeHold holds the host for the install: no cluster claims it, and
 // meshi starts nothing on it by itself. A host a cluster claimed, that is
 // archived, or that somebody left alone is refused, on the copy the write
@@ -755,7 +765,8 @@ func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 		return stepFailed(err)
 	}
 	rec.Decision, rec.Made, rec.Half, rec.Way = use.decision.Hash(), use.made, use.half != nil, use.decision.Way
-	rec.Earlier, rec.Rule = use.earlier || use.half != nil, v1alpha1.DecidedByRule(use.kept)
+	rec.Earlier = use.earlier || use.half != nil || heldHalfWritten(h, rec.PrevHold)
+	rec.Rule = v1alpha1.DecidedByRule(use.kept)
 	loss := hostdisks.LossOf(use.decision)
 	rec.LostCount, rec.LostUsed = loss.Count, loss.Used
 	if rec.keeps() {
@@ -1316,11 +1327,16 @@ func (run *installRun) addInstall(h *v1alpha1.MeshiHost) {
 		StartedAt:     ptrTime(s.r.now()),
 		State:         v1alpha1.InstallRunning,
 	}
-	installs := append(slices.Clone(h.Status.Installs), in)
+	h.Status.Installs = appendInstall(h.Status.Installs, in)
+}
+
+// appendInstall adds an install to these; the oldest go beyond MaxInstalls.
+func appendInstall(installs []v1alpha1.HostInstall, in v1alpha1.HostInstall) []v1alpha1.HostInstall {
+	installs = append(slices.Clone(installs), in)
 	if n := len(installs) - v1alpha1.MaxInstalls; n > 0 {
 		installs = installs[n:]
 	}
-	h.Status.Installs = installs
+	return installs
 }
 
 // leaveInstall disarms the provider's rescue system where this install's
@@ -1343,16 +1359,30 @@ func leaveInstall(ctx context.Context, s *stepRun) stepOutcome {
 	default:
 		return stepFailed(errors.New("the operation's checkpoint does not say how far it went"))
 	}
+	// the next install that keeps the data goes on from there (goOn)
+	if at := rec.Rescue.Step; rec.keeps() && rec.mayHaveWritten() && (at == install.StepRunInstaller || afterInstaller(at)) {
+		if err := s.r.saveRun(ctx, s, rec); err != nil {
+			return stepFailed(err)
+		}
+	}
+	if rec.rescueRecord.Lost.ends() {
+		if err := rec.holdLost(ctx, s); err != nil {
+			return stepFailed(err)
+		}
+		if err := rec.knowDisks(ctx, s); err != nil {
+			return stepFailed(err)
+		}
+		if err := rec.writeLost(ctx, s); err != nil {
+			return stepFailed(err)
+		}
+		rec.Key = lostKey(ctx, s, rec.Key)
+		return rec.trip(s).lostLeave(ctx, rec.Earlier)
+	}
 	if cp := rec.Rescue; cp.Step != install.StepDone {
 		// recorded with ump's next record, which moves its checkpoint to
 		// its end, where it says that anything may have been written and
 		// that ump's rescue system may run
 		wrote := rec.mayHaveWritten()
-		if rec.keeps() && wrote && (cp.Step == install.StepRunInstaller || afterInstaller(cp.Step)) {
-			if err := s.r.saveRun(ctx, s, rec); err != nil {
-				return stepFailed(err)
-			}
-		}
 		rec.LeftFrom, rec.LeftStarted, rec.Unwritten = cp.Step, cp.Started, !wrote
 	}
 	t := rec.trip(s)
@@ -1389,6 +1419,9 @@ func bootBackInstall(ctx context.Context, s *stepRun) stepOutcome {
 	if rec.Rescue == nil {
 		return stepFailed(errors.New("the operation's checkpoint does not say how far it went"))
 	}
+	if rec.rescueRecord.Lost.ends() {
+		return rec.trip(s).lostBack(ctx)
+	}
 	if rec.mayHaveWritten() || rec.Earlier && !rec.shutWritten() {
 		return stepFailed(errors.New("the disks may be half-written, and meshi starts no server from them"))
 	}
@@ -1408,6 +1441,9 @@ func restoreHold(ctx context.Context, s *stepRun) stepOutcome {
 	rec, err := readInstallRecord(s.checkpoint())
 	if err != nil {
 		return stepFailed(err)
+	}
+	if rec.rescueRecord.Lost.ends() && !rec.stayedThere() {
+		return stepDone(outcome{message: "the host stays held: the installer may have written to its disks"})
 	}
 	if err := s.r.untakeDecision(ctx, s, rec); err != nil {
 		return stepFailed(err)
@@ -1462,21 +1498,25 @@ func installNote(op *v1alpha1.OperationStatus) string {
 	if op.Cleanup != nil {
 		said = op.Cleanup.Message
 	}
-	note := rec.endNote(err, said)
+	note := rec.endNote(op.Action, err, said)
 	if err == nil && (rec.verified() || rec.mayHaveWritten()) {
 		return joinNotes(note, rec.warning())
 	}
 	return note
 }
 
-// endNote is installNote without the warning; err says that the record could not
-// be read, and said is the message so far.
-func (rec *installRecord) endNote(err error, said string) string {
+// endNote is installNote without the warning, for an operation of this action; err
+// says that the record could not be read, and said is the message so far.
+func (rec *installRecord) endNote(action string, err error, said string) string {
 	// an earlier install wrote its system completely, and this one nothing
 	written := err == nil && rec.Prev != nil && !rec.mayHaveWritten()
 	switch {
 	case err != nil, rec.verified(), rec.OldSystem:
 		return ""
+	case rec.stayedThere() && rec.Earlier:
+		return joinNotes(rec.lostNote(action), "the disks may be half-written since an earlier install: install again, or release")
+	case rec.rescueRecord.Lost.ends():
+		return rec.lostNote(action)
 	case rec.Lost:
 		return "the new system may be half-written: decide about its disks again, disk by disk, or release"
 	case rec.Replaced:
@@ -1520,7 +1560,8 @@ func (rec *installRecord) endNote(err error, said string) string {
 // from then on, as one that meshi acquired does.
 func endInstall(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Time) {
 	rec, err := readInstallRecord(op.Checkpoint)
-	if err == nil && rec.keeps() && (rec.verified() || rec.mayHaveWritten()) && h.Status.Disks != nil {
+	lost := err == nil && !rec.verified() && rec.rescueRecord.Lost.ends()
+	if err == nil && rec.keeps() && (rec.verified() || rec.mayHaveWritten() || lost && !rec.stayedThere()) && h.Status.Disks != nil {
 		// the data outlasts the decision that keeps it, which goes once the
 		// install went through, or with a release: somebody has to free the
 		// disks before the server is for others (v1alpha1.DisksGated)
@@ -1531,7 +1572,9 @@ func endInstall(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Ti
 		msg := fmt.Sprintf("%s is installed as %s, but nobody could look at its disks afterwards: %s", sys.name, op.Params[v1alpha1.ParamHostname], op.Message)
 		markInstalled(h, op.ID, op.RequestedBy, op.Params, sys, msg, now)
 	}
-	if err == nil {
+	if lost {
+		rec.endLostInstall(h, op, now)
+	} else if err == nil {
 		wrote := ""
 		switch {
 		case rec.OldSystem:

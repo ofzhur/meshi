@@ -401,6 +401,31 @@ func TestFailure(t *testing.T) {
 	}
 }
 
+// TestLost: a client knows a write that is wrong after a loss, and which the store
+// refused for that, from every failure. A write that nobody says that of is right.
+func TestLost(t *testing.T) {
+	s := NewServer(logr.Discard())
+	defer s.Close()
+	err := secretGetter(t, s, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(int(Lost().ErrStatus.Code))
+		_ = json.NewEncoder(w).Encode(Lost().ErrStatus)
+	})(t.Context())
+	if err = fmt.Errorf("writing: %w", err); !IsLost(err) || IsFailure(err) || IsUnknown(err) || apierrors.IsConflict(err) {
+		t.Errorf("%v: IsLost %v, IsFailure %v, IsUnknown %v, IsConflict %v", err, IsLost(err), IsFailure(err), IsUnknown(err), apierrors.IsConflict(err))
+	}
+	if IsLost(nil) || IsLost(Failure(http.StatusServiceUnavailable, "the disk is full")) || IsLost(Unknown("no answer to the COMMIT")) {
+		t.Error("another error counts as a loss")
+	}
+	at := time.Date(2026, 12, 25, 14, 3, 7, 0, time.UTC)
+	if WrongSince(t.Context(), at) {
+		t.Error("a write that nobody says anything of is wrong")
+	}
+	if ctx := UnlessLost(t.Context(), at.Equal); !WrongSince(ctx, at) || WrongSince(ctx, at.Add(1)) {
+		t.Error("the write is not asked with the time of the loss")
+	}
+}
+
 // TestUnknown: a client knows a write whose end is not known, and an object that
 // cannot be opened, from other failures of the store. People are told of the
 // first.
@@ -481,6 +506,7 @@ func TestMayBeStored(t *testing.T) {
 			Failure(http.StatusServiceUnavailable, "the database is locked"),
 			Failure(http.StatusInternalServerError, "the disk is full"),
 			Unreadable(http.StatusInternalServerError, "the object is damaged"),
+			Lost(),
 			apierrors.NewAlreadyExists(hosts, "x"),
 			apierrors.NewConflict(hosts, "x", errors.New("changed")),
 			apierrors.NewBadRequest("no"),

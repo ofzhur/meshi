@@ -127,6 +127,8 @@ type rescueHost struct {
 	atEffect   func()
 	stopped    bool
 	stoppedAt  *rescueAcquisition
+	// loses is set once the database lost its last changes (lose).
+	loses bool
 	// following is closed once what beside was to do is done: the ISP's answers
 	// wait for that.
 	following chan struct{}
@@ -434,7 +436,10 @@ func (d *rescueHost) usesDisks(c *installtest.Command) (int, bool) {
 }
 
 // expectHoldRecorded checks, as the command comes that holds the disks or takes
-// that back, that the install which runs has recorded before that they may be held.
+// that back, that the install which runs has recorded before that they may be held. After
+// the database lost its last changes that record may be among them: the cleanup of such
+// an install takes the hold back without it, and so does the first look at a server of
+// which nothing is asked (freeDisks).
 func (d *rescueHost) expectHoldRecorded(command string) {
 	if command == inspect.DiskUseCommand {
 		return
@@ -446,6 +451,12 @@ func (d *rescueHost) expectHoldRecorded(command string) {
 	}
 	op := h.Status.LastOperation
 	rec, err := readInstallRecord(op.Checkpoint)
+	d.mu.Lock()
+	loses := d.loses
+	d.mu.Unlock()
+	if loses && command == inspect.ReleaseDisksCommand && err == nil && (!v1alpha1.OperationActive(h) || op.Cleanup != nil && rec.rescueRecord.Lost != nil) {
+		return
+	}
 	if err != nil || op.State != v1alpha1.OperationRunning || !rec.Held || command == inspect.HoldDisksCommand && (op.Step != v1alpha1.StepLoadImage || op.Cleanup != nil) {
 		d.t.Errorf("%q came while the last operation is %+v", command, op)
 	}

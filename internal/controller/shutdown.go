@@ -1267,6 +1267,9 @@ func startOwed(op *v1alpha1.OperationStatus) (owed, off bool) {
 	if err != nil {
 		return false, false
 	}
+	if cp.Lost.ends() {
+		return lostOwed(op), false
+	}
 	owed = cp.owes()
 	return owed, cp.isOff() && (owed || op.Cleanup == nil)
 }
@@ -1280,6 +1283,9 @@ func onlyWatched(op *v1alpha1.OperationStatus) bool {
 		return false
 	}
 	cp, err := readRescueAcquisition(op.Checkpoint)
+	if err == nil && cp.Lost.ends() {
+		return true
+	}
 	return err == nil && cp.pressed() && cp.ResetAt == nil && !cp.isOff() && (cp.Back == nil || cp.Back.SentAt == nil)
 }
 

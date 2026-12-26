@@ -335,7 +335,11 @@ func (r *HostReconciler) kept(ctx context.Context, h *v1alpha1.MeshiHost) (strin
 }
 
 // longAgo says why a server may be in use again since it was last found waiting;
-// "" where it was a short while ago, and this meshi saw it (unseen).
+// "" where it was a short while ago, and this meshi saw it (unseen). For as long as
+// moves back are counted, none begins after the database lost its last changes: some
+// that began may be among them, and that a person had claimed the server, held it or
+// decided about its disks. The host does not say so any more, and that person may not
+// have seen that yet.
 func (r *HostReconciler) longAgo(h *v1alpha1.MeshiHost, id string, now time.Time) string {
 	switch w := h.Status.Waiting; {
 	case w == nil || w.ReadyAt == nil:
@@ -344,6 +348,9 @@ func (r *HostReconciler) longAgo(h *v1alpha1.MeshiHost, id string, now time.Time
 		return "the clock was set back since meshi last saw it wait there" + inUseAgain
 	case now.Sub(w.ReadyAt.Time) > returnWithin:
 		return "meshi last saw it wait there " + v1alpha1.AgoText(w.ReadyAt.Time, now) + inUseAgain
+	}
+	if at, lost := r.Options.lostChanges(now.Add(-v1alpha1.ReturnsWithin)); lost {
+		return lostText(at, now) + ", and with them perhaps what somebody decided about this server"
 	}
 	return r.Options.returns.unseen(h, id, now)
 }

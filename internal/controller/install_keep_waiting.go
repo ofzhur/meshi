@@ -375,19 +375,26 @@ func (run *installRun) noteHold(ctx context.Context) error {
 // go out, as another process has the install (errTaken), or as nobody could tell:
 // that one may hold the disks for a jump of its own.
 func (s *stepRun) releaseDisks(ctx context.Context) error {
-	there := s.r.lookWaiting(ctx, s.host, s.account)
+	_, err := s.releaseOn(ctx, s.host)
+	return err
+}
+
+// releaseOn is releaseDisks where h says how the server waited, and says whether its
+// disks can be written to again.
+func (s *stepRun) releaseOn(ctx context.Context, h *v1alpha1.MeshiHost) (bool, error) {
+	there := s.r.lookWaiting(ctx, h, s.account)
 	defer there.close()
 	err := errOtherKey
 	if there.letIn() {
 		if err := s.still(ctx); err != nil {
-			return err
+			return false, err
 		}
 		err = inspect.ReleaseDisks(ctx, there.conn)
 	}
 	if err != nil {
 		logf.FromContext(ctx).Info("the disks stay read-only in the rescue system that the server waits in", "error", oneLine(err.Error()))
 	}
-	return nil
+	return err == nil, nil
 }
 
 // maxWarned is how long the warnings are that an install keeps for its message.

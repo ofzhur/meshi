@@ -29,6 +29,7 @@ import (
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/inprocess"
 )
 
 // HostList is the answer of GET /api/v1/hosts.
@@ -822,6 +823,7 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := writeContext(r)
 	defer cancel()
+	ctx, gone := withdraws(ctx)
 	attempt := 0
 	err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		if attempt > 0 {
@@ -835,6 +837,7 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 		if err := s.checkAction(ctx, h, &in); err != nil {
 			return err
 		}
+		gone.from(h) // (a move of meshi's own, whose place this one takes)
 		orig := h.DeepCopy()
 		if h.Annotations == nil {
 			h.Annotations = map[string]string{}
@@ -846,6 +849,8 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 	})
 	if err != nil {
 		switch {
+		case inprocess.IsLost(err):
+			return gone.refusal(hostRef(ns, name))
 		case apierrors.IsNotFound(err):
 			return errNotFound("%s not found", hostRef(ns, name))
 		case apierrors.IsConflict(err):
@@ -885,7 +890,8 @@ func cleaningUp(h *v1alpha1.MeshiHost) error {
 // needs the action's own permission, as asking for it did. An operation
 // of one step that runs runs to its end, and a cleanup cannot be
 // cancelled. With the query waiting=true only a request that waits goes: whoever
-// withdraws many of them stops none that began meanwhile.
+// withdraws many of them stops none that began meanwhile. One that may have begun
+// in what the database lost stays until meshi has looked at the server (withdrawal).
 func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) error {
 	ns, name, id := r.PathValue("namespace"), r.PathValue("name"), r.PathValue("id")
 	setAuditDetails(w, map[string]string{"id": id})
@@ -899,6 +905,7 @@ func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) e
 	}
 	ctx, cancel := writeContext(r)
 	defer cancel()
+	ctx, gone := withdraws(ctx)
 	var answer *Operation
 	err = s.patchHostLocked(ctx, ns, name, h, "metadata.annotations", func(h *v1alpha1.MeshiHost) ([]map[string]any, error) {
 		op, err := s.cancellable(r, w, h, id)
@@ -909,6 +916,7 @@ func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) e
 			return nil, errConflict("%s: %s has begun, and goes on", hostRef(h.Namespace, h.Name), op.Action)
 		}
 		answer = op
+		gone.from(h)
 		// The value is tested too, as the host controller's removal
 		// does: only this request goes.
 		path := "/metadata/annotations/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(v1alpha1.AnnotationOperation)
@@ -917,6 +925,9 @@ func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) e
 			{"op": "remove", "path": path},
 		}, nil
 	})
+	if inprocess.IsLost(err) {
+		return gone.refusal(hostRef(ns, name))
+	}
 	if err != nil {
 		return err
 	}
