@@ -59,6 +59,12 @@ func userList(ctx context.Context, e *Env, _ Call, a *Answer) error {
 
 func userInitialPassword(ctx context.Context, e *Env, _ Call, a *Answer) error {
 	p, err := e.Local.InitialPassword(ctx)
+	if none := (*local.NoInitialPasswordError)(nil); errors.As(err, &none) {
+		if none.Username == "" {
+			return fmt.Errorf("%w. meshi user list shows who is there, and this makes a one-time password for one of them: %s", err, resetHint("NAME"))
+		}
+		return fmt.Errorf("%w. This makes a new one: %s", err, resetHint(none.Username))
+	}
 	if err != nil {
 		return err
 	}
@@ -96,6 +102,9 @@ func userResetPassword(ctx context.Context, e *Env, c Call, a *Answer) error {
 		a.note("The second factor and the recovery codes are gone.")
 	case p.User.Status.MFA != nil && p.User.Status.MFA.TOTP:
 		a.note("The second factor stays. If it is lost too, add --reset-mfa.")
+	}
+	if p.Reactivated {
+		a.note("%s was inactive after a long time without a sign-in, and can sign in again.", name)
 	}
 	if p.User.Spec.Disabled {
 		a.note("%s is disabled, and cannot sign in before: meshi user enable %s", name, name)

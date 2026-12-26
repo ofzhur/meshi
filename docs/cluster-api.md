@@ -141,30 +141,45 @@ $ kubectl -n meshi-system rollout status deploy/meshi
 deployment "meshi" successfully rolled out
 ```
 
-## 3. Create meshi's API tokens
+## 3. Say how people sign in
 
-The components clusterctl applies carry no tokens: a file everyone can
-download must not hold the tokens of your installation. meshi refuses
-every API request, and the UI cannot sign in, until the Secret
-`meshi-api-tokens` exists. Create it once:
+The components clusterctl applies say nothing of that: a file everyone can
+download must not hold a password or a token of your installation, and does
+not know its address. meshi refuses every API request until the ConfigMap
+`meshi-auth` exists. Create it once, for people with a password and a code
+from an authenticator app, through a port-forward:
 
 ```console
-$ kubectl -n meshi-system create secret generic meshi-api-tokens \
-    --from-literal=admin="$(openssl rand -hex 32)" \
-    --from-literal=viewer="$(openssl rand -hex 32)"
+$ kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: meshi-auth
+  namespace: meshi-system
+data:
+  auth.yaml: |
+    apiVersion: auth.meshi.zhurko.de/v1alpha1
+    kind: AuthConfig
+    publicURL: http://localhost:8080
+    local:
+      enabled: true
+      bootstrap:
+        username: admin
+EOF
 ```
 
-meshi picks the tokens up within a minute or two, without a restart.
-`admin` may change things, `viewer` only reads ([security](security.md)).
+meshi picks it up within a minute or two, without a restart, and makes the
+first administrator, `admin`, with a one-time password.
 
 ## 4. Open the UI
 
 ```console
-$ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
+$ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
 $ kubectl -n meshi-system port-forward svc/meshi 8080:80
 ```
 
-Browse to <http://localhost:8080> and paste the admin token.
+Browse to <http://localhost:8080> and sign in as `admin` with that password.
+meshi has you set up an authenticator app and choose a password of your own.
 [Installation](install.md#exposing-the-ui) has an Ingress and an
 authenticating proxy for more than a port-forward.
 
@@ -198,9 +213,10 @@ the inventory:
 $ kubectl get macct,mhost
 ```
 
-The hosts of an account added in the UI stay `Pending` until meshi
-logged in to their servers and checked them ([from a new account to
-Available hosts](accounts.md#from-a-new-account-to-available-hosts)).
+The hosts of an account added in the UI stay `Pending` until meshi checked their
+servers and somebody moved each one to the ISP's rescue system, ready for an install
+([from a new account to Available
+hosts](accounts.md#from-a-new-account-to-available-hosts)).
 An account you declare has that off unless its `spec.acquisition` turns
 it on.
 
@@ -243,47 +259,29 @@ in depth.
 
 ## Sign-in with clusterctl
 
-The shared tokens are enough to try meshi. For people to sign in with
-their own accounts, through an identity provider or as local users,
 meshi reads `auth.yaml` from the ConfigMap `meshi-auth` in
-`meshi-system`. The components mount it as optional, and carry the Role
+`meshi-system`, which you made in [step 3](#3-say-how-people-sign-in). The
+components mount it as optional, and carry the Role
 `meshi-auth`, which gives meshi its rights there for users, role
 bindings, sessions and sign-in Secrets. clusterctl takes no variables
-for it: create the ConfigMap after `clusterctl init`. For a try with a
-local user and a port-forward:
+for it, and `clusterctl upgrade apply` leaves it as you made it. After a
+change the kubelet fills the mounted file within a minute or two, without a
+restart, and meshi reads it within 10 seconds of that.
 
-```yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: meshi-auth
-  namespace: meshi-system
-data:
-  auth.yaml: |
-    apiVersion: auth.meshi.zhurko.de/v1alpha1
-    kind: AuthConfig
-    publicURL: http://localhost:8080
-    local:
-      enabled: true
-      bootstrap:
-        username: alice
-```
+- **A token for scripts.** meshi also takes shared tokens, once their Secret
+  is there. `admin` may do everything but manage users, `viewer` may only
+  look; a token has no name and no second factor
+  ([security](security.md#api-tokens)):
 
-```console
-$ kubectl apply -f meshi-auth.yaml
-```
+  ```console
+  $ kubectl -n meshi-system create secret generic meshi-api-tokens \
+      --from-literal=admin="$(openssl rand -hex 32)" \
+      --from-literal=viewer="$(openssl rand -hex 32)"
+  ```
 
-The kubelet fills the mounted file within a minute or two, without a
-restart, and meshi reads it within 10 seconds of that. Then read the
-bootstrap user's one-time password and sign in at
-<http://localhost:8080> as `alice`, through the port-forward of step 4:
-
-```console
-$ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
-```
-
-meshi asks `alice` to set up TOTP and to choose a new password.
-
+  The Secret alone, without the ConfigMap, gives an installation with shared
+  tokens and no people. One that has it from before goes on with it; for
+  people beside the tokens, make the ConfigMap.
 - Behind an Ingress, `publicURL` is its `https://` address, and the
   file also holds what the chart would pass as flags: `allowedHosts`
   (further host names meshi answers; the Service's names, the loopback
@@ -331,7 +329,7 @@ $ helm install meshi oci://ghcr.io/ofzhur/charts/meshi \
 
 clusterctl then does not know meshi: `clusterctl upgrade` and
 `clusterctl delete` leave it alone, and you upgrade it with Helm. The
-chart creates the API tokens itself. [Installation](install.md) has the
+chart sets sign-in up itself. [Installation](install.md#sign-in) has the
 rest.
 
 ## A build that is not released

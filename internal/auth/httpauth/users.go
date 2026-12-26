@@ -86,13 +86,13 @@ type TemporaryPassword struct {
 }
 
 // userOf is u as the pages show it now.
-func (s *Service) userOf(u *authv1alpha1.MeshiUser, snap *authz.Snapshot, now time.Time) User {
+func (s *Service) userOf(ctx context.Context, u *authv1alpha1.MeshiUser, snap *authz.Snapshot, now time.Time) User {
 	out := User{
 		Name:            u.Name,
 		Type:            string(u.Spec.Type),
 		DisplayName:     u.Spec.DisplayName,
 		Email:           u.Spec.Email,
-		State:           string(s.stateOf(u, now)),
+		State:           string(s.stateOf(ctx, u, snap, now)),
 		Username:        u.Status.Username,
 		Disabled:        u.Spec.Disabled,
 		CreatedBy:       u.Status.CreatedBy,
@@ -131,11 +131,17 @@ func (s *Service) userOf(u *authv1alpha1.MeshiUser, snap *authz.Snapshot, now ti
 // stateOf is u's state now, from its fields, as local's controller
 // writes it: the status may be a moment behind (a lockout that ended, a
 // user who became inactive).
-func (s *Service) stateOf(u *authv1alpha1.MeshiUser, now time.Time) authv1alpha1.UserState {
-	switch {
-	case u.Spec.Disabled:
+func (s *Service) stateOf(ctx context.Context, u *authv1alpha1.MeshiUser, snap *authz.Snapshot, now time.Time) authv1alpha1.UserState {
+	if u.Spec.Disabled {
 		return authv1alpha1.UserDisabled
-	case local.Inactive(u, local.SettingsFrom(s.config()).InactiveAfter, now):
+	}
+	inactive, err := s.inactive(ctx, u, nil, snap, now, s.listUsers)
+	if err != nil {
+		s.log.Error(err, "meshi cannot tell now whether a user is inactive", "user", u.Name)
+		inactive = u.Status.State == authv1alpha1.UserInactive
+	}
+	switch {
+	case inactive:
 		return authv1alpha1.UserInactive
 	case u.Spec.Type != authv1alpha1.UserLocal:
 		return authv1alpha1.UserActive
@@ -149,6 +155,22 @@ func (s *Service) stateOf(u *authv1alpha1.MeshiUser, now time.Time) authv1alpha1
 	return authv1alpha1.UserActive
 }
 
+// inactive says whether u is refused for a time without a sign-in
+// (local.Settings.Inactive): groups are those of the sign-in now, nil for
+// those of the last one.
+func (s *Service) inactive(ctx context.Context, u *authv1alpha1.MeshiUser, groups []string, snap *authz.Snapshot, now time.Time, users local.Users) (bool, error) {
+	return local.SettingsFrom(s.config()).Inactive(ctx, u, groups, snap, users, now)
+}
+
+// liveUsers lists every MeshiUser past the cache.
+func (s *Service) liveUsers(ctx context.Context) ([]authv1alpha1.MeshiUser, error) {
+	var l authv1alpha1.MeshiUserList
+	if err := s.reader.List(ctx, &l, client.InNamespace(s.ns)); err != nil {
+		return nil, err
+	}
+	return l.Items, nil
+}
+
 // handleListUsers answers GET /api/v1/users: every user, by name.
 func (s *Service) handleListUsers(w http.ResponseWriter, r *http.Request) error {
 	users, err := s.listUsers(r.Context())
@@ -160,7 +182,7 @@ func (s *Service) handleListUsers(w http.ResponseWriter, r *http.Request) error 
 	out := UserList{Items: make([]User, 0, len(users))}
 	for i := range users {
 		if users[i].DeletionTimestamp == nil {
-			out.Items = append(out.Items, s.userOf(&users[i], snap, now))
+			out.Items = append(out.Items, s.userOf(r.Context(), &users[i], snap, now))
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -177,7 +199,7 @@ func (s *Service) handleGetUser(w http.ResponseWriter, r *http.Request) error {
 	if u == nil {
 		return errNotFound("no user %s", name)
 	}
-	writeJSON(w, http.StatusOK, s.userOf(u, s.snapshot(), s.now()))
+	writeJSON(w, http.StatusOK, s.userOf(r.Context(), u, s.snapshot(), s.now()))
 	return nil
 }
 
@@ -231,7 +253,7 @@ func (s *Service) handleCreateUser(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	writeJSON(w, http.StatusCreated, UserCreated{
-		User:              s.userOf(tp.User, s.snapshot(), s.now()),
+		User:              s.userOf(r.Context(), tp.User, s.snapshot(), s.now()),
 		TemporaryPassword: tp.Password,
 		ExpiresAt:         tp.ExpiresAt.UTC(),
 	})
@@ -316,7 +338,7 @@ func (s *Service) handlePatchUser(w http.ResponseWriter, r *http.Request) error 
 			spec["disabled"] = *in.Disabled
 		}
 		if len(spec) == 0 {
-			writeJSON(w, http.StatusOK, s.userOf(before, snap, s.now()))
+			writeJSON(w, http.StatusOK, s.userOf(r.Context(), before, snap, s.now()))
 			return nil
 		}
 		if disable && *in.Disabled {
@@ -352,7 +374,7 @@ func (s *Service) handlePatchUser(w http.ResponseWriter, r *http.Request) error 
 			s.record(r, p, event, target, reason, nil)
 			s.log.Info("user "+strings.TrimPrefix(event, "user."), "user", name, "principal", p.Name)
 		}
-		writeJSON(w, http.StatusOK, s.userOf(after, snap, s.now()))
+		writeJSON(w, http.StatusOK, s.userOf(r.Context(), after, snap, s.now()))
 		return nil
 	}
 }
@@ -508,8 +530,11 @@ func (s *Service) handlePasswordReset(w http.ResponseWriter, r *http.Request) er
 }
 
 // handleMFAReset answers POST /api/v1/users/{name}/mfa-reset: a local
-// user's TOTP authenticator and recovery codes go. The rules of a
-// password reset apply; local records auth.mfa.reset.
+// user's TOTP authenticator and recovery codes go, and with them the
+// password: the answer is a temporary password, shown once, as after a
+// password reset with resetMFA. Whoever only knows the old password cannot
+// set up an authenticator of their own then. The rules of a password reset
+// apply; local records auth.mfa.reset and auth.password.reset.
 func (s *Service) handleMFAReset(w http.ResponseWriter, r *http.Request) error {
 	p, err := caller(r)
 	if err != nil {
@@ -523,10 +548,11 @@ func (s *Service) handleMFAReset(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if _, err := ls.ResetMFA(r.Context(), local.ResetInput{Caller: p, Name: r.PathValue("name"), Reason: in.Reason, Origin: s.origin(r)}); err != nil {
+	tp, err := ls.ResetMFA(r.Context(), local.ResetInput{Caller: p, Name: r.PathValue("name"), Reason: in.Reason, Origin: s.origin(r)})
+	if err != nil {
 		return err
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, TemporaryPassword{TemporaryPassword: tp.Password, ExpiresAt: tp.ExpiresAt.UTC()})
 	return nil
 }
 

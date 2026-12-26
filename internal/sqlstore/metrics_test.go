@@ -59,10 +59,21 @@ func TestMetrics(t *testing.T) {
 			t.Errorf("at the start %s is %v (there: %v)", name, v, ok)
 		}
 	}
-	st, err := os.Stat(opts.File)
-	must(t, err)
-	if got := before["meshi_database_size_bytes database"]; got != float64(st.Size()) {
-		t.Errorf("the size of the database is %v, want %d", got, st.Size())
+	for _, name := range []string{"meshi_database_lock_wait_seconds", "meshi_database_listening"} {
+		if _, ok := before[name]; ok != onPostgres() { // on SQLite there is nobody else to wait for or to hear of
+			t.Errorf("at the start %s is there: %v", name, ok)
+		}
+	}
+	if onPostgres() { // an empty database has some megabytes
+		if got := before["meshi_database_size_bytes database"]; got < 1<<20 || got > 1<<30 {
+			t.Errorf("the size of the database is %v", got)
+		}
+	} else {
+		st, err := os.Stat(opts.File)
+		must(t, err)
+		if got := before["meshi_database_size_bytes database"]; got != float64(st.Size()) {
+			t.Errorf("the size of the database is %v, want %d", got, st.Size())
+		}
 	}
 
 	w, err := c.Watch(t.Context(), &v1alpha1.MeshiHostList{})
@@ -79,12 +90,14 @@ func TestMetrics(t *testing.T) {
 	if after[write] != 2 || after[badWrite] != 0 || after[badRead] != 0 {
 		t.Errorf("after two writes, of which one is refused: %v", after)
 	}
+	if waits := after["meshi_database_lock_wait_seconds"]; onPostgres() && waits < 2 { // the compaction waits too
+		t.Errorf("%v waits for the lock after two writes", waits)
+	}
 	if now := float64(time.Now().UnixMilli()) / 1000; after[last] > now || after[last] < now-60 {
 		t.Errorf("the last write was at %v, and now is %v", after[last], now)
 	}
 
-	_, err = s.writer.ExecContext(t.Context(), `PRAGMA max_page_count = 1`)
-	must(t, err)
+	fillDisk(t, s, true)
 	big := newHost("robot-main-3")
 	big.Annotations = map[string]string{"note": string(make([]byte, 100<<10))}
 	if err := c.Create(t.Context(), big); !apierrors.IsServiceUnavailable(err) {
@@ -103,11 +116,6 @@ func TestPing(t *testing.T) {
 	opts := testOptions(t)
 	opts.Log = log.logger()
 	s := openTest(t, opts)
-	exec := func(stmt string) {
-		t.Helper()
-		_, err := s.writer.ExecContext(t.Context(), stmt)
-		must(t, err)
-	}
 	// check compares what the log says of the failures, and their number.
 	check := func(when string, causes, over int, failures float64) {
 		t.Helper()
@@ -122,7 +130,7 @@ func TestPing(t *testing.T) {
 			t.Errorf("%s, the metrics count %v failures, want %v", when, got, failures)
 		}
 	}
-	exec(`PRAGMA max_page_count = 1`)
+	fillDisk(t, s, true)
 	must(t, s.Ping(t.Context()))
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -131,17 +139,17 @@ func TestPing(t *testing.T) {
 	}
 	check("at first", 0, 0, 0)
 	for i, causes := range []int{1, 2} {
-		exec(`ALTER TABLE meta RENAME TO away`)
+		changeDatabase(t, s, `ALTER TABLE meta RENAME TO away`)
 		for range 3 {
 			if err := s.Ping(t.Context()); err == nil {
 				t.Error("a database without its tables is good")
 			}
 		}
 		check("without the table", causes, i, float64(3*causes))
-		exec(`ALTER TABLE away RENAME TO meta`)
+		changeDatabase(t, s, `ALTER TABLE away RENAME TO meta`)
 		must(t, s.Ping(t.Context()))
 		must(t, s.Ping(t.Context()))
 		check("with the table back", causes, causes, float64(3*causes))
 	}
-	wantText(t, log.String(), "no such table: meta")
+	wantText(t, strings.ReplaceAll(log.String(), `\"`, `"`), noTable("meta"))
 }

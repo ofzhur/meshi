@@ -22,16 +22,14 @@
 # (hack/kind-test.sh tests a local image this way). Without HELM the script
 # takes bin/helm (make tool-helm), else helm on PATH.
 #
-# The tokens Secret is not rendered: components published with a release
-# must not carry tokens everyone knows. meshi mounts the Secret
-# meshi-api-tokens when it exists and refuses every API request until it
-# does (docs/install.md says how to create it).
-#
-# Sign-in takes no clusterctl variables either: meshi mounts the ConfigMap
-# meshi-auth (key auth.yaml) as optional, and reads publicURL, identity
-# providers, local users and role bindings from it once people create it
-# (docs/cluster-api.md). Until then, shared tokens only, as with the chart's
-# defaults. The Role meshi-auth gives meshi its rights in its namespace.
+# How people sign in is not in the components, and takes no clusterctl
+# variables: published components carry no address of an installation, and no
+# password or token, which everyone would know. Whoever installs them creates
+# the ConfigMap meshi-auth (key auth.yaml: publicURL, local users, identity
+# providers and role bindings), or the Secret meshi-api-tokens with shared
+# tokens, or both (docs/install.md, docs/cluster-api.md). meshi mounts them
+# as optional and refuses every API request until one is there. The Role
+# meshi-auth gives meshi its rights in its namespace.
 
 set -euo pipefail
 
@@ -118,6 +116,9 @@ grep -qxF '            name: meshi-auth' "$work/volume" || fail "$components doe
 grep -qxF '            optional: true' "$work/volume" || fail "$components mounts the ConfigMap meshi-auth, but not as optional"
 if grep -q '^kind: ConfigMap$' "$components"; then
 	fail "$components holds a ConfigMap; meshi-auth is the installer's"
+fi
+if grep -q 'auth.meshi.zhurko.de/sign-in' "$components"; then
+	fail "$components says how people sign in (api.auth.signIn), which is the installer's to say"
 fi
 grep -qxF -- '            - --auth-config=/etc/meshi/auth/auth.yaml' "$components" || fail "$components lacks --auth-config"
 # shellcheck disable=SC2016 # $(POD_NAMESPACE) is for the kubelet

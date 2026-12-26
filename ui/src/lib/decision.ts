@@ -7,7 +7,7 @@
 // on the API's side makes the decision, words it and hashes it. These are
 // the UI's words around it. Nothing here starts anything on a server.
 
-import type { DecisionAllow, DiskDecision, DisksFree, DiskSurvey, DiskUse, DiskWish, DiskWishKeep, SurveyDisk } from '../api/types';
+import type { DecisionAllow, DiskDecision, DisksFree, DiskSurvey, DiskUse, DiskWish, DiskWishKeep, Host, SurveyDisk } from '../api/types';
 import { formatDiskSize, plural } from './format';
 import { holdDay, holderText } from './hold';
 import { KEEP_ALL, keepWish } from './keep';
@@ -21,6 +21,18 @@ export const BLIND_ALLOW: { allow: Exclude<DecisionAllow, 'listed'>; label: stri
   { allow: 'ifOldSystem', label: 'it is blank or has an old system and nothing else' },
   { allow: 'anything', label: 'whatever is on it. Everything is lost, and nobody will have seen it.' },
 ];
+
+/** The wish of a decision without a look. */
+export function blindWish(allow: Exclude<DecisionAllow, 'listed'>): DiskWish {
+  return { way: 'erase', allow };
+}
+
+/** Frees the disks for everybody, wherever a decision is made. */
+export const OTHERS_LABEL = 'Others may use this server without asking again';
+export const OTHERS_LABEL_MANY = 'Others may use these servers without asking again';
+
+/** Why somebody reads the choices and cannot make one (hosts.install). */
+export const DECIDING_NEEDS = 'Deciding needs the right to install.';
 
 /** The uses of a disk, as the choices name them. */
 export const USE_LABEL: Record<DiskUse, string> = { system: 'New system', leave: 'Leave as it is', erase: 'Erase' };
@@ -144,8 +156,23 @@ export function decisionWay(d: Pick<DiskDecision, 'way' | 'allow'>): string {
   return d.way === 'disks' ? 'disk by disk' : 'erase everything';
 }
 
+/** Whether a decision is that of the account's rule for new servers, as v1alpha1.DecidedByRule: nobody made it. */
+export function decidedByRule(d: Pick<DiskDecision, 'source' | 'policy'>): boolean {
+  return d.source === 'Policy' && d.policy === 'newServers';
+}
+
+/**
+ * Whether a decision counts for no install on a server as it is: the rule's
+ * holds for one only while the server waits in the rescue system, as
+ * hostdisks.Elsewhere.
+ */
+export function ruleElsewhere(d: Pick<DiskDecision, 'source'>, { rescue }: Pick<Host, 'rescue'>): boolean {
+  return d.source === 'Policy' && rescue?.state !== 'Ready' && rescue?.state !== 'NoAnswer';
+}
+
 /** A saved decision in a line: "Decided: erase everything. anna, 17 Dec 19:12. Until 16 January." */
 export function decisionLine(d: DiskDecision, now?: number): string {
+  if (decidedByRule(d)) return `Decided by the account's rule for new servers: ${decisionWay(d)}. ${dayAndTime(d.at, now)}.`;
   const who = [holderText(d.by), dayAndTime(d.at, now)].filter(Boolean).join(', ');
   const until = d.expires ? ` Until ${untilDay(d.expires, now)}.` : '';
   return `Decided: ${decisionWay(d)}. ${who}.${until}`;

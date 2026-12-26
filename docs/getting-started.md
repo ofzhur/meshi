@@ -108,12 +108,12 @@ $ helm install meshi charts/meshi --namespace meshi-system --create-namespace
 ```
 
 The chart installs the CRDs `MeshiAccount`, `MeshiHost`,
-`MeshiHostDisks` and `MeshiOSProfile` (and the three CRDs of sign-in,
-which stay unused until you turn sign-in on), meshi's Deployment with
+`MeshiHostDisks` and `MeshiOSProfile`, and the three CRDs of sign-in,
+meshi's Deployment with
 its ServiceAccount and RBAC, the Service `meshi` (port 80 to the container's 8080), and the
-Secret `meshi-api-tokens` with a random token for each of the API's two
-roles, `admin` and `viewer`. [Installation](install.md) covers the chart's values,
-upgrades, uninstalling and clusterctl.
+ConfigMap `meshi-auth`, which says that people sign in with a password and
+a code from an authenticator app. [Installation](install.md) covers the
+chart's values, upgrades, uninstalling and clusterctl.
 
 Wait until meshi runs:
 
@@ -137,26 +137,29 @@ describe pod` and `kubectl -n meshi-system logs deploy/meshi` say why.
 
 ## 2. Sign in to the UI
 
-Read the admin token, then forward a local port to meshi's Service:
+meshi made the first administrator, `admin`, with a one-time password. Read
+it, then forward a local port to meshi's Service:
 
 ```console
-$ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
+$ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
 $ kubectl -n meshi-system port-forward svc/meshi 8080:80
 ```
 
 The port-forward runs until you stop it with Ctrl-C; leave it running
 in its own terminal for the rest of the tutorial.
 
-Browse to <http://localhost:8080>, paste the token into **API token**
-and choose **Sign in**. The UI checks the token with the API and opens
-the hosts page, empty for now; the badge at the top shows your role,
-`admin`. The token is kept for this browser tab only, so a new tab asks
-for it again.
+Browse to <http://localhost:8080> and sign in as `admin` with that password.
+meshi has you scan a QR code with an authenticator app on your phone, type
+the code it shows, and choose a password of your own. It shows recovery
+codes once: keep them, for the day the phone is gone. Then the hosts page
+opens, empty for now. From now on you sign in with your password and a code
+of the app.
 
-The `viewer` token, under the key `viewer` of the same Secret, signs in
-too, but may only look. [Security](security.md) explains the tokens,
-the roles and how to rotate them; [installation](install.md) explains
-how to reach the UI through an Ingress instead of a port-forward.
+Other people get a user of their own under **Administration → Users**, with
+the role they need. [Authentication](authentication.md) explains users, roles
+and sign-in with your company's identity provider;
+[installation](install.md) explains how to reach the UI through an Ingress
+instead of a port-forward.
 
 ## 3. Add a Hetzner Cloud project in the UI
 
@@ -187,12 +190,17 @@ credential is an API token of that project.
    first part of every host name.
 4. Under **Credentials**, keep **Enter them** and paste the token into
    **API token**.
-5. Untick **Acquire hosts before they are Available**. With it, each
-   server is looked at and checked before its host is `Available`: those
-   you have already when you ask for it, later ones by meshi itself. The
-   account's key has to be on the servers for that. This
-   tutorial does without; turn it on later in the account's edit dialog
-   ([acquisition](accounts.md#acquisition)).
+5. Untick **Available means: waits in the rescue system, ready for an
+   install**, and then **Acquire hosts before they are Available**, which
+   appears below it. With the first, a host is `Available` only once you have
+   moved its server to Hetzner's rescue system, where it waits for an install,
+   and meshi moves it back there after a restart ([servers that wait in the
+   rescue system](accounts.md#servers-that-wait-in-the-rescue-system)). With
+   the second, each server is looked at and checked before its host is
+   `Available`: those you have already when you ask for it, later ones by meshi
+   itself. The account's key has to be on the servers for that. This tutorial
+   does without both, and restarts none of your servers; turn them on later in
+   the account's edit dialog ([acquisition](accounts.md#acquisition)).
 6. Leave the other settings (description, sync interval, host labels,
    SSH inspection) as they are, and choose **Add account**. SSH
    inspection is on with a key meshi makes, and inspects nothing until
@@ -487,8 +495,18 @@ to `Succeeded`.
 
 The same with the API, which the UI uses. A host takes one operation
 at a time, and the API answers `409` while a request is not done yet,
-so wait until the UI shows `Succeeded`. Then, in a second terminal,
-with the port-forward still running:
+so wait until the UI shows `Succeeded`. For the API you need a token, which
+the chart makes when you turn tokens on
+([a token for scripts](install.md#a-token-for-scripts)):
+
+```console
+$ helm upgrade meshi oci://ghcr.io/ofzhur/charts/meshi -n meshi-system \
+    --reuse-values --set api.auth.tokens.enabled=true
+$ kubectl -n meshi-system rollout status deploy/meshi
+```
+
+The upgrade starts a new pod, so start the port-forward again. Then, in a
+second terminal:
 
 ```console
 $ TOKEN=$(kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d)

@@ -97,12 +97,16 @@ func installSucceeded(h *v1alpha1.MeshiHost, id string) bool {
 }
 
 // decisionFound is decisionForInstall's decision, of the MeshiHostDisks
-// it read.
+// it read. That of the account's rule for new servers holds only where the
+// server waits in the rescue system as the install begins.
 func (r *HostReconciler) decisionFound(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, s *stepRun, now time.Time) (*diskUse, error) {
 	want, by := s.params()[v1alpha1.ParamDecision], s.op().RequestedBy
 	var kept *v1alpha1.DiskDecision
 	if d != nil {
 		kept = d.Spec.Decision
+	}
+	if hostdisks.Elsewhere(h, kept) && !hostdisks.Void(h, kept) && (want == "" || want == kept.Hash) {
+		return nil, errors.New(v1alpha1.RuleElsewhereText(h))
 	}
 	if want == "" {
 		v := hostdisks.Free(h, d, now)
@@ -173,6 +177,9 @@ func (r *HostReconciler) makeDecision(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHo
 // (hostdisks.Free).
 func useDecision(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, id string, now time.Time) (*diskUse, error) {
 	kept := d.Spec.Decision
+	if hostdisks.Void(h, kept) {
+		return nil, errors.New(v1alpha1.UndecidedText(h))
+	}
 	dec, err := hostdisks.ReadDecision(kept)
 	if err != nil {
 		return nil, fmt.Errorf("the decision about the disks of %s cannot be read: %w", v1alpha1.Title(h), err)
@@ -291,7 +298,9 @@ func changedText(diffs []string) string {
 // is restarted, and compares them with the decision: what nobody agreed to
 // lose ends the install, and the server is not restarted. A server that is
 // off, lets nobody in, or not as root goes on: the look in ump's rescue
-// system counts.
+// system counts. One that waits in the rescue system is looked at there; where
+// it is not, check decides again, and a system that nobody knows ends the
+// install (install_waiting.go).
 func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 	run, out, ok := beginInstall(ctx, s, true)
 	if !ok {
@@ -302,28 +311,50 @@ func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 	if err != nil {
 		return stepFailed(err)
 	}
-	if rec.keeps() {
+	switch {
+	case rec.keeps() && rec.startsThere():
+		return run.lookToKeepThere(ctx, use)
+	case rec.keeps():
 		return run.lookToKeep(ctx, use)
 	}
 	next := func(progress string) stepOutcome {
-		return stepNext(v1alpha1.StepEnterProviderRescue).with(rec.String(), progress)
+		if rec.startsThere() {
+			return stepNext(v1alpha1.StepLoadImage).with(rec.String(), progress)
+		}
+		return stepNext(v1alpha1.StepEnterProviderRescue).with(rec.String(), rec.says(progress))
 	}
 	if rec.Power == v1alpha1.PowerOff {
 		return next("the server is off: its disks are looked at in the rescue system")
 	}
-	target, err := r.loginTarget(ctx, s.host, s.account, inspect.ModeInspect)
-	if err != nil {
-		return next("no look before the restart: the disks are looked at in the rescue system")
+	var res *inspect.Result
+	if rec.Waited != nil {
+		there := r.lookWaiting(ctx, s.host, s.account)
+		defer there.close()
+		if out, ends := run.cameUp(ctx, there); ends {
+			return out
+		}
+		if there.found != foundThere {
+			return next("the rescue system that the server waits in did not let meshi in: the disks are looked at after the restart")
+		}
+		res = &inspect.Result{Disks: r.surveyInRescue(ctx, s.host, s.account, there.conn, false)}
+	} else {
+		target, err := r.loginTarget(ctx, s.host, s.account, inspect.ModeInspect)
+		if err != nil {
+			return next("no look before the restart: the disks are looked at in the rescue system")
+		}
+		if res, err = r.Options.Inspect(ctx, target); err != nil {
+			logf.FromContext(ctx).Info("no look at the disks before the restart", "loginRefused", errors.Is(err, inspect.ErrLoginRefused))
+			return next("the running system did not let meshi in: the disks are looked at in the rescue system")
+		}
 	}
-	res, err := r.Options.Inspect(ctx, target)
 	switch {
-	case err != nil:
-		logf.FromContext(ctx).Info("no look at the disks before the restart", "loginRefused", errors.Is(err, inspect.ErrLoginRefused))
-		return next("the running system did not let meshi in: the disks are looked at in the rescue system")
 	case res.Disks == nil || res.Disks.Survey == nil:
 		why := "the look failed"
 		if res.Disks != nil {
 			why = res.Disks.Reason
+		}
+		if rec.startsThere() {
+			return next(fmt.Sprintf("no look in the rescue system that the server waits in (%s): the disks are looked at in ump's", why))
 		}
 		return next(fmt.Sprintf("no look before the restart (%s): the disks are looked at in the rescue system", why))
 	}
@@ -334,7 +365,11 @@ func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 		return stepFailed(&endMessage{text: fmt.Sprintf("Nothing was written and %s was not restarted. Since %s decided: %s",
 			v1alpha1.Title(s.host), v1alpha1.PersonText(use.kept.By), changedText(diffs))})
 	}
-	out = next("the disks are as decided; arming the rescue system next")
+	progress := "the disks are as decided; arming the rescue system next"
+	if rec.startsThere() {
+		progress = "the disks are as decided; loading ump's rescue system from the one that the server waits in next"
+	}
+	out = next(progress)
 	out.mutate = func(h *v1alpha1.MeshiHost) { news.apply(h, now) }
 	return out
 }
@@ -390,17 +425,22 @@ func checkDisks(ctx context.Context, s *stepRun) stepOutcome {
 		return stepFailed(&endMessage{err: err, text: fmt.Sprintf("Nothing was written. %s. Since %s decided: %s",
 			unwrittenEnd(s.host, rec), v1alpha1.PersonText(use.kept.By), changedText(hostdisks.Differences(changed.Differences)))})
 	}
-	return run.withNews(ctx, run.after(ctx, v1alpha1.StepCheckDisks, before, err), keeper.news)
+	out = run.after(ctx, v1alpha1.StepCheckDisks, before, err)
+	if out.next == v1alpha1.StepTakeDecision && rec.Warned != "" {
+		out.progress = rec.warning()
+	}
+	return run.withNews(ctx, out, keeper.news)
 }
 
 // unwrittenEnd says where the cleanup of an install that wrote nothing
 // leaves the server: as it was before the install, on or off; in ump's
 // rescue system where an earlier install may have half-written its disks,
-// which nothing starts. One that was off, and whose data is to stay, is left
-// on where its system runs by then (switchOffKept).
+// which nothing starts, and where it waited in the rescue system before. One
+// that was off, and whose data is to stay, is left on where its system runs by
+// then (switchOffKept).
 func unwrittenEnd(h *v1alpha1.MeshiHost, rec *installRecord) string {
 	switch {
-	case rec.Earlier:
+	case rec.Earlier, rec.Waited != nil:
 		return v1alpha1.Title(h) + " stays in ump's rescue system"
 	case rec.Power == v1alpha1.PowerOff && rec.keeps():
 		return v1alpha1.Title(h) + " was off before, and is switched off again unless its system runs by then"
@@ -457,6 +497,9 @@ func takeDecision(ctx context.Context, s *stepRun) stepOutcome {
 		return out
 	}
 	r, rec := s.r, run.rec
+	if err := run.uncleanInPlan(ctx); err != nil {
+		return stepFailed(err)
+	}
 	if _, err := r.installDecision(ctx, s, rec); err != nil {
 		return stepFailed(err)
 	}
@@ -494,7 +537,7 @@ func takeDecision(ctx context.Context, s *stepRun) stepOutcome {
 	if err := r.writeWritten(ctx, d, s.id, rec); err != nil {
 		return stepFailed(err)
 	}
-	return stepNext(v1alpha1.StepRunInstaller).with(rec.String(), "the decision about the disks is the install's now")
+	return s.taken(rec)
 }
 
 // decisionTaken says whether take-decision went through: the decision is
@@ -513,7 +556,15 @@ func decisionTaken(ctx context.Context, s *stepRun) (stepOutcome, checkVerdict) 
 			return stepFailed(err), checkDone
 		}
 	}
-	return stepNext(v1alpha1.StepRunInstaller).with(rec.String(), "the decision about the disks is the install's now"), checkDone
+	return s.taken(rec), checkDone
+}
+
+// taken goes on to the installer with a decision that is this install's: what is on
+// the disks is that of no new server any more.
+func (s *stepRun) taken(rec *installRecord) stepOutcome {
+	out := stepNext(v1alpha1.StepRunInstaller).with(rec.String(), "the decision about the disks is the install's now")
+	out.mutate = func(h *v1alpha1.MeshiHost) { newNoMore(h, s.r.now()) }
+	return out
 }
 
 // writeWritten writes what the installer writes to, from ump's checkpoint,
@@ -930,6 +981,9 @@ func (run *installRun) installed(after *v1alpha1.DisksAfterwards, why string, ne
 		msg = notAsBefore(after.Missing)
 	case v1alpha1.AfterwardsNotLooked:
 		msg = fmt.Sprintf("%s is installed as %s, but nobody could look at its disks afterwards (%s). %s", sys.name, hostname, nonEmpty(why, "the look failed"), held)
+	}
+	if run.rec.Warned != "" {
+		msg += ". Warning: " + run.rec.Warned
 	}
 	by := s.op().RequestedBy
 	return outcome{message: msg, mutate: func(h *v1alpha1.MeshiHost) {

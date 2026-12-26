@@ -1,0 +1,228 @@
+#!/bin/bash
+# library of the trials: put before each script
+set -u
+H=${1:-4}; WAYS=${2:-}; shift || true
+W=$(mktemp -d); export KUBECONFIG=$W/kube
+fails=(); n=0; SC=start
+say() { echo; echo "=== [$(date +%T)] $*"; SC=$*; }
+ok() { n=$((n+1)); echo "  ok   $*"; }
+bad() { n=$((n+1)); fails+=("[$SC] $*"); echo "  FAIL $*"; }
+eq() { if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1: got <$2> want <$3>"; fi; }
+has() { if grep -qF -- "$2" <<<"$3"; then ok "$1"; else bad "$1: lacks <$2>"; fi; }
+hasnt() { if grep -qF -- "$2" <<<"$3"; then bad "$1: holds <$2>"; else ok "$1"; fi; }
+finish() { echo; echo "##### $n checks, ${#fails[@]} failed"; for f in "${fails[@]}"; do echo "##### FAIL $f"; done; exit 0; }
+NEW=charts/meshi; OLD=$W/old/meshi
+tools() {
+  mkdir -p "$W/bin" "$W/old"
+  curl -fsSL https://get.helm.sh/helm-v3.22.2-linux-amd64.tar.gz | tar xz -C "$W/bin" --strip-components=1 linux-amd64/helm && mv "$W/bin/helm" "$W/bin/helm3"
+  curl -fsSL https://get.helm.sh/helm-v3.8.0-linux-amd64.tar.gz | tar xz -C "$W/bin" --strip-components=1 linux-amd64/helm && mv "$W/bin/helm" "$W/bin/helm38"
+  H4=$(command -v helm); cp "$H4" "$W/bin/helm4"
+  cp "$W/bin/helm$H" "$W/bin/helm"; export PATH=$W/bin:$PATH; hash -r
+  helm version --short; kubectl version --client | head -1; kind version
+  "$W/bin/helm4" pull oci://ghcr.io/ofzhur/charts/meshi --version 0.1.0-rc.5 --untar -d "$W/old" 2>&1 | tail -1; ls "$OLD" | tr '\n' ' '
+}
+images() {
+  kind create cluster --name t --image kindest/node:v1.34.0 --wait 180s >"$W/kind.log" 2>&1 & local k=$!
+  BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker build --build-arg VERSION=0.1.0 -t ghcr.io/ofzhur/meshi:0.1.0 . >"$W/build.log" 2>&1 || { tail -40 "$W/build.log"; echo "##### FAIL build"; exit 1; }
+  wait $k || { cat "$W/kind.log"; echo "##### FAIL kind"; exit 1; }
+  docker pull -q ghcr.io/ofzhur/meshi:0.1.0-rc.5
+  for i in ghcr.io/ofzhur/meshi:0.1.0 ghcr.io/ofzhur/meshi:0.1.0-rc.5; do
+    docker save --platform linux/amd64 -o "$W/i.tar" $i 2>/dev/null || docker save -o "$W/i.tar" $i
+    kind load image-archive --name t "$W/i.tar"
+  done; rm -f "$W/i.tar"; docker image prune -af >/dev/null 2>&1
+  kubectl get nodes
+}
+cat > "$W/signin.py" <<'PY'
+import argparse, base64, hashlib, hmac, http.client, json, os, socket, ssl, struct, sys, time, urllib.parse
+p = argparse.ArgumentParser()
+p.add_argument("what"); p.add_argument("--base", default="http://localhost:8080"); p.add_argument("--connect", default="127.0.0.1:8080")
+p.add_argument("--state", default=""); p.add_argument("--user", default="admin"); p.add_argument("--password", default="")
+a = p.parse_args()
+u = urllib.parse.urlsplit(a.base); ch, cp = a.connect.rsplit(":", 1)
+st = {}
+if a.state and os.path.exists(a.state): st = json.load(open(a.state))
+cookies, page = {}, ""
+class HTTPS(http.client.HTTPSConnection):
+    def connect(self):
+        s = socket.create_connection((ch, int(cp)), 20); c = ssl._create_unverified_context(); self.sock = c.wrap_socket(s, server_hostname=u.hostname)
+class HTTP(http.client.HTTPConnection):
+    def connect(self): self.sock = socket.create_connection((ch, int(cp)), 20)
+sys.excepthook = lambda t, v, tb: print("ERROR", t.__name__, v)
+def req(m, path, body=None):
+    global page
+    c = (HTTPS if u.scheme == "https" else HTTP)(u.netloc)
+    h = {"Host": u.netloc, "X-Meshi-CSRF": "1", "Origin": a.base, "Sec-Fetch-Site": "same-origin"}
+    if cookies: h["Cookie"] = "; ".join(k + "=" + v for k, v in cookies.items())
+    if page: h["X-Meshi-Page"] = page
+    d = None
+    if body is not None: d = json.dumps(body).encode(); h["Content-Type"] = "application/json"
+    elif m == "POST": d = b""
+    c.request(m, path, d, h); r = c.getresponse(); t = r.read().decode("utf-8", "replace")
+    for k, v in r.getheaders():
+        if k.lower() == "set-cookie":
+            nv = v.split(";")[0]; n, _, val = nv.partition("=")
+            if val: cookies[n] = val
+            else: cookies.pop(n, None)
+        if k.lower() == "x-meshi-page": page = v
+    try: j = json.loads(t)
+    except Exception: j = {"raw": t[:300]}
+    return r.status, j
+def code():
+    while int(time.time()) // 30 <= st.get("last", 0): time.sleep(1)
+    n = int(time.time()) // 30; st["last"] = n
+    s = st["app"]; k = base64.b32decode(s + "=" * (-len(s) % 8)); m = hmac.new(k, struct.pack(">Q", n), hashlib.sha1).digest(); o = m[-1] & 15
+    return "%06d" % ((struct.unpack(">I", m[o:o+4])[0] & 0x7FFFFFFF) % 10**6)
+def save():
+    if a.state: json.dump(st, open(a.state, "w"))
+if a.what == "methods":
+    s, j = req("GET", "/api/v1/auth/methods"); print(s, json.dumps(j)[:900]); sys.exit(0)
+if a.what == "signin":
+    time.sleep(1.2)
+    pw = a.password or st.get("password", "")
+    steps = []
+    s, j = req("POST", "/api/v1/auth/login/password", {"username": a.user, "password": pw})
+    while True:
+        if s != 200: print("steps:" + ",".join(steps), "ANSWER", s, json.dumps(j)[:300]); save(); sys.exit(1)
+        nx = j.get("next"); steps.append(str(nx))
+        if nx == "password-change":
+            st["password"] = "Kind-of-trial-%s-x7" % base64.b32encode(os.urandom(6)).decode().strip("=")
+            s, j = req("POST", "/api/v1/auth/login/password-change", {"newPassword": st["password"]})
+        elif nx == "mfa-enrollment":
+            s, j = req("POST", "/api/v1/auth/login/mfa-enrollment")
+            if s == 200: st["app"] = j["secret"]; st["last"] = 0; s, j = req("POST", "/api/v1/auth/login/mfa-enrollment/confirm", {"code": code()})
+        elif nx == "mfa": s, j = req("POST", "/api/v1/auth/login/mfa", {"code": code()})
+        elif nx == "done": break
+        else: print("steps:" + ",".join(steps), "UNKNOWN", json.dumps(j)[:300]); save(); sys.exit(1)
+    save()
+    s, j = req("GET", "/api/v1/session"); t = json.dumps(j)
+    good = s == 200 and '"user-admin"' in t
+    s2, _ = req("GET", "/api/v1/hosts")
+    print("steps:" + ",".join(steps), "session", s, "user-admin" if good else t[:300], "hosts", s2)
+    sys.exit(0 if good and s2 == 200 else 1)
+PY
+PF=; pf() { # NS SVC [LOCAL:REMOTE]
+  [[ -z $PF ]] || { kill $PF; wait $PF; } 2>/dev/null
+  for _ in $(seq 60); do [[ $(kubectl -n "$1" get pods -l cluster.x-k8s.io/provider=infrastructure-meshi,app.kubernetes.io/component=manager -o name 2>/dev/null | wc -l) -gt ${PODS:-1} ]] || break; sleep 1; done
+  kubectl -n "$1" port-forward "svc/$2" "${3:-8080:80}" >"$W/pf" 2>&1 & PF=$!
+  for _ in $(seq 40); do grep -q '^Forwarding' "$W/pf" && return 0; sleep .5; done; bad "port-forward: $(cat "$W/pf")"; return 1; }
+roll() { kubectl -n "${1:-meshi-system}" rollout status "deploy/${2:-meshi}" --timeout 120s >"$W/roll" 2>&1 || bad "rollout: $(tail -2 "$W/roll")"; }
+onetime() { for _ in $(seq 60); do o=$(kubectl -n "${1:-meshi-system}" get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' 2>/dev/null | base64 -d); [[ -n $o ]] && break; sleep 1; done; printf %s "$o"; }
+# person STATE [password]: signs in through the forward at 8080
+person() { local out; if out=$(python3 "$W/signin.py" signin --state "$W/$1" ${2:+--password "$2"} 2>&1); then ok "sign-in ($1): $out"; else bad "sign-in ($1): $out"; fi; }
+methods() { python3 "$W/signin.py" methods "$@"; }
+tok() { kubectl -n "${1:-meshi-system}" get secret "${2:-meshi-api-tokens}" -o "jsonpath={.data.${3:-admin}}" 2>/dev/null | base64 -d; }
+api() { curl -s -m 10 -o /dev/null -w '%{http_code}' ${1:+-H "Authorization: Bearer $1"} http://localhost:8080/api/v1/info; }
+notes() { helm get notes "${1:-meshi}" -n "${2:-meshi-system}"; }
+snap() { # NS NAME: how people sign in, in one line
+  python3 - "$1" "$2" <<'PY'
+import json, subprocess, sys, hashlib
+ns, name = sys.argv[1:]
+def get(*a):
+    r = subprocess.run(["kubectl", "-n", ns, "get", *a, "-o", "json"], capture_output=True, text=True); return json.loads(r.stdout) if r.returncode == 0 else {}
+d = get("deploy", name); h = lambda x: hashlib.sha256(json.dumps(x, sort_keys=True).encode()).hexdigest()[:8]
+if not d: print("no deployment"); sys.exit()
+c = d["spec"]["template"]["spec"]
+args = [x for x in c["containers"][0]["args"] if any(x.startswith("--" + k) for k in ("auth-", "tokens-dir", "allowed-hosts", "system-namespace", "proxy-user", "trusted"))]
+vols = [(v["name"], v.get("secret", {}).get("secretName") or v.get("configMap", {}).get("name")) for v in c["volumes"] if v["name"] != "tmp"]
+s = get("secret", name + "-api-tokens"); cm = get("cm", name + "-auth")
+mark = d["metadata"].get("annotations", {}).get("auth.meshi.zhurko.de/sign-in", "-"); cmark = (cm.get("metadata", {}).get("annotations") or {}).get("auth.meshi.zhurko.de/sign-in", "-")
+print("mark=%s cm-mark=%s tokens=%s auth=%s vols=%s args=%s" % (mark, cmark, h(s.get("data")) if s else "none", h(cm.get("data")) if cm else "none", vols, " ".join(args)))
+PY
+}
+wipe() { # everything of meshi
+  [[ -z $PF ]] || { kill $PF; wait $PF; } 2>/dev/null; PF=
+  local x
+  for x in meshi-system meshi2 meshi3 other default; do for l in meshi meshi2 other; do helm status "$l" -n "$x" >/dev/null 2>&1 && helm uninstall "$l" -n "$x" --wait >/dev/null 2>&1; done; done
+  kubectl get deploy -A -l cluster.x-k8s.io/provider=infrastructure-meshi -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' 2>/dev/null | while read -r a b; do kubectl -n "$a" delete deploy "$b" >/dev/null 2>&1; done
+  for _ in $(seq 40); do [[ -z $(kubectl get pods -A -l cluster.x-k8s.io/provider=infrastructure-meshi -o name 2>/dev/null) ]] && break; sleep 1; done
+  for k in meshiusers meshiaccounts meshihosts; do kubectl get $k -A -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' 2>/dev/null | while read -r a b; do kubectl -n "$a" patch $k "$b" --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; done; done
+  kubectl get crd -o name | grep meshi | xargs -r kubectl delete --timeout=90s >/dev/null 2>&1
+  for x in meshi-system meshi2 meshi3 other; do kubectl delete ns $x --timeout=120s --ignore-not-found >/dev/null 2>&1 || bad "wipe: namespace $x"; done
+  kubectl -n default delete secret meshi-auth-bootstrap meshi-auth-keyring >/dev/null 2>&1
+  kubectl get clusterrole,clusterrolebinding -o name | grep -i meshi | xargs -r kubectl delete >/dev/null 2>&1
+}
+# leak TEXT WHAT: the secret stands nowhere it must not
+leak() { local where; where=$( { kubectl get cm -A -o yaml; kubectl get events -A -o yaml; kubectl get pods,deploy -A -o yaml; kubectl -n meshi-system logs deploy/meshi --tail=-1; notes; } 2>/dev/null | grep -cF -- "$1"); eq "$2 is in no ConfigMap, event, pod, log or notes" "$where" 0; }
+deny() { # RESOURCE GROUP: creating and changing them is refused
+  kubectl apply -f - >/dev/null <<Y
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: deny}
+spec:
+  failurePolicy: Fail
+  matchConstraints: {resourceRules: [{apiGroups: ["$2"], apiVersions: ["*"], operations: ["CREATE","UPDATE"], resources: ["$1"]}]}
+  matchConditions: [{name: ours, expression: "has(object.metadata.labels) && 'app.kubernetes.io/managed-by' in object.metadata.labels"}]
+  validations: [{expression: "false", message: "refused for the trial"}]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: deny}
+spec: {policyName: deny, validationActions: [Deny]}
+Y
+  sleep 12; }
+allow() { kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy deny >/dev/null; sleep 5; }
+export HELM_MAX_HISTORY=0
+tools; images
+NS=meshi-system
+mkdir -p "$W/v"; cd "$W/v"
+echo '{}' >tokens.yaml; cp tokens.yaml rotated.yaml
+echo 'api: {auth: {existingSecret: my-tokens}}' >existing.yaml
+echo 'api: {auth: {publicURL: "http://localhost:8080", local: {enabled: true, bootstrap: {username: admin}}}}' >local.yaml
+echo 'api: {auth: {publicURL: "http://localhost:8080", tokens: {enabled: false}, local: {enabled: true, bootstrap: {username: admin}, mfa: {required: false}, password: {minLength: 15}}}}' >localonly.yaml
+echo 'api: {auth: {existingConfigMap: my-auth}}' >own.yaml
+echo 'api: {auth: {existingConfigMap: my-auth, tokens: {enabled: false}}}' >ownonly.yaml
+echo 'api: {auth: {mode: none, allowUnrestrictedNone: true}}' >none.yaml
+echo 'api: {auth: {publicURL: "http://localhost:8080"}}' >url.yaml
+cat >oidc.yaml <<'Y'
+api:
+  auth:
+    publicURL: http://localhost:8080
+    identityProviders:
+      - {id: keycloak, displayName: Keycloak, keycloak: {url: "https://sso.invalid", realm: platform, allowedGroups: [/meshi-users]}, clientID: meshi, clientSecretRef: {name: idp, key: client-secret}, maxAuthAge: 15m}
+    roleBindings:
+      - {name: admins, role: user-admin, namespaces: ["*"], subjects: [{kind: Group, provider: keycloak, name: /meshi-admins}]}
+Y
+echo 'fullnameOverride: fleet' >fleet.yaml
+echo 'defaultNamespace: meshi-system' >ownns.yaml
+echo 'ingress: {enabled: true, className: nginx, hosts: [{host: meshi.example.com, paths: [{path: /, pathType: Prefix}]}]}' >ingress.yaml
+echo 'ingress: {enabled: true, className: nginx, hosts: [{host: meshi.example.com, paths: [{path: /, pathType: Prefix}]}], tls: [{secretName: x, hosts: [meshi.example.com]}]}' >ingresstls.yaml
+echo 'api: {allowedHosts: [meshi.example.com]}' >hosts.yaml
+cd - >/dev/null
+for w in ${WAYS:-tokens rotated local localonly own ownonly url oidc existing none fleet ownns ingress ingresstls hosts}; do
+  say "from v0.1.0-rc.5: $w (Helm $H)"
+  wipe; kubectl create ns $NS >/dev/null; f=$W/v/$w.yaml; D=meshi; [[ $w != fleet ]] || D=fleet; rm -f "$W/st"
+  case $w in existing) kubectl -n $NS create secret generic my-tokens --from-literal=admin="$(openssl rand -hex 32)" >/dev/null;;
+    oidc) kubectl -n $NS create secret generic idp --from-literal=client-secret=x >/dev/null;;
+    own*) [[ $w == ownns ]] || printf 'apiVersion: auth.meshi.zhurko.de/v1alpha1\nkind: AuthConfig\npublicURL: http://localhost:8080\nlocal:\n  enabled: true\n  bootstrap:\n    username: admin\n' >"$W/auth.yaml"; [[ $w == ownns ]] || kubectl -n $NS create configmap my-auth --from-file=auth.yaml="$W/auth.yaml" >/dev/null;; esac
+  helm install meshi "$OLD" -n $NS -f "$f" --wait >"$W/n" 2>&1 || { bad "rc.5: $(tail -3 "$W/n")"; continue; }
+  [[ $w != rotated ]] || { kubectl -n $NS patch secret meshi-api-tokens --type json -p "[{\"op\":\"remove\",\"path\":\"/data/viewer\"},{\"op\":\"replace\",\"path\":\"/data/admin\",\"value\":\"$(openssl rand -hex 32 | tr -d '\n' | base64 -w0)\"}]" >/dev/null; kubectl -n $NS rollout restart deploy/$D >/dev/null; roll $NS $D; }
+  use() { # works as before
+    pf $NS $D; case $w in
+      tokens|rotated|ownns|ingress*|hosts|url|oidc) eq "token" "$(api "$(tok $NS $D-api-tokens)")" 200;; fleet) eq "token" "$(api "$(tok $NS fleet-api-tokens)")" 200;;
+      existing) eq "token" "$(api "$(tok $NS my-tokens)")" 200;; none) eq "mode none" "$(api)" 200;; own) eq "token" "$(api "$(tok)")" 200;; esac
+    case $w in local|localonly|own|ownonly) if [[ -f $W/st ]]; then person st; else person st "$(onetime)"; fi;; esac
+    m=$(methods); [[ -n ${M:-} ]] || M=$m; [[ $m == "$M" ]] || echo "  methods now: $m"; }
+  M=; use; echo "  methods: $M"; base=$(snap $NS $D); echo "  $base"
+  t="--set image.tag=0.1.0"
+  helm upgrade meshi $NEW -n $NS --reuse-values --set image.tag=nope --wait --timeout 12s >"$W/n" 2>&1 && bad "this upgrade should fail"; eq "after an upgrade that failed" "$(snap $NS $D)" "$base"
+  helm upgrade meshi $NEW -n $NS --reuse-values $t --wait >"$W/n" 2>&1 || bad "--reuse-values: $(tail -3 "$W/n")"; eq "--reuse-values" "$(snap $NS $D)" "$base"; use
+  sed -n '/No second/,/^$/p;/signIn/p' "$W/n" | head -14
+  helm upgrade meshi $NEW -n $NS --reset-then-reuse-values --wait >"$W/n" 2>&1 || bad "--reset-then-reuse-values: $(tail -3 "$W/n")"; eq "--reset-then-reuse-values" "$(snap $NS $D)" "$base"
+  helm upgrade meshi $NEW -n $NS --reset-values -f "$f" --wait >"$W/n" 2>&1 || bad "-f: $(tail -3 "$W/n")"; eq "-f" "$(snap $NS $D)" "$base"
+  helm upgrade --install meshi $NEW -n $NS --reset-values -f "$f" --wait >"$W/n" 2>&1 || bad "--install: $(tail -3 "$W/n")"; eq "--install" "$(snap $NS $D)" "$base"; use
+  helm rollback meshi 1 -n $NS --wait >"$W/n" 2>&1 || bad "rollback: $(tail -3 "$W/n")"; eq "rollback to v0.1.0-rc.5" "$(snap $NS $D)" "$base"; use
+  helm upgrade meshi $NEW -n $NS --reset-values -f "$f" --wait >"$W/n" 2>&1 || bad "again: $(tail -3 "$W/n")"; eq "upgrade after the rollback" "$(snap $NS $D)" "$base"
+  # over to people
+  old=$(tok $NS $D-api-tokens)
+  if helm upgrade meshi $NEW -n $NS --reuse-values --set api.auth.signIn=two-factor --wait >"$W/n" 2>&1; then
+    echo "  over to people: $(snap $NS $D)"; pf $NS $D
+    if [[ $w == ingresstls ]]; then sed -n '/1. Sign in/,/3. Add/p' "$W/n"; else [[ -f $W/st ]] && person st || { if [[ $w == oidc ]]; then echo "  oidc: one-time password: $(kubectl -n $NS get secret meshi-auth-bootstrap 2>&1 | tail -1)"; sed -n '/On a fresh/,/echo/p' "$W/n"; else person st "$(onetime)"; fi; }; fi
+    [[ $w == localonly || $w == ownonly ]] || { [[ $w == existing ]] && old=$(tok $NS my-tokens); eq "the token goes on" "$(api "$old")" 200; }
+    sed -n '/People sign in at this/,/^$/p' "$W/n"
+    p=$(snap $NS $D); helm upgrade meshi $NEW -n $NS --reset-values -f "$f" --wait >"$W/n" 2>&1 || bad "plain upgrade of people: $(tail -3 "$W/n")"; eq "a plain upgrade after it" "$(snap $NS $D)" "$p"
+    helm upgrade meshi $NEW -n $NS --reset-values -f "$f" --set image.tag=nope --wait --timeout 12s >"$W/n" 2>&1; helm upgrade meshi $NEW -n $NS --reset-values -f "$f" --wait >"$W/n" 2>&1; eq "and one after an upgrade that failed" "$(snap $NS $D)" "$p"
+    helm rollback meshi 1 -n $NS --wait >"$W/n" 2>&1 || bad "rollback: $(tail -3 "$W/n")"; eq "rollback from people to v0.1.0-rc.5" "$(snap $NS $D)" "$base"; use
+    helm upgrade meshi $NEW -n $NS --reset-values -f "$f" --wait >"$W/n" 2>&1 || bad "$(tail -3 "$W/n")"; eq "and an upgrade after that" "$(snap $NS $D)" "$base"; use
+  else echo "  refused: $(tail -2 "$W/n")"; fi
+done
+finish

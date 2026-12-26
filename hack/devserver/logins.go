@@ -14,7 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
+
+	"github.com/ofzhur/ump/pkg/install/installtest"
 
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
@@ -33,8 +36,9 @@ const (
 	existingGit = 2345702
 )
 
-// existingServer is a server of existingAccount or takeoverAccount and its
-// login. All others of the dev server's fake servers answer no SSH.
+// existingServer is a server of existingAccount, takeoverAccount or
+// rescueAccount and its login. All others of the dev server's fake servers
+// answer no SSH.
 type existingServer struct {
 	number  int
 	name    string
@@ -50,6 +54,9 @@ type existingServer struct {
 	gitPort int
 	// accountKey says that somebody put the account's key on the server.
 	accountKey bool
+	// ignoresButton says that its system does not shut down when the ISP
+	// presses the server's power button.
+	ignoresButton bool
 	// facts and disks are the recordings the server answers an inspection
 	// with.
 	facts, disks string
@@ -84,12 +91,17 @@ func newExistingRobot(existing []existingServer) *fakehetzner.Robot {
 }
 
 // sshServers are the SSH servers behind the addresses of the existingServers
-// and the takeoverServers. They listen on 127.0.0.1, on ports of their own.
+// and the takeoverServers, and what plays the rescueServers. They listen on
+// 127.0.0.1, on ports of their own.
 type sshServers struct {
 	// at is what answers on an address and port of a fake server.
 	at map[string]*inspecttest.Server
 	// known are the addresses in at, without the port.
 	known map[netip.Addr]bool
+	// machines play the rescueServers and the servers that somebody orders in the
+	// project of arrivalAccount, by address; mu guards them.
+	mu       sync.Mutex
+	machines map[netip.Addr]*installtest.Machine
 	// keyFile is a file with a private key that each of the existingServers
 	// takes for its user besides the password; a new key each time.
 	keyFile string
@@ -98,7 +110,10 @@ type sshServers struct {
 // startSSH starts the SSH servers of the existingServers, and writes the key
 // that they take into the directory dir.
 func startSSH(dir string) (_ *sshServers, err error) {
-	s := &sshServers{at: map[string]*inspecttest.Server{}, known: map[netip.Addr]bool{}, keyFile: filepath.Join(dir, "existing-servers.key")}
+	s := &sshServers{
+		at: map[string]*inspecttest.Server{}, known: map[netip.Addr]bool{}, machines: map[netip.Addr]*installtest.Machine{},
+		keyFile: filepath.Join(dir, "existing-servers.key"),
+	}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, s.close())
@@ -149,12 +164,33 @@ func (s *sshServers) start(srv existingServer, port int, facts string) (*inspect
 	return sshd, nil
 }
 
+// add puts a machine behind an address.
+func (s *sshServers) add(addr netip.Addr, m *installtest.Machine) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.machines[addr] = m
+}
+
+// machine is what plays the server at an address; nil without one.
+func (s *sshServers) machine(addr netip.Addr) *installtest.Machine {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.machines[addr]
+}
+
 // close stops the servers.
 func (s *sshServers) close() error {
 	var errs []error
 	for addr, sshd := range s.at {
 		if err := sshd.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("stopping the SSH server for %s: %w", addr, err))
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for addr, m := range s.machines {
+		if err := m.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("stopping what plays the server at %s: %w", addr, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -170,6 +206,9 @@ func (s *sshServers) dial(ctx context.Context, network, addr string) (net.Conn, 
 	}
 	refused := &net.OpError{Op: "dial", Net: network, Err: os.NewSyscallError("connect", syscall.EHOSTUNREACH)}
 	if to, err := netip.ParseAddrPort(addr); err == nil {
+		if m := s.machine(to.Addr()); m != nil {
+			return m.Dial(ctx, network, addr)
+		}
 		refused.Addr = net.TCPAddrFromAddrPort(to)
 		if s.known[to.Addr()] {
 			refused.Err = os.NewSyscallError("connect", syscall.ECONNREFUSED)

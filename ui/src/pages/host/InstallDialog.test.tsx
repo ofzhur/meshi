@@ -366,7 +366,7 @@ describe('installing an operating system', () => {
       const state = createMockState();
       const h = hostOf(state);
       const wish: DiskPlanRequest = { way: 'erase', allow };
-      const kept: HostDisks = { host: ROBOT, resourceVersion: '1', survey: null, reason: '', decision: null, lastCheck: null, written: null, afterwards: null, condition: null };
+      const kept: HostDisks = { host: ROBOT, resourceVersion: '1', survey: null, reason: '', decision: null, lastCheck: null, written: null, afterwards: null, condition: null, nothingToLose: false };
       kept.decision = mockDecision(mockPlan(h, kept, wish), wish, 'user:anna', false, '');
       state.disks[KEY] = kept;
       noteDisks(h, kept);

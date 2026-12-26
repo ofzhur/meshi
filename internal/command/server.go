@@ -130,10 +130,11 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, commandTime)
 	defer cancel()
-	// Who sends nothing must not hold up the end of meshi.
+	_ = c.SetReadDeadline(time.Now().Add(transferTime))
+	// Who sends nothing must not hold up the end of meshi. This comes after the
+	// line above, which would take it back where meshi stops already.
 	stop := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Unix(1, 0)) })
 	defer stop()
-	_ = c.SetReadDeadline(time.Now().Add(transferTime))
 	r := reply{Version: s.Version, Files: s.Env.Files}
 	req, err := read(c)
 	if err != nil {

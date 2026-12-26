@@ -85,11 +85,12 @@ cluster.x-k8s.io/provider: infrastructure-meshi
 
 {{/*
 Whether meshi gets an auth.yaml (--auth-config): the chart renders one
-when api.auth.publicURL is set, or api.auth.existingConfigMap names one.
-"true" or empty.
+when people sign in at a publicURL (meshi.auth), or
+api.auth.existingConfigMap names one. "true" or empty.
 */}}
 {{- define "meshi.authConfig" -}}
-{{- if or .Values.api.auth.publicURL .Values.api.auth.existingConfigMap }}true{{ end }}
+{{- $a := include "meshi.auth" . | fromJson }}
+{{- if or $a.publicURL $a.existingConfigMap }}true{{ end }}
 {{- end }}
 
 {{/*
@@ -124,7 +125,7 @@ exact names (NOTES says so).
 {{- end }}
 {{- end }}
 {{- end }}
-{{- with .Values.api.auth.publicURL }}
+{{- with (include "meshi.auth" . | fromJson).publicURL }}
 {{- $hosts = append $hosts (lower (urlParse .).hostname) }}
 {{- end }}
 {{- range .Values.api.allowedHosts }}
@@ -134,14 +135,14 @@ exact names (NOTES says so).
 {{- end }}
 
 {{/*
-auth.yaml (kind AuthConfig, docs/authentication.md) from api.auth: the
-file the ConfigMap <fullname>-auth holds. A provider's caConfigMap
-becomes caFile, the bundle's path in the pod. --allowed-hosts and
---trusted-proxies carry api.allowedHosts and api.trustedProxies, so the
-file does not repeat them.
+auth.yaml (kind AuthConfig, docs/authentication.md) from api.auth as the
+release has it (meshi.auth): the file the ConfigMap <fullname>-auth holds.
+A provider's caConfigMap becomes caFile, the bundle's path in the pod.
+--allowed-hosts and --trusted-proxies carry api.allowedHosts and
+api.trustedProxies, so the file does not repeat them.
 */}}
 {{- define "meshi.authYAML" -}}
-{{- $a := .Values.api.auth -}}
+{{- $a := include "meshi.auth" . | fromJson -}}
 apiVersion: auth.meshi.zhurko.de/v1alpha1
 kind: AuthConfig
 publicURL: {{ $a.publicURL | quote }}
@@ -207,7 +208,7 @@ them in /api/v1/info. meshi accepts them with a WARNING; NOTES shows them.
 Local users' policies count only with local.enabled.
 */}}
 {{- define "meshi.authBelowFloor" -}}
-{{- $a := .Values.api.auth }}
+{{- $a := include "meshi.auth" . | fromJson }}
 {{- $day := 86400.0 }}
 {{- if $a.local.enabled }}
 {{- $l := $a.local }}
@@ -340,8 +341,22 @@ modes that exclude each other, and each identity provider's restriction
 (the schema has it too; this message names the provider).
 */}}
 {{- define "meshi.validateAuth" -}}
-{{- $a := .Values.api.auth }}
+{{- with .Values.api.auth }}
+{{- if has .signIn (list "two-factor" "password") }}
+{{- if ne .mode "token" }}
+{{- fail (printf "api.auth.mode none comes with api.auth.signIn %s: sign-in sessions need mode token; in mode none the proxy alone authenticates and every request is admin's" .signIn) }}
+{{- end }}
+{{- if .existingConfigMap }}
+{{- fail (printf "api.auth.existingConfigMap %s comes with api.auth.signIn %s: the ConfigMap's auth.yaml holds the sign-in settings then; set local.enabled and local.mfa.required there, or leave existingConfigMap empty to have the chart render auth.yaml from the values" .existingConfigMap .signIn) }}
+{{- end }}
+{{- if and (eq .signIn "two-factor") (not .local.mfa.required) }}
+{{- fail "api.auth.signIn two-factor comes with api.auth.local.mfa.required false: set signIn password to ask for no app code, or leave local.mfa.required as it is" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $a := include "meshi.auth" . | fromJson }}
 {{- $token := eq $a.mode "token" }}
+{{- $people := $a.release.people }}
 {{- with $cm := $a.existingConfigMap }}
 {{- range $key := list "publicURL" "identityProviders" "roleBindings" }}
 {{- if index $a $key }}
@@ -365,12 +380,13 @@ modes that exclude each other, and each identity provider's restriction
 {{- fail (printf "api.auth.publicURL %q is not a scheme and a host (https://meshi.example.com): meshi is served at the root of its host, without a user name, path, query or fragment" .) }}
 {{- end }}
 {{- $ns := include "meshi.defaultNamespace" $ }}
+{{- $set := ternary "people sign in to meshi itself (api.auth.signIn)" "api.auth.publicURL is set" (and $people (not $.Values.api.auth.publicURL)) }}
 {{- if eq $ns $.Release.Namespace }}
-{{- fail (printf "api.auth.publicURL is set while accounts added without a namespace go to the release's namespace %q, which holds meshi's users, sessions and sign-in Secrets: set defaultNamespace (or watchNamespaces) to another namespace" $ns) }}
+{{- fail (printf "%s while accounts added without a namespace go to the release's namespace %q, which holds meshi's users, sessions and sign-in Secrets: set defaultNamespace (or watchNamespaces) to another namespace" $set $ns) }}
 {{- end }}
 {{- range $.Values.accounts }}
 {{- if eq (default $ns .namespace) $.Release.Namespace }}
-{{- fail (printf "accounts: %s is in the release's namespace %q while api.auth.publicURL is set; that namespace holds meshi's users, sessions and sign-in Secrets: put the account in another namespace" .name $.Release.Namespace) }}
+{{- fail (printf "accounts: %s is in the release's namespace %q while %s; that namespace holds meshi's users, sessions and sign-in Secrets: put the account in another namespace" .name $.Release.Namespace $set) }}
 {{- end }}
 {{- end }}
 {{- else }}
@@ -389,7 +405,7 @@ modes that exclude each other, and each identity provider's restriction
 {{- end }}
 {{- if and $token (not $a.tokens.enabled) (not $a.existingConfigMap) }}
 {{- if not $a.publicURL }}
-{{- fail "api.auth.tokens.enabled is false without api.auth.publicURL: with no shared tokens and no sign-in sessions nobody could use meshi; set publicURL and a way to sign in (identityProviders or local.enabled)" }}
+{{- fail "api.auth.tokens.enabled is false without api.auth.publicURL: with no shared tokens and no sign-in sessions nobody could use meshi; set api.auth.signIn to two-factor, or publicURL and a way to sign in (identityProviders or local.enabled)" }}
 {{- end }}
 {{- if not (or $a.identityProviders $a.local.enabled) }}
 {{- fail "api.auth.tokens.enabled is false without api.auth.identityProviders or api.auth.local.enabled: nobody could sign in; add a provider or local users first" }}

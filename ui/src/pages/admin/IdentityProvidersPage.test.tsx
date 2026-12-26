@@ -6,6 +6,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { createMockState, mutations } from '../../test/mockApi';
 import { accessReadOnly, CAROL_SUBJECT, renderAdmin } from '../../test/mockAdminApi';
+import { sessionMethods } from '../../test/mockAuth';
 
 const card = (name: string) => screen.getByRole('region', { name: `Identity provider ${name}` });
 
@@ -91,6 +92,15 @@ describe('identity providers page', () => {
   it('says when there is no test result, and disables the test of a provider that is not ready', async () => {
     renderAdmin({ path: '/admin/identity-providers/corp' });
     expect(await screen.findByText('No test result yet.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Test sign-in/ })).toBeDisabled();
+    expect(screen.queryByRole('link', { name: /Test sign-in/ })).not.toBeInTheDocument();
+  });
+
+  it('offers no test sign-in where the provider does not come back to', async () => {
+    const state = createMockState();
+    state.auth.methods = { ...sessionMethods(), identityProvidersAt: 'http://127.0.0.1:3000' };
+    renderAdmin({ path: '/admin/identity-providers/google', state });
+    expect(await screen.findByRole('link', { name: 'http://127.0.0.1:3000' })).toHaveAttribute('href', 'http://127.0.0.1:3000/');
     expect(screen.getByRole('button', { name: /Test sign-in/ })).toBeDisabled();
     expect(screen.queryByRole('link', { name: /Test sign-in/ })).not.toBeInTheDocument();
   });

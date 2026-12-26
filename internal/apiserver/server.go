@@ -70,6 +70,10 @@ type Options struct {
 	APIReader client.Reader
 	// Events feeds GET /api/v1/events; nil answers it 503.
 	Events EventSource
+	// Ready says for GET /readyz whether meshi is ready: nil, or why not,
+	// which nobody but the log learns. Each request asks it, anybody's, so
+	// it has to be cheap and to answer soon. Nil: always ready.
+	Ready func() error
 	// BindAddress is where Start listens (":8080").
 	BindAddress string
 	// AuthMode is "token" (the default) or "none".
@@ -77,7 +81,7 @@ type Options struct {
 	// TokensDir holds the files admin and viewer, when Tokens is nil.
 	TokensDir string
 	// TokenFiles, when set, reads the files of TokensDir in place of
-	// token.Files.
+	// token.Files, or tokens that are elsewhere, when there is no TokensDir.
 	TokenFiles token.Source
 	// Tokens authenticates the shared bearer tokens. Nil: New makes one
 	// on TokensDir (no shared tokens when TokensDir is empty), with
@@ -255,8 +259,8 @@ type Server struct {
 
 	addrMu sync.Mutex
 	addr   net.Addr
-	// started is set once Start runs.
-	started atomic.Bool
+	// started is set once Start runs, and stopping when it begins to end.
+	started, stopping atomic.Bool
 
 	// inUse are the namespaces with accounts, hosts or OS profiles that
 	// Info found last, comma-separated, so that a change to several is logged once.
@@ -360,7 +364,7 @@ func New(opts Options) (*Server, error) {
 	}
 	switch opts.AuthMode {
 	case AuthModeToken:
-		if opts.TokensDir == "" && opts.Tokens == nil && opts.Authenticator == nil {
+		if opts.TokensDir == "" && opts.TokenFiles == nil && opts.Tokens == nil && opts.Authenticator == nil {
 			return nil, errors.New("api server: auth mode token needs Options.TokensDir, Tokens or Authenticator")
 		}
 		if opts.ProxyUserHeader != "" {
@@ -476,8 +480,11 @@ func New(opts Options) (*Server, error) {
 		if opts.ProxyUserHeader != "" {
 			opts.Log.Info("the person's name is taken from the proxy user header on requests from a trusted proxy", "header", opts.ProxyUserHeader)
 		}
-	case opts.Authenticator == nil && len(s.tokens.Store().Enabled(context.Background())) == 0:
-		opts.Log.Info("no API token is set; every API request is refused until one is", "tokensDir", opts.TokensDir)
+	case opts.Authenticator == nil:
+		// While nobody can tell, the store has a line of its own.
+		if roles, err := s.tokens.Store().Enabled(context.Background()); len(roles) == 0 && err == nil {
+			opts.Log.Info("no API token is set; every API request is refused until one is", "tokensDir", opts.TokensDir)
+		}
 	}
 	return s, nil
 }
@@ -540,7 +547,7 @@ func (s *Server) buildMux() (*http.ServeMux, error) {
 		"/api/":        http.HandlerFunc(s.handleNoRoute),
 		"/auth/":       http.HandlerFunc(s.handleNoRoute),
 		"GET /healthz": http.HandlerFunc(s.handleHealth),
-		"GET /readyz":  http.HandlerFunc(s.handleHealth),
+		"GET /readyz":  http.HandlerFunc(s.handleReady),
 		"/":            s.uiHandler(),
 	} {
 		if err := handle(mux, pattern, h); err != nil {
@@ -690,6 +697,7 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("api server on %s: %w", ln.Addr(), err)
 	case <-ctx.Done():
 	}
+	s.stopping.Store(true)
 	sctx, cancel := context.WithTimeout(context.Background(), defaultShutdownGracePeriod)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil {
@@ -709,6 +717,10 @@ func (s *Server) Addr() net.Addr {
 	defer s.addrMu.Unlock()
 	return s.addr
 }
+
+// Listening says whether Start listens: from its beginning until it is told
+// to end.
+func (s *Server) Listening() bool { return s.Addr() != nil && !s.stopping.Load() }
 
 // handleNoRoute answers /api/ and /auth/ paths that match no route (the
 // sign-in routes are not mounted without sessions): 405 when the path is
@@ -739,6 +751,25 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok"))
 }
 
+// handleReady answers a load balancer or a monitor whether this meshi can
+// serve people: ok, or 503 and not ready. Anybody may ask, so it says no
+// more than that.
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Ready == nil || s.opts.Ready() == nil {
+		s.handleHealth(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = w.Write([]byte("not ready"))
+}
+
+// isHealthPath says whether a path is one of the health checks', or below
+// one, where the probe port has the single checks (/readyz/database).
+func isHealthPath(p string) bool {
+	return p == "/healthz" || p == "/readyz" || strings.HasPrefix(p, "/healthz/") || strings.HasPrefix(p, "/readyz/")
+}
+
 // contentSecurityPolicy is the policy of every answer.
 const contentSecurityPolicy = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 
@@ -758,7 +789,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", contentSecurityPolicy)
-		if isAPIPath(r.URL.Path) || isAuthPath(r.URL.Path) || r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+		if isAPIPath(r.URL.Path) || isAuthPath(r.URL.Path) || isHealthPath(r.URL.Path) {
 			h.Set("Cache-Control", "no-store")
 		}
 		if host := s.site.Load().hstsHost; host != "" && normalizeHost(r.Host) == host {
@@ -856,7 +887,9 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter 
 
 // logRequests logs every request at V(1), and those that failed on the
 // server's side at V(0): the method and path (never the query), the
-// status, the request's ID, its source address and its principal.
+// status, the request's ID, its source address and its principal. A
+// /readyz that says no is no failure: anybody may ask it, again and again,
+// and who answers it (Options.Ready) logs the cause.
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -867,7 +900,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 			status = http.StatusOK
 		}
 		log := s.opts.Log.V(1)
-		if status >= http.StatusInternalServerError {
+		if status >= http.StatusInternalServerError && r.URL.Path != "/readyz" {
 			log = s.opts.Log
 		}
 		kv := []any{"method", r.Method, "path", r.URL.Path, "status", status, "duration", time.Since(start).String()}

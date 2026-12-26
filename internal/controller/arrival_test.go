@@ -91,6 +91,7 @@ func (g *gate) eventsOf(text string) []string {
 // looks, and takes the server or leaves it alone. A server that comes later
 // it acquires by itself.
 func TestOldServers(t *testing.T) {
+	t.Parallel()
 	const looked, taken, held, left = 101, 102, 103, 104
 	ids := []int{looked, taken, held, left}
 	g := newGate(t, ids, auto, nil)
@@ -242,6 +243,7 @@ func TestOldServerWaits(t *testing.T) {
 // TestOldServersKeyRefused: a look that the server refuses names the ways
 // on, and none of them is meshi's own: it does not come back by itself.
 func TestOldServersKeyRefused(t *testing.T) {
+	t.Parallel()
 	mine, other := startSSH(t, ""), startSSH(t, inspecttest.AcquireAMDRyzenNVMe)
 	g := newGate(t, nil, auto, nil)
 	server := gateServer(101)
@@ -331,6 +333,7 @@ func TestArrivalLookAfterFailure(t *testing.T) {
 // TestOldServerAccepted: a host taken without a look stays one that a person
 // looks at first.
 func TestOldServerAccepted(t *testing.T) {
+	t.Parallel()
 	g := newGate(t, []int{101}, auto, nil)
 	g.discover(101)
 	g.ask(101, v1alpha1.ActionAccept, map[string]string{v1alpha1.ParamNote: "known"})
@@ -377,6 +380,7 @@ func TestAccountFromBeforeTheUpdate(t *testing.T) {
 // is, and takes nothing from one that was in the pool; the mark stays when it
 // is turned off. Turned on again it counts the servers that came meanwhile.
 func TestArrivalSwitch(t *testing.T) {
+	t.Parallel()
 	const available, claimed, maintenance, archived, held, missing, later = 101, 102, 103, 104, 105, 106, 107
 	ids := []int{available, claimed, maintenance, archived, held, missing}
 	g := newGate(t, ids, func(a *v1alpha1.MeshiAccount) { a.Spec.Acquisition = nil }, nil)
@@ -482,6 +486,7 @@ func TestArrivalOfAcquired(t *testing.T) {
 // TestArrivalPausedAccount: a paused account marks nothing, and nothing is
 // logged in to; the first sync once it is resumed finds the servers there.
 func TestArrivalPausedAccount(t *testing.T) {
+	t.Parallel()
 	g := newGate(t, []int{101}, func(a *v1alpha1.MeshiAccount) { a.Spec.Acquisition = nil }, nil)
 	g.discover(101)
 	g.changeAccount(func(s *v1alpha1.MeshiAccountSpec) { s.Paused, s.Inspection.Auto = true, true })
@@ -508,6 +513,7 @@ func TestArrivalPausedAccount(t *testing.T) {
 // and added again finds its servers there, also those that meshi acquired
 // before, and an archived host that it kept.
 func TestArrivalAccountAddedAgain(t *testing.T) {
+	t.Parallel()
 	ids := []int{101, 102}
 	g := newGate(t, ids, auto, nil)
 	g.cameLater()
@@ -544,6 +550,7 @@ func TestArrivalAccountAddedAgain(t *testing.T) {
 // deleted the hosts of the old one: it does not take them for its own, and
 // marks its own once it could make them.
 func TestArrivalAccountReplaced(t *testing.T) {
+	t.Parallel()
 	ids := []int{101, 102}
 	g := newGate(t, ids, auto, nil)
 	g.discover(ids...)
@@ -589,6 +596,7 @@ func TestArrivalAccountReplaced(t *testing.T) {
 // deleted and made again while it runs writes nothing to the new account,
 // which then has a first sync of its own.
 func TestArrivalAccountReplacedDuringSync(t *testing.T) {
+	t.Parallel()
 	ids := []int{101, 102}
 	g := newGate(t, ids, auto, nil)
 	g.discover(ids...)
@@ -626,7 +634,7 @@ func TestArrivalPartialListing(t *testing.T) {
 	g.setAcquisition(true)
 	sync := func() {
 		t.Helper()
-		if hosts, created, missing, errs := g.accounts.syncHosts(context.Background(), g.account(), nil, g.clock.Now(), false); len(hosts) != 1 || created+missing != 0 || errs != nil {
+		if hosts, created, missing, errs := g.accounts.syncHosts(context.Background(), g.account(), nil, g.clock.Now(), false, nil); len(hosts) != 1 || created+missing != 0 || errs != nil {
 			t.Fatalf("%d hosts, %d created, %d missing, %v", len(hosts), created, missing, errs)
 		}
 	}
@@ -641,7 +649,7 @@ func TestArrivalPartialListing(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.failStatus = cloudHost(101)
-	if _, _, _, errs := g.accounts.syncHosts(context.Background(), g.account(), nil, g.clock.Now(), false); len(errs) != 1 {
+	if _, _, _, errs := g.accounts.syncHosts(context.Background(), g.account(), nil, g.clock.Now(), false, nil); len(errs) != 1 {
 		t.Errorf("a mark that could not be written: %v", errs)
 	}
 	g.failStatus = ""
@@ -662,6 +670,7 @@ func TestArrivalPartialListing(t *testing.T) {
 // asked for by itself before the server was marked does not log in to it any
 // more, and one that somebody asked for does.
 func TestArrivalRequestedBefore(t *testing.T) {
+	t.Parallel()
 	t.Run("an inspection", func(t *testing.T) {
 		g := newGate(t, []int{101, 102}, func(a *v1alpha1.MeshiAccount) {
 			a.Spec.Acquisition = nil

@@ -146,7 +146,7 @@ describe('users page', () => {
     const state = createMockState();
     const { user, queryClient } = await openUsers({ state });
     await choose(user, 'bob', 'Reset password');
-    const dialog = await screen.findByRole('dialog', { name: 'Reset the password of bob?' });
+    let dialog = await screen.findByRole('dialog', { name: 'Reset the password of bob?' });
     await user.click(within(dialog).getByRole('button', { name: 'Reset password' }));
     expect(within(dialog).getByLabelText(/^Reason/)).toHaveAccessibleDescription('is required');
     await user.type(within(dialog).getByLabelText(/^Reason/), 'ok');
@@ -156,19 +156,48 @@ describe('users page', () => {
     expect(mutations(state)).toEqual([]);
 
     await user.type(within(dialog).getByLabelText(/^Reason/), 'TICKET-42 forgot password');
-    await user.click(within(dialog).getByRole('checkbox', { name: 'Also reset two-factor authentication' }));
     await user.click(within(dialog).getByRole('button', { name: 'Reset password' }));
 
-    const shown = await screen.findByRole('dialog', { name: 'Password of bob reset' });
+    let shown = await screen.findByRole('dialog', { name: 'Password of bob reset' });
     expect(within(shown).getByTestId('temporary-password')).toHaveTextContent(TEMPORARY_PASSWORD);
     expect(within(shown).queryByRole('button', { name: /Grant a role/ })).not.toBeInTheDocument();
+    // The authenticator stays.
+    expect(shown).not.toHaveTextContent('two-factor');
     expect(mutations(state)).toEqual([
-      { method: 'POST', path: '/api/v1/users/bob/password-reset', body: { reason: 'TICKET-42 forgot password', resetMFA: true } },
+      { method: 'POST', path: '/api/v1/users/bob/password-reset', body: { reason: 'TICKET-42 forgot password', resetMFA: false } },
     ]);
+    await user.click(within(shown).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await choose(user, 'bob', 'Reset password');
+    dialog = await screen.findByRole('dialog', { name: 'Reset the password of bob?' });
+    await user.type(within(dialog).getByLabelText(/^Reason/), 'TICKET-45 phone lost too');
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Also reset two-factor authentication' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Reset password' }));
+    shown = await screen.findByRole('dialog', { name: 'Password and two-factor authentication of bob reset' });
+    expect(mutations(state)[1]!.body).toEqual({ reason: 'TICKET-45 phone lost too', resetMFA: true });
 
     await user.click(within(shown).getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(() => expect(cachedPasswords(queryClient)).toEqual([]));
+  });
+
+  it('gives a temporary password with a reset of two-factor authentication', async () => {
+    const state = createMockState();
+    const { user } = await openUsers({ state });
+    await choose(user, 'bob', 'Reset two-factor');
+    const dialog = await screen.findByRole('dialog', { name: 'Reset two-factor authentication of bob?' });
+    expect(dialog).toHaveTextContent('meshi makes a temporary password and shows it to you once');
+    await user.type(within(dialog).getByLabelText(/^Reason/), 'TICKET-44 phone lost');
+    await user.click(within(dialog).getByRole('button', { name: 'Reset two-factor' }));
+    const shown = await screen.findByRole('dialog', { name: 'Password and two-factor authentication of bob reset' });
+    expect(within(shown).getByTestId('temporary-password')).toHaveTextContent(TEMPORARY_PASSWORD);
+    expect(shown).toHaveTextContent('they choose their own password and set up two-factor authentication when it is required');
+    expect(shown).toHaveTextContent('Their old password, authenticator app and recovery codes no longer work.');
+    // The route an older meshi has too, with the same result.
+    expect(mutations(state)).toEqual([
+      { method: 'POST', path: '/api/v1/users/bob/password-reset', body: { reason: 'TICKET-44 phone lost', resetMFA: true } },
+    ]);
   });
 
   it('shows the reason when the server refuses an escalation', async () => {
@@ -214,6 +243,8 @@ describe('users page', () => {
     const { user } = await openUsers({ state });
     await choose(user, 'dora', 'Delete');
     const dialog = await screen.findByRole('dialog', { name: 'Delete dora?' });
+    expect(dialog).toHaveTextContent('Bindings that name dora stay');
+    expect(dialog).toHaveTextContent('Only those that meshi made for its first administrator are deleted with them.');
     await user.type(within(dialog).getByLabelText(/^Reason/), 'left the company');
     const confirm = within(dialog).getByRole('button', { name: 'Delete user' });
     expect(confirm).toBeDisabled();

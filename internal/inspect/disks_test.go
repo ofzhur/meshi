@@ -202,14 +202,14 @@ func TestLookInRescue(t *testing.T) {
 	}
 
 	marker := "0123456789abcdef0123456789abcdef"
-	for refused, want := range map[string]error{
-		"not-in-memory": disks.ErrNotInMemory, "not-linux": disks.ErrNotLinux, "installer-running": disks.ErrInstallerRunning,
+	for refused, want := range map[string]string{
+		"not-in-memory": NotInMemory, "not-linux": disks.ErrNotLinux.Error(), "installer-running": disks.ErrInstallerRunning.Error(),
 	} {
 		s := answers(func(_ context.Context, script string, stdout, _ io.Writer) (int, error) {
 			_, err := io.WriteString(stdout, inspecttest.DisksAnswer(marker+" about\nrefused "+refused+"\n"+marker+" end ok\n", script))
 			return 1, err
 		})
-		if look := LookAtDisks(t.Context(), s, disks.Options{Rescue: true}, ""); look.Survey != nil || look.Reason != want.Error() {
+		if look := LookAtDisks(t.Context(), s, disks.Options{Rescue: true}, ""); look.Survey != nil || look.Reason != want {
 			t.Errorf("%s: %+v", refused, look)
 		}
 	}

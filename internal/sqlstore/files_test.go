@@ -31,7 +31,7 @@ func TestOddPaths(t *testing.T) {
 		names = []string{"a b", "# 100%25 & more=1", "ü-%zz"}
 	}
 	for _, name := range names {
-		opts := testOptions(t)
+		opts := fileOptions(t)
 		dir := filepath.Join(filepath.Dir(opts.File), name)
 		must(t, os.Mkdir(dir, 0o700))
 		opts.File, opts.KeyFile = filepath.Join(dir, name+".db"), filepath.Join(dir, name+".key")
@@ -73,7 +73,7 @@ func TestWrongPaths(t *testing.T) {
 			[]string{"the database " + link + " is a symbolic link that cannot be followed", missing}}
 	}
 	for what, c := range cases {
-		opts := testOptions(t)
+		opts := fileOptions(t)
 		c.change(&opts)
 		t.Run(what, func(t *testing.T) { wantText(t, refused(t, opts), c.want...) })
 		if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
@@ -105,7 +105,7 @@ func TestAdvice(t *testing.T) {
 			if c.mode == 0 && (runtime.GOOS == "windows" || os.Geteuid() == 0) {
 				t.Skip("this user may read every file")
 			}
-			opts := testOptions(t)
+			opts := fileOptions(t)
 			must(t, os.WriteFile(c.file(opts), []byte("This is a letter, and nothing of meshi's."), 0o600))
 			must(t, os.Chmod(c.file(opts), c.mode))
 			text := refused(t, opts)
@@ -143,7 +143,7 @@ func TestAdvice(t *testing.T) {
 // way out is the backup, and not another file.
 func TestDamagedTables(t *testing.T) {
 	for _, table := range []string{"meta", "objects"} {
-		opts := testOptions(t)
+		opts := fileOptions(t)
 		s := openTest(t, opts)
 		must(t, newClient(t, s).Create(t.Context(), newSecret("x", planted)))
 		closeTest(t, s)
@@ -223,7 +223,7 @@ func TestForeignFiles(t *testing.T) {
 		}, "it is an SQLite database, but not one of meshi's"},
 	} {
 		t.Run(what, func(t *testing.T) {
-			opts := testOptions(t)
+			opts := fileOptions(t)
 			file := c.file(opts)
 			c.make(t, file)
 			must(t, os.Chmod(file, 0o664))
@@ -258,7 +258,7 @@ func TestForeignFiles(t *testing.T) {
 // TestKilledFirstStart: a start that was killed while SQLite made the file
 // leaves a rollback journal. The next start takes the file for a new one.
 func TestKilledFirstStart(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	writer, readers, err := connect(opts.File)
 	must(t, err)
 	must(t, errors.Join(writer.PingContext(t.Context()), readers.Close(), writer.Close()))
@@ -280,10 +280,10 @@ func TestKilledFirstStart(t *testing.T) {
 // commit waits for the disk. That a power failure takes nothing rests on
 // these settings.
 func TestDurability(t *testing.T) {
-	s := openTest(t, testOptions(t))
+	s := openTest(t, fileOptions(t))
 	for pragma, want := range map[string]string{"journal_mode": "wal", "synchronous": "2", "fullfsync": "1", "secure_delete": "1", "temp_store": "2"} {
 		var got string
-		must(t, s.writer.QueryRowContext(t.Context(), "PRAGMA "+pragma).Scan(&got))
+		must(t, writerOf(s).QueryRowContext(t.Context(), "PRAGMA "+pragma).Scan(&got))
 		if got != want {
 			t.Errorf("%s is %s, want %s", pragma, got, want)
 		}

@@ -74,8 +74,11 @@ acquisition:
   # meshi logs in to a host, checks its disks and memory, and makes it
   # Available only then. To the servers that are there when the account is
   # added it logs in only when somebody asks for it, to those that come
-  # later by itself. It does not apply to the `accounts` below, which say it
-  # themselves, nor to accounts that exist.
+  # later by itself. Such an account with an SSH key also has its servers
+  # wait in the ISP's rescue system: a host is Available only there, and
+  # meshi moves its server back after a restart. `false` turns both off. It
+  # does not apply to the `accounts` below, which say it themselves, nor to
+  # accounts that exist.
   enabledForNewAccounts: true
 
 ump:
@@ -113,13 +116,27 @@ api:
     # admin's (`--auth-mode none`): only behind an authenticating proxy
     # that nothing can go around (see `networkPolicy.apiFrom`).
     mode: token
+    # -- How people sign in. `two-factor`: with a name, a password and a
+    # code from an authenticator app; meshi makes the first administrator
+    # `admin` with a one-time password, and no shared token is accepted
+    # unless `tokens.enabled` asks for one. `password`: the same without the
+    # code, and with passwords of at least 15 characters. `token`: with the
+    # shared tokens, and with what `publicURL`, `local` and
+    # `identityProviders` say. Empty: `two-factor` for a new release, else as
+    # the release has it; an upgrade never changes it by itself. Where the
+    # chart cannot know (`helm template`, Argo CD) or sign-in for people needs
+    # more (an Ingress without TLS, `api.allowedHosts`, a Service that is not
+    # `ClusterIP`, accounts in the release's own namespace, `existingSecret`),
+    # empty is `token`, and NOTES says what to set (docs/helm.md#how-people-sign-in).
+    signIn: ""
     # -- An existing Secret, in the release's namespace, holding the tokens
     # under the keys `admin` and `viewer` (an empty or missing key turns
     # that role off; a token shorter than 32 characters is refused). Empty:
     # the chart creates `<fullname>-api-tokens` with a random token per
-    # role and keeps them across upgrades. Set it when the chart is
-    # rendered without access to the cluster (`helm template`, Argo CD),
-    # where kept tokens cannot be looked up.
+    # role, where tokens are accepted, and keeps them across upgrades. Set it
+    # when the chart is rendered without access to the cluster (`helm
+    # template`, Argo CD) and tokens are wanted: kept tokens cannot be looked
+    # up there.
     existingSecret: ""
     # -- With `mode` `none`, render even without a NetworkPolicy that lets
     # only your proxy reach meshi's API port (`networkPolicy.enabled` and
@@ -135,10 +152,14 @@ api:
     # `allowUnrestrictedNone`.
     proxyUserHeader: ""
     tokens:
-      # -- Mount the shared tokens `admin` and `viewer`. false: no shared
-      # tokens (`--tokens-dir=`); then `publicURL` and a provider or local
-      # users are needed.
-      enabled: true
+      # -- (bool) Accept the shared tokens `admin` and `viewer`. false: none
+      # (`--tokens-dir=`); then `signIn: two-factor`, or `publicURL` and a
+      # provider or local users are needed. Empty: true, but with `signIn`
+      # `two-factor` or `password` only the tokens that the release accepts
+      # already, or those of `existingSecret`. true makes tokens in such a
+      # release too, for scripts.
+      # @default -- true; for `signIn` `two-factor` and `password` as the release has it
+      enabled: null
       # -- Show the token field on the sign-in page when sessions are on.
       # Tokens work as bearer tokens for scripts either way.
       uiSignIn: true
@@ -147,7 +168,10 @@ api:
     # `127.0.0.1` or `[::1]`, for a port-forward). Turns on sign-in
     # sessions; needed for identity providers and local users. The chart
     # then renders `auth.yaml` from the values below into the ConfigMap
-    # `<fullname>-auth`. Empty: shared tokens only, as in the quick start.
+    # `<fullname>-auth`. Empty: with `signIn` `two-factor` or `password`,
+    # `https://` and the Ingress' first host when `ingress.tls` names it, else
+    # `http://localhost:8080` for a port-forward; otherwise shared tokens
+    # only.
     publicURL: ""
     # -- A ConfigMap in the release's namespace with the key `auth.yaml` (an
     # AuthConfig, docs/authentication.md) to use instead of the one the
@@ -174,21 +198,25 @@ api:
       # more get `429`.
       failuresPerAddress: 30
     local:
-      # -- Local users, with passwords and TOTP, managed in the UI.
+      # -- Local users, with passwords and TOTP, managed in the UI. With
+      # `signIn` `two-factor` or `password` they are on without this.
       enabled: false
       bootstrap:
         # -- Create this user as the first administrator (`user-admin` and
         # `admin` in all namespaces), with a one-time password in the Secret
         # `meshi-auth-bootstrap`, on a fresh installation (no local user,
-        # and no role binding that gives `access.manage`). Remove it once
-        # real role bindings exist.
+        # and no role binding that gives `access.manage`), such as `admin`,
+        # which it is when empty with `signIn` `two-factor` or `password`.
+        # meshi gives the user role bindings of their own: after that the
+        # name does nothing, and removing or changing it takes no role away.
         username: ""
       mfa:
-        # -- Require TOTP for local users (PCI DSS 8.4).
+        # -- Require TOTP for local users (PCI DSS 8.4). `signIn: password`
+        # turns it off.
         required: true
       password:
         # -- The shortest password (8-64; 12 with MFA, 15 without, as the
-        # floors).
+        # floors). With `signIn` and without MFA, 12 becomes 15.
         minLength: 12
         # -- The longest password (64-1024).
         maxLength: 128
@@ -341,26 +369,45 @@ crds:
 # that exists in its namespace: `{name, namespace, type, existingSecret,
 # description, syncInterval, paused, hostLabels, inspection:
 # {existingSecret, existingPasswordSecret, passwordToNewHostKey, user, port,
-# auto, registerKey}, acquisition: {enabled}, keep}`. `type` is
+# auto, registerKey}, acquisition: {enabled, rescue: {required, newServers,
+# trustFirstHostKey}}, keep}`. `type` is
 # `hetzner-robot` or `hetzner-cloud`; `namespace` defaults to the default
 # namespace; `keep: true` leaves the account (and its hosts) in place when
 # it is removed from this list or the release is uninstalled. `acquisition:
 # {enabled: true}` has the account's hosts acquired before they are
 # Available; without `acquisition` they are not, whatever
-# `acquisition.enabledForNewAccounts` says. `inspection` needs a key Secret
+# `acquisition.enabledForNewAccounts` says. `acquisition.rescue.required:
+# true` has a host be Available only while its server waits in the ISP's
+# rescue system, ready for an install: it needs `acquisition.enabled: true`
+# and a key Secret, and the hosts whose servers do not wait there become
+# Pending until somebody moves them; it restarts none. A server that restarts
+# while it waits there is moved back by meshi, at most 3 times in 24 hours.
+# Without the value an account from here never requires it.
+# `acquisition.rescue.newServers: true`, which needs `required: true`, has
+# meshi move a new server there by itself: it restarts one that takes the
+# account's key and holds nothing but a fresh system, which may be erased
+# then. Do not order servers with that key that meshi is not to have
+# (docs/accounts.md, "New servers by themselves"). Without the value meshi
+# moves none, unless somebody turned it on in the UI.
+# `acquisition.rescue.trustFirstHostKey: true` trusts the first host key that
+# a Hetzner Cloud rescue system shows which meshi started: acquiring a host
+# through it, leaving it there and installing need that there, and no
+# password goes anywhere because of it. `inspection` needs a key Secret
 # (`existingSecret`, key `ssh-privatekey`), a password Secret
 # (`existingPasswordSecret`, key `password`) or both; with both meshi tries
 # the key first. `passwordToNewHostKey: true` lets the password go to a
 # server whose host key no inspection has recorded yet: someone between
 # meshi and the server at that first connection gets the password
-# (docs/security.md). It also trusts the first host key a Hetzner Cloud
-# rescue system shows, which acquiring a host through it needs; no password
-# goes there. `registerKey: true` has each sync register the public half of
+# (docs/security.md). It also allows what
+# `acquisition.rescue.trustFirstHostKey` does. `registerKey: true` has each sync register the public half of
 # the account's key at the ISP when it is not there, so that you can choose
 # it when you order a server; without it the chart leaves the setting alone,
-# which is off until somebody turns it on in the UI. Accounts are rendered
-# once the cluster serves the CRDs: on a first install that also installs
-# them, run `helm upgrade` once more (NOTES says so).
+# which is off until somebody turns it on in the UI. The same holds for
+# `passwordToNewHostKey`; a `false` goes into the account like a `true`.
+# `paused: true` pauses the account; a `false` does not resume one that
+# somebody paused in the UI (docs/helm.md, "Accounts from values"). Accounts
+# are rendered once the cluster serves the CRDs: on a first install that also
+# installs them, run `helm upgrade` once more (NOTES says so).
 accounts: []
 # - name: robot-main
 #   namespace: default
@@ -377,6 +424,9 @@ accounts: []
 #     registerKey: true
 #   acquisition:
 #     enabled: true
+#     rescue:
+#       required: false
+#       newServers: false
 # - name: cloud-main
 #   type: hetzner-cloud
 #   existingSecret: cloud-main-credentials

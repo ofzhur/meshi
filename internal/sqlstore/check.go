@@ -162,12 +162,18 @@ type keyRing struct {
 	// after those it had before (with).
 	now int
 	err error
+	// lines are those of a file that has been read, and is no key file as it
+	// is (err).
+	lines keyLines
 }
 
 func readKeyRing(file string) keyRing {
 	lines, err := readKeyLines(file)
+	if err != nil {
+		return keyRing{err: err, lines: lines}
+	}
 	keys := lines.keys()
-	return keyRing{keys: keys, now: len(keys), err: err}
+	return keyRing{keys: keys, now: len(keys)}
 }
 
 // with is r with the keys that only before has, behind its own. A file that
@@ -226,12 +232,12 @@ func (r *Report) secrets(ctx context.Context, tx *sql.Tx, ring keyRing) error {
 	case errors.Is(keyErr, fs.ErrNotExist) && len(used) == 0: // the next start makes one
 	case errors.Is(keyErr, fs.ErrNotExist):
 		r.Problems = append(r.Problems, fmt.Sprintf("the key file %s is missing, and the secrets are sealed with the key %s: "+
-			"put the key file that belongs to this database there, or name it with --database-key-file", r.KeyFile, strings.Join(lost, " and the key ")))
+			"put the key file that belongs to this database there, or name it with --database-key-file%s", r.KeyFile, strings.Join(lost, " and the key "), lostKeyAdvice))
 	case keyErr != nil:
 		r.Problems = append(r.Problems, fmt.Sprintf("the database's key file: %v", keyErr))
 	case len(lost) > 0:
 		r.Problems = append(r.Problems, fmt.Sprintf("%d secrets are sealed with the key %s, which is not in the key file %s: "+
-			"add the key from the key file that belongs to this database", r.sealedWithout(), strings.Join(lost, " and the key "), r.KeyFile))
+			"add the key from the key file that belongs to this database%s", r.sealedWithout(), strings.Join(lost, " and the key "), r.KeyFile, lostKeyAdvice))
 	}
 	if n := len(unreadable); n > 0 {
 		more := ""

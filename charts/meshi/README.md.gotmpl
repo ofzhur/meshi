@@ -16,8 +16,8 @@ Generated from README.md.gotmpl and values.yaml by `make chart-docs`
 The chart installs meshi (the controllers, the inventory API and the web
 UI, one binary), its CRDs `MeshiAccount`, `MeshiHost`, `MeshiHostDisks`
 and `MeshiOSProfile` and the sign-in CRDs `MeshiUser`, `MeshiRoleBinding`
-and `MeshiSession`, RBAC, a Service and the Secret with the API tokens. Step 1 of CAPSHI is the inventory;
-provisioning hosts into clusters comes with step 2.
+and `MeshiSession`, RBAC, a Service and the settings of sign-in. Step 1 of
+CAPSHI is the inventory; provisioning hosts into clusters comes with step 2.
 
 {{ template "chart.requirementsSection" . }}
 
@@ -31,16 +31,22 @@ $ helm install meshi oci://ghcr.io/ofzhur/charts/meshi \
 From a checkout of the repository: `helm install meshi charts/meshi
 --namespace meshi-system --create-namespace`.
 
-Read the admin token and open the UI:
+Read the one-time password of the first administrator `admin`, and open the
+UI:
 
 ```console
-$ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
+$ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
 $ kubectl -n meshi-system port-forward svc/meshi 8080:80
 ```
 
-and browse to <http://localhost:8080>.
+Browse to <http://localhost:8080> and sign in as `admin` with that password.
+meshi asks for a password of your own and sets up an authenticator app.
 [Installation](../../docs/install.md) covers upgrades, uninstalling,
 exposing the UI and clusterctl.
+
+A script that installs the chart and works with the shared token `admin`
+sets one value: `api.auth.tokens.enabled: true` for a token beside the
+people, or `api.auth.signIn: token` for the shared tokens alone.
 
 ## What to know
 
@@ -48,23 +54,41 @@ exposing the UI and clusterctl.
   They are kept when the release is uninstalled (`crds.keep`): deleting
   them deletes every account, host and OS profile of your own.
   `crds.install: false` leaves them to you (`files/crds/`).
-- **API tokens.** The chart creates `<fullname>-api-tokens` with a random
-  token for the roles `admin` and `viewer`, and keeps it exactly as it is
-  across upgrades: rotated tokens stay, and a role turned off by emptying
-  or removing its key stays off. Where the chart
-  is rendered without access to the cluster (`helm template`, Argo CD),
-  it cannot look the Secret up and would make new tokens on every render:
-  create the Secret yourself and name it in `api.auth.existingSecret`.
-  meshi refuses tokens shorter than 32 characters.
+- **How people sign in** is `api.auth.signIn`. A new release has
+  `two-factor`: local users with a password and a code from an authenticator
+  app, the first administrator `admin` with a one-time password, and no
+  shared token. `password` leaves the code out, and `token` is the shared
+  tokens. With the value empty an upgrade changes nothing: a release from
+  before this value keeps its tokens, its users and its providers, and a new
+  one keeps what it started with (the annotation
+  `auth.meshi.zhurko.de/sign-in` of the Deployment says it). An empty value
+  is `token` where the chart cannot know whether the release is new (`helm
+  template`, a client's dry run, Argo CD, users of an earlier release), and
+  where sign-in needs more from you: an Ingress without TLS,
+  `api.allowedHosts`, a Service that is not `ClusterIP`, accounts in the
+  release's own namespace, `api.auth.existingSecret`. NOTES says why, and
+  what to set. Where Helm runs without the cluster, write the value down.
+- **The address** people open is `api.auth.publicURL`. For `two-factor` and
+  `password` the chart finds it: `https://` and the Ingress' first host when
+  `ingress.tls` names it, else `http://localhost:8080`, for a port-forward.
+- **API tokens.** Where shared tokens are on, the chart creates
+  `<fullname>-api-tokens` with a random token for the roles `admin` and
+  `viewer`, and keeps it exactly as it is across upgrades: rotated tokens
+  stay, and a role turned off by emptying or removing its key stays off.
+  Where the chart is rendered without access to the cluster (`helm
+  template`, Argo CD), it cannot look the Secret up and would make new tokens
+  on every render: create the Secret yourself and name it in
+  `api.auth.existingSecret`. meshi refuses tokens shorter than 32
+  characters. A release that goes from the tokens to `two-factor` keeps them,
+  for scripts, until `api.auth.tokens.enabled` is `false`.
 - **Sign-in** with identity providers (Google, GitHub, Entra ID, GitLab,
-  Okta, Keycloak, any OIDC provider) or local users comes with
-  `api.auth.publicURL`, the URL people open meshi at. The chart then
-  renders the ConfigMap `<fullname>-auth` (`auth.yaml`) and the Role
-  `<fullname>-auth` (meshi's users, role bindings, sessions and sign-in
-  Secrets in its namespace), and the ClusterRoles
-  `<fullname>-auth-admin`, `-viewer` and `-binding-editor` to give
-  people. Without `publicURL` there is none of that: shared tokens
-  only, as before. Each provider's client secret is a Secret you create
+  Okta, Keycloak, any OIDC provider) comes with `api.auth.publicURL` too.
+  With people the chart renders the ConfigMap `<fullname>-auth`
+  (`auth.yaml`) and the Role `<fullname>-auth` (meshi's users, role
+  bindings, sessions and sign-in Secrets in its namespace), and the
+  ClusterRoles `<fullname>-auth-admin`, `-viewer` and `-binding-editor` to
+  give people. With shared tokens alone there is none of that. Each
+  provider's client secret is a Secret you create
   (`clientSecretRef`). The chart refuses a provider anyone with an
   account there could sign in with (no allowed groups, domains or
   organizations), sign-in without `publicURL`, and accounts in the
@@ -97,18 +121,34 @@ exposing the UI and clusterctl.
   (`inspection.existingSecret`), a password Secret
   (`inspection.existingPasswordSecret`) or both; a password goes to a
   server whose host key meshi has not recorded only with
-  `inspection.passwordToNewHostKey: true`, which a Hetzner Cloud account
-  also needs to acquire hosts through the rescue system.
+  `inspection.passwordToNewHostKey: true`. To acquire hosts through the
+  rescue system, to leave them there or to install them, a Hetzner Cloud
+  account needs `acquisition.rescue.trustFirstHostKey: true`, by which no
+  password goes anywhere, or that setting.
   `inspection.registerKey: true` has each sync register the public half
   of the key at the ISP when it is not there, so that you can choose it
   when you order a server; without the value the chart leaves the
   setting alone, which is off until somebody turns it on in the UI.
+  The same holds for `inspection.passwordToNewHostKey`; a `false` goes
+  into the account like a `true`. `paused: true` pauses the account; a
+  `false` does not resume one that somebody paused in the UI.
   `acquisition.enabled: true`
   has each server of the account looked at before its host is
   `Available`: those that are there already when somebody asks for it,
   those that come later by meshi itself. Without it an account from
   values has none looked at, `acquisition.enabledForNewAccounts` being
-  for accounts added in the UI or through the API. Helm cannot create objects of a CRD it installs in
+  for accounts added in the UI or through the API.
+  `acquisition.rescue.required: true` has a host of the account be
+  `Available` only while its server waits in the ISP's rescue system, ready
+  for an install. Setting it restarts no server: the hosts whose servers do
+  not wait there become `Pending`, and say why, until somebody moves them.
+  A server that restarts while it waits there is moved back by meshi, at most 3
+  times in 24 hours. It needs `acquisition.enabled: true` and a key; without the value the
+  chart leaves the setting alone. With it,
+  `acquisition.rescue.newServers: true` has meshi move a new server there by
+  itself: one that takes the account's key and holds nothing but a fresh
+  system, which it restarts. It is off without the value, unless somebody
+  turned it on in the UI. Helm cannot create objects of a CRD it installs in
   the same release, so they are rendered once the cluster serves the
   CRDs: on a first install that also installs the CRDs, run `helm
   upgrade` once more (NOTES says so). Deleting an account deletes its
@@ -139,6 +179,21 @@ ingress:
   tls:
     - secretName: meshi-tls
       hosts: [meshi.example.com]
+```
+
+A new release with these values takes `https://meshi.example.com` as its
+address. One that is there has its people at another address, or shared
+tokens: set `api.auth.publicURL: https://meshi.example.com` for it.
+
+For Argo CD, or `helm template`, where the chart cannot ask the cluster: the
+way of signing in, written down. meshi makes `admin` and its one-time
+password itself, so nothing secret is in the values:
+
+```yaml
+api:
+  auth:
+    signIn: two-factor
+    publicURL: https://meshi.example.com
 ```
 
 Watching two namespaces, with Roles there instead of a ClusterRole, two
@@ -206,26 +261,23 @@ api:
             name: 7d2e9a40-1c6b-4f0e-8a5d-3b9c2e1f6a74
 ```
 
-Local users, first signed in as a bootstrap user through a port-forward
-(`kubectl -n meshi-system port-forward svc/meshi 8080:80`), without
-shared tokens:
+Local users with a first administrator of another name, and a shared token
+for scripts:
 
 ```yaml
-defaultNamespace: infra
 api:
   auth:
-    publicURL: http://127.0.0.1:8080
+    signIn: two-factor
     tokens:
-      enabled: false
-    local:
       enabled: true
+    local:
       bootstrap:
-        username: admin
+        username: alice
 ```
 
-The bootstrap user's one-time password is in the Secret
-`meshi-auth-bootstrap`; it makes the other users and their role
-bindings in the UI.
+The first administrator's one-time password is in the Secret
+`meshi-auth-bootstrap`; they make the other users and their role bindings in
+the UI.
 
 `ci/*-values.yaml` hold the value sets CI renders and validates.
 

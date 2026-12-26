@@ -22,6 +22,7 @@ import {
   forgetRememberedProvider,
   otherHostURL,
   PROVIDER_KEY,
+  providersURL,
   providerHref,
   rememberedProvider,
   rememberProvider,
@@ -252,6 +253,15 @@ describe('sign-in helpers', () => {
     expect(otherHostURL({ ...methods, publicURL: 'javascript:alert(1)' })).toBeNull();
     expect(otherHostURL({ ...methods, publicURL: undefined })).toBeNull();
     expect(otherHostURL(null)).toBeNull();
+  });
+
+  it('links to publicURL for the providers only when they do not start here', () => {
+    const methods: AuthMethods = { sessions: true, tokens: true, identityProviders: [google], identityProvidersAt: 'http://127.0.0.1:8080' };
+    expect(providersURL(methods)?.href).toBe('http://127.0.0.1:8080/');
+    expect(providersURL({ ...methods, identityProvidersAt: undefined })).toBeNull();
+    expect(providersURL({ ...methods, identityProvidersAt: 'javascript:alert(1)' })).toBeNull();
+    expect(providersURL({ ...methods, identityProviders: [] })).toBeNull();
+    expect(providersURL(null)).toBeNull();
   });
 });
 

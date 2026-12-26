@@ -13,6 +13,7 @@ import { fieldAria } from '../../components/ui/field';
 import { Field, Input } from '../../components/ui/form';
 import { useToast } from '../../components/ui/toast-context';
 import { hostTitle } from '../../lib/host';
+import { endsNewServer } from '../../lib/newServers';
 import { checkPTRName, firstAddress, isCloudDefaultPTR, ptrOf, sameName } from '../../lib/rdns';
 
 /**
@@ -96,7 +97,9 @@ export function ReverseDNSDialog({
       onClose={onClose}
       busy={action.isPending}
       title={address ? `Reverse DNS of ${address}` : `A reverse DNS entry in ${host.ipv6}`}
-      description="The name the address points to (its PTR record), as the ISP keeps it. meshi changes it as an operation of the host."
+      description={['The name the address points to (its PTR record), as the ISP keeps it. meshi changes it as an operation of the host.', endsNewServer(host, 'set-rdns')]
+        .filter(Boolean)
+        .join(' ')}
       onSubmit={submit}
       footer={
         <>

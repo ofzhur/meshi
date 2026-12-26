@@ -14,10 +14,12 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/ofzhur/meshi/internal/apiserver"
+	"github.com/ofzhur/meshi/internal/auth/httpauth"
 	"github.com/ofzhur/meshi/internal/auth/session"
 )
 
@@ -30,6 +32,18 @@ type browser struct {
 	name string
 	jar  *cookiejar.Jar
 	c    *http.Client
+
+	// page is the value of the page beside the cookies
+	// (httpauth.PageHeader), which the UI keeps for its tab.
+	mu   sync.Mutex
+	page string
+}
+
+// pageValue is the value that the browser's page has.
+func (b *browser) pageValue() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.page
 }
 
 // browser opens a new browser.
@@ -97,7 +111,7 @@ func (a *answer) decode(t testing.TB, v any) {
 }
 
 // oneTimeFields are the fields of the answers that show a secret once.
-var oneTimeFields = []string{"temporaryPassword", "recoveryCodes", "secret", "otpauthURI"}
+var oneTimeFields = []string{"temporaryPassword", "recoveryCodes", "secret", "otpauthURI", "newAppTicket"}
 
 // scrubbed is body without its one-time fields.
 func scrubbed(body string) string {
@@ -137,6 +151,9 @@ func (b *browser) do(r *replica, c call) *answer {
 	if c.method != http.MethodGet && !c.noCSRF {
 		req.Header.Set(apiserver.CSRFHeader, "1")
 	}
+	if v := b.pageValue(); v != "" {
+		req.Header.Set(httpauth.PageHeader, v)
+	}
 	for k, v := range c.header {
 		req.Header.Set(k, v)
 	}
@@ -165,6 +182,12 @@ func (b *browser) do(r *replica, c call) *answer {
 		}
 	}
 	b.jar.SetCookies(req.URL, resp.Cookies())
+	if v := resp.Header.Get(httpauth.PageHeader); v != "" {
+		b.in.secret("value of a page", v)
+		b.mu.Lock()
+		b.page = v
+		b.mu.Unlock()
+	}
 	where := "on publicURL"
 	if r != nil {
 		where = "on replica " + r.name

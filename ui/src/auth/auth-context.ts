@@ -15,6 +15,7 @@ import {
   type PermissionMap,
   type Session,
 } from '../api/types';
+import type { NewAppOffer } from './newApp';
 
 export const TOKEN_KEY = 'meshi.token';
 
@@ -118,8 +119,12 @@ export interface SignInValue {
    * know).
    */
   signInWithToken: (token: string) => Promise<void>;
-  /** A local sign-in step answered next "done": reads the new session and shows the app. */
-  signedIn: () => void;
+  /**
+   * A local sign-in step answered next "done": reads the new session and
+   * shows the app, with the offer to set up a new authenticator app when the
+   * sign-in was with a recovery code.
+   */
+  signedIn: (newApp?: NewAppOffer) => void;
 }
 
 export const SignInContext = createContext<SignInValue | null>(null);
@@ -210,7 +215,11 @@ const ENDED: Record<string, string> = {
   credentials_changed: 'Your password or two-factor authentication was changed. Sign in again.',
   token_rotated: 'The API token was replaced. Sign in with the new one.',
   key_retired: 'Your session is older than meshi keeps its keys. Sign in again.',
+  mfa_required: 'Signing in now needs a second factor. Sign in again to set it up.',
 };
+
+/** For a tab of an http address without the page value of the session (page.ts). */
+const OTHER_PAGE = 'On an http address a sign-in belongs to the tab it was made in. Sign in again in this one.';
 
 /** The sentence for a session that ended after minutes without activity. */
 export function idleSentence(minutes: number | null): string {
@@ -238,6 +247,7 @@ export function sessionEndedNotice(err: unknown, idleLimit: number | null = null
     if (err.reason === 'idle') return idleLimit === null && err.message ? err.message : idleSentence(idleLimit);
     return ENDED[err.reason] ?? SESSION_GONE;
   }
+  if (err.code === 'page_value_required') return OTHER_PAGE;
   if (err.code === 'invalid_session') return 'Your session is not valid any more. Sign in again.';
   return SESSION_GONE;
 }

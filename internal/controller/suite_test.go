@@ -81,6 +81,16 @@ func runTests(m *testing.M) int {
 	// test-steps, the action of several steps of the tests, before the
 	// manager reads the table
 	registerTestSteps()
+	// set-rdns waits for Hetzner Cloud's change a short while only; set
+	// before the controllers run
+	ptrSettle, ptrPoll = 3*time.Second, 200*time.Millisecond
+	// so does acquire-rescue for a server; each try takes connections, of
+	// which a system has only so many
+	rescueWaits = install.Waits{Rescue: 100 * time.Millisecond, Down: 100 * time.Millisecond, Poll: 20 * time.Millisecond}
+	installWaits = install.Waits{
+		Rescue: 100 * time.Millisecond, Down: 100 * time.Millisecond, Image: 100 * time.Millisecond, System: 100 * time.Millisecond,
+		Installer: 100 * time.Millisecond, Poll: 10 * time.Millisecond, Shutdown: 5 * time.Second, Quiet: 25 * time.Millisecond,
+	}
 	if skipReason = testenv.SkipReason(); skipReason == "" {
 		s, err := startSuite()
 		if err != nil {
@@ -143,16 +153,6 @@ func startSuite() (*testSuite, error) {
 	})
 	if err != nil {
 		return fail(err)
-	}
-	// set-rdns waits for Hetzner Cloud's change a short while only; set
-	// before the controllers run
-	ptrSettle, ptrPoll = 3*time.Second, 200*time.Millisecond
-	// so does acquire-rescue for a server; each try takes connections, of
-	// which a system has only so many
-	rescueWaits = install.Waits{Rescue: 100 * time.Millisecond, Down: 100 * time.Millisecond, Poll: 20 * time.Millisecond}
-	installWaits = install.Waits{
-		Rescue: 100 * time.Millisecond, Down: 100 * time.Millisecond, Image: 100 * time.Millisecond, System: 100 * time.Millisecond,
-		Installer: 100 * time.Millisecond, Poll: 10 * time.Millisecond, Shutdown: 5 * time.Second, Quiet: 25 * time.Millisecond,
 	}
 	storage := httptest.NewServer(osprofiletest.New())
 	s.storage = storage
