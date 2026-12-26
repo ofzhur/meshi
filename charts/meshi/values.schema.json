@@ -353,6 +353,7 @@
           "additionalProperties": false,
           "properties": {
             "mode": { "enum": ["token", "none"] },
+            "signIn": { "enum": ["", "two-factor", "password", "token"] },
             "existingSecret": {
               "anyOf": [{ "const": "" }, { "$ref": "#/definitions/secretName" }]
             },
@@ -361,7 +362,7 @@
             "tokens": {
               "type": "object",
               "additionalProperties": false,
-              "properties": { "enabled": { "type": "boolean" }, "uiSignIn": { "type": "boolean" } }
+              "properties": { "enabled": { "enum": [true, false, "", null] }, "uiSignIn": { "type": "boolean" } }
             },
             "publicURL": { "type": "string", "pattern": "^(https?://.+)?$" },
             "existingConfigMap": {

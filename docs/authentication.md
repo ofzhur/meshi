@@ -6,16 +6,15 @@ SPDX-License-Identifier: Apache-2.0
 
 # Authentication
 
-Who may use meshi's UI and API, and what they may do. On Kubernetes,
-meshi takes two shared tokens out of the box, `admin` and `viewer`, as in
-[getting started](getting-started.md). [Without
-Kubernetes](install.md#sign-in-for-people) a new meshi begins with a
-person, a password and the code of an app instead, and needs no settings
-for it. With `api.auth.publicURL` set,
-people sign in as themselves: through your identity provider (Google,
-GitHub, Microsoft Entra ID, GitLab, Okta, Keycloak, Auth0 or any other
-OpenID Connect provider), or as local users with a password and a TOTP
-code. Role bindings then give them roles per namespace.
+Who may use meshi's UI and API, and what they may do. People sign in as
+themselves: as local users with a password and a TOTP code, which is what a
+new release of the chart ([getting started](getting-started.md)) and a new
+meshi [without Kubernetes](install.md#sign-in-for-people) have, or through
+your identity provider (Google, GitHub, Microsoft Entra ID, GitLab, Okta,
+Keycloak, Auth0 or any other OpenID Connect provider). Role bindings give
+them roles per namespace. Scripts use two shared tokens, `admin` and
+`viewer`, where they are turned on; older installations may have nothing
+else.
 
 This page covers the sign-in methods, roles and bindings, sessions,
 local users, the setup of each identity provider, auth mode `none`
@@ -31,20 +30,22 @@ and `https://meshi.example.com` as the address people open meshi at.
 
 | Method | On when | For | What it gives |
 |---|---|---|---|
-| Shared tokens `admin` and `viewer` | by default (`api.auth.tokens.enabled: true`); without Kubernetes [where somebody has made one](install.md#a-token-for-a-script), or with `--sign-in=token` | the quick start, scripts, break-glass | the role `admin` or `viewer` in every watched namespace; never the management of users and bindings |
+| Shared tokens `admin` and `viewer` | `api.auth.tokens.enabled: true`, or `api.auth.signIn: token`, which a release from before `api.auth.signIn` has; without Kubernetes [where somebody has made one](install.md#a-token-for-a-script), or with `--sign-in=token` | scripts, break-glass | the role `admin` or `viewer` in every watched namespace; never the management of users and bindings |
 | Identity providers | `api.auth.publicURL` and `api.auth.identityProviders` | people, in production | the roles of the bindings that name the person |
-| Local users | `api.auth.publicURL` and `api.auth.local.enabled`; without Kubernetes from the first start | people where there is no identity provider; break-glass | the roles of the bindings that name the user |
+| Local users | a new release (`api.auth.signIn: two-factor`), or `api.auth.publicURL` and `api.auth.local.enabled`; without Kubernetes from the first start | people where there is no identity provider; break-glass | the roles of the bindings that name the user |
 | Auth mode `none` | `api.auth.mode: none` | behind an authenticating proxy | `admin` for every request |
 
 Shared tokens, identity providers and local users can be on at once.
 Auth mode `none` excludes the others: the chart refuses it together with
-`publicURL`.
+`publicURL`. [How people sign in](helm.md#how-people-sign-in) says which of
+these a new release of the chart has, and that an upgrade changes nothing.
 
 ### Without publicURL: shared tokens only
 
-With the chart's defaults meshi works as in the quick start, and without
-Kubernetes with `--sign-in=token`, or with a database from before that flag.
-The sign-in page asks for an API token; the UI keeps it in the tab's
+This is a release with `api.auth.signIn: token`, or one from before that
+value; without Kubernetes a meshi with `--sign-in=token`, or with a
+database from before that flag. The
+sign-in page asks for an API token; the UI keeps it in the tab's
 `sessionStorage` and sends it as a bearer token. No cookie is set or
 read. meshi reads and creates no `MeshiUser`, `MeshiRoleBinding` or
 `MeshiSession`, and the chart renders no `auth.yaml` and no Role for
@@ -73,7 +74,8 @@ These hold with or without sign-in:
 
 `api.auth.publicURL` is the address people open meshi at:
 `https://meshi.example.com`, or plain `http://` on `localhost`,
-`127.0.0.1` or `[::1]` for a port-forward. It turns on sign-in
+`127.0.0.1` or `[::1]` for a port-forward. A new release of the chart has it
+from its Ingress, or `http://localhost:8080`. It turns on sign-in
 sessions, and identity providers and local users need it. The chart
 then renders `auth.yaml` into the ConfigMap `meshi-auth`, a Role
 `meshi-auth` for meshi's users, bindings, sessions and sign-in Secrets
@@ -111,9 +113,12 @@ in `meshi-system`, and three ClusterRoles for people (see
 - With an `http` publicURL the cookie of a local user's session is not
   enough: meshi also wants a value that only its own page has
   ([Sign-in over http](#sign-in-over-http)).
-- `api.auth.tokens.enabled: false` turns the shared tokens off
-  (`--tokens-dir=`). The chart refuses it unless a provider or local
-  users are on.
+- `api.auth.tokens.enabled` turns the shared tokens on (`true`) and off
+  (`false`, `--tokens-dir=`). In a new release they are off, unless its
+  values say themselves how people sign in (`identityProviders`,
+  `local.enabled` or `roleBindings`, as in the examples of this page): then
+  they are on until you set `false`. The chart refuses `false` unless a
+  provider or local users are on.
 
 ### Which credential counts
 
@@ -132,7 +137,11 @@ In auth mode `none` meshi reads neither: every request is `admin`'s.
 
 ## Turning sign-in on
 
-A minimal start: an Ingress with TLS, `publicURL`, the Ingress
+A new release has it on. For one with the shared tokens,
+`api.auth.signIn: two-factor` turns it on, with the address and the first
+administrator that the [chart](helm.md#how-people-sign-in) finds; the tokens
+go on working until `api.auth.tokens.enabled` is `false`. Below, the values
+say each thing themselves: an Ingress with TLS, `publicURL`, the Ingress
 controller as a trusted proxy, and a local bootstrap user who becomes
 the first administrator.
 
@@ -173,7 +182,9 @@ $ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.pa
 Open `https://meshi.example.com`, sign in as `admin` with that password,
 set up two-factor authentication and choose a new password. The notes
 Helm prints say the same, with the redirect URIs and Secrets of the
-providers in your values.
+providers in your values. The shared tokens are on beside it, in a new
+release too: once you are in, turn them off with
+`api.auth.tokens.enabled: false`, or keep them for scripts.
 
 Without an Ingress, use the address of a port-forward:
 
@@ -991,7 +1002,8 @@ api:
 
 Each provider's section below has its own first binding.
 
-**A local bootstrap user**: `api.auth.local.bootstrap.username: admin`
+**A local bootstrap user**: a new release of the chart has one, `admin`;
+otherwise `api.auth.local.bootstrap.username: admin`
 with `api.auth.local.enabled: true`. On a fresh installation (no local
 user exists, and no binding gives `access.manage`) meshi creates the
 user `admin` and writes a one-time password of 20 characters into the
@@ -1120,6 +1132,30 @@ where the provider asks for one.
 (`pwd` with `otp`, for example); `otp` or `hwk` alone is one factor.
 Before you turn it on, run a test sign-in and look at the `amr` the
 provider sends.
+
+### A provider alone
+
+Local users stay on in a release that started with them, or went over to
+them with `api.auth.signIn: two-factor`: `api.auth.local.enabled: false`
+changes nothing there, as the chart [keeps the
+choice](helm.md#how-people-sign-in). To let people in through the provider
+only, once it works and a binding gives somebody of it `user-admin`:
+
+```yaml
+api:
+  auth:
+    signIn: token          # no local users of the chart's
+    tokens:
+      enabled: false       # and no shared tokens
+    publicURL: https://meshi.example.com
+    identityProviders: []  # yours
+    roleBindings: []       # one of them gives user-admin to a group of it
+```
+
+`token` is the way without the chart's own sign-in for people: what
+`publicURL`, `identityProviders` and `tokens` say holds then. The local users
+stay as objects and cannot sign in. When the provider is down nobody can,
+until you [turn the tokens on](#the-identity-provider-is-down).
 
 ### What meshi checks
 
@@ -1932,8 +1968,9 @@ A provider user's lockout and MFA are the provider's.
 
 ### The identity provider is down
 
-Use the shared admin token. If tokens are off, turn them on; the chart
-kept their Secret, so the same tokens come back, and the pods roll:
+Use the shared admin token. If tokens are off, turn them on: the chart
+makes them, or, where it kept their Secret, the same tokens come back, and
+the pods roll:
 
 ```console
 $ helm upgrade meshi oci://ghcr.io/ofzhur/charts/meshi -n meshi-system --reuse-values \

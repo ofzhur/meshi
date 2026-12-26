@@ -1605,7 +1605,11 @@ reasons:
 
 ### The UI does not sign in
 
-Test the token outside the browser first:
+A new release of the chart asks for a user name and a password: its first
+administrator is `admin`, and the one-time password is in the Secret
+`meshi-auth-bootstrap` ([sign in](install.md#sign-in),
+[a lost one](authentication.md#lost-bootstrap-password)). Where the page
+asks for a token, test the token outside the browser first:
 
 ```console
 $ TOKEN=$(kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d)
@@ -1621,6 +1625,8 @@ token rotate admin` makes a token for a script.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `401` with the token from the Secret | The token was pasted still base64-encoded (without `base64 -d`), with extra characters, from another installation, or it was rotated since. | Read it again with the command above. |
+| There is no Secret `meshi-api-tokens` | A new release accepts no shared token. | [Turn tokens on](install.md#a-token-for-scripts) for a script; people sign in as `admin`. |
+| There is no Secret `meshi-auth-bootstrap` | The first sign-in is done, the 24 hours are over, or users of an earlier release are there. Or a role binding gives `user-admin` to somebody (`kubectl -n meshi-system get mrb`, or `api.auth.roleBindings`): meshi makes no first administrator then, and its log says `this is not a fresh installation`. Or the release has the shared tokens: the notes of the install say which, `helm get notes meshi -n meshi-system`. | [Lost bootstrap password](authentication.md#lost-bootstrap-password), or [what the notes say](helm.md#how-people-sign-in). For a binding that was left behind: [installing again](install.md#installing-again). |
 | `401` with every token | The role's token file is empty, missing or too short: the role is off. meshi logs `token file not found; the role is off`, `token file is empty; the role is off`, or, as an ERROR, `token file admin has 20 characters; at least 32 are required; the role is off`; at startup without any token, `no API token is set; every API request is refused until one is`. | Check that the Secret `meshi-api-tokens` has `admin` and `viewer` keys of at least 32 characters (`openssl rand -hex 32`) and is mounted at `--tokens-dir`. |
 | `401` right after a rotation | Kubernetes updates the mounted Secret within a minute or two; meshi reads the files again at most every 5 seconds, and after `meshi token rotate` that is all the wait there is. | Wait, then try the new token. |
 | The UI says `The API did not accept the token any more. Sign in again.` | The token was rotated or its role turned off while the UI was open: the event stream ended and its reconnect got `401`. | Sign in with the current token. |
@@ -1631,10 +1637,34 @@ token rotate admin` makes a token for a script.
 | The UI asks for the token in every new tab | Without sign-in sessions the token is kept per tab (`sessionStorage`) and goes when the tab closes. | Nothing: that is on purpose. With `api.auth.publicURL`, a sign-in holds for every tab; over `http` a new tab takes a local user's from one that is open. |
 | A page says the web UI was not built into this binary | A development build made without `make ui-build`. | Use a release image, or build the UI first ([development](development.md)). |
 
+### Helm says that meshiusers or clusterroles are forbidden
+
+```
+Error: INSTALLATION FAILED: ... clusterroles.rbac.authorization.k8s.io "cluster-admin" is forbidden:
+User "deployer" cannot get resource "clusterroles" ... at the cluster scope
+Error: INSTALLATION FAILED: ... meshiusers.auth.meshi.zhurko.de is forbidden:
+User "deployer" cannot list resource "meshiusers" ... in the namespace "meshi-system"
+```
+
+The chart asks the cluster whether a release is new
+([how people sign in](helm.md#how-people-sign-in)), and whoever runs Helm may
+not look at what it asks for: a ClusterRole that every cluster has, meshi's
+users, or its role bindings (`meshirolebindings`). Nothing was installed. Say
+how people sign in, and the chart does not ask:
+
+- `--set api.auth.signIn=two-factor` for a new release, when the installer
+  may make ClusterRoles. People's sign-in brings three; without that right
+  the install ends with `could not get information about the resource
+  ClusterRole "meshi-auth-admin"`, and makes nothing either.
+- `--set api.auth.signIn=token`, the shared tokens, for an installer with
+  rights in [its namespaces only](install.md#restricting-meshi-to-namespaces).
+
+Or give the installer `get` on `clusterroles`, and `list` on `meshiusers` and
+`meshirolebindings` in meshi's namespace.
+
 ### Sign-in with sessions fails
 
-With `api.auth.publicURL`, people sign in with an identity provider or
-as local users. [Authentication](authentication.md#troubleshooting)
+People sign in with an identity provider or as local users. [Authentication](authentication.md#troubleshooting)
 lists every sentence of the sign-in page and every API answer with what
 to check; the common cases, and further down those of [a meshi with a
 database](#the-first-sign-in-does-not-work):
@@ -1642,6 +1672,7 @@ database](#the-first-sign-in-does-not-work):
 | Symptom | Cause | Fix |
 |---|---|---|
 | The sign-in page offers only the token and `Sign in with an account at https://meshi.example.com` | The page is open at another address than `publicURL` (a port-forward, another Ingress host). Sessions belong to the host of `publicURL`. | Open `publicURL`. Without Kubernetes and without an `auth.yaml` that is `http://127.0.0.1:8080` on the machine itself, or [through a tunnel](install.md#in-the-network-without-https). |
+| People cannot sign in at the Ingress of a new release | The Ingress has no TLS for its first host, so the address is still `http://localhost:8080`; the notes of the upgrade say so. | Name the host in `ingress.tls`, or set `api.auth.publicURL` to the `https://` address ([an Ingress](install.md#an-ingress)). |
 | `On an http address a sign-in belongs to the tab it was made in. Sign in again in this one.` | Over `http` a local user's session needs a value that only the page has which signed in, and no other tab of this address gave it: all were closed, or the browser does not let tabs talk to each other. Or meshi was updated, and the session is older. | Reload the page and sign in ([sign-in over http](authentication.md#sign-in-over-http)). |
 | `page_value_required` in a script | A script signed in over `http` and sent the cookie alone. | Send the `X-Meshi-Page` of the sign-in's answer with it ([API](api.md#credentials)), or use a bearer token. |
 | There is no field for a token | No shared token is set, as without Kubernetes until somebody makes one, or `tokens.uiSignIn` is `false`. | Sign in as a person; `meshi token rotate admin` or the chart's `api.auth.tokens.enabled` makes one. |

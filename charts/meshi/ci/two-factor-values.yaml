@@ -1,0 +1,10 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# What a new release has: people with a password and an app code, at the
+# address of a port-forward, and no shared token. Helm renders the value
+# sets without a cluster, where the chart takes it only when told.
+api:
+  auth:
+    signIn: two-factor

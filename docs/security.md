@@ -42,14 +42,15 @@ roles, sessions, the audit log and the SSH rules are the same.
 
 ## Sign-in and its threats
 
-On Kubernetes meshi takes two shared tokens out of the box, `admin` and
-`viewer`. With `api.auth.publicURL` set, people sign in as themselves:
-through an identity provider (OpenID Connect, or GitHub over OAuth), or as
-local users with a password and a TOTP code. Role bindings give them roles
-per namespace. In auth mode `none` a proxy in front of meshi does the
-sign-in. [Sign-in methods](authentication.md#sign-in-methods) has the
-details; without `publicURL` nothing of the session machinery runs:
-meshi sets and reads no cookie and makes no objects.
+People sign in as themselves: as local users with a password and a TOTP
+code, which a new release of the chart starts with, or through an identity
+provider (OpenID Connect, or GitHub over OAuth). Role bindings give them
+roles per namespace. Shared tokens, `admin` and `viewer`, are for scripts;
+an installation from before may have them alone. In auth mode `none` a proxy
+in front of meshi does the sign-in.
+[Sign-in methods](authentication.md#sign-in-methods) has the details;
+without `publicURL` nothing of the session machinery runs: meshi sets and
+reads no cookie and makes no objects.
 
 Without Kubernetes a new meshi begins with a person, a password and a TOTP
 code, and has no shared token ([the first start](#the-first-start-without-kubernetes)).
@@ -90,15 +91,21 @@ Every request under `/api/v1` authenticates, except the sign-in routes,
 `GET /api/v1/auth/methods` and `/api/v1/openapi.yaml`. Scripts send a
 bearer token (`Authorization: Bearer <token>`). There are two shared
 tokens, one per role, in files under `--tokens-dir` (`/etc/meshi/tokens`):
-`admin` and `viewer`. With `publicURL` set, people sign in instead, and
-the tokens stay for scripts and break-glass. Whoever has the `admin` token
-needs no password and no second factor.
+`admin` and `viewer`. They are for scripts and break-glass: a token has no
+name and no second factor, so whoever has the admin token can do what
+`admin` may, wherever they got it. Turn on none that nobody needs.
 
 ### Where they come from
 
-The chart creates the Secret `meshi-api-tokens` in `meshi-system`, with
+A new release of the chart has none, and accepts none, when the values say
+nothing of sign-in. With `api.auth.tokens.enabled: true`, in a release with
+the tokens alone ([which](helm.md#how-people-sign-in)), and in one whose
+values say themselves how people sign in (`api.auth.identityProviders`,
+`api.auth.local.enabled` or `api.auth.roleBindings`), the chart creates the
+Secret `meshi-api-tokens` in `meshi-system`, with
 a random token of 48 characters under `admin` and one under `viewer`,
-and mounts it at `/etc/meshi/tokens`. Read a token with:
+and mounts it at `/etc/meshi/tokens`. `api.auth.tokens.enabled: false` ends
+that: no token is accepted. Read a token with:
 
 ```console
 $ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
@@ -169,6 +176,13 @@ A token of your own you write into the file yourself.
 
 Rotate when someone who knew the token leaves, and when a token may
 have been exposed (pasted into a ticket, a terminal recording, a log).
+
+**`helm rollback` undoes a rotation.** A release's revisions hold the tokens
+of their time, so with Helm 3 the old token works again after a rollback to
+a revision from before the rotation, and a role that you turned off is on
+again. Helm 4 may end the rollback with a conflict on `meshi-api-tokens`
+instead. Look at the Secret after a rollback, and rotate again. `helm
+upgrade` always keeps what the Secret holds.
 
 ### Turning a role off
 

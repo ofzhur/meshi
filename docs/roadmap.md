@@ -29,7 +29,7 @@ wait for them:
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 23 of 27 [parts](#the-parts-in-order) done, the latest of them new servers that meshi moves into the rescue system by itself, accounts whose hosts are `Available` only while their servers wait in the rescue system, the clean shutdown of a server before it starts there, a server that waits there for its install, an install that starts from there, also one that keeps the data, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. PostgreSQL comes next |
-| [Two-factor sign-in from the start](#soon-two-factor-sign-in-from-the-start) | a new meshi asks for a person with a password and an app code instead of a shared token; can be turned off on purpose, and an update changes nobody's sign-in | in progress: the default of a new meshi without Kubernetes, and the question for a code before somebody is let in or gets a right; with the chart and clusterctl the default is still the shared tokens |
+| [Two-factor sign-in from the start](#soon-two-factor-sign-in-from-the-start) | a new meshi asks for a person with a password and an app code instead of a shared token; can be turned off on purpose, and an update changes nobody's sign-in | in progress: a new meshi starts with it, with the chart, with clusterctl and without Kubernetes, and asks for a code again before somebody is let in or gets a right; the UI does not say yet what an installation from before lacks |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -90,9 +90,10 @@ them. [Design](design.md) describes how.
   Connect provider), or as local users with a password and TOTP. Four
   roles (`viewer`, `operator`, `admin`, `user-admin`) are given per
   namespace by role bindings; sessions, lockout, throttles and an audit
-  log of sign-ins and changes come with it. Without `publicURL` meshi
-  works with the two shared tokens as before; a new one without Kubernetes
-  begins with [a person](install.md#the-first-sign-in)
+  log of sign-ins and changes come with it. A new meshi starts with it, [with
+  the chart](helm.md#how-people-sign-in) and [without
+  Kubernetes](install.md#the-first-sign-in); without `publicURL` meshi
+  works with the two shared tokens as before
   ([authentication](authentication.md), [security](security.md)).
 - **A web UI.** The hosts table with search, filters, sorting and bulk
   actions; the host page with hardware, addresses, provider details,
@@ -856,12 +857,11 @@ clusters](multi-cluster-inventory.md) would build on.
 
 ## Soon: two-factor sign-in from the start
 
-On Kubernetes a new meshi has two shared tokens, and people sign in as
-themselves once somebody has written the settings for it. Every new
-installation is to ask for a person from its first start, as one without
-Kubernetes does: a password, and a code of an authenticator app such as
-Google Authenticator. People of an identity provider need no code from
-meshi.
+An older meshi has two shared tokens, and people sign in as themselves once
+somebody has written the settings for it. A new installation asks for a
+person from its first start: a password, and a code of an authenticator app
+such as Google Authenticator. People of an identity provider need no code
+from meshi.
 
 **Built: fit to be the default.** Nobody locks themselves out, and nobody
 else gets in: the first administrator has role bindings of their own; a
@@ -879,17 +879,20 @@ factor off, or takes the tokens. An installation that is there stays as it
 is, and goes over with one line ([sign-in for
 people](install.md#sign-in-for-people)).
 
+**Built: the default on Kubernetes.** A new release of the chart makes
+`admin` with a one-time password, asks for an app code, and accepts no
+shared token; a value turns tokens on for scripts. With clusterctl one
+creates the settings in place of the tokens. An upgrade changes no
+installation that is there
+([how people sign in](helm.md#how-people-sign-in)).
+
 **Built: a code again** before somebody is let in or gets a right, so that
 a session somebody took makes no second administrator. People of a provider
 that tells of a second factor sign in there again; who has none that meshi
 can check goes on as before
 ([asking again](authentication.md#asking-again-for-the-second-factor)).
 
-What follows, in this order:
-
-1. **The default with the chart and clusterctl.** A setting turns it off, and
-   an installation that is there stays as it is.
-2. **The UI says what an existing installation lacks.**
+What follows: **the UI says what an existing installation lacks.**
 
 <a id="next-secrets-in-vault"></a>
 

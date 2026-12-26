@@ -366,6 +366,8 @@ your shell history:
 }
 ```
 
+With [a token for scripts](install.md#a-token-for-scripts) turned on:
+
 ```console
 $ TOKEN=$(kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d)
 $ kubectl -n meshi-system port-forward svc/meshi 8080:80 &

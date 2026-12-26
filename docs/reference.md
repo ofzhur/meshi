@@ -1623,7 +1623,9 @@ keeps it under 8 KiB. The API serves it as `GET
 meshi's sign-in configuration: one file, `apiVersion:
 auth.meshi.zhurko.de/v1alpha1`, `kind: AuthConfig`, named by
 `--auth-config`. The chart renders it from `api.auth` into the
-ConfigMap `<fullname>-auth`; `api.auth.existingConfigMap` names one of
+ConfigMap `<fullname>-auth`, where people sign in: in a new release
+([`api.auth.signIn`](helm.md#how-people-sign-in)), or with
+`api.auth.publicURL`; `api.auth.existingConfigMap` names one of
 yours instead, and the clusterctl components mount the optional
 ConfigMap `meshi-auth`. Without Kubernetes and without the flag there is no
 file: meshi has the few settings of [`--sign-in`](#flags) built in. meshi
@@ -1672,7 +1674,17 @@ Floors are checked only where they apply: the `local.*` floors with
 `local.enabled`, `users.inactiveAfter` and `sessions.idleTimeout` with
 `publicURL`. The chart's values have the same names under `api.auth`,
 but `allowedHosts` and `trustedProxies`, which are `api.allowedHosts`
-and `api.trustedProxies` and go to meshi as flags.
+and `api.trustedProxies` and go to meshi as flags. The defaults here are
+meshi's; with `api.auth.signIn: two-factor` or `password` the chart writes
+`publicURL`, `local.enabled: true` and `local.bootstrap.username: admin`
+where the values name none, and with `password` also
+`local.mfa.required: false` and a `local.password.minLength` of 15.
+
+The chart remembers how people sign in to a release:
+
+| Annotation | On | Value |
+|---|---|---|
+| `auth.meshi.zhurko.de/sign-in` | the Deployment, and the ConfigMap `<fullname>-auth` (in a release that goes over to people from the next upgrade on) | `two-factor`, `password` or `token`. An upgrade with `api.auth.signIn` empty goes by it. None: a release from before the value, which keeps the way it has, or one whose values the chart did not choose for |
 
 ### Identity providers in auth.yaml
 

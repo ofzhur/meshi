@@ -80,7 +80,8 @@ what it renders and why.
 - Kubernetes 1.31 or later, and the rights to install CRDs and RBAC
   (cluster-admin, or the namespaced rights of
   [Restricting meshi to namespaces](#restricting-meshi-to-namespaces)
-  plus CRDs).
+  plus CRDs, which are enough for a release with shared tokens: people's
+  sign-in, which a new release has, brings ClusterRoles).
 - Helm 3.8 or later (OCI charts); Helm 4 works too.
 - Outbound HTTPS from meshi's pod to the ISP APIs
   (`robot-ws.your-server.de`, `api.hetzner.cloud`) and to ump's storage
@@ -123,32 +124,58 @@ next section.
 
 ## Sign in
 
-The chart made the Secret `meshi-api-tokens` with a random token for
-each role: `admin` may do everything, `viewer` may only look. Read the
-admin token, forward a port to the Service and open the UI:
+meshi made the first administrator, `admin`, with a one-time password. Read
+it, forward a port to the Service and open the UI:
 
 ```console
-$ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
+$ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
 $ kubectl -n meshi-system port-forward svc/meshi 8080:80
 ```
 
-Browse to <http://localhost:8080> and paste the token. The same token
-works for the [REST API](api.md):
+Browse to <http://localhost:8080> and sign in as `admin`. At this first
+sign-in meshi has you scan a QR code with an authenticator app and choose a
+password of your own, and shows recovery codes once: keep them. The one-time
+password is valid for 24 hours; after that, see [Lost bootstrap
+password](authentication.md#lost-bootstrap-password). Forward to port 8080
+of your machine, as above: meshi's address is `http://localhost:8080`, and
+its sessions belong to it.
+
+Then add an account: [getting started](getting-started.md) walks
+through it, [ISP accounts](accounts.md) has the details per provider. Other
+people get users of their own under **Administration**.
+
+A release that Helm installs into a cluster [stays
+two-factor](helm.md#how-people-sign-in) at every upgrade. In some cases a
+new release has the shared token instead, and the notes after the install
+say so and what to set: an Ingress without TLS, `api.allowedHosts`, a
+Service that is not `ClusterIP`, accounts in meshi's own namespace, a tokens
+Secret of your own, users or a role binding of an earlier release, Argo CD
+and `helm template`.
+
+### A token for scripts
+
+A new release accepts no shared token. For a script, the
+[REST API](api.md) with curl, or break-glass, turn the tokens on:
+
+```console
+$ helm upgrade meshi oci://ghcr.io/ofzhur/charts/meshi -n meshi-system \
+    --reuse-values --set api.auth.tokens.enabled=true
+```
+
+The chart then makes the Secret `meshi-api-tokens` with a random token for
+each role: `admin` may do everything but manage users, `viewer` may only
+look.
 
 ```console
 $ TOKEN=$(kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d)
 $ curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/info
 ```
 
-Then add an account: [getting started](getting-started.md) walks
-through it, [ISP accounts](accounts.md) has the details per provider.
-[Security](security.md#api-tokens) explains rotating tokens and
-turning a role off; upgrades keep whatever the Secret holds.
-
-The shared tokens are for the quick start, scripts and break-glass.
-For people to sign in with their own accounts, through your company's
-identity provider or as local users with two-factor authentication, see
-[Production: sign-in for people](#production-sign-in-for-people).
+A script that installs the chart itself sets the same value at the install,
+or `api.auth.signIn: token` for the shared tokens and no people. A token
+has no name and no second factor: whoever holds it is `admin`, and the audit
+log says `token:admin`. [Security](security.md#api-tokens) explains rotating
+tokens and turning a role off; upgrades keep whatever the Secret holds.
 
 ## Values that matter
 
@@ -165,10 +192,11 @@ identity provider or as local users with two-factor authentication, see
 | `maxAutomaticOperationsPerAccount` | `2` | Hosts of an account meshi acquires by itself at once. |
 | `ump.storage` | ump's own, `https://ump.zhurko.de/dl` | Where meshi reads the published OS profiles: a mirror of ump's storage, for example ([OS profiles](profiles.md#the-storage)). |
 | `ump.rescueVersion` | the version this meshi was built with | The version of ump's rescue image an [install](hosts.md#installing-an-operating-system) loads from that storage; its installer must run detached. |
+| `api.auth.signIn` | `two-factor` for a new release | How people sign in: `two-factor`, `password` or `token`. Empty, an upgrade changes nothing ([the chart](helm.md#how-people-sign-in)). Write it down for Argo CD, Flux and `helm template`. |
 | `api.auth.mode` | `token` | `none` only behind an authenticating proxy ([below](#behind-an-authenticating-proxy)); the chart then wants `networkPolicy.apiFrom` or `api.auth.allowUnrestrictedNone`. |
-| `api.auth.existingSecret` | | Your own Secret with the keys `admin` and `viewer`, instead of the chart's. Needed where the chart is rendered without the cluster (`helm template`, Argo CD). |
-| `api.auth.publicURL` | | meshi's address in people's browsers; turns on sign-in sessions, identity providers and local users ([below](#production-sign-in-for-people)). |
-| `api.auth.tokens.enabled` | `true` | `false` turns the shared tokens off, once people can sign in. |
+| `api.auth.existingSecret` | | Your own Secret with the keys `admin` and `viewer`, instead of the chart's. Needed for shared tokens where the chart is rendered without the cluster (`helm template`, Argo CD). |
+| `api.auth.publicURL` | the Ingress' host with TLS, else `http://localhost:8080` | meshi's address in people's browsers ([below](#production-sign-in-for-people)). In a release with shared tokens alone it is empty, and turns on sign-in sessions, identity providers and local users. |
+| `api.auth.tokens.enabled` | off in a new release, unless its values say themselves how people sign in | `true` accepts [shared tokens](#a-token-for-scripts), `false` turns them off. |
 | `api.allowedHosts` | | Host names meshi answers besides the Service's names, `localhost`, the Ingress hosts and the host of `publicURL`; others get `421`. |
 | `api.trustedProxies` | | The Ingress controller's pods (CIDRs): meshi takes the client's address from their `X-Forwarded-For`, for the throttles and the audit log. |
 | `ingress.*` | off | An Ingress for the UI and the API ([below](#an-ingress)). |
@@ -186,12 +214,12 @@ chart's defaults pass the Pod Security Standard `restricted`.
 ## Exposing the UI
 
 The UI and the API are one HTTP port (the Service's port 80, the
-container's 8080). meshi serves plain HTTP; tokens, credentials and SSH
-keys travel in its requests, so it is reached only through TLS:
+container's 8080). meshi serves plain HTTP; passwords, tokens, credentials
+and SSH keys travel in its requests, so it is reached only through TLS:
 
 - **port-forward**, as above: through the Kubernetes API server's TLS.
-  Enough for a few operators (in token mode; see
-  [below](#behind-an-authenticating-proxy) for `none`).
+  Enough for a few operators (not in [mode
+  `none`](#behind-an-authenticating-proxy)).
 - **An Ingress** that terminates TLS.
 - **An authenticating proxy** (single sign-on) in front.
 
@@ -219,8 +247,17 @@ ingress:
       hosts: [meshi.example.com]
 ```
 
-Everyone who reaches the host sees the sign-in page; the tokens, or
-with sign-in sessions the role bindings, decide what they may do. The
+A new release with these values has `https://meshi.example.com` as its
+address, and people sign in there. With an upgrade of a new release that had
+no Ingress the address moves there, and a port-forward no longer takes
+people in. For a release that has its own `api.auth.publicURL`, change that.
+Without `ingress.tls` for the host there is nowhere to send a password: a new
+release has the shared tokens then, and one that is there stays at its
+address; the notes say so. Where TLS ends in front of the Ingress, set
+`api.auth.publicURL: https://meshi.example.com`.
+
+Everyone who reaches the host sees the sign-in page; the role bindings, or
+the tokens, decide what they may do. The
 chart adds the Ingress hosts to `--allowed-hosts`; a wildcard host it
 cannot add, so list the names people use in `api.allowedHosts`. Set
 `api.trustedProxies` to the Ingress controller's pod range, or every
@@ -320,10 +357,12 @@ reaches meshi, the token what they may do.
 
 ## Production: sign-in for people
 
-The shared tokens are one secret for everyone who holds them, and the
-audit log can only say `token:admin`. For people, turn on sign-in
-sessions: each person signs in with their own account, role bindings
-give roles per namespace, and the audit log names who did what.
+In a new release `admin` makes the other users in the UI, each with a
+password and an authenticator app: for a small team that is all it takes,
+with [an Ingress](#an-ingress) with TLS as the address. For people to sign in
+with your company's identity provider, name it in the values. Each person
+signs in with their own account, role bindings give roles per namespace, and
+the audit log names who did what.
 [Authentication](authentication.md) has the details and the set-up of
 each identity provider. In short:
 
@@ -338,7 +377,12 @@ each identity provider. In short:
    Microsoft Entra ID, GitLab, Okta, Keycloak, Auth0 or any OpenID
    Connect provider) with its client secret in a Secret in
    `meshi-system`, or [local users](authentication.md#local-users)
-   with passwords and TOTP, or both.
+   with passwords and TOTP, or both. A release that you install with
+   providers in the values has local users only when `api.auth.local.enabled`
+   or `api.auth.signIn: two-factor` asks for them. One that started with
+   people keeps its local users when a provider comes, whatever
+   `local.enabled` says ([a provider
+   alone](authentication.md#a-provider-alone)).
 4. **The first administrator**: a role binding in the values that
    gives a group of your provider `user-admin`, or a local bootstrap
    user ([The first administrator](authentication.md#the-first-administrator)).
@@ -407,7 +451,9 @@ open `https://meshi.example.com` and sign in. Then:
 - `api.auth.local.bootstrap.username`, if you used it, can stay or go:
   the first administrator has role bindings of their own
   ([what the name does later](authentication.md#the-first-administrator)).
-- Turn off the shared tokens you no longer need: the viewer token
+- Turn off the shared tokens you no longer need. With values like these,
+  which say themselves how people sign in, a new release accepts them too:
+  the chart makes the Secret `meshi-api-tokens`. The viewer token goes
   first ([Turning a role off](security.md#turning-a-role-off)); both
   with `api.auth.tokens.enabled: false`. Keep the admin token for
   scripts and break-glass if you like; it never manages users or
@@ -466,6 +512,13 @@ exist before the install. Leader election's Lease and events stay in
 `meshi-system`. `defaultNamespace` and every account from values must
 be among `watchNamespaces`; the chart refuses values that are not.
 
+People's sign-in adds three ClusterRoles, with which you let people manage
+meshi's users with kubectl ([Rights](helm.md#rights)), and to know whether a
+release is new the chart reads the ClusterRole `cluster-admin`. Whoever
+installs with rights for these namespaces, `meshi-system` and the CRDs only
+sets `api.auth.signIn: token`: without it Helm ends with an error and makes
+nothing. An upgrade needs no more rights than before.
+
 The hardened variant of one namespace watches only that one:
 
 ```yaml
@@ -481,6 +534,10 @@ namespace. The UI shows no namespaces, and an account created in
 another namespace with kubectl is not served.
 
 ## Upgrade
+
+An upgrade changes nothing about how people sign in, whatever the release
+is: shared tokens, local users, providers, an `auth.yaml` of your own
+([below](#upgrading-to-the-release-that-starts-with-people)).
 
 ```console
 $ helm upgrade meshi oci://ghcr.io/ofzhur/charts/meshi -n meshi-system --reuse-values
@@ -1046,10 +1103,44 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
 - **clusterctl**: `clusterctl upgrade apply` brings the CRDs of the new
   version with it ([clusterctl](#clusterctl)).
 
+### Upgrading to the release that starts with people
+
+A new release has a first administrator with a password and an app code, and
+accepts no shared token. **A release that is there keeps what it has**: its
+shared tokens and their Secret, its local users, its providers, its own
+`auth.yaml`. That is so with Helm, Flux, Argo CD and clusterctl, with
+`--reuse-values` or a values file, and after an upgrade that failed. The
+notes say how the release signs people in. `helm rollback` brings back what
+the release had at that revision, [the tokens of that
+time](security.md#rotating-a-token) included.
+
+- **Scripts that install the chart** and then read `meshi-api-tokens` add
+  one value to the install: `--set api.auth.tokens.enabled=true`, for a token
+  beside the people, or `--set api.auth.signIn=token`, for the tokens alone.
+  Scripts that only upgrade need nothing.
+- **To go over to people** with a release that has the tokens, set
+  `api.auth.signIn: two-factor` once. meshi makes `admin` with a one-time
+  password ([Sign in](#sign-in)), and the tokens go on working until you set
+  `api.auth.tokens.enabled: false`; with Argo CD and `helm template` those of
+  your own Secret do (`api.auth.existingSecret`). Before that, look at the
+  [cases](helm.md#how-people-sign-in) in which people need an address or a
+  namespace first.
+- **To go back**, set `api.auth.signIn: token`. `helm rollback` does it too,
+  but with the tokens as they were: rotate them again if you had.
+- **An older version of the chart** (v0.1.0-rc.5) does not know
+  `api.auth.signIn` and refuses it. Take it out of your values file and pass
+  that file: `helm upgrade ... --version 0.1.0-rc.5 --reset-values -f
+  meshi-values.yaml`. `--reuse-values` is refused in any case, as Helm brings
+  this chart's defaults along. The older chart then sets up the shared
+  tokens. To keep the people beside them, write `api.auth.publicURL` and
+  `api.auth.local.enabled: true` down.
+- **Argo CD and `helm template`** render without the cluster: an application
+  without the value has the shared tokens, as before.
+
 ### Upgrading to the release with sign-in
 
-With the chart's defaults and without `publicURL`, meshi works as
-before: shared tokens, no cookies, no sessions. A few things changed for
+A release that has the shared tokens alone works as before: no cookies, no
+sessions. A few things changed for
 everyone:
 
 - **Tokens of fewer than 32 characters stop working.** meshi turns the
@@ -1080,8 +1171,8 @@ everyone:
 $ helm uninstall meshi -n meshi-system
 ```
 
-This removes meshi, its RBAC, its Service, the tokens Secret and the
-chart's ConfigMap `meshi-auth`. It **keeps**:
+This removes meshi, its RBAC, its Service, the tokens Secret if there is
+one, and the chart's ConfigMap `meshi-auth`. It **keeps**:
 
 - the CRDs (`crds.keep`), and so every `MeshiAccount` and `MeshiHost`
   with the operators' labels, descriptions and maintenance flags, every
@@ -1094,10 +1185,14 @@ chart's ConfigMap `meshi-auth`. It **keeps**:
   namespaces;
 - accounts from values that have `keep: true`.
 
-Your servers at the ISPs are not touched either way. To remove
-everything:
+Your servers at the ISPs are not touched either way.
+
+To remove everything, delete the users first, while meshi still runs, and
+uninstall it then:
 
 ```console
+$ kubectl -n meshi-system delete muser,mrb --all
+$ helm uninstall meshi -n meshi-system
 $ kubectl delete macct --all -A        # the hosts go with their accounts
 $ kubectl delete crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io meshihostdisks.infrastructure.cluster.x-k8s.io meshiosprofiles.infrastructure.cluster.x-k8s.io
 $ kubectl delete crd meshiusers.auth.meshi.zhurko.de meshirolebindings.auth.meshi.zhurko.de meshisessions.auth.meshi.zhurko.de
@@ -1105,13 +1200,58 @@ $ kubectl delete namespace meshi-system
 ```
 
 Deleting the CRDs first deletes every account, host and OS profile at
-once. Local
-users carry the finalizer `auth.meshi.zhurko.de/credentials`, which
-meshi removes once it deleted their Secrets. Without meshi running,
-deleting them waits; delete the users before you uninstall, or remove
-the finalizer yourself ([A user that cannot be
-deleted](authentication.md#a-user-that-cannot-be-deleted)). Deleting
-the namespace deletes the Secrets.
+once. Deleting the namespace deletes the Secrets.
+
+The users come first because local users carry the finalizer
+`auth.meshi.zhurko.de/credentials`, which meshi removes once it deleted their
+Secrets. Without a meshi that signs people in, deleting them waits, and with
+them their CRD and the namespace. If that is where you are, with meshi
+uninstalled already or with shared tokens alone, take the finalizers away
+yourself, and the commands that wait go on:
+
+```console
+$ for user in $(kubectl -n meshi-system get muser -o name); do
+    kubectl -n meshi-system patch "$user" --type merge -p '{"metadata":{"finalizers":null}}'
+  done
+```
+
+### Installing again
+
+The people that an uninstall kept are there again after the next install into
+the same namespace, with their passwords, their authenticator apps and their
+roles, and meshi makes nobody new. The chart cannot know whether you still
+can sign in as one of them. So without `api.auth.signIn` that install has the
+shared tokens, and its notes say so. When you can sign in, say it:
+
+```console
+$ helm install meshi oci://ghcr.io/ofzhur/charts/meshi -n meshi-system \
+    --set api.auth.signIn=two-factor
+```
+
+When nobody can, turn people's sign-in on all the same: with the shared
+tokens alone meshi neither resets nor deletes a local user. The tokens go on
+working.
+
+```console
+$ helm upgrade meshi oci://ghcr.io/ofzhur/charts/meshi -n meshi-system \
+    --reuse-values --set api.auth.signIn=two-factor
+```
+
+Then either [reset a user](authentication.md#resets), or start with a new
+`admin`: delete the users and the role bindings, and restart meshi, which
+looks once after its start whether it has to make somebody.
+
+```console
+$ kubectl -n meshi-system delete muser,mrb --all
+$ kubectl -n meshi-system rollout restart deploy/meshi
+```
+
+A role binding counts without its user as well. meshi makes no `admin`
+beside one that gives `user-admin`, whether an earlier release left it or you
+applied it before the install, so such an install has the shared tokens too.
+Delete the binding (`kubectl -n meshi-system get mrb`), then set
+`api.auth.signIn: two-factor`. The bindings that meshi made for an `admin`
+who is gone do not count.
 
 ## clusterctl
 
@@ -1144,9 +1284,36 @@ with its defaults. `--target-namespace` puts them into another
 namespace. clusterctl upgrades and deletes the provider as any other
 (`clusterctl upgrade apply`, `clusterctl delete --infrastructure meshi`).
 
-The components carry no tokens (a published file must not hold tokens
-everyone knows): meshi refuses every API request until the Secret
-`meshi-api-tokens` exists. Create it once:
+The components say nothing of how people sign in: a published file must not
+hold a password or a token, which everyone would know, and it cannot know
+your address. meshi refuses every API request until you say it, once, with
+the ConfigMap `meshi-auth`. For people with a password and an app code,
+through a port-forward:
+
+```console
+$ kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: meshi-auth
+  namespace: meshi-system
+data:
+  auth.yaml: |
+    apiVersion: auth.meshi.zhurko.de/v1alpha1
+    kind: AuthConfig
+    publicURL: http://localhost:8080
+    local:
+      enabled: true
+      bootstrap:
+        username: admin
+EOF
+```
+
+meshi reads it within a minute or two, without a restart, and makes `admin`
+with a one-time password: [sign in](#sign-in) as after an install with Helm.
+
+For scripts, or for the shared tokens in place of people, create the Secret
+`meshi-api-tokens`, with the ConfigMap or without:
 
 ```console
 $ kubectl -n meshi-system create secret generic meshi-api-tokens \
@@ -1169,12 +1336,13 @@ $ kubectl -n meshi-system patch deployment meshi --type=json \
 `clusterctl upgrade apply` puts the Deployment back as the release has
 it, so patch it again after an upgrade.
 
-Sign-in takes no clusterctl variables either. The components mount the
-ConfigMap `meshi-auth` (key `auth.yaml`) as optional, and the Role
+Sign-in takes no clusterctl variables. The components mount the
+ConfigMap `meshi-auth` (key `auth.yaml`) and the Secret `meshi-api-tokens`
+as optional, and the Role
 `meshi-auth` gives meshi its rights in `meshi-system` for users,
-bindings, sessions and sign-in Secrets. Until the ConfigMap exists,
-meshi takes shared tokens only. To turn sign-in on, create it with an
-`auth.yaml` ([Cluster API](cluster-api.md#sign-in-with-clusterctl)).
+bindings, sessions and sign-in Secrets. `clusterctl upgrade apply` leaves
+both as you made them. [Cluster API](cluster-api.md#sign-in-with-clusterctl)
+has an `auth.yaml` for an identity provider.
 For anything beyond the defaults (an Ingress, namespaces, resources,
 CA bundles of identity providers), install with Helm instead; a
 provider is installed one way, not both.

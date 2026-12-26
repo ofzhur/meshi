@@ -27,7 +27,7 @@ npm run dev        # the UI on :5173, /api, /auth/ and /healthz proxied to :8080
 
 `MESHI_API=http://host:port npm run dev` proxies to another API.
 
-`make dev` serves the shared tokens only, as a quick start with Helm does; the
+`make dev` serves the shared tokens only, as `api.auth.signIn: token` does; the
 banner prints them. For sign-in sessions (local users with two-factor
 authentication, fake identity providers, role bindings), run
 `make -C .. dev-auth`. Sessions belong to the dev server's `publicURL`,
@@ -127,7 +127,7 @@ logins in `e2e/env.ts`; each of its tests puts their hosts back.
 open the pages in a window of 390 pixels: none may scroll sideways, only a
 table in it. Add a new page there.
 
-That is the `token` suite, meshi as a quick start runs it. `E2E_SUITE`
+That is the `token` suite, meshi with the shared tokens alone. `E2E_SUITE`
 picks another:
 
 ```sh

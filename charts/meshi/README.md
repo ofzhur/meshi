@@ -16,8 +16,8 @@ CAPSHI, the Cluster API infrastructure provider meshi: an inventory of the serve
 The chart installs meshi (the controllers, the inventory API and the web
 UI, one binary), its CRDs `MeshiAccount`, `MeshiHost`, `MeshiHostDisks`
 and `MeshiOSProfile` and the sign-in CRDs `MeshiUser`, `MeshiRoleBinding`
-and `MeshiSession`, RBAC, a Service and the Secret with the API tokens. Step 1 of CAPSHI is the inventory;
-provisioning hosts into clusters comes with step 2.
+and `MeshiSession`, RBAC, a Service and the settings of sign-in. Step 1 of
+CAPSHI is the inventory; provisioning hosts into clusters comes with step 2.
 
 ## Requirements
 
@@ -33,16 +33,22 @@ $ helm install meshi oci://ghcr.io/ofzhur/charts/meshi \
 From a checkout of the repository: `helm install meshi charts/meshi
 --namespace meshi-system --create-namespace`.
 
-Read the admin token and open the UI:
+Read the one-time password of the first administrator `admin`, and open the
+UI:
 
 ```console
-$ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
+$ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
 $ kubectl -n meshi-system port-forward svc/meshi 8080:80
 ```
 
-and browse to <http://localhost:8080>.
+Browse to <http://localhost:8080> and sign in as `admin` with that password.
+meshi asks for a password of your own and sets up an authenticator app.
 [Installation](../../docs/install.md) covers upgrades, uninstalling,
 exposing the UI and clusterctl.
+
+A script that installs the chart and works with the shared token `admin`
+sets one value: `api.auth.tokens.enabled: true` for a token beside the
+people, or `api.auth.signIn: token` for the shared tokens alone.
 
 ## What to know
 
@@ -50,23 +56,42 @@ exposing the UI and clusterctl.
   They are kept when the release is uninstalled (`crds.keep`): deleting
   them deletes every account, host and OS profile of your own.
   `crds.install: false` leaves them to you (`files/crds/`).
-- **API tokens.** The chart creates `<fullname>-api-tokens` with a random
-  token for the roles `admin` and `viewer`, and keeps it exactly as it is
-  across upgrades: rotated tokens stay, and a role turned off by emptying
-  or removing its key stays off. Where the chart
-  is rendered without access to the cluster (`helm template`, Argo CD),
-  it cannot look the Secret up and would make new tokens on every render:
-  create the Secret yourself and name it in `api.auth.existingSecret`.
-  meshi refuses tokens shorter than 32 characters.
+- **How people sign in** is `api.auth.signIn`. A new release has
+  `two-factor`: local users with a password and a code from an authenticator
+  app, the first administrator `admin` with a one-time password, and no
+  shared token. `password` leaves the code out, and `token` is the shared
+  tokens. With the value empty an upgrade changes nothing: a release from
+  before this value keeps its tokens, its users and its providers, and a new
+  one keeps what it started with (the annotation
+  `auth.meshi.zhurko.de/sign-in` of the Deployment says it). An empty value
+  is `token` where the chart cannot know whether the release is new (`helm
+  template`, a client's dry run, Argo CD, users of an earlier release), where
+  a role binding without users gives `user-admin`, as meshi makes no
+  administrator beside it, and where sign-in needs more from you: an Ingress
+  without TLS, `api.allowedHosts`, a Service that is not `ClusterIP`, accounts
+  in the release's own namespace, `api.auth.existingSecret`. NOTES says why,
+  and what to set. Where Helm runs without the cluster, write the value down.
+- **The address** people open is `api.auth.publicURL`. For `two-factor` and
+  `password` the chart finds it: `https://` and the Ingress' first host when
+  `ingress.tls` names it, else `http://localhost:8080`, for a port-forward.
+- **API tokens.** Where shared tokens are on, the chart creates
+  `<fullname>-api-tokens` with a random token for the roles `admin` and
+  `viewer`, and keeps it exactly as it is across upgrades: rotated tokens
+  stay, and a role turned off by emptying or removing its key stays off.
+  Where the chart is rendered without access to the cluster (`helm
+  template`, Argo CD), it cannot look the Secret up and would make new tokens
+  on every render: create the Secret yourself and name it in
+  `api.auth.existingSecret`. meshi refuses tokens shorter than 32
+  characters. A release that goes from the tokens to `two-factor` keeps them,
+  for scripts, until `api.auth.tokens.enabled` is `false`.
 - **Sign-in** with identity providers (Google, GitHub, Entra ID, GitLab,
-  Okta, Keycloak, any OIDC provider) or local users comes with
-  `api.auth.publicURL`, the URL people open meshi at. The chart then
-  renders the ConfigMap `<fullname>-auth` (`auth.yaml`) and the Role
-  `<fullname>-auth` (meshi's users, role bindings, sessions and sign-in
-  Secrets in its namespace), and the ClusterRoles
-  `<fullname>-auth-admin`, `-viewer` and `-binding-editor` to give
-  people. Without `publicURL` there is none of that: shared tokens
-  only, as before. Each provider's client secret is a Secret you create
+  Okta, Keycloak, any OIDC provider) comes with `api.auth.publicURL` too.
+  With people the chart renders the ConfigMap `<fullname>-auth`
+  (`auth.yaml`) and the Role `<fullname>-auth` (meshi's users, role
+  bindings, sessions and sign-in Secrets in its namespace), and the
+  ClusterRoles `<fullname>-auth-admin`, `-viewer` and `-binding-editor` to
+  give people. With shared tokens alone there is none of that. Each
+  provider's client secret is a Secret you create
   (`clientSecretRef`). The chart refuses a provider anyone with an
   account there could sign in with (no allowed groups, domains or
   organizations), sign-in without `publicURL`, and accounts in the
@@ -159,6 +184,22 @@ ingress:
       hosts: [meshi.example.com]
 ```
 
+A release that has people and no `api.auth.publicURL` takes
+`https://meshi.example.com` as its address with these values: a new one, and
+one that is there and had no Ingress so far. One with a `publicURL` of its
+own stays at that address: change it. One with shared tokens keeps them.
+
+For Argo CD, or `helm template`, where the chart cannot ask the cluster: the
+way of signing in, written down. meshi makes `admin` and its one-time
+password itself, so nothing secret is in the values:
+
+```yaml
+api:
+  auth:
+    signIn: two-factor
+    publicURL: https://meshi.example.com
+```
+
 Watching two namespaces, with Roles there instead of a ClusterRole, two
 replicas and a disruption budget:
 
@@ -224,26 +265,23 @@ api:
             name: 7d2e9a40-1c6b-4f0e-8a5d-3b9c2e1f6a74
 ```
 
-Local users, first signed in as a bootstrap user through a port-forward
-(`kubectl -n meshi-system port-forward svc/meshi 8080:80`), without
-shared tokens:
+Local users with a first administrator of another name, and a shared token
+for scripts:
 
 ```yaml
-defaultNamespace: infra
 api:
   auth:
-    publicURL: http://127.0.0.1:8080
+    signIn: two-factor
     tokens:
-      enabled: false
-    local:
       enabled: true
+    local:
       bootstrap:
-        username: admin
+        username: alice
 ```
 
-The bootstrap user's one-time password is in the Secret
-`meshi-auth-bootstrap`; it makes the other users and their role
-bindings in the UI.
+The first administrator's one-time password is in the Secret
+`meshi-auth-bootstrap`; they make the other users and their role bindings in
+the UI.
 
 `ci/*-values.yaml` hold the value sets CI renders and validates.
 
@@ -275,12 +313,13 @@ bindings in the UI.
 | api.allowedHosts | list | `[]` | Host names the API answers (`--allowed-hosts`), besides the ones the chart adds: the Service's names, `localhost`, `127.0.0.1`, `::1`, the Ingress hosts and the host of `api.auth.publicURL`. A request for another host gets `421`. Host names and IP addresses, without scheme, port or path. |
 | api.trustedProxies | list | `[]` | Proxies in front of meshi (CIDRs or addresses, `--trusted-proxies`), such as the Ingress controller's pods: meshi takes the client's address from their `X-Forwarded-For`, for the audit log and the throttles. Empty: every client is the proxy's address. |
 | api.auth.mode | string | `"token"` | `token`: every request authenticates: shared bearer tokens of the roles `admin` and `viewer`, and sign-in sessions when `publicURL` is set (`--auth-mode token`). `none`: no authentication, every request is admin's (`--auth-mode none`): only behind an authenticating proxy that nothing can go around (see `networkPolicy.apiFrom`). |
-| api.auth.existingSecret | string | `""` | An existing Secret, in the release's namespace, holding the tokens under the keys `admin` and `viewer` (an empty or missing key turns that role off; a token shorter than 32 characters is refused). Empty: the chart creates `<fullname>-api-tokens` with a random token per role and keeps them across upgrades. Set it when the chart is rendered without access to the cluster (`helm template`, Argo CD), where kept tokens cannot be looked up. |
+| api.auth.signIn | string | `""` | How people sign in. `two-factor`: with a name, a password and a code from an authenticator app; meshi makes the first administrator `admin` with a one-time password, and no shared token is accepted unless `tokens.enabled` asks for one. `password`: the same without the code, and with passwords of at least 15 characters. `token`: with the shared tokens, and with what `publicURL`, `local` and `identityProviders` say. Empty: `two-factor` for a new release, else as the release has it; an upgrade never changes it by itself. Where the chart cannot know (`helm template`, Argo CD) or sign-in for people needs more (an Ingress without TLS, `api.allowedHosts`, a Service that is not `ClusterIP`, accounts in the release's own namespace, `existingSecret`), empty is `token`, and NOTES says what to set (docs/helm.md#how-people-sign-in). |
+| api.auth.existingSecret | string | `""` | An existing Secret, in the release's namespace, holding the tokens under the keys `admin` and `viewer` (an empty or missing key turns that role off; a token shorter than 32 characters is refused). Empty: the chart creates `<fullname>-api-tokens` with a random token per role, where tokens are accepted, and keeps them across upgrades. Set it when the chart is rendered without access to the cluster (`helm template`, Argo CD) and tokens are wanted: kept tokens cannot be looked up there. |
 | api.auth.allowUnrestrictedNone | bool | `false` | With `mode` `none`, render even without a NetworkPolicy that lets only your proxy reach meshi's API port (`networkPolicy.enabled` and `networkPolicy.apiFrom`); the chart refuses that otherwise. Without one, every pod in the cluster can call meshi as admin: set it only when something else limits who reaches meshi (a service mesh's policy). |
 | api.auth.proxyUserHeader | string | `""` | With `mode` `none`: the request header in which the proxy names the person (`X-Auth-Request-Email` from oauth2-proxy), for the audit log (`--proxy-user-header`). It gives no role. meshi reads it only from `api.trustedProxies`, which must be set; refused with `allowUnrestrictedNone`. |
-| api.auth.tokens.enabled | bool | `true` | Mount the shared tokens `admin` and `viewer`. false: no shared tokens (`--tokens-dir=`); then `publicURL` and a provider or local users are needed. |
+| api.auth.tokens.enabled | bool | true; for `signIn` `two-factor` and `password` as the release has it | Accept the shared tokens `admin` and `viewer`. false: none (`--tokens-dir=`); then `signIn: two-factor`, or `publicURL` and a provider or local users are needed. Empty (`""`): true, but with `signIn` `two-factor` or `password` only the tokens that the release accepts already, or those of `existingSecret`. true makes tokens in such a release too, for scripts. `null` is false. |
 | api.auth.tokens.uiSignIn | bool | `true` | Show the token field on the sign-in page when sessions are on. Tokens work as bearer tokens for scripts either way. |
-| api.auth.publicURL | string | `""` | meshi's address in people's browsers, such as `https://meshi.example.com` (plain `http://` only on `localhost`, `127.0.0.1` or `[::1]`, for a port-forward). Turns on sign-in sessions; needed for identity providers and local users. The chart then renders `auth.yaml` from the values below into the ConfigMap `<fullname>-auth`. Empty: shared tokens only, as in the quick start. |
+| api.auth.publicURL | string | `""` | meshi's address in people's browsers, such as `https://meshi.example.com` (plain `http://` only on `localhost`, `127.0.0.1` or `[::1]`, for a port-forward). Turns on sign-in sessions; needed for identity providers and local users. The chart then renders `auth.yaml` from the values below into the ConfigMap `<fullname>-auth`. Empty: with `signIn` `two-factor` or `password`, `https://` and the Ingress' first host when `ingress.tls` names it, else `http://localhost:8080` for a port-forward; otherwise shared tokens only. |
 | api.auth.existingConfigMap | string | `""` | A ConfigMap in the release's namespace with the key `auth.yaml` (an AuthConfig, docs/authentication.md) to use instead of the one the chart renders; `publicURL` and everything below are then left to that file. Mounted as optional: until it exists, shared tokens only. |
 | api.auth.sessions.idleTimeout | string | `"15m"` | Sign out after this long without activity (1m-8h; PCI DSS 8.2.8 asks for 15m at most). |
 | api.auth.sessions.absoluteTimeout | string | `"8h"` | Sign out this long after signing in, active or not (15m-24h). |
@@ -289,10 +328,10 @@ bindings in the UI.
 | api.auth.sessions.codeValidFor | string | `"15m"` | How long a code from the authenticator app counts after it was typed (15m-1h). For what lets somebody in or gives a right meshi asks for a new one after that. |
 | api.auth.users.inactiveAfter | string | `"2160h"` | Deactivate users without a sign-in for this long (7 to 365 days, or 0s for never; PCI DSS 8.2.6 asks for 90 days at most). |
 | api.auth.throttle.failuresPerAddress | int | `30` | Failed authentications per client address in 10 minutes (5-1000); more get `429`. |
-| api.auth.local.enabled | bool | `false` | Local users, with passwords and TOTP, managed in the UI. |
-| api.auth.local.bootstrap.username | string | `""` | Create this user as the first administrator (`user-admin` and `admin` in all namespaces), with a one-time password in the Secret `meshi-auth-bootstrap`, on a fresh installation (no local user, and no role binding that gives `access.manage`), such as `admin`. meshi gives the user role bindings of their own: after that the name does nothing, and removing or changing it takes no role away. |
-| api.auth.local.mfa.required | bool | `true` | Require TOTP for local users (PCI DSS 8.4). |
-| api.auth.local.password.minLength | int | `12` | The shortest password (8-64; 12 with MFA, 15 without, as the floors). |
+| api.auth.local.enabled | bool | `false` | Local users, with passwords and TOTP, managed in the UI. With `signIn` `two-factor` or `password`, which a new release keeps, they are on whatever this says: for an identity provider alone set `signIn: token` and `tokens.enabled: false`. |
+| api.auth.local.bootstrap.username | string | `""` | Create this user as the first administrator (`user-admin` and `admin` in all namespaces), with a one-time password in the Secret `meshi-auth-bootstrap`, on a fresh installation (no local user, and no role binding that gives `access.manage`), such as `admin`, which it is when empty with `signIn` `two-factor` or `password`. meshi gives the user role bindings of their own: after that the name does nothing, and removing or changing it takes no role away. |
+| api.auth.local.mfa.required | bool | `true` | Require TOTP for local users (PCI DSS 8.4). `signIn: password` turns it off; false is refused with `signIn: two-factor`, which a new release has. |
+| api.auth.local.password.minLength | int | `12` | The shortest password (8-64; 12 with MFA, 15 without, as the floors). With `signIn` and without MFA, 12 becomes 15. |
 | api.auth.local.password.maxLength | int | `128` | The longest password (64-1024). |
 | api.auth.local.password.composition | string | `"letters-and-digits"` | `letters-and-digits` (PCI DSS 8.3.6) or `none` (NIST SP 800-63B: the length alone). |
 | api.auth.local.password.history | int | `4` | Earlier passwords a new one may not repeat (0-24). |
