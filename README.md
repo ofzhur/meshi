@@ -69,7 +69,10 @@ start](#quick-start) begins with the choice.
   passes or somebody accepts it. The servers an account has when you add
   it are yours to look at first: meshi logs in to none of them before
   somebody asks for it. A server it cannot log in to it looks
-  at in the ISP's rescue system, when somebody asks for that.
+  at in the ISP's rescue system, when somebody asks for that. An account
+  can want more, and one that you add in the UI does unless you untick it:
+  its hosts are `Available` only while their servers wait in that rescue
+  system, ready for an install. meshi moves a server back there that restarts.
 - **Leaves servers alone.** Mark a server that is in use, with a note
   that says why: its host is `Held`, and no cluster can claim it, until
   somebody with the permission releases it.
@@ -384,9 +387,11 @@ cloud-main-100002    worker-01   cloud-main   203.0.113.12   ccx33       nbg1   
 robot-main-2345678   worker-07   robot-main   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   1m
 ```
 
-The hosts of an account added in the UI stay `Pending` until meshi
-could log in to their servers: put the account's public key on them, or
-see the [other ways](docs/accounts.md#from-a-new-account-to-available-hosts).
+The hosts of an account added in the UI stay `Pending` until somebody made their
+servers ready for an install: each one then waits in the ISP's rescue system, and its old
+system is stopped. Leave the servers alone that are in use. An account can also do
+without that ([from a new account to Available
+hosts](docs/accounts.md#from-a-new-account-to-available-hosts)).
 
 [Getting started](docs/getting-started.md) walks through this step by
 step; [Cluster API](docs/cluster-api.md) does the same with clusterctl

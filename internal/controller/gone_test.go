@@ -54,7 +54,7 @@ func TestSyncOfDeletedAccount(t *testing.T) {
 		{name: "and made again before its status is written", hook: beforeAccountStatus, again: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.database && !testenv.OnSQLite() {
+			if tc.database && !testenv.OnDatabase() {
 				t.Skip("only the database refuses a host whose owner's uid is gone")
 			}
 			ctx := context.Background()
@@ -109,7 +109,7 @@ func TestSyncOfDeletedAccount(t *testing.T) {
 					t.Errorf("the sync of a deleted account recorded %q", e)
 				}
 			}
-			if testenv.OnSQLite() {
+			if testenv.OnDatabase() {
 				if hosts, err := s.hosts(ns, "robot-main"); err != nil || len(hosts) > 0 {
 					t.Errorf("a deleted account has %d hosts (%v), want none", len(hosts), err)
 				}

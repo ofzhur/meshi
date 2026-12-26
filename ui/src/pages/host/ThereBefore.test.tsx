@@ -5,8 +5,9 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { AccountInspection, HostDetail } from '../../api/types';
-import { FAKE_KEYS, ONE_STEP } from '../../test/fixtures';
+import { acquisitionSetting, FAKE_KEYS, ONE_STEP } from '../../test/fixtures';
 import { createMockState, mutations, syncAcquisition, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
+import { decideToKeep } from '../../test/mockDisks';
 import { renderApp } from '../../test/render';
 
 // worker-07: Robot, its account has an SSH key.
@@ -214,6 +215,62 @@ describe('a server that was there before', () => {
   });
 });
 
+describe('a server that was there before, in an account that requires the rescue system', () => {
+  /** As thereBefore, where the account wants its servers in the rescue system. */
+  function wanted(name: string, change: Partial<HostDetail> = {}): MockState {
+    const state = thereBefore(name, change);
+    const h = hostIn(state, name);
+    const a = state.accounts.find((x) => x.name === h.account)!;
+    a.acquisition = acquisitionSetting({ enabled: true, enabledSince: '2026-12-10T10:00:00Z' }, { required: true });
+    syncAcquisition(state, 'default', h.account);
+    return state;
+  }
+
+  it('is looked at first there too, in the system it runs', async () => {
+    await openHost(ROBOT, { state: wanted(ROBOT) });
+    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^look at it first$/);
+    expect(step().getAllByRole('button').map((b) => b.textContent)).toEqual(['Inspect', 'Leave alone…']);
+  });
+
+  it('is made ready or left alone after the look: being taken is not enough', async () => {
+    const state = wanted(ROBOT);
+    Object.assign(hostIn(state, ROBOT), lookedAt(hostIn(state, ROBOT)));
+    const { user } = await openHost(ROBOT, { state });
+    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^looked at: make it ready or leave it alone$/);
+    expect(screen.getByTestId('next-step')).toHaveTextContent('meshi has it shut down and starts it there. Whatever runs on it stops, and its disks stay as they are.');
+    expect(step().getAllByRole('button').map((b) => b.textContent)).toEqual(['Make ready for an install…', 'Leave alone…']);
+    await waitFor(() => expect(step().getByRole('button', { name: 'Make ready for an install…' })).toBeEnabled());
+    await user.click(step().getByRole('button', { name: 'Make ready for an install…' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Make worker-07 ready for an install?' }));
+    await user.type(dialog.getByRole('textbox'), ROBOT);
+    await user.click(dialog.getByRole('button', { name: 'Make ready' }));
+    await waitFor(() => expect(mutations(state)[0]?.body).toEqual({ action: 'acquire-rescue', confirm: ROBOT, params: { then: 'wait' } }));
+  });
+
+  it('is made ready also where its data is to be kept: the dialog says when an install can start there', async () => {
+    const state = wanted(ROBOT);
+    const h = hostIn(state, ROBOT);
+    decideToKeep(state, h);
+    Object.assign(h, lookedAt(h));
+    const { user } = await openHost(ROBOT, { state });
+    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^looked at: make it ready or leave it alone$/);
+    expect(screen.getByTestId('next-step')).toHaveTextContent('meshi has it shut down');
+    expect(step().getAllByRole('button').map((b) => b.textContent)).toEqual(['Make ready for an install…', 'Leave alone…']);
+    await waitFor(() => expect(step().getByRole('button', { name: 'Make ready for an install…' })).toBeEnabled());
+    await user.click(step().getByRole('button', { name: 'Make ready for an install…' }));
+    expect(within(screen.getByRole('dialog', { name: 'Make worker-07 ready for an install?' })).getByTestId('then-decide')).toHaveTextContent(
+      'Its data is to be kept. Once it is acquired or accepted, it can be installed as it is, without a move to the rescue system. After the move an install can start from the rescue system, if the server shuts down for it.',
+    );
+  });
+
+  it('can only be left alone without an IPv4 address: accepting it leads nowhere', async () => {
+    await openHost(CLOUD, { state: wanted(CLOUD, { ipv4: '' }) });
+    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^cannot wait in the rescue system$/);
+    expect(screen.getByTestId('next-step')).toHaveTextContent('this one is never Available while its account requires that: leave it alone.');
+    expect(step().getAllByRole('button').map((b) => b.textContent)).toEqual(['Leave alone…']);
+  });
+});
+
 describe('a refused inspection', () => {
   it("offers the account's key line, a login of the server's own, and the rescue system", async () => {
     const { user, state } = await openHost(ROBOT, { state: thereBefore(ROBOT, refused()) });
@@ -230,7 +287,7 @@ describe('a refused inspection', () => {
     const dialog = within(screen.getByRole('dialog', { name: 'Acquire worker-07 through the rescue system?' }));
     await user.type(dialog.getByRole('textbox'), ROBOT);
     await user.click(dialog.getByRole('button', { name: 'Acquire through rescue' }));
-    await waitFor(() => expect(mutations(state)[0]?.body).toEqual({ action: 'acquire-rescue', confirm: ROBOT }));
+    await waitFor(() => expect(mutations(state)[0]?.body).toEqual({ action: 'acquire-rescue', confirm: ROBOT, params: { then: 'back' } }));
   });
 
   it.each<[string, Partial<AccountInspection>, string, string | null]>([

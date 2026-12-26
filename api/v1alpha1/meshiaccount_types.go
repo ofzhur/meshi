@@ -131,8 +131,9 @@ type InspectionSpec struct {
 	// connection gets the password. Off: such a server gets no password
 	// (the key, when there is one, is still tried). It also lets meshi
 	// trust the first host key a rescue system of Hetzner Cloud shows,
-	// which Hetzner Cloud does not report: acquire-rescue needs it there,
-	// and sends no password.
+	// which Hetzner Cloud does not report: acquire-rescue and install need
+	// it there, and send no password. The setting
+	// rescue.trustFirstHostKey of spec.acquisition allows that alone.
 	// +optional
 	PasswordToNewHostKey bool `json:"passwordToNewHostKey,omitempty"`
 

@@ -205,7 +205,7 @@ func (s *Service) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		out = errorDetail{Code: codeInternal, Message: "the request failed; the log has the details" + refSuffix(o.RequestID)}
 		if inprocess.IsFailure(err) {
 			status = http.StatusServiceUnavailable
-			out = errorDetail{Code: codeUnavailable, Message: inprocess.UnavailableMessage + refSuffix(o.RequestID)}
+			out = errorDetail{Code: codeUnavailable, Message: inprocess.FailureMessage(err) + refSuffix(o.RequestID)}
 		}
 	}
 	if out.Message == "" {

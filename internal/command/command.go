@@ -63,7 +63,10 @@ type Env struct {
 	Now func() time.Time
 
 	// File is the database's file, for the commands that use no object.
-	File *sqlstore.File
+	// Options are what such a command opens it with; the name of the key file
+	// is not in them.
+	File    *sqlstore.File
+	Options sqlstore.Options
 
 	// Store is the open database. Reader and Client reach the objects in
 	// it: Reader reads past every cache, and the writes of Client are in
@@ -128,8 +131,10 @@ type Answer struct {
 	Output string `json:"output,omitempty"`
 	Notes  string `json:"notes,omitempty"`
 	// Question says what cannot be undone. Nothing has changed, and the
-	// same Call with Yes does it.
+	// same Call with Yes does it. Word is what a person types at a terminal
+	// to go on; empty is a y.
 	Question string `json:"question,omitempty"`
+	Word     string `json:"word,omitempty"`
 	// Error says what went wrong, in one line.
 	Error string `json:"error,omitempty"`
 }
@@ -141,11 +146,16 @@ func (a *Answer) line(format string, args ...any) { a.Output += fmt.Sprintf(form
 func (a *Answer) note(format string, args ...any) { a.Notes += fmt.Sprintf(format, args...) + "\n" }
 
 // question is the error of a command that needs Call.Yes.
-type question string
+type question struct {
+	// text is the Answer's Question, and word its Word.
+	text, word string
+	// before is what a person has to read first, in lines of its own.
+	before string
+}
 
-func (q question) Error() string { return string(q) }
+func (q question) Error() string { return q.text }
 
-func ask(format string, args ...any) error { return question(fmt.Sprintf(format, args...)) }
+func ask(format string, args ...any) error { return question{text: fmt.Sprintf(format, args...)} }
 
 // need is what a command works on, which decides where it runs.
 type need int
@@ -185,6 +195,12 @@ type Command struct {
 	// input says that it reads its standard input, and what from there.
 	input string
 	needs need
+	// stopped says of a command with needsStopped why a meshi with these
+	// files may not run meanwhile.
+	stopped func(files Files) string
+	// makesDatabase and makesKey say that it makes the database, and its key
+	// file, when there is none.
+	makesDatabase, makesKey bool
 	// file is the one that it shows and the first start of meshi makes;
 	// empty when meshi has none.
 	file func(files Files, args []string) string
@@ -260,7 +276,7 @@ func (c *Command) do(ctx context.Context, e *Env, call Call) Answer {
 	case err == nil:
 		return a
 	case errors.As(err, &q):
-		return Answer{Question: string(q)}
+		return Answer{Notes: q.before, Question: q.text, Word: q.word}
 	case errors.Is(err, context.Canceled):
 		a.Error = errInterrupted
 	case errors.Is(err, context.DeadlineExceeded):
@@ -344,7 +360,8 @@ var Commands = []*Command{
 		Kubernetes: noDatabase,
 	},
 	{
-		Name: "database restore", Args: []string{"FILE"}, needs: needsStopped, run: databaseRestore, yes: true,
+		Name: "database restore", Args: []string{"FILE"}, needs: needsStopped, run: databaseRestore, yes: true, makesDatabase: true,
+		stopped:    func(Files) string { return "this puts another database in its place" },
 		Summary:    "put a backup in the place of the database, while meshi is stopped",
 		Details:    "It checks the backup and its key first, and keeps the database until now beside it.",
 		Kubernetes: noDatabase,
@@ -353,6 +370,15 @@ var Commands = []*Command{
 		Name: "database rotate-key", needs: needsObjects, run: databaseRotateKey, yes: true,
 		Summary:    "encrypt the secrets with a new key, and remove the old one",
 		Details:    "Backups from before need the old key: keep a copy of the key file with them first.",
+		Kubernetes: noDatabase,
+	},
+	{
+		Name: "database forget-key", needs: needsStopped, run: databaseForgetKey, yes: true, makesKey: true, stopped: usesKey,
+		Summary: "delete what only a lost key can open, and take a new key, while meshi is stopped",
+		Details: "For a key file that is gone, with every copy of it: meshi does not start then. Accounts, hosts, notes, prices, history and users stay. " +
+			"What the key has encrypted goes, and has to be entered anew: ISP credentials, SSH keys and passwords, the passwords and second factors of users, client secrets. " +
+			"The command lists it by name first, and refuses when the key file has the key, or belongs to another database. " +
+			"A copy of the database until now is kept beside it. For a backup without its key, put a copy of the backup in the place of the database yourself.",
 		Kubernetes: noDatabase,
 	},
 	{

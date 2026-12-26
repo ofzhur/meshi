@@ -235,8 +235,10 @@ func (s *site) start(env []string, more ...string) *meshi {
 		}
 		return nil
 	})
-	if code, body := s.do(http.DefaultClient, http.MethodGet, "http://"+s.health+"/readyz", nil); code != http.StatusOK {
-		s.t.Fatalf("readiness: %d %s", code, body)
+	for _, port := range []string{s.health, s.api} {
+		if code, body := s.do(http.DefaultClient, http.MethodGet, "http://"+port+"/readyz", nil); code != http.StatusOK || body != "ok" {
+			s.t.Fatalf("readiness, %s: %d %s", port, code, body)
+		}
 	}
 	return m
 }

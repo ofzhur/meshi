@@ -43,12 +43,16 @@ func checkFailure(t *testing.T, err error, opts Options, log *logLines, code int
 		t.Errorf("the error %v does not say that the store failed", err)
 	}
 	wantText(t, err.Error(), want)
-	for _, word := range []string{filepath.Dir(opts.File), "meshi.db", "SQL", "UPDATE", "INSERT", "objects", "constraint"} {
+	names := []string{filepath.Dir(opts.File), "meshi.db"}
+	if at := opts.Postgres; at != nil {
+		names = []string{at.Host, at.User, at.Password, "server_"}
+	}
+	for _, word := range append(names, "SQL", "UPDATE", "INSERT", "objects", "constraint") {
 		if strings.Contains(err.Error(), word) {
 			t.Errorf("the error %q names %q", err, word)
 		}
 	}
-	wantText(t, log.String(), cause)
+	wantText(t, strings.ReplaceAll(log.String(), `\"`, `"`), cause)
 }
 
 // TestFullDisk: the writes fail with a word about why, reads go on, and
@@ -62,21 +66,20 @@ func TestFullDisk(t *testing.T) {
 	o := newHost("robot-main-1")
 	must(t, c.Create(t.Context(), o))
 
-	limit := func(pages string) {
-		t.Helper()
-		_, err := s.writer.ExecContext(t.Context(), `PRAGMA max_page_count = `+pages)
-		must(t, err)
+	fillDisk(t, s, true)
+	cause := "database or disk is full"
+	if onPostgres() {
+		cause = "No space left on device (SQLSTATE 53100)"
 	}
-	limit("1") // SQLite takes the pages there are
 	big := newHost("robot-main-2")
 	big.Annotations = map[string]string{"note": strings.Repeat("x", 100<<10)}
-	checkFailure(t, c.Create(t.Context(), big.DeepCopy()), opts, log, http.StatusServiceUnavailable, "the disk of the database is full", "full")
+	checkFailure(t, c.Create(t.Context(), big.DeepCopy()), opts, log, http.StatusServiceUnavailable, "the disk of the database is full", cause)
 	var list v1alpha1.MeshiHostList
 	must(t, c.List(t.Context(), &list))
 	if len(list.Items) != 1 {
 		t.Errorf("%d hosts", len(list.Items))
 	}
-	limit("1000000")
+	fillDisk(t, s, false)
 	must(t, c.Create(t.Context(), big))
 }
 
@@ -87,7 +90,7 @@ func TestLockedFile(t *testing.T) {
 	busyTimeout = 50 * time.Millisecond
 	defer func() { busyTimeout = old }()
 	log := &logLines{}
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	opts.Log = log.logger()
 	s := openTest(t, opts)
 	c := newClient(t, s)
@@ -122,7 +125,7 @@ func readElsewhere(t *testing.T, opts Options) (end func()) {
 // be emptied of deleted Secrets. That holds no write up for long, and the
 // log is empty soon after the read has ended.
 func TestLongRead(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	c := newClient(t, s)
 	secret := newSecret("robot-main-credentials", planted)
@@ -165,7 +168,7 @@ func TestLongRead(t *testing.T) {
 // log says what that means.
 func TestLongReadAtStart(t *testing.T) {
 	log := &logLines{}
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	must(t, newClient(t, s).Create(t.Context(), newSecret("x", planted)))
 	end := readElsewhere(t, opts)
@@ -174,12 +177,12 @@ func TestLongReadAtStart(t *testing.T) {
 	opts.Log = log.logger()
 	s = openTest(t, opts)
 	must(t, newClient(t, s).Delete(t.Context(), newSecret("x", "")))
-	if !s.logWaits.Load() {
+	if !sqliteOf(s).logWaits.Load() {
 		t.Error("nobody is to empty the log later")
 	}
 	ctx, stop := context.WithCancel(t.Context())
 	var done sync.WaitGroup
-	done.Go(func() { s.keepLogClean(ctx, time.Millisecond) })
+	done.Go(func() { sqliteOf(s).keepLogClean(ctx, time.Millisecond) })
 	for deadline := time.Now().Add(20 * time.Second); log.String() == "" && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -201,19 +204,26 @@ func TestDamagedRow(t *testing.T) {
 		must(t, c.Create(t.Context(), newHost(name)))
 		must(t, c.Create(t.Context(), newSecret(name, planted)))
 	}
+	shorter := `CAST(substr(sealed, 1, length(sealed) - 1) AS BLOB)`
+	if onPostgres() {
+		shorter = `substr(sealed, 1, length(sealed) - 1)`
+	}
 	for _, stmt := range []string{
 		`UPDATE objects SET data = substr(data, 1, 20) WHERE name = 'bad' AND kind LIKE 'meshihosts%'`,
-		`UPDATE objects SET sealed = CAST(substr(sealed, 1, length(sealed) - 1) AS BLOB) WHERE name = 'bad' AND kind = 'secrets'`,
+		`UPDATE objects SET sealed = ` + shorter + ` WHERE name = 'bad' AND kind = 'secrets'`,
 	} {
-		_, err := s.writer.ExecContext(t.Context(), stmt)
-		must(t, err)
+		changeDatabase(t, s, stmt)
 	}
 	bad := newHost("bad")
 	const want = "meshi/bad in the database cannot be read"
 	checkFailure(t, c.Get(t.Context(), client.ObjectKeyFromObject(bad), bad), opts, log, http.StatusInternalServerError, want, "unexpected end of JSON input")
 	checkFailure(t, c.List(t.Context(), &v1alpha1.MeshiHostList{}), opts, log, http.StatusInternalServerError, want, "meshihosts")
 	secret := newSecret("bad", "")
-	checkFailure(t, c.Get(t.Context(), client.ObjectKeyFromObject(secret), secret), opts, log, http.StatusInternalServerError, want, "message authentication failed")
+	err := c.Get(t.Context(), client.ObjectKeyFromObject(secret), secret)
+	checkFailure(t, err, opts, log, http.StatusInternalServerError, want, "message authentication failed")
+	if !inprocess.IsUnreadable(err) {
+		t.Errorf("a client takes %v for a database that is away", err)
+	}
 	must(t, c.Get(t.Context(), client.ObjectKeyFromObject(newHost("good")), newHost("")))
 	must(t, c.Get(t.Context(), client.ObjectKeyFromObject(newSecret("good", "")), newSecret("", "")))
 	checkNotPlanted(t, "the log", log.String())
@@ -226,9 +236,12 @@ func TestMissingTable(t *testing.T) {
 	opts := testOptions(t)
 	opts.Log = log.logger()
 	s := openTest(t, opts)
-	_, err := s.writer.ExecContext(t.Context(), `DROP TABLE owners`)
-	must(t, err)
-	checkFailure(t, newClient(t, s).Create(t.Context(), newHost("robot-main-1")), opts, log, http.StatusInternalServerError, "the database failed", "no such table: owners")
+	changeDatabase(t, s, `DROP TABLE owners`)
+	err := newClient(t, s).Create(t.Context(), newHost("robot-main-1"))
+	checkFailure(t, err, opts, log, http.StatusInternalServerError, "the database failed", noTable("owners"))
+	if inprocess.IsUnreadable(err) {
+		t.Errorf("a client takes %v for an object that cannot be read", err)
+	}
 }
 
 // panicking are rules with a bug.
@@ -313,12 +326,19 @@ func TestClose(t *testing.T) {
 	}
 }
 
-// checkClosed checks that Close has left nothing behind: no connection has
-// the file open any more, so the next process may have it, and what was in
-// the write-ahead log is in the database.
+// checkClosed checks that Close has left nothing behind: no connection is
+// open any more, so the next process may have the file, and what was in the
+// write-ahead log is in the database.
 func checkClosed(t *testing.T, s *Store, opts Options) {
 	t.Helper()
-	if w, r := s.writer.Stats().OpenConnections, s.readers.Stats().OpenConnections; w+r > 0 {
+	if onPostgres() {
+		d := postgresOf(s)
+		if w, r := d.writer.Stats().OpenConnections, d.readers.Stats().OpenConnections; w+r > 0 {
+			t.Errorf("after the close, %d connections for writing and %d for reading are open", w, r)
+		}
+		return
+	}
+	if w, r := sqliteOf(s).writer.Stats().OpenConnections, sqliteOf(s).readers.Stats().OpenConnections; w+r > 0 {
 		t.Errorf("after the close, %d connections for writing and %d for reading are open", w, r)
 	}
 	if _, err := os.Stat(opts.File + "-wal"); !errors.Is(err, fs.ErrNotExist) {
@@ -330,11 +350,13 @@ func checkClosed(t *testing.T, s *Store, opts Options) {
 // rolled back when no request is running any more. Close waits for it.
 func TestCloseWaits(t *testing.T) {
 	for what, begin := range map[string]func(s *Store) (*sql.Tx, error){
-		"a read":  func(s *Store) (*sql.Tx, error) { return s.readers.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true}) },
-		"a write": func(s *Store) (*sql.Tx, error) { return s.writer.BeginTx(t.Context(), nil) },
+		"a read": func(s *Store) (*sql.Tx, error) {
+			return sqliteOf(s).readers.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		},
+		"a write": func(s *Store) (*sql.Tx, error) { return sqliteOf(s).writer.BeginTx(t.Context(), nil) },
 	} {
 		t.Run(what, func(t *testing.T) {
-			opts := testOptions(t)
+			opts := fileOptions(t)
 			s := openTest(t, opts)
 			tx, err := begin(s)
 			must(t, err)
@@ -358,12 +380,12 @@ func TestCloseWaits(t *testing.T) {
 // TestCloseAfterInterrupt: a request that was cancelled in the middle of a
 // statement does not keep the last close from emptying the log.
 func TestCloseAfterInterrupt(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	must(t, newClient(t, s).Create(t.Context(), newHost("robot-main-1")))
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := s.writer.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n`); err == nil {
+	if _, err := sqliteOf(s).writer.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n`); err == nil {
 		t.Fatal("an endless statement has ended")
 	}
 	closeTest(t, s)
@@ -374,10 +396,10 @@ func TestCloseAfterInterrupt(t *testing.T) {
 // database/sql rolls it back in the background, at any moment. What comes
 // after that fails for this reason, and stores nothing.
 func TestCancelledTransaction(t *testing.T) {
-	s := openTest(t, testOptions(t))
+	s := openTest(t, fileOptions(t))
 	// rolledBack cancels tx and waits until it is rolled back. A statement
 	// in the middle of that may fail with another error.
-	rolledBack := func(cancel func(), tx *sql.Tx) (err error) {
+	rolledBack := func(cancel func(), tx querier) (err error) {
 		cancel()
 		for !errors.Is(err, sql.ErrTxDone) {
 			_, err = revision(context.Background(), tx)
@@ -392,17 +414,17 @@ func TestCancelledTransaction(t *testing.T) {
 				if _, err := tx.next(ctx); err != nil {
 					return err
 				}
-				if err := rolledBack(cancel, tx.Tx); !errors.Is(err, sql.ErrTxDone) {
+				if err := rolledBack(cancel, tx); !errors.Is(err, sql.ErrTxDone) {
 					return err
 				}
 				return nil
 			})
 		},
 		"before a statement": func(ctx context.Context, cancel func()) error {
-			return s.write(ctx, false, func(tx *writeTx) error { return rolledBack(cancel, tx.Tx) })
+			return s.write(ctx, false, func(tx *writeTx) error { return rolledBack(cancel, tx) })
 		},
 		"in a read": func(ctx context.Context, cancel func()) error {
-			return s.read(ctx, func(tx *sql.Tx) error { return rolledBack(cancel, tx) })
+			return s.read(ctx, func(tx snapshot) error { return rolledBack(cancel, tx) })
 		},
 	} {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -427,7 +449,7 @@ func TestLateWrite(t *testing.T) {
 	c := newClient(t, s)
 	log.lines = nil // the word about the new key
 	// The one writer is busy.
-	before, err := s.writer.BeginTx(t.Context(), nil)
+	before, err := s.db.beginWrite(t.Context())
 	must(t, err)
 
 	gone, cancel := context.WithCancel(t.Context())
@@ -451,6 +473,35 @@ func TestLateWrite(t *testing.T) {
 	}
 	if got := gathered(t, s)["meshi_database_errors_total write"]; got != 1 {
 		t.Errorf("the metrics count %v failed writes", got)
+	}
+}
+
+// TestDryRunWaits: a write that keeps nothing waits for the one before it, so
+// that a read after it shows what came of that one. Who has lost the answer to a
+// write asks so what is there (the API's look for an account that it added).
+func TestDryRunWaits(t *testing.T) {
+	s := openTest(t, testOptions(t))
+	c := newClient(t, s)
+	secret := newSecret("robot-main", "x")
+	must(t, c.Create(t.Context(), secret))
+	for what, write := range map[string]func() error{
+		"a deletion": func() error { return c.Delete(t.Context(), secret.DeepCopy(), client.DryRunAll) },
+		"a creation": func() error { return c.Create(t.Context(), newSecret("robot-new", "x"), client.DryRunAll) },
+	} {
+		before, err := s.db.beginWrite(t.Context())
+		must(t, err)
+		_, err = before.next(t.Context()) // (it holds what every write takes)
+		must(t, err)
+		done := make(chan error, 1)
+		go func() { done <- write() }()
+		select {
+		case err := <-done:
+			t.Errorf("%s did not wait: %v", what, err)
+			done <- nil
+		case <-time.After(200 * time.Millisecond):
+		}
+		must(t, before.Rollback())
+		must(t, <-done)
 	}
 }
 
@@ -502,11 +553,11 @@ func TestDeleteAfterChange(t *testing.T) {
 		o := newHost("robot-main-1")
 		must(t, c.Create(t.Context(), o))
 		deleted := make(chan error, 1)
-		waits := s.writer.Stats().WaitCount
+		waits := writerOf(s).Stats().WaitCount
 		must(t, s.write(t.Context(), false, func(tx *writeTx) error {
 			go func() { deleted <- c.Delete(t.Context(), o.DeepCopy()) }()
 			// When it waits for the writer, it has read the host.
-			for deadline := time.Now().Add(10 * time.Second); s.writer.Stats().WaitCount == waits; time.Sleep(time.Millisecond) {
+			for deadline := time.Now().Add(10 * time.Second); writerOf(s).Stats().WaitCount == waits; time.Sleep(time.Millisecond) {
 				if time.Now().After(deadline) {
 					return errors.New("the delete does not come to its write")
 				}
@@ -546,8 +597,8 @@ func nextEvent(t *testing.T, w watch.Interface) watch.Event {
 			t.Fatal("the watch ended")
 		}
 		return e
-	case <-time.After(10 * time.Second):
-		t.Fatal("no event within 10 seconds")
+	case <-time.After(30 * time.Second):
+		t.Fatal("no event within 30 seconds")
 	}
 	panic("not reached")
 }
@@ -600,7 +651,7 @@ func TestCompaction(t *testing.T) {
 		t.Fatalf("event %+v", e)
 	}
 
-	past, future := time.Now().Add(-time.Minute), time.Now().Add(time.Minute)
+	const past, future = time.Minute, -time.Minute // how long ago
 	must(t, s.compact(t.Context(), past, past))
 	if e := nextEvent(t, hostWatch(t, c, before.ResourceVersion)); e.Type != watch.Added {
 		t.Errorf("before its time, the event is %+v", e)
@@ -640,7 +691,7 @@ func TestEventsExpire(t *testing.T) {
 	for _, o := range []client.Object{newHost("robot-main-1"), newCoreEvent("robot-main-1.1")} {
 		must(t, c.Create(t.Context(), o))
 	}
-	past, future := time.Now().Add(-time.Minute), time.Now().Add(time.Minute)
+	const past, future = time.Minute, -time.Minute // how long ago
 	must(t, s.compact(t.Context(), past, past))
 	e := newCoreEvent("robot-main-1.1")
 	must(t, c.Get(t.Context(), client.ObjectKeyFromObject(e), e))

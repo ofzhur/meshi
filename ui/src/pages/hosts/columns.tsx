@@ -118,7 +118,7 @@ export function buildHostColumns({ selectable, multi = true }: { selectable: boo
         const h = row.original;
         return (
           <div className="flex min-w-0 items-center gap-2">
-            <PhaseDot phase={h.phase} />
+            <PhaseDot host={h} />
             <div className="min-w-0">
               {/* Titles may repeat: the data attributes say which host this is. */}
               <Link
@@ -158,7 +158,7 @@ export function buildHostColumns({ selectable, multi = true }: { selectable: boo
       header: 'Phase',
       sortingFn: (a, b) => phaseOrder(a.original.phase) - phaseOrder(b.original.phase),
       cell: ({ row }) => (
-        <div className="flex w-max max-w-60 flex-wrap items-center gap-x-2 gap-y-0.5">
+        <div className="flex w-max max-w-64 flex-wrap items-center gap-x-2 gap-y-0.5">
           <HostPhase host={row.original} />
         </div>
       ),

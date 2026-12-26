@@ -1,0 +1,12 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# What the releases of meshi write into a database, the newest first: the
+# versions of the tables and of the objects, and the hash of the CRDs. Only a
+# release adds its line here ("Releasing" in docs/development.md), and a line
+# never changes: a database of that release says the same for ever. TestFormats
+# compares them with formats in version.go.
+v0.1.0-rc.4 tables 1 objects 1 crds b8e4b6169dba2c37f8373593d79b89ccbdbdedaeb012a72de8a008624eaf5ae5
+v0.1.0-rc.3 tables 1 objects 1 crds b8e4b6169dba2c37f8373593d79b89ccbdbdedaeb012a72de8a008624eaf5ae5
+v0.1.0-rc.2 tables 1 objects 1 crds 17998bf37a2e4dfeb8060cd949696384f75e5a4e4ede9521470bc4e878045f20

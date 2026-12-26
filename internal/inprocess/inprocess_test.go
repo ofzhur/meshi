@@ -400,3 +400,110 @@ func TestFailure(t *testing.T) {
 		t.Error("an error of no request counts as a failure of the store")
 	}
 }
+
+// TestUnknown: a client knows a write whose end is not known, and an object that
+// cannot be opened, from other failures of the store. People are told of the
+// first.
+func TestUnknown(t *testing.T) {
+	for _, c := range []struct {
+		st                  *apierrors.StatusError
+		unknown, unreadable bool
+		message             string
+	}{
+		{Unknown("no answer to the COMMIT"), true, false, UnknownMessage},
+		{Failure(http.StatusServiceUnavailable, "the disk is full"), false, false, UnavailableMessage},
+		{Unreadable(http.StatusServiceUnavailable, "its key is missing"), false, true, UnavailableMessage},
+	} {
+		s := NewServer(logr.Discard())
+		err := secretGetter(t, s, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(int(c.st.ErrStatus.Code))
+			_ = json.NewEncoder(w).Encode(c.st.ErrStatus)
+		})(t.Context())
+		s.Close()
+		err = fmt.Errorf("writing: %w", err)
+		if !IsFailure(err) || IsUnknown(err) != c.unknown || IsUnreadable(err) != c.unreadable || FailureMessage(err) != c.message || !apierrors.IsServiceUnavailable(err) {
+			t.Errorf("%v: IsFailure %v, IsUnknown %v, IsUnreadable %v, message %q", err, IsFailure(err), IsUnknown(err), IsUnreadable(err), FailureMessage(err))
+		}
+	}
+	if IsUnknown(nil) {
+		t.Error("the end of no request is unknown")
+	}
+
+	// A request that ends before there is an answer: that comes after the last
+	// of them.
+	s := NewServer(logr.Discard())
+	defer s.Close()
+	answer := make(chan struct{})
+	defer close(answer)
+	c, err := rest.HTTPClientFor(s.Config(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-answer })))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for method, unknown := range map[string]bool{http.MethodGet: false, http.MethodPost: true, http.MethodPut: true, http.MethodPatch: true, http.MethodDelete: true} {
+		for why, end := range map[string]func(ctx context.Context) (context.Context, context.CancelFunc){
+			"its time": func(ctx context.Context) (context.Context, context.CancelFunc) {
+				return context.WithTimeout(ctx, time.Millisecond)
+			},
+			"its caller": func(ctx context.Context) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(ctx)
+				time.AfterFunc(time.Millisecond, cancel)
+				return ctx, cancel
+			},
+		} {
+			ctx, cancel := end(t.Context())
+			req, err := http.NewRequestWithContext(ctx, method, host+"/api/v1/x", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.Do(req)
+			cancel()
+			if err == nil || IsUnknown(fmt.Errorf("writing: %w", err)) != unknown {
+				t.Errorf("a %s that %s ended: IsUnknown(%v) is not %v", method, why, err, unknown)
+			}
+		}
+	}
+	if err := (&url.Error{Op: "Post", URL: "https://192.0.2.1:6443/api", Err: context.DeadlineExceeded}); IsUnknown(err) {
+		t.Errorf("a cluster that is late: %v is an Unknown", err)
+	}
+}
+
+// TestMayBeStored: only an answer that refuses a change says that it was not
+// stored.
+func TestMayBeStored(t *testing.T) {
+	hosts := schema.GroupResource{Resource: "meshihosts"}
+	cluster := func(err error) error {
+		return &url.Error{Op: "Post", URL: "https://192.0.2.1:6443/api", Err: err}
+	}
+	for want, errs := range map[bool][]error{
+		false: {
+			nil,
+			Failure(http.StatusServiceUnavailable, "the database is locked"),
+			Failure(http.StatusInternalServerError, "the disk is full"),
+			Unreadable(http.StatusInternalServerError, "the object is damaged"),
+			apierrors.NewAlreadyExists(hosts, "x"),
+			apierrors.NewConflict(hosts, "x", errors.New("changed")),
+			apierrors.NewBadRequest("no"),
+			apierrors.NewTooManyRequests("later", 1),
+			apierrors.NewForbidden(hosts, "x", errors.New("no right")),
+		},
+		true: {
+			Unknown("no answer to the COMMIT"),
+			&url.Error{Op: "Post", URL: host + "/api/v1/x", Err: context.DeadlineExceeded},
+			&url.Error{Op: "Post", URL: host + "/api/v1/x", Err: context.Canceled},
+			cluster(context.DeadlineExceeded),
+			cluster(io.ErrUnexpectedEOF),
+			apierrors.NewTimeoutError("no answer in time", 0),
+			apierrors.NewServerTimeout(hosts, "create", 1),
+			apierrors.NewInternalError(errors.New("etcdserver: request timed out")),
+			apierrors.NewServiceUnavailable("away"),
+			errors.New("something else"),
+		},
+	} {
+		for _, err := range errs {
+			if MayBeStored(err) != want || err != nil && MayBeStored(fmt.Errorf("writing: %w", err)) != want {
+				t.Errorf("MayBeStored(%v) is not %v", err, want)
+			}
+		}
+	}
+}

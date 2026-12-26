@@ -5,21 +5,27 @@
 import { Link, useLocation } from 'react-router';
 import type { Host } from '../api/types';
 import { hostPath } from '../lib/namespace';
-import { NEXT_STEP_PLACE, phaseWords, type PhaseWords } from '../lib/phaseWords';
+import { availableHelp, availableTone, NEXT_STEP_PLACE, phaseWords, type PhaseWords } from '../lib/phaseWords';
 import { cn } from '../lib/util';
 import { PhaseBadge } from './status';
 
 /**
- * A host's phase, and beside it what the host waits for, as a link to the
- * next step: from a list to the host's page, on that page (here) to its
- * part. Words that nobody can do anything about are no link, nor are
- * those whose buttons stand right below them.
+ * A host's phase, and beside it what the host waits for, or what an Available
+ * one runs, as a link to the next step: from a list to the host's page, on that
+ * page (here) to its part. Words that nobody can do anything about are no
+ * link, nor are those whose buttons stand right below them. Available is green
+ * only where the server is ready for an install.
  */
 export function HostPhase({ host, here = false }: { host: Host; here?: boolean }) {
   const words = phaseWords(host);
   return (
     <>
-      <PhaseBadge phase={host.phase} hold={host.hold} tone={host.phase === 'Pending' ? words?.tone : undefined} />
+      <PhaseBadge
+        phase={host.phase}
+        hold={host.hold}
+        tone={host.phase === 'Pending' ? words?.tone : availableTone(host)}
+        help={host.phase === 'Available' ? availableHelp(host) : undefined}
+      />
       {words && <Words host={host} words={words} here={here} />}
     </>
   );

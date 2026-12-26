@@ -158,10 +158,11 @@ func (m *Main) carryOut(ctx context.Context, cmd *Command, where *Site, call Cal
 	}()
 	a, err := w.do(ctx, call)
 	if err == nil && a.Question != "" {
+		_, _ = io.WriteString(m.Err, a.Notes)
 		if !m.isTerminal() {
 			return m.fail(exitFailed, cmd, "nothing has changed. With --yes, %s", a.Question)
 		}
-		if !m.confirm(ctx, a.Question) {
+		if !m.confirm(ctx, a.Question, a.Word) {
 			return m.fail(exitFailed, cmd, "nothing has changed")
 		}
 		call.Yes = true
@@ -203,9 +204,14 @@ func (m *Main) isTerminal() bool {
 	return ok && isTerminal(f)
 }
 
-// confirm asks the person at the terminal.
-func (m *Main) confirm(ctx context.Context, question string) bool {
-	_, _ = fmt.Fprintf(m.Err, "If you go on, %s.\nGo on? [y/N] ", question)
+// confirm asks the person at the terminal, who has to type word where there
+// is one.
+func (m *Main) confirm(ctx context.Context, question, word string) bool {
+	how := "Go on? [y/N]"
+	if word != "" {
+		how = fmt.Sprintf("Type %s to go on:", word)
+	}
+	_, _ = fmt.Fprintf(m.Err, "If you go on, %s.\n%s ", question, how)
 	line, err := soon(ctx, func() (string, error) {
 		line, err := bufio.NewReader(m.In).ReadString('\n')
 		if errors.Is(err, io.EOF) {
@@ -216,11 +222,11 @@ func (m *Main) confirm(ctx context.Context, question string) bool {
 	if err != nil || !strings.HasSuffix(line, "\n") {
 		_, _ = fmt.Fprintln(m.Err)
 	}
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "y", "yes":
-		return err == nil
+	typed := strings.ToLower(strings.TrimSpace(line))
+	if word != "" {
+		return err == nil && typed == word
 	}
-	return false
+	return err == nil && (typed == "y" || typed == "yes")
 }
 
 // read reads the standard input: one byte more than a command takes, and a

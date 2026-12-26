@@ -92,6 +92,13 @@ type tokenSource struct {
 	mu      sync.Mutex
 	tokens  map[authz.Role]string
 	version int
+	away    bool // a source that cannot be read
+}
+
+func (s *tokenSource) setAway(away bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.away = away
 }
 
 func (s *tokenSource) set(role authz.Role, value string) {
@@ -108,6 +115,9 @@ func (s *tokenSource) set(role authz.Role, value string) {
 func (s *tokenSource) Read(_ context.Context, role authz.Role, known string) ([]byte, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.away {
+		return nil, "", token.ErrUnavailable
+	}
 	v, ok := s.tokens[role]
 	if !ok {
 		return nil, "", fs.ErrNotExist
@@ -120,6 +130,7 @@ func (s *tokenSource) Read(_ context.Context, role authz.Role, known string) ([]
 }
 
 func (s *tokenSource) Where(role authz.Role) string { return "memory/" + string(role) }
+func (s *tokenSource) What() string                 { return "token" }
 
 // env is one replica of meshi against a fake API server: its keyring on
 // a memory secret store, its cache (the API server, minus the names in
@@ -134,11 +145,13 @@ type env struct {
 	rec     *audit.MemoryRecorder
 	logs    *logLines
 
-	mu      sync.Mutex
-	hidden  map[string]bool // names the cache does not show yet
-	getErr  error           // makes the cache's Gets fail
-	apiGets atomic.Int32
-	patches atomic.Int32
+	mu       sync.Mutex
+	hidden   map[string]bool // names the cache does not show yet
+	getErr   error           // makes the cache's Gets fail
+	patchErr error           // makes the writes of a status fail
+	absences [][2]time.Time  // when the database was away
+	apiGets  atomic.Int32
+	patches  atomic.Int32
 }
 
 func newScheme(t testing.TB) *runtime.Scheme {
@@ -187,6 +200,12 @@ func (e *env) replica(keys Keys) *Store {
 		},
 		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			e.patches.Add(1)
+			e.mu.Lock()
+			err := e.patchErr
+			e.mu.Unlock()
+			if err != nil {
+				return err
+			}
 			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
 		},
 	})
@@ -202,6 +221,7 @@ func (e *env) replica(keys Keys) *Store {
 	return NewStore(Options{
 		Namespace: ns, Client: cached, APIReader: live, Keys: keys, Tokens: tokens,
 		Recorder: e.rec, Log: e.logs.logger(), Now: e.clock.Now,
+		Absences: func() [][2]time.Time { return e.absences },
 	})
 }
 
@@ -352,6 +372,16 @@ func wantUnavailable(t testing.TB, err error) {
 	ae := authErr(t, err)
 	if ae.Status != http.StatusServiceUnavailable || ae.Code != authz.CodeAuthUnavailable || ae.RetryAfter != 30*time.Second {
 		t.Fatalf("= %v, want 503 auth_unavailable with Retry-After 30s", err)
+	}
+}
+
+func wantCode(t testing.TB, err error, status int, code string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("passed, want %d %s", status, code)
+	}
+	if ae := authErr(t, err); ae.Status != status || ae.Code != code {
+		t.Fatalf("= %v, want %d %s", err, status, code)
 	}
 }
 
@@ -1113,6 +1143,147 @@ func TestActivityWrites(t *testing.T) {
 	wantEnded(t, err, authz.ReasonIdle)
 }
 
+// TestActivityNotStored: while nothing can be stored, as with a full disk, a
+// session goes on, and ends 15 minutes after the last activity that was
+// stored, also when somebody works with it all the time. The documents tell
+// people so (reference.md, "Health checks").
+func TestActivityNotStored(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	alice := e.user(t, "alice")
+	_, c := e.userSession(t, alice)
+	e.patchErr = errors.New("the disk is full")
+	for range 89 { // up to 14:50 of activity every 10 seconds
+		e.clock.Add(10 * time.Second)
+		sess, err := e.check(c)
+		wantValid(t, sess, err)
+		if err := e.store.Touch(ctx, sess); (err != nil) != (e.clock.Now().Sub(t0) > ActivityInterval) {
+			t.Fatalf("Touch after %s: %v", e.clock.Now().Sub(t0), err)
+		}
+	}
+	e.clock.Add(10 * time.Second)
+	_, err := e.check(c)
+	wantEnded(t, err, authz.ReasonIdle)
+}
+
+// TestIdleWithoutDatabase: a database that is away for longer than the idle limit
+// signs nobody out, neither while it is away nor after it, and lets nobody in
+// again who was signed out before.
+func TestIdleWithoutDatabase(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	alice, bob := e.user(t, "alice"), e.user(t, "bob")
+	_, gone := e.userSession(t, bob)
+	e.clock.Add(10 * time.Minute)
+	_, c := e.userSession(t, alice)
+	_, tok := e.tokenSession(t, authz.RoleAdmin, adminToken)
+	_, passive := e.tokenSession(t, authz.RoleViewer, viewerToken)
+	leader := e.store.Cleanup(0)
+	works := func(what string) {
+		t.Helper()
+		for _, c := range []Cookie{c, tok} {
+			sess, err := e.check(c)
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			if err := e.store.Touch(ctx, sess); (err != nil) != (e.patchErr != nil) {
+				t.Fatalf("%s: Touch: %v", what, err)
+			}
+		}
+	}
+	e.clock.Add(6 * time.Minute) // bob's session is over, and nobody has cleaned it up
+	works("before it")
+
+	over := authz.ReasonIdle
+	away := func(d time.Duration) {
+		t.Helper()
+		from := e.clock.Now()
+		e.patchErr = errors.New("the database does not answer")
+		e.absences = append(e.absences, [2]time.Time{})
+		for e.clock.Now().Sub(from) < d {
+			e.clock.Add(time.Minute)
+			e.absences[len(e.absences)-1] = [2]time.Time{from, e.clock.Now()}
+			works("without the database")
+			_, err := e.check(gone)
+			wantEnded(t, err, over)
+		}
+		e.patchErr = nil
+	}
+	away(40 * time.Minute)
+	sess, err := e.check(passive)
+	wantValid(t, sess, err)
+	if n, err := leader.Run(ctx); n != 1 || err != nil || e.exists(gone.Name) {
+		t.Errorf("the clean-up ended %d sessions (%v), want bob's", n, err)
+	}
+	over = authz.ReasonRevoked
+	// The first activity after it is noted at once: a meshi that starts now does
+	// not know that the database was away.
+	e.clock.Add(time.Second)
+	works("after it")
+	if at := e.record(t, c.Name).Status.LastActivityAt; at == nil || !at.Time.Equal(e.clock.Now()) {
+		t.Errorf("the noted activity is %v", at)
+	}
+
+	// It goes away once more.
+	e.clock.Add(time.Minute)
+	away(20 * time.Minute)
+	for _, c := range []Cookie{c, tok, passive} {
+		sess, err := e.check(c)
+		wantValid(t, sess, err)
+		if want := e.clock.Now().Add(15 * time.Minute); !sess.IdleExpiresAt.Equal(want) {
+			t.Errorf("the session of %s ends at %s, want %s", sess.Principal().Name, sess.IdleExpiresAt, want)
+		}
+	}
+	// From then on, whoever does nothing is signed out.
+	e.clock.Add(15*time.Minute - time.Second)
+	if n, err := leader.Run(ctx); n != 0 || err != nil {
+		t.Errorf("the clean-up ended %d sessions (%v)", n, err)
+	}
+	e.clock.Add(time.Second)
+	for _, c := range []Cookie{c, tok, passive} {
+		_, err := e.check(c)
+		wantEnded(t, err, authz.ReasonIdle)
+	}
+	if n, err := leader.Run(ctx); n != 3 || err != nil {
+		t.Errorf("the clean-up ended %d sessions (%v), want 3", n, err)
+	}
+
+	// Once more for a moment, again and again: that keeps nobody who does nothing.
+	_, c = e.userSession(t, alice)
+	_, tok = e.tokenSession(t, authz.RoleAdmin, adminToken)
+	moment := func() {
+		t.Helper()
+		from := e.clock.Now()
+		e.clock.Add(10 * time.Second)
+		e.absences = append(e.absences, [2]time.Time{from, e.clock.Now()})
+	}
+	for range 7 {
+		e.clock.Add(118 * time.Second)
+		moment()
+	}
+	// The last one was over 4 seconds before the end. Who was active in it has a
+	// minute to have that noted.
+	e.clock.Add(time.Minute - time.Second)
+	works("after a moment without the database")
+	e.clock.Add(15*time.Minute - time.Second)
+	works("until the end")
+	e.clock.Add(15*time.Minute - 5*time.Second)
+	moment()
+	e.clock.Add(time.Minute)
+	for _, c := range []Cookie{c, tok} {
+		_, err := e.check(c)
+		wantEnded(t, err, authz.ReasonIdle)
+	}
+
+	// The absolute limit holds all the time.
+	_, long := e.userSession(t, alice)
+	from := e.clock.Now()
+	e.clock.Add(8 * time.Hour)
+	e.absences = append(e.absences, [2]time.Time{from, e.clock.Now()})
+	_, err = e.check(long)
+	wantEnded(t, err, authz.ReasonAbsolute)
+}
+
 func TestUntrustedActivityIsIgnored(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
@@ -1313,6 +1484,50 @@ func TestTokenSessions(t *testing.T) {
 	if _, _, err := noTokens.Create(ctx, NewSession{TokenRole: authz.RoleAdmin, Token: adminToken, Method: authv1alpha1.MethodToken}); err == nil {
 		t.Error("a token session without a token store")
 	}
+}
+
+// TestTokenSessionsWithoutTokens: while the shared tokens cannot be read, no
+// token session ends, whatever the token is by now.
+func TestTokenSessionsWithoutTokens(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	_, c := e.tokenSession(t, authz.RoleAdmin, adminToken)
+	const newer = adminToken + "-new"
+	e.tokens.set(authz.RoleAdmin, newer)
+	_, second := e.tokenSession(t, authz.RoleAdmin, newer)
+	never := e.replica(e.ring)  // it has read no token yet
+	e.store = e.replica(e.ring) // it reads now, and has the newer one
+	sess, err := e.check(second)
+	wantValid(t, sess, err)
+	e.tokens.set(authz.RoleAdmin, adminToken)
+	e.tokens.setAway(true)
+
+	sess, err = e.check(second)
+	wantValid(t, sess, err)
+	_, err = e.check(c) // which another replica may know to be valid
+	wantUnavailable(t, err)
+	_, err = never.Check(ctx, second.Value(), CheckOptions{})
+	wantUnavailable(t, err)
+	for _, s := range []*Store{e.store, never} {
+		if n, err := s.Cleanup(0).Run(ctx); n != 0 || err != nil {
+			t.Errorf("the clean-up ended %d sessions, %v", n, err)
+		}
+	}
+	before := e.count(t)
+	_, _, err = e.store.Create(ctx, NewSession{TokenRole: authz.RoleAdmin, Token: adminToken, Method: authv1alpha1.MethodToken})
+	wantCode(t, err, http.StatusServiceUnavailable, authz.CodeAuthUnavailable)
+	if n := e.count(t); n != before {
+		t.Errorf("%d sessions, and %d before", n, before)
+	}
+	if ev := e.rec.Named(audit.SessionEnded); len(ev) != 0 {
+		t.Errorf("session.ended %+v", ev)
+	}
+
+	e.tokens.setAway(false)
+	sess, err = e.check(c)
+	wantValid(t, sess, err)
+	_, err = e.check(second)
+	wantEnded(t, err, authz.ReasonTokenRotated)
 }
 
 func TestKeyRetiredEndsSessions(t *testing.T) {

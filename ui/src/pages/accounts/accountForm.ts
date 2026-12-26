@@ -5,10 +5,20 @@
 // The add and edit account forms' state, checks and request bodies.
 
 import type { KeyValueRow } from '../../components/KeyValueEditor';
-import type { AccountCreate, AccountInspection, AccountPatch, Info, InspectionInput, ProviderType } from '../../api/types';
+import type {
+  Account,
+  AccountCreate,
+  AccountInspection,
+  AccountPatch,
+  Info,
+  InspectionInput,
+  ProviderType,
+  RescueInput,
+} from '../../api/types';
 import type { NamespaceGrant } from '../../auth/auth-context';
 import { validateLabelKey, validateLabelValue } from '../../lib/labels';
 import { rescueKeyUnreported } from '../../lib/rescue';
+import { NO_KEY, RESCUE_FOR_NEW_ACCOUNTS, rescueOf } from '../../lib/rescueSetting';
 
 /** The longest account name: host names append the server ID. */
 export const MAX_ACCOUNT_NAME = 40;
@@ -86,6 +96,7 @@ export interface InspectionForm {
   passwordMode: 'set' | 'keep' | 'remove';
   /** Write-only: never filled from the account. */
   password: string;
+  /** It counts only with a password. */
   passwordToNewHostKey: boolean;
   /** The account has inspection settings (edit): a key left out of the request is kept. */
   saved: boolean;
@@ -127,7 +138,9 @@ export function inspectionFormOf(saved: AccountInspection | null): InspectionFor
     keySaved: Boolean(saved.sshKeySecret),
     passwordMode: saved.passwordSet ? 'keep' : 'set',
     passwordSaved: saved.passwordSet,
-    passwordToNewHostKey: saved.passwordToNewHostKey,
+    // On without a password it lets no password go anywhere (AcquisitionForm
+    // has what it allows all the same): one that this form sets asks anew.
+    passwordToNewHostKey: saved.passwordToNewHostKey && saved.passwordSet,
     user: saved.user,
     port: String(saved.port),
     auto: saved.auto,
@@ -146,13 +159,9 @@ export function hasPassword(f: InspectionForm): boolean {
   return f.passwordMode === 'keep' || (f.passwordMode === 'set' && f.password !== '');
 }
 
-/**
- * Whether the settings may trust a new host key: with a password, which
- * then goes to it, and on an account whose provider reports no host key
- * for its rescue system, where meshi's key gets in.
- */
-export function mayTrustNewHostKey(f: InspectionForm, provider: string): boolean {
-  return hasPassword(f) || (hasKey(f) && rescueKeyUnreported(provider));
+/** Whether the settings let the password go to a new host key. */
+export function passwordGoesOut(f: InspectionForm): boolean {
+  return hasPassword(f) && f.passwordToNewHostKey;
 }
 
 /** Problems of a password, as the API words them; never the password. */
@@ -199,10 +208,10 @@ export function checkInspection(f: InspectionForm): Record<string, string> {
  * The request of checked settings. A key or password kept is left out,
  * one taken away is null (the API keeps what a patch leaves out). New
  * settings leave the key out for a key meshi makes and send null for
- * none. registerKey goes with a key only, as the form shows it. provider
- * is the account's type.
+ * none. registerKey goes with a key only, as the form shows it, and the
+ * opt-in for new host keys with a password only.
  */
-export function inspectionInput(f: InspectionForm, provider: string): InspectionInput {
+export function inspectionInput(f: InspectionForm): InspectionInput {
   const out: InspectionInput = { user: f.user.trim() || 'root', port: Number(f.port || '22'), auto: f.auto };
   if (f.keyMode === 'paste') out.sshPrivateKey = f.sshPrivateKey.trim() + '\n';
   if (f.keyMode === 'existing') out.existingSecret = f.existingSecret.trim();
@@ -210,18 +219,69 @@ export function inspectionInput(f: InspectionForm, provider: string): Inspection
   // The password as typed: spaces at its ends are part of it.
   if (f.passwordMode === 'set' && f.password !== '') out.password = f.password;
   if (f.passwordMode === 'remove') out.password = null;
-  if (mayTrustNewHostKey(f, provider) && f.passwordToNewHostKey) out.passwordToNewHostKey = true;
+  if (passwordGoesOut(f)) out.passwordToNewHostKey = true;
   if (hasKey(f)) out.registerKey = f.registerKey;
   return out;
 }
 
 /**
- * The request that has meshi keep the account's key at the ISP. The four
- * other settings go along as they are: a patch that leaves them out puts
- * them back to their defaults.
+ * The settings as they are, but for one. All five go along: a patch that
+ * leaves one out puts it back to its default.
  */
-export function registerKeyPatch({ user, port, auto, passwordToNewHostKey }: AccountInspection): AccountPatch {
-  return { inspection: { user, port, auto, passwordToNewHostKey, registerKey: true } };
+function inspectionBut({ user, port, auto, passwordToNewHostKey, registerKey }: AccountInspection, other: InspectionInput): InspectionInput {
+  return { user, port, auto, passwordToNewHostKey, registerKey, ...other };
+}
+
+/** The request that has meshi keep the account's key at the ISP. */
+export function registerKeyPatch(saved: AccountInspection): AccountPatch {
+  return { inspection: inspectionBut(saved, { registerKey: true }) };
+}
+
+/** What Available means in an account, and which host key of a rescue system meshi trusts. */
+export interface AcquisitionForm {
+  /** Hosts are Available only while their servers wait in the rescue system. It takes the account's acquisition along. */
+  required: boolean;
+  /** Examine the account's hosts before they are Available; it counts while required is off. */
+  acquire: boolean;
+  /** Trust the first host key of a rescue system; it counts where the ISP reports none, and goes with required there. */
+  trust: boolean;
+  /** Nobody touched the box for required: it is on where the account has a key, and the question stays open where not (asPreset). */
+  preset?: boolean;
+}
+
+/** Whether the account's servers get in by a first host key: what the box for that shows. */
+export function trustsFirst(f: AcquisitionForm): boolean {
+  return f.required || f.trust;
+}
+
+/**
+ * Whether an account trusts a rescue system's first host key by the older
+ * setting for its password, and has none: the box for the newer one stands for
+ * it then.
+ */
+export function trustsByOldSetting(saved: AccountInspection | null): boolean {
+  return saved !== null && saved.passwordToNewHostKey && !saved.passwordSet;
+}
+
+/** What the servers of an account lack to wait in the rescue system: isp is what its ISP cannot do (ispLacks). */
+export function rescueLacks(isp: string, withKey: boolean): string {
+  return isp || (withKey ? '' : NO_KEY);
+}
+
+/** What the add dialog shows and sends: its own answer for required follows the key, as long as nobody gave another. */
+export function asPreset(f: AcquisitionForm, withKey: boolean): AcquisitionForm {
+  return f.preset ? { ...f, required: withKey } : f;
+}
+
+/** The same after somebody changed something in what the dialog showed. */
+export function changedPreset(shown: AcquisitionForm, next: AcquisitionForm): AcquisitionForm {
+  return shown.preset && next.required === shown.required ? next : { ...next, preset: false };
+}
+
+/** The setting of a new account; undefined where the form could not ask. */
+function newRescue(f: AcquisitionForm, provider: string, withKey: boolean): RescueInput | undefined {
+  if (!withKey) return undefined;
+  return { required: f.required, ...(rescueKeyUnreported(provider) && trustsFirst(f) ? { trustFirstHostKey: true } : {}) };
 }
 
 export interface AddForm {
@@ -236,11 +296,14 @@ export interface AddForm {
   paused: boolean;
   hostLabels: KeyValueRow[];
   inspection: InspectionForm;
-  /** Examine the account's hosts before they are Available. */
-  acquisition: boolean;
+  acquisition: AcquisitionForm;
 }
 
-/** An empty form; acquisition is how it starts (info's acquisitionDefault). */
+/**
+ * An empty form; acquisition is how examining the hosts starts (info's
+ * acquisitionDefault). Where that is off, so is having their servers wait in
+ * the rescue system, which takes it along.
+ */
 export function newAddForm(type: ProviderType | undefined, namespace: string, acquisition = false): AddForm {
   return {
     type: type?.name ?? '',
@@ -254,7 +317,12 @@ export function newAddForm(type: ProviderType | undefined, namespace: string, ac
     paused: false,
     hostLabels: [],
     inspection: emptyInspection(),
-    acquisition,
+    acquisition: {
+      required: RESCUE_FOR_NEW_ACCOUNTS && acquisition,
+      acquire: acquisition,
+      trust: false,
+      preset: RESCUE_FOR_NEW_ACCOUNTS && acquisition,
+    },
   };
 }
 
@@ -298,8 +366,22 @@ export function checkAddForm(f: AddForm, type: ProviderType | undefined): Record
   const { errors } = labelsFromRows(f.hostLabels);
   const labelProblem = errors.find(Boolean);
   if (labelProblem) e.hostLabels = labelProblem;
-  return { ...e, ...checkInspection(f.inspection) };
+  const key = withKey(f.inspection);
+  return { ...e, ...checkInspection(f.inspection), ...checkRescue(asPreset(f.acquisition, key), rescueLacks('', key)) };
 }
+
+/** Whether the account logs in with a key after the form is saved. */
+export function withKey(f: InspectionForm): boolean {
+  return f.enabled && hasKey(f);
+}
+
+/** The problem of an account that wants its servers in the rescue system and lacks something for it (rescueLacks). */
+export function checkRescue(f: AcquisitionForm, lacks: string): Record<string, string> {
+  return f.required && lacks ? { [REQUIRED_FIELD]: lacks } : {};
+}
+
+/** The API's name of the setting, in its refusals. */
+export const REQUIRED_FIELD = 'acquisition.rescue.required';
 
 /** The create request of a checked form. */
 export function addFormBody(f: AddForm, type: ProviderType | undefined): AccountCreate {
@@ -319,8 +401,61 @@ export function addFormBody(f: AddForm, type: ProviderType | undefined): Account
   } else {
     body.existingSecret = f.existingSecret.trim();
   }
-  if (f.inspection.enabled) body.inspection = inspectionInput(f.inspection, f.type);
-  // Always as the form shows it: the server's default may change meanwhile.
-  body.acquisition = { enabled: f.acquisition };
+  if (f.inspection.enabled) body.inspection = inspectionInput(f.inspection);
+  // Always as the form shows it: the server's defaults may change meanwhile,
+  // and the question is not asked again.
+  const key = withKey(f.inspection);
+  const acquisition = asPreset(f.acquisition, key);
+  const rescue = newRescue(acquisition, f.type, key);
+  body.acquisition = { enabled: acquisition.required || acquisition.acquire, ...(rescue ? { rescue } : {}) };
   return body;
+}
+
+type SavedAccount = Pick<Account, 'type' | 'inspection' | 'acquisition'>;
+
+/**
+ * The form of an account's saved settings (edit). An account that trusts a
+ * first host key by the older setting for its password, and has none, shows
+ * the box for it on.
+ */
+export function acquisitionFormOf(account: SavedAccount): AcquisitionForm {
+  const { required, trustFirstHostKey } = rescueOf(account);
+  return {
+    required: required === true,
+    acquire: account.acquisition?.enabled ?? false,
+    trust: trustFirstHostKey || trustsByOldSetting(account.inspection),
+  };
+}
+
+/**
+ * What of the settings changed, as a patch: nothing where nothing did. next is
+ * the patch's inspection (undefined: it stays), and withKey says whether the
+ * account has a key then. Where the older setting is what trusts a first host
+ * key, taking that away turns it off, and a save that writes the SSH settings,
+ * which leaves it out, puts the newer one in its place.
+ */
+export function acquisitionPatch(
+  f: AcquisitionForm,
+  account: SavedAccount,
+  next: InspectionInput | null | undefined,
+  withKey: boolean,
+): Pick<AccountPatch, 'acquisition' | 'inspection'> {
+  const { inspection } = account;
+  const saved = rescueOf(account);
+  const out: Pick<AccountPatch, 'acquisition' | 'inspection'> = {};
+  const rescue: RescueInput = {};
+  if (f.required !== (saved.required === true)) rescue.required = f.required;
+  if (rescueKeyUnreported(account.type)) {
+    const trust = trustsFirst(f);
+    const older = (next === undefined ? inspection : next)?.passwordToNewHostKey ?? false;
+    if (trust && withKey && !saved.trustFirstHostKey && !older) rescue.trustFirstHostKey = true;
+    if (!trust && saved.trustFirstHostKey) rescue.trustFirstHostKey = false;
+    if (!trust && next === undefined && inspection && trustsByOldSetting(inspection)) {
+      out.inspection = inspectionBut(inspection, { passwordToNewHostKey: false });
+    }
+  }
+  const enabled = f.required || f.acquire;
+  const changed = Object.keys(rescue).length > 0;
+  if (changed || enabled !== (account.acquisition?.enabled ?? false)) out.acquisition = { enabled, ...(changed ? { rescue } : {}) };
+  return out;
 }

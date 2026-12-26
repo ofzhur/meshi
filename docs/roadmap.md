@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 15 of 19 [parts](#the-parts-in-order) done, the latest of them a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 20 of 24 [parts](#the-parts-in-order) done, the latest of them accounts whose hosts are `Available` only while their servers wait in the rescue system, the clean shutdown of a server before it starts there, a server that waits there for its install, an install that starts from there, also one that keeps the data, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. PostgreSQL comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -317,6 +317,11 @@ for a rescue system and an install a person asks for, they are.
 | meshi's key on a server after a password login, where the account allows it | planned |
 | A login of a server's own: a user, a port, and a password or a key for one server | done |
 | Acquisition through the rescue system, when a person asks for it | done |
+| A server that waits in the rescue system, when a person moves it there | done |
+| The old system shuts down before a server starts into the rescue system | done |
+| `Available` only while the server waits there, where the account says so | done |
+| Making many servers ready at once, and saying before the move what may happen to their disks | done |
+| A server that waited there and restarted goes back by itself, and new accounts have it so | done |
 | What is on the disks, seen at acquisition | done |
 | Rescue boots by meshi itself for hosts that are off, where the account allows it | planned |
 | OS profiles: ump's published ones and your own | done |
@@ -324,7 +329,9 @@ for a rescue system and an install a person asks for, they are.
 | A person decides what happens to a server's disks | done |
 | The account's rule for the disks of new servers | planned |
 | OS installs without a cluster: the install, the record | done |
+| An install starts in the rescue system where the server waits | done |
 | Replacing the system and keeping the data | done |
+| Keeping the data on a server that waits in the rescue system | done |
 | Erasing the disks on release | planned |
 
 What ump adds for these parts is in its releases v0.11.0, v0.11.1 and
@@ -379,8 +386,9 @@ What changes:
   host's object name typed ([acquiring through the rescue
   system](hosts.md#acquiring-through-the-rescue-system)). The
   `acquire-rescue` operation arms the ISP's rescue system, which Hetzner
-  Robot and Cloud offer, with the account's key, restarts the server,
-  logs in over SSH, collects, disarms the rescue system and boots the
+  Robot and Cloud offer, with the account's key, has the server shut down and
+  starts it there, logs in over SSH, collects, disarms the rescue system and
+  boots the
   server back into its own system, or switches it off again when it was
   off. ump's library brings the server in and disarms
   (`install.EnterRescue`, `install.LeaveRescue`). In a rescue system
@@ -396,6 +404,43 @@ What changes:
   number and `efibootmgr` output are not read. The script's acquisition
   mode adds the BMC (IPMI: its presence, MAC and IP address, not the
   whole `ipmitool lan print`) and a health summary per disk.
+- **A server that waits in the rescue system.** Done, when a person asks
+  for it: an `acquire-rescue` with `then=wait` leaves the server there,
+  with password logins turned off, and nothing of its own runs until
+  somebody installs on it or starts it from its disks ([a server that
+  waits](hosts.md#a-server-that-waits-in-the-rescue-system)). meshi looks
+  at it every ten minutes, and says on the host when it left. An install
+  [starts from there](hosts.md#an-install-on-a-server-that-waits), without a
+  restart before ump's rescue system runs; one that keeps the data [where the old
+  system shut down before the move](hosts.md#keep-on-waiting). meshi moves no server there by itself
+  the first time. One that waited there and restarted it [moves
+  back](hosts.md#when-a-server-that-waits-restarts), where the account wants its
+  servers there.
+- **The old system shuts down first.** Done, for every `acquire-rescue`:
+  meshi presses the ISP's power button for the server, waits until the ISP
+  says that it is off, and starts it into the rescue system. One that does not
+  shut down within 15 minutes runs on, unless the person allowed the reset, or
+  decided that everything on its disks may go ([how it
+  goes](hosts.md#the-old-system-shuts-down-first)). Tried on Hetzner Cloud with
+  the images of eight systems. On a Robot server it is still to be tried: the
+  press on real hardware, a power that Robot does not tell, and the order in
+  which the firmware boots.
+- **`Available` means: ready for an install.** Done, where the account says
+  so (`acquisition.rescue.required`): its hosts are `Available` only while
+  their servers wait in the rescue system ([servers that wait
+  there](accounts.md#servers-that-wait-in-the-rescue-system)). Accounts added in the
+  UI or through the API start with it; for every other it is off until somebody turns
+  it on. Turning it on or off restarts nothing.
+  The UI asks once for each account that has not answered, and shows of
+  every `Available` host whether it is ready or runs its own system. The
+  moves of an account start one after another, so that they fit into the
+  ISP's limit ([hosts](hosts.md#one-move-after-another)). One dialog makes [many
+  servers](hosts.md#many-servers-at-once) ready, and asks before the move what
+  may happen to their disks later. A server that a restart took out goes back by
+  itself, with a clean shutdown, at most 3 times in 24 hours, and only while nobody
+  has used it since or wants its data kept
+  ([hosts](hosts.md#when-a-server-that-waits-restarts)). Planned:
+  a switch of the account's that has meshi move its new servers there by itself.
 - **What is on the disks.** Done. An acquisition, either way, and an
   inspection also look at the partitions, volumes and file systems, with
   ump's `pkg/disks`, and the host says whether there is data, an old
@@ -419,12 +464,14 @@ What changes:
 
 Design points and risks:
 
-- **A restart of a server in use.** A rescue boot restarts the server,
-  and ump's own command does that with a hard reset
+- **A restart of a server in use.** A rescue boot restarts the server. meshi
+  shuts its system down before that, and ump's own command restarts it with a
+  hard reset
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/cli/image.go#L482)):
   an outage of whatever runs on the server, and a new account's servers
   are often in production. Today meshi switches power and boots a rescue
-  system only on someone's request ([what meshi never does by
+  system only on someone's request, or to move a server back that somebody
+  had moved there ([what meshi never does by
   itself](concepts.md#what-meshi-never-does-by-itself), [safety
   rails](security.md#operations-blast-radius-and-safety-rails)). So
   acquisition boots a rescue system only when a person asks for it and
@@ -455,16 +502,25 @@ Design points and risks:
 - **Rate limits.** Robot allows 200 requests an hour per account
   ([accounts](accounts.md#rate-limit-and-sync-interval)). One
   acquisition through the running system costs none, or one for the
-  product catalog. One through the rescue system costs about 10 to 14
-  (keys, arming, the resets, power reads), so a large account acquired
-  that way takes hours.
+  product catalog. One through the rescue system costs about 16 (keys, arming,
+  the shutdown, the start, the reset back, power reads), so a large account
+  acquired that way takes hours. Done too: such moves start one after another, as
+  many in an hour as the limit leaves room for ([one move after
+  another](hosts.md#one-move-after-another)).
 - **Host keys.** Done. A rescue system has a new host key at every boot.
   Robot reports its fingerprints when it arms one, and meshi checks
   them; Hetzner Cloud reports none, so that login trusts whatever key
   answers first, and only where the account says so
-  (`passwordToNewHostKey`). At both, the system that answers says what
+  (`acquisition.rescue.trustFirstHostKey`). At both, the system that answers says what
   it runs from first: one on a disk is not the rescue system. The key
   recorded for the installed system stays apart.
+- **Servers handed over in the rescue system.** Done. An ISP hands over a
+  server in its rescue system that was ordered without an operating
+  system. meshi acquires it there by itself, where the account's key was
+  chosen for it, and keeps no host key of it, as that ends with the next
+  restart ([a server in the ISP's rescue
+  system](accounts.md#a-server-in-the-isps-rescue-system)). It does not
+  wait either for a power that Robot does not tell.
 - **Hosts that exist.** Done. An upgrade changes nothing: existing
   accounts keep the way before until someone turns acquisition on. Hosts
   that are `Available` at that moment stay so. Claimed, held, missing and
@@ -557,6 +613,8 @@ What it brought:
   place, its root is formatted, and every other volume stays and is
   mounted where it was. The server is shut down first, not reset, and
   what the installer says it would write is compared with the decision.
+  On a server that waits in the rescue system, and that shut down before, it
+  [starts from there](hosts.md#keep-on-waiting).
   Ubuntu and Debian can be installed so; NixOS, Arch Linux and Talos
   keep data on other disks only, with *disk by disk*. Kept volumes in a
   new disk layout come later.
@@ -747,14 +805,16 @@ meshi's own test suites pass on it as they do on an API server.
 **Built: meshi on one machine.** `meshi --database sqlite:<file>` is the
 whole program: controllers, API and UI, with everything in that file and
 no connection to any cluster. [Installation](install.md#without-kubernetes)
-says how to run it, and what is missing.
+says how to run it, and what is missing. An update keeps the database from
+before it, and with the older version you can [go back to
+it](install.md#update-and-go-back).
 
 **Built: the commands.** What needs `kubectl` on Kubernetes, the program
 does itself on a database: the shared tokens, the first administrator's
 password, resets, the client secrets of identity providers, a server's
 recorded host key, the session keys, and for the database a backup while
-meshi runs, restore, a check and a new key for the credentials
-([commands](install.md#commands)).
+meshi runs, restore, a check, a new key for the credentials, and a way on
+when that key is lost ([commands](install.md#commands)).
 
 **Built: the packages, and the choice.** deb and rpm packages with a
 service, files for Docker Compose, with HTTPS too, and archives with the

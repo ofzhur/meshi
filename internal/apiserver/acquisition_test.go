@@ -41,7 +41,7 @@ func acquiring(on bool) func(*v1alpha1.MeshiAccount) {
 
 // TestCreateAccountAcquisition: left out, acquisition is what the
 // server's default for new accounts says; given, it is what the request
-// says; null writes no setting.
+// says; null writes no setting, which is as off.
 func TestCreateAccountAcquisition(t *testing.T) {
 	on, off := &v1alpha1.AcquisitionSpec{Enabled: true}, &v1alpha1.AcquisitionSpec{}
 	for _, tt := range []struct {
@@ -71,11 +71,9 @@ func TestCreateAccountAcquisition(t *testing.T) {
 				t.Errorf("spec.acquisition %+v, want %+v", got, tt.want)
 			}
 			a := decode[Account](t, rec).Acquisition
-			if (a == nil) != (tt.want == nil) || a != nil && (a.Enabled != tt.want.Enabled || a.EnabledSince != nil || a.NotAcquired != 0) {
+			// one that sets nothing is off
+			if a == nil || a.Enabled != (tt.want != nil && tt.want.Enabled) || a.EnabledSince != nil || a.NotAcquired != 0 || a.Rescue.Answered {
 				t.Errorf("answer %+v", a)
-			}
-			if tt.want == nil && !strings.Contains(rec.Body.String(), `"acquisition":null`) {
-				t.Errorf("answer %s, want acquisition null", rec.Body)
 			}
 			evs := e.audit.Named(audit.APIWrite)
 			if len(evs) != 1 || evs[0].Details["acquisition"] != tt.audit {
@@ -115,7 +113,7 @@ func TestPatchAccountAcquisition(t *testing.T) {
 		if b, _ := json.Marshal(e.getAccount(ns, "robot-main").Spec.Acquisition); string(b) != tt.want {
 			t.Errorf("%s: spec.acquisition %s, want %s", tt.name, b, tt.want)
 		}
-		if a := decode[Account](t, rec).Acquisition; (a == nil) != (tt.want == "null") {
+		if a := decode[Account](t, rec).Acquisition; a == nil || a.Enabled != (tt.want == `{"enabled":true}`) {
 			t.Errorf("%s: answer %+v", tt.name, a)
 		}
 		evs := e.audit.Named(audit.APIWrite)[before:]
@@ -223,7 +221,7 @@ func TestHostAcquisition(t *testing.T) {
 				t.Errorf("cloud-main: acquisition %+v", a.Acquisition)
 			}
 		case "cloud-old":
-			if a.Acquisition != nil {
+			if a.Acquisition == nil || a.Acquisition.Enabled || a.Acquisition.EnabledSince != nil || a.Acquisition.Rescue.Answered {
 				t.Errorf("cloud-old: acquisition %+v", a.Acquisition)
 			}
 		}

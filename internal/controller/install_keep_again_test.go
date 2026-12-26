@@ -50,7 +50,7 @@ func (d *rescueHost) lookNow() {
 	ctx, h := context.Background(), d.host()
 	survey := d.srv.Disks()
 	survey.From = umpdisks.FromRescue
-	news := d.r.keepLook(ctx, h, "look-between", &inspect.Look{Survey: survey}, "")
+	news := d.r.keepLook(ctx, d.r.patcher(), h, "look-between", &inspect.Look{Survey: survey}, "")
 	if err := patchStatus(ctx, d.r.patcher(), h, func(h *v1alpha1.MeshiHost) { news.apply(h, d.clock.Now()) }); err != nil {
 		d.t.Fatalf("keeping the look: %v", err)
 	}

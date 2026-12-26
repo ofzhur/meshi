@@ -587,7 +587,15 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "enabled": { "type": "boolean" }
+              "enabled": { "type": "boolean" },
+              "rescue": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "required": { "type": "boolean" },
+                  "trustFirstHostKey": { "type": "boolean" }
+                }
+              }
             },
             "required": ["enabled"]
           },

@@ -119,7 +119,7 @@ func authKinds() []client.Object {
 // log.
 func newAuthStack(mgr ctrl.Manager, opts Options, rec audit.Recorder, log logr.Logger) (*authStack, error) {
 	ns := opts.SystemNamespace
-	a := &authStack{mgr: mgr, ns: ns, log: log, retry: opts.authRetry, noTokens: opts.TokensDir == ""}
+	a := &authStack{mgr: mgr, ns: ns, log: log, retry: opts.authRetry, noTokens: opts.noTokens()}
 	if a.retry <= 0 {
 		a.retry = authRetryInterval
 	}
@@ -139,17 +139,21 @@ func newAuthStack(mgr ctrl.Manager, opts Options, rec audit.Recorder, log logr.L
 	store := secrets.NewRouter(map[secrets.Backend]secrets.Store{secrets.Kubernetes: ks})
 
 	tokenLog := log.WithName("tokens")
-	a.tokenStore = token.NewStore(token.Options{Source: opts.tokenSource(), Log: tokenLog, Recorder: rec})
+	a.tokenStore = token.NewStore(token.Options{Source: opts.tokenSource(mgr.GetAPIReader()), Log: tokenLog, Recorder: rec})
 	a.throttle = token.NewThrottle(token.ThrottleOptions{Recorder: rec, Log: tokenLog})
 	a.tokens = token.NewAuthenticator(token.AuthenticatorOptions{
 		Store: a.tokenStore, Throttle: a.throttle, Origin: apiserver.RequestOrigin, Recorder: rec, Log: tokenLog,
 	})
 
 	a.ring = keyring.New(keyring.Options{Store: store, Log: log.WithName("keyring"), Recorder: rec})
-	a.sessions = session.NewStore(session.Options{
+	sessions := session.Options{
 		Namespace: ns, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Keys: a.ring, Tokens: a.tokenStore,
 		Recorder: rec, Log: log.WithName("sessions"),
-	})
+	}
+	if opts.database != nil {
+		sessions.Absences = opts.database.store.Absences
+	}
+	a.sessions = session.NewStore(sessions)
 	a.authorizer = authz.NewBindingAuthorizer(ns, nil)
 	a.registry = idp.NewRegistry(idp.RegistryOptions{
 		Secrets: store, OIDC: oidc.Build, GitHub: github.Build, ReadTeams: a.readTeams, Log: log.WithName("providers"),

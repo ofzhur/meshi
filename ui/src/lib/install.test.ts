@@ -23,6 +23,7 @@ import {
   installKeeps,
   installLabel,
   installProblem,
+  installStaysThere,
   mayHaveWritten,
   mustDecideAgain,
   staysNames,
@@ -129,6 +130,32 @@ describe('the steps of an install', () => {
       'An earlier install wrote to the disks: the server stays in the rescue system until you install again or release it.',
     );
     expect(installCancelSentence(op({ step: 'run-installer' }), true)).toMatch(/^The disks are half-written/);
+  });
+
+  it('knows whether the server stays in a rescue system: after the look also of one that keeps the data and went into it from there', () => {
+    const at = (runs: string) => ({ rescue: { state: 'NotThere', runs } }) as Pick<HostDetail, 'rescue'>;
+    const steps = ['', 'hold', 'check', 'look', 'load-image', 'wait-image', 'check-disks', 'take-decision'];
+    const stays = (runs: string, keeps: boolean) => steps.filter((step) => installStaysThere(at(runs), op({ step }), keeps));
+    expect(stays('Unknown', true)).toEqual(['load-image', 'wait-image', 'check-disks', 'take-decision']);
+    expect(stays('Unknown', false)).toEqual(steps);
+    for (const keeps of [true, false]) {
+      expect(stays('Rescue', keeps)).toEqual(steps);
+      expect(stays('Leaving', keeps)).toEqual([]);
+      expect(installStaysThere({ rescue: null }, op({ step: 'wait-image' }), keeps)).toBe(false);
+    }
+  });
+
+  it('promises no old system where the server was in the rescue system before, or may have been', () => {
+    const stays = 'Nothing has been written yet. The server was in the rescue system before, or may have been: meshi does not start it from its disks.';
+    expect(installCancelLabel(op(), false, true)).toBe('Cancel…');
+    expect(installCancelSentence(op(), false, false, true)).toBe(stays);
+    expect(installCancelSentence(op(), false, false, true, true)).toBe(
+      'Nothing has been written yet: the server stays in the rescue system. meshi does not start it from its disks.',
+    );
+    // What was written counts first.
+    expect(installCancelSentence(op(), true, false, true)).toMatch(/^An earlier install wrote to the disks/);
+    expect(installCancelSentence(op(), true, false, true, true)).toMatch(/^An earlier install wrote to the disks/);
+    expect(installCancelSentence(op({ step: 'run-installer' }), false, false, true)).toMatch(/^The disks are half-written/);
   });
 
   it('sees an earlier write in what an install writes to, or in the earlier installs', () => {
@@ -405,8 +432,8 @@ describe('why a host takes no install', () => {
     { name: 'no rescue system', host: { accountCapabilities: ['inventory', 'power'] }, account: robot, want: /no rescue system meshi can start/ },
     { name: 'a paused account', account: { ...robot, paused: true }, want: /paused/ },
     { name: 'no SSH key', account: { ...robot, inspection: null }, want: /no SSH key/ },
-    { name: 'Hetzner Cloud', account: cloud, want: /: turn on "Trust a rescue system's first host key" in the account's SSH settings$/ },
-    { name: 'Hetzner Cloud, for an operator', account: cloud, canWriteAccount: false, want: /: an admin can turn on "Trust a rescue system's first host key" in the account's SSH settings$/ },
+    { name: 'Hetzner Cloud', account: cloud, want: /: turn on "Trust a rescue system's first host key" in the account's settings$/ },
+    { name: 'Hetzner Cloud, for an operator', account: cloud, canWriteAccount: false, want: /: an admin can turn on "Trust a rescue system's first host key" in the account's settings$/ },
     { name: 'Hetzner Cloud, allowed', account: { ...cloud, inspection: { ...cloud.inspection!, passwordToNewHostKey: true } }, want: null },
     { name: 'no IPv4 address', host: { ipv4: '' }, account: robot, want: /no IPv4 address/ },
   ];
