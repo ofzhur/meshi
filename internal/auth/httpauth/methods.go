@@ -110,7 +110,7 @@ func (s *Service) anyToken(ctx context.Context) bool {
 // local users on.
 func (s *Service) localOn(r *http.Request) error {
 	if !sessionsHere(r, s.config()) {
-		return errSessionsOff
+		return s.errSessionsOff()
 	}
 	if s.local == nil || !s.local.Settings().Enabled {
 		return errNotFound("local users are off")

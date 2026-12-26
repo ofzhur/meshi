@@ -89,16 +89,20 @@ func (o Options) databaseKeyFile(file string) string {
 // CompleteFlags finishes options that fs has parsed (BindFlags), where it
 // matters whether a flag was given. It takes --database from getenv when
 // the flag was not given, and with a database it gives the addresses and
-// --tokens-dir other defaults and refuses --kubeconfig, which is no flag
-// of BindFlags. Without a database it changes nothing. A --database or
-// --database-key-file that is given and empty is refused, as from a script
-// whose variable is not set: who writes the flag wants neither a cluster
-// nor the key beside the database.
+// --tokens-dir other defaults, asks getenv whether this is a container, and
+// refuses --kubeconfig, which is no flag of BindFlags. Without a database it
+// changes nothing. A --database, --database-key-file or --sign-in that is
+// given and empty is refused, as from a script whose variable is not set: who
+// writes the flag wants neither a cluster, nor the key beside the database,
+// nor another way to sign in than the one they wrote down.
 func (o *Options) CompleteFlags(fs *flag.FlagSet, getenv func(string) string) error {
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	if given["database-key-file"] && o.DatabaseKeyFile == "" {
 		return errors.New("--database-key-file is empty: name a file, or leave the flag out to have the key beside the database")
+	}
+	if given["sign-in"] && o.SignIn == "" {
+		return errors.New("--sign-in is empty: use " + signInValues + ", or leave the flag out")
 	}
 	if !given["database"] {
 		o.Database = getenv(DatabaseVariable)
@@ -124,6 +128,7 @@ func (o *Options) CompleteFlags(fs *flag.FlagSet, getenv func(string) string) er
 			*address = databaseHost + *address // which is a port with a colon
 		}
 	}
+	o.container = getenv(ContainerVariable) != ""
 	if !given["tokens-dir"] {
 		o.defaultTokens = true
 		o.TokensDir = filepath.Join(filepath.Dir(absolute(file)), tokensName)
@@ -161,6 +166,8 @@ type Database struct {
 	// path is the file with symbolic links resolved, and keyFile the one
 	// with its keys.
 	path, keyFile string
+	// signIn is how people sign in (settleSignIn).
+	signIn signIn
 	// tokenFiles are the token files as they were when checkTokenFile last
 	// looked at them.
 	tokenFiles map[string]fs.FileInfo
@@ -168,7 +175,10 @@ type Database struct {
 
 // OpenDatabase opens the database of opts and makes what is missing: the
 // database, its key file, and with CompleteFlags' default of --tokens-dir
-// the token files. Its errors are for the person who starts meshi.
+// the token files, where they are the way to sign in (settleSignIn). It makes
+// none of them when meshi cannot listen at its address: that decides how
+// people sign in, and a wrong one would decide for good. Its errors are for
+// the person who starts meshi.
 func OpenDatabase(ctx context.Context, opts Options) (*Database, error) {
 	opts, err := opts.Complete()
 	if err != nil {
@@ -184,7 +194,9 @@ func OpenDatabase(ctx context.Context, opts Options) (*Database, error) {
 		return nil, err
 	}
 	log := opts.logger().WithName("database")
-	store, opened, err := openStore(ctx, sqlstore.Options{File: file, KeyFile: keyFile, CRDs: crds, Log: log})
+	store, opened, err := openStore(ctx, sqlstore.Options{File: file, KeyFile: keyFile, CRDs: crds, Log: log, First: opts.firstObjects()}, func() error {
+		return checkAddress(ctx, "the API and the UI (--api-bind-address)", opts.APIBindAddress)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -196,9 +208,13 @@ func OpenDatabase(ctx context.Context, opts Options) (*Database, error) {
 	if err := metrics.Registry.Register(store.Metrics()); err != nil {
 		return nil, errors.Join(fmt.Errorf("the metrics of the database: %w", err), store.Close())
 	}
+	if err := db.settleSignIn(ctx, opts); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
 	// With the lock of the database, so that two starts at once do not both
-	// make them.
-	if opts.makeTokens {
+	// make them. Where people have accounts of their own, nobody has asked for
+	// a token that opens everything, and it might stay unknown.
+	if opts.makeTokens && db.signIn.word == SignInToken {
 		if err := db.makeTokens(ctx, opts); err != nil {
 			if errors.Is(err, fs.ErrPermission) {
 				err = fmt.Errorf("%w: the user who runs meshi needs the right to make files there; or name a directory with tokens of your own with --tokens-dir", err)
@@ -224,8 +240,8 @@ const lockWait = 5 * time.Second
 
 // openStore opens the database of opts, and waits for lockWait while
 // another process has it open, unless ctx ends before. opened is what the
-// log says of it.
-func openStore(ctx context.Context, opts sqlstore.Options) (store *sqlstore.Store, opened string, err error) {
+// log says of it. An error of before leaves everything as it is.
+func openStore(ctx context.Context, opts sqlstore.Options, before func() error) (store *sqlstore.Store, opened string, err error) {
 	file, err := sqlstore.OpenFile(opts.File, true)
 	for end := time.Now().Add(lockWait); err == nil && file.InUse() && ctx.Err() == nil && time.Now().Before(end); {
 		select {
@@ -237,8 +253,13 @@ func openStore(ctx context.Context, opts sqlstore.Options) (store *sqlstore.Stor
 	if err != nil {
 		return nil, "", err
 	}
-	// With the lock: whoever had it until now may have made the database, as
-	// a restore does.
+	// With the lock: another meshi on this database has the address too, and
+	// whoever had it until now may have made the database, as a restore does.
+	if !file.InUse() {
+		if err := before(); err != nil {
+			return nil, "", errors.Join(err, file.Close())
+		}
+	}
 	opened = "opened the database"
 	if _, err := os.Stat(file.Name()); errors.Is(err, fs.ErrNotExist) {
 		opened = "made a new, empty database"
@@ -258,10 +279,14 @@ func (d *Database) Config() *rest.Config {
 // When the database is not for this meshi any more, Run stops as when ctx
 // ends, and says why.
 func (d *Database) Run(ctx context.Context, opts Options) error {
-	if err := checkMetricsAddress(ctx, opts.MetricsBindAddress); err != nil {
-		return err
+	// The manager would find that out beside everything else that it starts,
+	// and meshi could say that it is ready right before it ends.
+	if opts.MetricsBindAddress != "0" { // no metrics
+		if err := checkAddress(ctx, "the metrics (--metrics-bind-address)", opts.MetricsBindAddress); err != nil {
+			return err
+		}
 	}
-	opts.database = d
+	opts.database, opts.builtIn = d, d.signIn.settings
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	over := d.store.Over()
@@ -271,17 +296,13 @@ func (d *Database) Run(ctx context.Context, opts Options) error {
 	return errors.Join(context.Cause(over), err)
 }
 
-// checkMetricsAddress fails when meshi cannot listen for the metrics, as
-// when another program has the port. The manager would find that out beside
-// everything else that it starts, and meshi could say that it is ready
-// right before it ends.
-func checkMetricsAddress(ctx context.Context, address string) error {
-	if address == "0" { // no metrics
-		return nil
-	}
+// checkAddress fails when meshi cannot listen on address, which is for what,
+// as when another program has the port or the machine does not have the
+// address.
+func checkAddress(ctx context.Context, what, address string) error {
 	l, err := new(net.ListenConfig).Listen(ctx, "tcp", address)
 	if err != nil {
-		return fmt.Errorf("the metrics (--metrics-bind-address): %w", err)
+		return fmt.Errorf("%s: %w", what, err)
 	}
 	return l.Close()
 }
@@ -402,6 +423,13 @@ func (w *welcome) text(ctx context.Context) string {
 	if w.opts.tokenSecret {
 		admin, where = adminSecret(ctx, w.opts.tokenSource(w.reader))
 	}
+	if w.opts.builtIn != nil {
+		text := w.accounts(ctx, w.opts.builtIn.File.PublicURL, sessions)
+		if admin {
+			text += ". The admin token works too, and " + where
+		}
+		return text
+	}
 	switch {
 	case sessions && w.stack.gate.tokenSignIn() && admin:
 		return "open " + url + " and sign in; the admin token is one way, and " + where
@@ -417,6 +445,20 @@ func (w *welcome) text(ctx context.Context) string {
 		return "its UI is at " + url + ", but nobody can sign in: --tokens-dir is empty, and --auth-config sets no publicURL"
 	}
 	return "its UI is at " + url + ", but there is no admin token to sign in with: " + w.command("token rotate admin") + " makes one"
+}
+
+// accounts is the text where people sign in with the settings that meshi has
+// built in, at url. sessions says that they can.
+func (w *welcome) accounts(ctx context.Context, url string, sessions bool) string {
+	if !sessions {
+		return "its UI is at " + url + ", but nobody can sign in with an account yet: the lines above say why"
+	}
+	show := w.command("user initial-password")
+	if first, err := w.stack.local.InitialPassword(ctx); err == nil {
+		return "open " + url + " and sign in as " + first.Username + " with the one-time password, which is in the database and works until " +
+			first.ExpiresAt.UTC().Format("2006-01-02 15:04 MST") + ": " + show + " shows it"
+	}
+	return "open " + url + " and sign in; if nobody can, " + show + " says what to do"
 }
 
 // command is one of meshi's commands for this database, to copy.

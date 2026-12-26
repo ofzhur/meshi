@@ -31,6 +31,7 @@ import (
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/apiserver"
+	authconfig "github.com/ofzhur/meshi/internal/auth/config"
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/controller"
 	"github.com/ofzhur/meshi/internal/osprofile"
@@ -98,7 +99,8 @@ type Options struct {
 	// AuthMode is the API's authentication: "token" or "none".
 	AuthMode string
 	// TokensDir holds the token files admin and viewer (auth mode token).
-	// It may be empty with AuthConfig: no shared tokens.
+	// It may be empty with AuthConfig, and with a Database whose people have
+	// accounts: no shared tokens.
 	TokensDir string
 	// UIDir, when set, serves the UI from this directory instead of the
 	// build embedded into the binary.
@@ -109,6 +111,10 @@ type Options struct {
 	// users, the shared tokens typed into the UI, and role bindings.
 	// Empty, or a file that does not exist: shared tokens only.
 	AuthConfig string
+	// SignIn is how people sign in to a meshi with Database that has no
+	// AuthConfig: SignInTwoFactor, SignInPassword or SignInToken. Empty: as
+	// the database notes, and SignInTwoFactor for a new one (signin.go).
+	SignIn string
 	// AllowedHosts are the host names and addresses the API answers for;
 	// a request for another host gets 421. auth.yaml adds the host of
 	// publicURL and its allowedHosts. Empty: the Host check is off.
@@ -163,6 +169,12 @@ type Options struct {
 	// defaultTokens says that TokensDir is the default of a database, as no
 	// flag names it.
 	defaultTokens bool
+	// container says that meshi runs in a container of its image
+	// (ContainerVariable).
+	container bool
+	// builtIn are the settings of the sign-in when no auth.yaml has them
+	// (Database.settleSignIn).
+	builtIn *authconfig.Config
 	// settingsFile is the file that named Database for a command
 	// (CompleteCommandFlags). Those are the service's settings, so what
 	// they do not have, the service does not have either.
@@ -219,9 +231,10 @@ func (o *Options) BindFlags(fs *flag.FlagSet) {
 	fs.StringVar(&o.UmpStorage, "ump-storage", o.UmpStorage, "base URL of ump's storage, which publishes the OS profiles, without credentials (default: "+profile.DefaultStorage+")")
 	fs.StringVar(&o.UmpRescueVersion, "ump-rescue-version", o.UmpRescueVersion, "version of ump's rescue image an install loads; its installer must run detached (default: "+controller.DefaultRescueVersion+")")
 	fs.StringVar(&o.AuthMode, "auth-mode", o.AuthMode, "API authentication: token, or none (only behind an authenticating proxy)")
-	fs.StringVar(&o.TokensDir, "tokens-dir", o.TokensDir, "directory of the API token files admin and viewer (auth mode token); may be empty with --auth-config: no shared tokens")
+	fs.StringVar(&o.TokensDir, "tokens-dir", o.TokensDir, "directory of the API token files admin and viewer (auth mode token); may be empty with --auth-config, or where people have accounts (--sign-in): no shared tokens")
 	fs.StringVar(&o.UIDir, "ui-dir", o.UIDir, "serve the UI from this directory instead of the embedded build (development)")
 	fs.StringVar(&o.AuthConfig, "auth-config", o.AuthConfig, "path of auth.yaml: publicURL, identity providers, local users, role bindings (default: none, shared tokens only)")
+	fs.StringVar(&o.SignIn, "sign-in", o.SignIn, "with --database, and without --auth-config, how people sign in: two-factor (a password and the code of an app), password (no second factor; a password then has 15 characters at least), or token (the shared tokens) (default: as the database has noted; two-factor for a new one, token for one from before this flag)")
 	fs.Var((*listFlag)(&o.AllowedHosts), "allowed-hosts", "comma-separated host names and addresses the API answers for; others get 421 (default: none, the check is off)")
 	fs.Var((*listFlag)(&o.TrustedProxies), "trusted-proxies", "comma-separated CIDRs of proxies whose X-Forwarded-For names the client's address")
 	fs.StringVar(&o.ProxyUserHeader, "proxy-user-header", o.ProxyUserHeader, "auth mode none: the header in which a trusted proxy names the person, for the audit log (it gives no role)")
@@ -310,9 +323,9 @@ func (o Options) Complete() (Options, error) {
 
 // signInPossible says whether these options can turn sign-in sessions
 // on: auth mode token with an auth.yaml, which may set publicURL now or
-// later.
+// later, or with the settings that meshi has built in.
 func (o Options) signInPossible() bool {
-	return o.AuthMode == apiserver.AuthModeToken && o.AuthConfig != ""
+	return o.AuthMode == apiserver.AuthModeToken && (o.AuthConfig != "" || o.builtIn != nil)
 }
 
 // noTokens says whether these options leave the roles without shared tokens.
@@ -322,6 +335,10 @@ func (o Options) validate() error {
 	var errs []error
 	if o.APIBindAddress == "" || o.APIBindAddress == "0" {
 		errs = append(errs, errors.New("--api-bind-address is empty: the API and the UI need an address"))
+	} else if _, _, err := splitAddress(o.APIBindAddress); err != nil {
+		// Before a database is made: how people sign in to a new one depends on
+		// the address.
+		errs = append(errs, fmt.Errorf("--api-bind-address: %w: write it with a port, as in 127.0.0.1:8080", err))
 	}
 	for _, ns := range o.WatchNamespaces {
 		if msgs := validation.IsDNS1123Label(ns); len(msgs) > 0 {
@@ -359,8 +376,8 @@ func (o Options) validate() error {
 	}
 	switch o.AuthMode {
 	case apiserver.AuthModeToken:
-		if o.noTokens() && o.AuthConfig == "" {
-			errs = append(errs, errors.New("--tokens-dir is empty: auth mode token reads the tokens from there; it may be empty only with --auth-config, which turns the shared tokens off"))
+		if o.noTokens() && o.AuthConfig == "" && !o.people() && o.builtIn == nil {
+			errs = append(errs, o.validateNoTokens()...)
 		}
 	case apiserver.AuthModeNone:
 	default:
@@ -404,6 +421,7 @@ func (o Options) validate() error {
 			errs = append(errs, fmt.Errorf("--system-namespace: %q is not a namespace name: %s", o.SystemNamespace, strings.Join(msgs, "; ")))
 		}
 	}
+	errs = append(errs, o.validateSignIn()...)
 	return errors.Join(append(errs, o.validateDatabase()...)...)
 }
 

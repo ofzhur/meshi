@@ -111,7 +111,7 @@ local:
 		return a
 	}
 
-	m := s.start(env) // without people's sign-in, which makes the tokens
+	m := s.start(env, withTokens)
 	b, err := os.ReadFile(s.file("tokens/admin"))
 	if err != nil {
 		t.Fatal(err)

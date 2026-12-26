@@ -91,6 +91,7 @@ func TestOptionsRefused(t *testing.T) {
 		{[]string{"--auth-mode=basic"}, `--auth-mode "basic": use token or none`},
 		{[]string{"--tokens-dir="}, "--tokens-dir is empty"},
 		{[]string{"--api-bind-address=0"}, "--api-bind-address is empty"},
+		{[]string{"--api-bind-address=8080"}, "--api-bind-address: address 8080: missing port in address"},
 		{[]string{"--default-sync-interval=30s"}, "--default-sync-interval 30s is shorter than 1m0s"},
 		{[]string{"--max-concurrent-operations=-1"}, "--max-concurrent-operations -1"},
 		{[]string{"--max-automatic-operations-per-account=-1"}, "--max-automatic-operations-per-account -1"},

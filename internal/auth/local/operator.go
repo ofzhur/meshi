@@ -92,8 +92,10 @@ func (s *Service) InitialPassword(ctx context.Context) (*InitialPassword, error)
 		return nil, err
 	}
 	if u == nil {
-		if named := s.Settings().Bootstrap; named != "" {
-			return nil, noInitialPassword("", "meshi has not made %s, the user of local.bootstrap.username; it makes one when it runs, unless there is a local user or somebody can manage access already", named)
+		if set := s.Settings(); set.BuiltIn {
+			return nil, noInitialPassword("", "meshi has not made %s, its first administrator; it does when it runs, unless there is a user with a password or somebody can manage access already", set.Bootstrap)
+		} else if set.Bootstrap != "" {
+			return nil, noInitialPassword("", "meshi has not made %s, the user of local.bootstrap.username; it makes one when it runs, unless there is a local user or somebody can manage access already", set.Bootstrap)
 		}
 		return nil, noInitialPassword("", "meshi has made no first administrator, and auth.yaml names none (local.bootstrap.username)")
 	}
@@ -112,9 +114,46 @@ func (s *Service) InitialPassword(ctx context.Context) (*InitialPassword, error)
 	return &InitialPassword{Username: u.Name, Password: string(data[KeyPassword]), ExpiresAt: p.ExpiresAt.Time}, nil
 }
 
+// LostAccess says for a meshi without an auth.yaml that no user of it can
+// manage access, and what to do; "" when somebody can. An older meshi gave its
+// first administrator the role through auth.yaml alone, so it is gone when
+// people start this one without that file.
+func (s *Service) LostAccess(ctx context.Context) (string, error) {
+	set := s.Settings()
+	if !set.BuiltIn {
+		return "", nil
+	}
+	if fresh, err := s.freshInstallation(ctx, set); err != nil || fresh { // meshi is about to make the first one
+		return "", err
+	}
+	users, err := s.liveUsers(ctx)
+	if err != nil {
+		return "", err
+	}
+	snap, err := s.liveBindings(ctx, set)
+	if err != nil {
+		return "", err
+	}
+	for i := range users {
+		// Nobody signs in with an identity provider without that file either.
+		if u := &users[i]; u.Spec.Type == authv1alpha1.UserLocal && snap.Grants(authz.PrincipalOfUser(u), s.now()).Can(authz.AccessManage, authz.AllNamespaces) {
+			return "", nil
+		}
+	}
+	return "No user here can manage access. If meshi had an auth.yaml before, start this version once with it (--auth-config, and no --sign-in): the first administrator whom it names (local.bootstrap.username) then has that right for good", nil
+}
+
+// also is a sentence more in a message, "" for none.
+func also(sentence string) string {
+	if sentence == "" {
+		return ""
+	}
+	return ". " + sentence
+}
+
 // firstAdministrator is the user the bootstrap secret data belongs to; without
 // one the user of local.bootstrap.username, or else the last one that meshi
-// made; nil when meshi made none.
+// made; nil when meshi made none, or was ended while it did.
 func (s *Service) firstAdministrator(ctx context.Context, data map[string][]byte) (*authv1alpha1.MeshiUser, error) {
 	users, err := s.liveUsers(ctx)
 	if err != nil {
@@ -129,6 +168,9 @@ func (s *Service) firstAdministrator(ctx context.Context, data map[string][]byte
 		}
 		if string(u.UID) == string(data[KeyUID]) {
 			return u, nil
+		}
+		if unfinished(u) {
+			continue
 		}
 		if out == nil || u.Name == named || out.Name != named && out.CreationTimestamp.Before(&u.CreationTimestamp) {
 			out = u

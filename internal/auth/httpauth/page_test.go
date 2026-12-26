@@ -334,6 +334,37 @@ func TestNamesOfThisMachine(t *testing.T) {
 	}
 }
 
+// TestBuiltInAtEveryPort: nobody has written the publicURL of the settings that
+// meshi has built in, so people sign in at every port of this machine that
+// leads to meshi, as with a tunnel or a container's port that is published as
+// another one. At another name than this machine's they do not, and the answer
+// says where they do.
+func TestBuiltInAtEveryPort(t *testing.T) {
+	h := newHarness(t, options{publicURL: "http://127.0.0.1:8080"})
+	h.cfg.BuiltIn = true
+	h.svc.SetConfig(h.cfg)
+	h.localUser("root", rootPassword)
+	for _, host := range []string{"127.0.0.1:8080", "127.0.0.1:18080", "localhost:9000", "[::1]:7000", "localhost"} {
+		b := h.browser()
+		b.host = host
+		if step := b.signIn("root", rootPassword); step.Next != "done" {
+			t.Fatalf("%s: %+v", host, step)
+		}
+		if s := decode[Session](t, b.get("/api/v1/session")); s.Principal.Name != "user:root" {
+			t.Errorf("%s: %+v", host, s.Principal)
+		}
+	}
+	for _, host := range []string{"192.0.2.7:8080", "meshi.example.com", "127.0.0.2:8080", "localhost.example.com:8080"} {
+		b := h.browser()
+		b.host = host
+		rr := b.post("/api/v1/auth/login/password", map[string]string{"username": "root", "password": rootPassword})
+		if body := rr.Body.String(); !strings.Contains(body, "open meshi at http://127.0.0.1:8080") || b.sessionCookie() != "" {
+			t.Errorf("%s: %s", host, body)
+		}
+		expectStatus(t, rr, http.StatusNotFound)
+	}
+}
+
 // TestTokenFieldOnlyWithTokens: the page has a field for a shared token only
 // where there is one.
 func TestTokenFieldOnlyWithTokens(t *testing.T) {

@@ -2634,9 +2634,12 @@ handler over it.
 - `Options.CompleteFlags` gives the addresses and `--tokens-dir` other
   defaults and refuses the flags that mean nothing here. Without
   `--database` (and `$MESHI_DATABASE`) it changes nothing.
-- `OpenDatabase` opens the store, registers its metrics
-  (`meshi_database_*`) and makes what is missing: the database, its key
-  file, and the [shared tokens](#the-shared-tokens). `cmd/meshi` prints its
+- `OpenDatabase` tries the address of the API first, with the lock of the
+  database, as [how people sign in](#how-people-sign-in) depends on it: a start
+  that cannot listen leaves no database and no token. Then it opens the store,
+  registers its metrics (`meshi_database_*`), decides how people sign in and
+  makes what is missing: the database, its key file, and the [shared
+  tokens](#the-shared-tokens) where they are that way. `cmd/meshi` prints its
   errors as one line.
   It never asks for a cluster's configuration then: only a start without
   a database does.
@@ -2664,10 +2667,50 @@ is in the log only.
 With a full disk reads go on and writes fail that way until there is
 space again.
 
+### How people sign in
+
+`internal/manager/signin.go` decides it in one place, from the flags and from
+a note in the database. A new database begins with people, a password and the
+code of an app; `config.BuiltIn` has the settings of that, and
+`config.NewBuiltInWatcher` gives them to the sign-in stack in the place of an
+`auth.yaml`. [Installation](install.md#sign-in-for-people) has what each flag
+does.
+
+- **The note is an object**, the Lease `meshi-sign-in` in meshi's namespace,
+  with the annotation `auth.meshi.zhurko.de/sign-in`. So neither the tables
+  nor the objects get a new version for it, and no key is needed to read it.
+  `sqlstore.Options.First` stores it in the transaction that makes the tables:
+  there is no moment in which a database is new and says nothing. An old
+  database, one that is moved, brought up to date or put back from a backup,
+  has no note, and stays with its tokens.
+- **Only `two-factor` and `token` are noted**, and only the first is written
+  over the second. A second factor that is off is no property of the
+  database: it would come back with a backup that somebody puts back a year
+  later. Who takes the flag away gets the safer way.
+- **A flag that says so wins**, and a note that a newer meshi has written
+  stops a meshi that does not know it, unless a flag says how people sign in.
+- **An address in the network** begins with tokens, as `http` does not keep a
+  password from it (`Options.place`). In a container, meshi has to listen on
+  all addresses, and nobody reaches it before a port is published. Only the
+  image knows that it is one, and sets `MESHI_CONTAINER`. The database notes
+  the tokens, so they stay when the address changes: at each start without a
+  flag the log says so, or nobody would learn of it.
+- **An empty `--tokens-dir`** is checked twice. Before the database is open only
+  what the flags alone rule out is refused; whether its people have accounts is
+  in the note (`settleSignIn`). The commands do not ask.
+- **Every port of `127.0.0.1` counts** with these settings: nobody has written
+  the address, and a tunnel or a container leads there from another port. The
+  value of the page keeps the cookie from other programs there.
+- **The first administrator is four writes.** The user has the annotation
+  `auth.meshi.zhurko.de/unfinished` from the first to the last. A start that
+  finds one that is half made deletes it and begins again
+  (`internal/auth/local/unfinished.go`): on a database at once, as nobody else
+  has it open, and with replicas after 30 seconds.
+
 ### The shared tokens
 
-With SQLite the first start makes the token files `admin` and `viewer` beside
-the database. Several meshis on one database on PostgreSQL need the same tokens.
+With SQLite the start makes the token files `admin` and `viewer` beside the
+database, where they are the way to sign in and there are none. Several meshis on one database on PostgreSQL need the same tokens.
 So the first start is to make them in the database there: as the Secret
 `meshi-api-tokens` in meshi's own namespace, with the name and the keys that the
 chart gives it in a cluster. Of two first starts at once, one makes it. Nothing
@@ -2971,7 +3014,7 @@ follows no link in the place of one of its files.
 - **Ready means ready** (`Type=notify`). `internal/sdnotify` sends
   `READY=1` to the socket in `$NOTIFY_SOCKET` when the log says `meshi is
   ready`, and `STOPPING=1` when meshi stops. So `systemctl start` returns
-  when the token is there and the commands work. The address of the
+  when the one-time password is there and the commands work. The address of the
   metrics is tried before anything starts: the manager binds it beside the
   rest, and a port that is taken would end a meshi that had just said it
   was ready. Without that variable, as in a container or a terminal,
@@ -3104,10 +3147,11 @@ right.
 
 Who may use the API and the UI, and what they may do. People's view of
 it: [authentication](authentication.md); what protects it:
-[security](security.md). Out of the box meshi takes the two shared
-tokens; with `publicURL` in `auth.yaml` people sign in as themselves.
-Without `--auth-config` (the chart's default), none of the machinery
-below runs: no cookie, no informer of the auth kinds, no object.
+[security](security.md). On Kubernetes meshi takes the two shared tokens
+out of the box; with `publicURL` in `auth.yaml` people sign in as
+themselves. Without `--auth-config` (the chart's default), none of the
+machinery below runs: no cookie, no informer of the auth kinds, no object.
+On a database [the settings can be built in](#how-people-sign-in).
 
 ### Packages
 
@@ -3294,8 +3338,9 @@ begins with a word is [a command](#the-commands), with flags of its own
 | `--ump-storage` | `https://ump.zhurko.de/dl` | base URL of ump's storage, where the published OS profiles are read; `http` or `https`, without an `@` (a user or a password), `?` or `#` |
 | `--ump-rescue-version` | `2026.12.16` (`DefaultRescueVersion`) | the version of ump's rescue image an install loads; letters, digits, dots, hyphens and underscores, at most 64; its installer must run detached |
 | `--auth-mode` | `token` | `token` or `none` |
-| `--tokens-dir` | `/etc/meshi/tokens`; with a database `tokens` beside it, made at the first start | files `admin` and `viewer`; may be empty with `--auth-config`: no shared tokens |
-| `--auth-config` | | path of `auth.yaml` (publicURL, providers, local users, bindings); none: shared tokens only |
+| `--sign-in` | what the database has noted; a new one: `two-factor` | `two-factor`, `password` or `token`: [how people sign in](#how-people-sign-in) with a database and without `--auth-config` |
+| `--tokens-dir` | `/etc/meshi/tokens`; with a database `tokens` beside it | files `admin` and `viewer`; may be empty with `--auth-config`, or where people have accounts: no shared tokens |
+| `--auth-config` | | path of `auth.yaml` (publicURL, providers, local users, bindings); none: shared tokens only, or on a database as `--sign-in` says |
 | `--allowed-hosts` | | comma-separated host names and addresses the API answers for; others get `421`; none: the check is off (the chart always sets it) |
 | `--trusted-proxies` | | comma-separated CIDRs of proxies whose `X-Forwarded-For` names the client's address |
 | `--proxy-user-header` | | auth mode `none`: the header in which a trusted proxy names the person, for the audit log; gives no role |

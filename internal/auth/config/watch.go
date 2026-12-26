@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,6 +76,9 @@ type Watcher struct {
 	rec      audit.Recorder
 	now      func() time.Time
 
+	// builtIn are the settings when there is no file (NewBuiltInWatcher).
+	builtIn *Config
+
 	current atomic.Pointer[Config]
 	valid   atomic.Bool
 	loaded  atomic.Bool
@@ -103,6 +107,14 @@ func NewWatcher(path string, opts WatcherOptions) *Watcher {
 	}
 	w.current.Store(Default())
 	w.valid.Store(true)
+	return w
+}
+
+// NewBuiltInWatcher makes a watcher of settings that no file has. They come at
+// the first Reload, as those of a file do, and stay as they are.
+func NewBuiltInWatcher(c *Config, opts WatcherOptions) *Watcher {
+	w := NewWatcher("", opts)
+	w.builtIn = c
 	return w
 }
 
@@ -158,7 +170,12 @@ func (w *Watcher) Reload(ctx context.Context) *Config {
 	w.read = true
 	if w.path == "" {
 		w.setValid(true)
-		if first {
+		switch {
+		case first && w.builtIn != nil:
+			w.log.Info("the settings of the sign-in are those that meshi has built in (--sign-in)",
+				"publicURL", w.builtIn.File.PublicURL, "secondFactor", w.builtIn.MFARequired())
+			w.use(ctx, w.builtIn, map[string]string{"secondFactor": strconv.FormatBool(w.builtIn.MFARequired())})
+		case first:
 			w.setBelowFloor(w.current.Load())
 		}
 		return w.current.Load()
@@ -201,10 +218,15 @@ func (w *Watcher) Reload(ctx context.Context) *Config {
 	w.log.Info("auth configuration loaded", "path", w.path, "sha256", sum,
 		"publicURL", cfg.File.PublicURL, "identityProviders", len(cfg.Providers),
 		"roleBindings", len(cfg.File.RoleBindings), "localUsers", cfg.File.Local.Enabled)
+	w.use(ctx, cfg, map[string]string{"path": w.path, "sha256": sum})
+	return cfg
+}
+
+// use takes cfg, warns of its weak settings, and records it with details.
+func (w *Watcher) use(ctx context.Context, cfg *Config, details map[string]string) {
 	for _, b := range cfg.BelowFloor {
 		w.log.Info("WARNING auth setting below its floor: "+b.String(), "setting", b.Setting)
 	}
-	details := map[string]string{"path": w.path, "sha256": sum}
 	if len(cfg.BelowFloor) > 0 {
 		parts := make([]string, len(cfg.BelowFloor))
 		for i, b := range cfg.BelowFloor {
@@ -214,7 +236,6 @@ func (w *Watcher) Reload(ctx context.Context) *Config {
 	}
 	w.record(ctx, audit.ConfigLoaded, audit.Success, "", details)
 	w.swap(cfg)
-	return cfg
 }
 
 // reject logs and records a refused file once per content (key), and
@@ -268,10 +289,18 @@ func (w *Watcher) record(ctx context.Context, event, outcome, reason string, det
 		Event:   event,
 		Outcome: outcome,
 		Actor:   audit.SystemActor("config"),
-		Target:  &audit.Target{Kind: Kind, Name: w.path},
+		Target:  &audit.Target{Kind: Kind, Name: w.name()},
 		Reason:  reason,
 		Details: details,
 	})
+}
+
+// name is what the audit log calls the settings.
+func (w *Watcher) name() string {
+	if w.builtIn != nil {
+		return "built-in"
+	}
+	return w.path
 }
 
 // readFile reads at most MaxFileSize+1 bytes, so that Parse refuses a

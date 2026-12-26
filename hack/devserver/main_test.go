@@ -914,7 +914,7 @@ func TestServeNoMeshi(t *testing.T) {
 		return nil
 	})
 	opts := manager.DefaultOptions()
-	opts.Database = database
+	opts.Database, opts.APIBindAddress = database, "127.0.0.1:0"
 	db, err := manager.OpenDatabase(ctx, opts)
 	if err != nil {
 		t.Fatal(err)

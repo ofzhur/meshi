@@ -17,7 +17,8 @@
 #   docker compose -f compose.https.yaml exec meshi /meshi user initial-password
 #
 # The volume is the one of compose.yaml, so a meshi can go from one file to
-# the other. An auth.yaml to begin with, and more about all this:
+# the other: who has signed in there does so here, with the same password and
+# the same app. An auth.yaml to begin with, and more about all this:
 # https://github.com/ofzhur/meshi/blob/main/docs/install.md#docker-compose-with-https
 
 name: meshi

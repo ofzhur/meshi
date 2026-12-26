@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
 
 	"github.com/ofzhur/meshi/internal/inprocess"
@@ -43,6 +44,11 @@ type Options struct {
 	// CRDs are the CRD files of the kinds the store keeps, beside Secrets,
 	// Events and Leases: config/crd.Bases.
 	CRDs fs.FS
+	// First are objects that a new database begins with. Open stores them in
+	// the transaction that makes the tables, so there is never a database of
+	// meshi's that has yet to get them: one without them was there before. It
+	// is for a file only so far.
+	First []*unstructured.Unstructured
 	// Log gets what callers must not see: the causes of failures. The
 	// zero value logs nothing.
 	Log logr.Logger
@@ -97,11 +103,16 @@ func openWith(ctx context.Context, opts Options, lock *fileLock) (*Store, error)
 	s := &Store{log: opts.Log, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
 	s.over, s.end = context.WithCancelCause(context.Background())
 	s.keys.log = opts.Log
+	if opts.Postgres != nil && len(opts.First) > 0 {
+		return nil, errors.New("a new database on PostgreSQL begins with no objects yet (Options.First)")
+	}
 	if opts.Postgres != nil {
 		s.keys.shared = true
 		s.db = newPostgresDialect(*opts.Postgres, &s.keys, opts.Log, &s.changes, s.end)
 	} else {
-		s.db = &sqliteDialect{log: opts.Log, file: opts.File, lock: lock}
+		s.db = &sqliteDialect{log: opts.Log, file: opts.File, lock: lock, begin: func(ctx context.Context, tx transaction) error {
+			return s.beginning(ctx, tx, opts.First)
+		}}
 	}
 	if err := s.open(ctx, opts); err != nil {
 		return nil, errors.Join(s.db.advise(err), s.Close())

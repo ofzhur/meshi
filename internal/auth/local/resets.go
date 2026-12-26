@@ -491,8 +491,10 @@ func (s *Service) CreateUser(ctx context.Context, in NewUserInput) (*TemporaryPa
 // finalizer then destroys what was written of its credentials. It marks
 // the user with controllers.AnnotationDeletedBy (by, the principal that
 // asked for the user) first, so the deletion is not taken for one made
-// with kubectl.
+// with kubectl. It does so also when ctx has ended: that may be why.
 func (s *Service) abandon(ctx context.Context, u *authv1alpha1.MeshiUser, by string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bootstrapWriteTime)
+	defer cancel()
 	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
 		"annotations": map[string]string{controllers.AnnotationDeletedBy: audit.Truncate(by, 253)},
 	}})

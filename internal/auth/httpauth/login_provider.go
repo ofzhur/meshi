@@ -166,7 +166,7 @@ func (s *Service) handleLoginStart(w http.ResponseWriter, r *http.Request) {
 	c := s.config()
 	id := r.PathValue("provider")
 	if !c.SessionsEnabled() {
-		s.writeError(w, r, errSessionsOff)
+		s.writeError(w, r, s.errSessionsOff())
 		return
 	}
 	if !onPublicHost(r, c) {
@@ -251,7 +251,7 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 	c := s.config()
 	id := r.PathValue("provider")
 	if !c.SessionsEnabled() {
-		s.writeError(w, r, errSessionsOff)
+		s.writeError(w, r, s.errSessionsOff())
 		return
 	}
 	if !onPublicHost(r, c) {

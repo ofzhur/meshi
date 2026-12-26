@@ -42,14 +42,17 @@ roles, sessions, the audit log and the SSH rules are the same.
 
 ## Sign-in and its threats
 
-Out of the box meshi takes two shared tokens, `admin` and `viewer`. With
-`api.auth.publicURL` set, people sign in as themselves: through an
-identity provider (OpenID Connect, or GitHub over OAuth), or as local
-users with a password and a TOTP code. Role bindings give them roles per
-namespace. In auth mode `none` a proxy in front of meshi does the
+On Kubernetes meshi takes two shared tokens out of the box, `admin` and
+`viewer`. With `api.auth.publicURL` set, people sign in as themselves:
+through an identity provider (OpenID Connect, or GitHub over OAuth), or as
+local users with a password and a TOTP code. Role bindings give them roles
+per namespace. In auth mode `none` a proxy in front of meshi does the
 sign-in. [Sign-in methods](authentication.md#sign-in-methods) has the
 details; without `publicURL` nothing of the session machinery runs:
 meshi sets and reads no cookie and makes no objects.
+
+Without Kubernetes a new meshi begins with a person, a password and a TOTP
+code, and has no shared token ([the first start](#the-first-start-without-kubernetes)).
 
 Whoever reaches meshi's address, people with an account at the
 identity provider but no role in meshi, a page on another site in the
@@ -88,7 +91,8 @@ Every request under `/api/v1` authenticates, except the sign-in routes,
 bearer token (`Authorization: Bearer <token>`). There are two shared
 tokens, one per role, in files under `--tokens-dir` (`/etc/meshi/tokens`):
 `admin` and `viewer`. With `publicURL` set, people sign in instead, and
-the tokens stay for scripts and break-glass.
+the tokens stay for scripts and break-glass. Whoever has the `admin` token
+needs no password and no second factor.
 
 ### Where they come from
 
@@ -103,14 +107,20 @@ $ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}
 Anyone who can read Secrets in `meshi-system` can read the tokens.
 Keep that right to the people who administer meshi.
 
-Without Kubernetes, meshi makes both tokens at its first start, 64 random
-hexadecimal digits each, in the files `admin` and `viewer` of the
+Without Kubernetes they are the files `admin` and `viewer` of the
 directory `tokens` beside the database, which only the user who runs
-meshi can read ([the files](install.md#the-files)). The log says where
-they are, never what is in them. That user reads one with:
+meshi can read ([the files](install.md#the-files)). meshi makes them at
+its start only where they are the way to sign in: with `--sign-in=token`,
+with a database from before that flag, and on an address in the network
+without HTTPS ([sign-in for people](install.md#sign-in-for-people)). They
+have 64 random hexadecimal digits each, and the log says where they are,
+never what is in them. Where people have accounts of their own there is no
+token until somebody makes one, with the second of these commands. The
+first one reads it:
 
 ```console
 $ meshi token show admin
+$ meshi token rotate admin
 ```
 
 A token of your own must have at least 32 characters (`openssl rand
@@ -329,7 +339,11 @@ in `meshi-system`, and a cookie in the browser.
   name, a port-forward for example, it neither sets nor reads them. With
   an `http` `publicURL`, `localhost`, `127.0.0.1` and `[::1]` with its
   port are one host: they are all this machine, and none of them can be
-  the name of another site. Provider sign-ins start at `publicURL` only,
+  the name of another site. Without Kubernetes and without an `auth.yaml`
+  every port of these names counts, as a tunnel or a container may lead to
+  meshi from another one; the [value of the
+  page](#over-http-the-value-of-the-page) is what keeps the cookie from
+  another program there. Provider sign-ins start at `publicURL` only,
   and a shared token becomes a session there only: its cookie alone would
   open meshi, and every program on this machine that serves on such a name
   gets the cookie.
@@ -662,7 +676,7 @@ administrators cannot change them.
 | `auth.unavailable` | the keyring or a user's Secret could not be read, once a minute while it lasts |
 | `auth.provider.tested` | a test sign-in by a user-admin |
 | `auth.identity_conflict` | a provider sign-in whose user name was taken |
-| `auth.config.loaded`, `auth.config.rejected` | `auth.yaml` read, with its SHA-256 and the settings below their floor |
+| `auth.config.loaded`, `auth.config.rejected` | `auth.yaml` read, with its SHA-256 and the settings below their floor; without a file, the [built-in settings](install.md#sign-in-for-people), with a second factor or without |
 | `auth.external-change` | a user or binding changed outside meshi's API, with the field manager |
 | `session.created`, `session.ended`, `session.mac_invalid` | sessions, with the reason they ended |
 | `user.created`, `user.updated`, `user.deleted`, `user.disabled`, `user.enabled`, `user.deactivated`, `user.reactivated` | users |
@@ -775,7 +789,11 @@ expose it without TLS:
   sends `Strict-Transport-Security: max-age=31536000` on the answers for
   that host (not for the Service's names, which are plain HTTP inside
   the cluster).
-- **Without Kubernetes** meshi listens on `127.0.0.1` only. Reach it
+- **Without Kubernetes** meshi listens on `127.0.0.1` only. Told to
+  listen in the network, a new meshi begins with the shared tokens and says
+  at each start that there is no second factor, and why: it takes no
+  password over `http` from another machine ([in the
+  network](install.md#in-the-network-without-https)). Reach it
   from another machine through an SSH tunnel, or through a web server
   with TLS in front of it on the same machine. With Docker Compose,
   `compose.https.yaml` has that web server
@@ -1026,9 +1044,9 @@ one machine take their place:
 
 | File | Who reads it | Who writes it |
 |---|---|---|
-| `meshi.db`, with `-wal` and `-shm` | learns the inventory, the OS profiles, the users and role bindings, and the names of the secrets, but not what is in them | **is an administrator of meshi**: can give a role to anybody, and ask for any operation on any server |
+| `meshi.db`, with `-wal` and `-shm` | learns the inventory, the OS profiles, the users and role bindings, and the names of the secrets, but not what is in them | **is an administrator of meshi**: can give a role to anybody, say how people sign in, and ask for any operation on any server |
 | `meshi.db.key` | can open every secret in a copy of the database | can make the secrets unreadable |
-| `tokens/admin`, `tokens/viewer` | has the role | gives the role to whom they like |
+| `tokens/admin`, `tokens/viewer`, where there are any | has the role, without a second factor | gives the role to whom they like |
 | `auth.yaml` | learns the settings of sign-in, no secret | is an administrator of meshi |
 | `meshi.db.sock`, while meshi runs | can run every [command](install.md#commands), and so is an administrator of meshi and reads its secrets | the same |
 
@@ -1104,14 +1122,14 @@ gain for who finds a hole in it:
 - **The user `meshi`**, whom the package makes, has no password and no
   shell, and no file but the database's. The package is not installed where
   somebody can sign in as a user of that name already: whoever did would
-  have the database, its key and the tokens. `/var/lib/meshi` has the mode
+  have the database, its key and the shared tokens. `/var/lib/meshi` has the mode
   `0700`: no other user of the machine looks into it, and `root` is
   `root`.
 - **`/etc/meshi/meshi.env`** belongs to `root` and has the mode `0640`:
   the service can read it, and not change it. Put no secret into it. It
   needs none: ISP credentials and client secrets go into the database, and
   the key is in a file of its own. Who may write this file, or `auth.yaml`,
-  is an administrator of meshi.
+  is an administrator of meshi: the flags in it say how people sign in too.
 - **The unit takes away what meshi does not need.** It has no capability
   and cannot get one. It sees the file system read-only except
   `/var/lib/meshi`, no home directories, no devices and no processes of
@@ -1127,6 +1145,42 @@ The container of `compose.yaml` is confined in the same way: a user
 without a name and a number of its own, 65532, a read-only root file
 system, no capability, and no way to gain rights. Who may use Docker on
 the machine is `root` there, and so an administrator of meshi.
+
+### The first start without Kubernetes
+
+A new database gets one person, `admin`, with every right, and a one-time
+password. Nobody gets in without it, from the first moment that meshi
+answers:
+
+- **The password** has 20 random characters, works once and for 24 hours. It is
+  in the database, encrypted, and nowhere else. The log says with which command
+  to read it, and never what it is. That command answers the user who runs
+  meshi and `root` ([the commands](#meshis-database)). Whoever signs in with it
+  sets up an app and chooses another password before anything else.
+- **No shared token is made.** `meshi token rotate admin` makes one when a
+  script needs it, and records that as `auth.token.rotated`.
+- **The database notes how people sign in**, together with its first tables. So
+  a first start that is cut short, or a second one at the same time, leaves
+  no database that lets anybody in another way. When meshi cannot make the
+  person, it ends or waits; it never goes on without a sign-in.
+- **Someone else cannot be first.** Between the start and your sign-in the
+  sign-in page is open for the programs and people of that machine, and what
+  they lack is the one-time password.
+- **What weakens it is said.** `--sign-in=password` turns the second factor
+  off, and the log has a WARNING at each start. It counts as a [setting below
+  its floor](authentication.md#settings-below-their-floor) too. There is
+  another WARNING at each start where meshi has taken the shared tokens
+  because of an address in the network, also after it has left the network
+  again. With `--sign-in=token` you have asked
+  for them, and an installation from before has them until you [take it
+  over](install.md#from-shared-tokens-to-people): there meshi says nothing.
+- **The UI has no switch for it.** Who has taken over an administrator's
+  session cannot turn the second factor off: that takes the flags or the
+  `auth.yaml`, and so rights on the machine.
+
+It does not protect meshi from the machine that it runs on. Who is `root`
+there, or the user of meshi, can read the files, set up a password again and
+add a token, second factor or not.
 
 ### Who reaches it
 

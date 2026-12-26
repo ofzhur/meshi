@@ -114,7 +114,7 @@ func (s *Service) giveBindings(ctx context.Context, u *authv1alpha1.MeshiUser) (
 		}
 		cur = fresh
 	}
-	s.log.Info("the first administrator has role bindings of their own; the name in local.bootstrap.username gives them nothing any more",
+	s.log.Info("the first administrator has role bindings of their own; the name in "+s.Settings().bootstrapName()+" gives them nothing any more",
 		"user", u.Name)
 	return nil
 }

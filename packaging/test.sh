@@ -60,6 +60,8 @@ for v in "$old" "$new"; do
 done
 mv "$work/$old" "$work/old"
 mv "$work/$new" "$work/new"
+# What signs a person in there, with a password and an app of its own.
+CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o "$work/signin" ./hack/signin
 # The order of versions, each as the packages have it, for dpkg and rpm.
 go run ./packaging -show-versions v0.0.1-rc.1 v0.0.1-rc.1-3-gabc1234 v0.0.1-rc.2 v0.0.1-rc.10 v0.0.1 v0.0.1-2-gabc1234 v0.0.1-10-g0123456 v0.0.2-rc.1 v0.0.2 >"$work/versions"
 chmod -R a+rX "$work"

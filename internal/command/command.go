@@ -84,7 +84,28 @@ type Env struct {
 	// NoAuthConfig says that meshi may have an auth.yaml that this process
 	// does not know of: meshi is stopped, and nobody named the file.
 	NoAuthConfig bool
+	// SignIn is how people sign in, for what the commands say.
+	SignIn SignIn
 }
+
+// SignIn is how people sign in to a meshi.
+type SignIn string
+
+const (
+	// SignInUnknown: meshi is stopped, and nobody has said what it is started
+	// with.
+	SignInUnknown SignIn = ""
+	// SignInAccounts: with accounts of their own, and the settings that meshi
+	// has built in (--sign-in=two-factor or password). NoAuthConfig says that
+	// an auth.yaml may have others all the same.
+	SignInAccounts SignIn = "accounts"
+	// SignInFile: as auth.yaml says.
+	SignInFile SignIn = "auth.yaml"
+	// SignInTokens: with the shared tokens.
+	SignInTokens SignIn = "tokens"
+	// SignInNobody: not at all (--auth-mode none).
+	SignInNobody SignIn = "nobody"
+)
 
 // Call is one use of a command.
 type Call struct {
@@ -297,6 +318,7 @@ var Commands = []*Command{
 	{
 		Name: "token show", Args: []string{roleArg}, needs: needsTokens, check: checkRole, run: tokenShow, file: tokenFile,
 		Summary:    "print the shared token of a role",
+		Details:    "Where people sign in with accounts of their own, there is none until somebody makes one for a script: meshi token rotate admin.",
 		Kubernetes: `kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.ROLE}' | base64 -d`,
 	},
 	{

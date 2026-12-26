@@ -1625,7 +1625,9 @@ auth.meshi.zhurko.de/v1alpha1`, `kind: AuthConfig`, named by
 `--auth-config`. The chart renders it from `api.auth` into the
 ConfigMap `<fullname>-auth`; `api.auth.existingConfigMap` names one of
 yours instead, and the clusterctl components mount the optional
-ConfigMap `meshi-auth`. meshi reads it at start and every 10 seconds,
+ConfigMap `meshi-auth`. Without Kubernetes and without the flag there is no
+file: meshi has the few settings of [`--sign-in`](#flags) built in. meshi
+reads the file at start and every 10 seconds,
 strictly: an unknown field, a key given twice or a value out of its
 range refuses the whole file, and the last valid one stays in use.
 [Authentication](authentication.md#authyaml-without-the-charts-values)
@@ -1639,7 +1641,7 @@ floor is accepted, with a WARNING, the metric
 
 | Field | Type | Default | Range | Floor |
 |---|---|---|---|---|
-| `publicURL` | string | none: shared tokens only | `https://` with a host, or `http://` on `localhost`, `127.0.0.1` or `[::1]`; no path, query, fragment or user info | |
+| `publicURL` | string | none: shared tokens only, as far as there are any | `https://` with a host, or `http://` on `localhost`, `127.0.0.1` or `[::1]`; no path, query, fragment or user info | |
 | `allowedHosts` | list of strings | | host names and addresses, without scheme, port or path | |
 | `trustedProxies` | list of strings | | CIDRs or addresses | |
 | `tokens.uiSignIn` | boolean | `true` | | |
@@ -2024,6 +2026,24 @@ bindings have it too, with the UID of the user. Do not change it:
 without it on the user, the next start makes the bindings again, as long
 as `local.bootstrap.username` names the user.
 
+### auth.meshi.zhurko.de/unfinished
+
+On the `MeshiUser` that meshi makes for the first administrator, from the
+moment that it is there until its password is, some milliseconds. Its value
+is `first-administrator`. When meshi ends in between, the next start deletes
+the user and makes it anew. Until then nobody can sign in with it, and meshi
+refuses to change it. Do not set it yourself.
+
+### auth.meshi.zhurko.de/sign-in
+
+On the Lease `meshi-sign-in` in meshi's own namespace, [without
+Kubernetes](install.md#sign-in-for-people) only: the database's note of how
+people sign in, `two-factor` or `token`, which holds where nobody says
+something else with a [flag](#flags). meshi writes it together with the first
+tables of a new database, and once more when `--sign-in=two-factor` or
+`password` takes a database with tokens over. A database from before
+`--sign-in` has none, and stays with its tokens.
+
 ### auth.meshi.zhurko.de/sign-in-groups
 
 On a `MeshiUser` of an identity provider: those groups of the last
@@ -2233,7 +2253,7 @@ meshi reads them by name and never lists or watches Secrets.
 | Secret | Holds | Made | Goes |
 |---|---|---|---|
 | `meshi-auth-keyring` | the keys (key `keys`) that sign session records and seal sign-in cookies, with their IDs and times | by the first replica that needs it | never by itself; deleting it signs everyone out ([rotating the keyring](authentication.md#rotating-the-keyring)) |
-| `meshi-auth-bootstrap` | the first administrator's one-time password: keys `username`, `password`, `uid`, `expiresAt` | when `local.bootstrap.username` is set on an installation without local users | when the password is used or expires |
+| `meshi-auth-bootstrap` | the first administrator's one-time password: keys `username`, `password`, `uid`, `expiresAt` | when `local.bootstrap.username` is set on an installation without local users; without an `auth.yaml`, where people sign in, it is `admin` | when the password is used or expires |
 | `meshi-auth-users-<uid>` | a local user's password hash, earlier hashes, TOTP seed and recovery code hashes | with the user's first password | with the user |
 | `meshi-auth-resets-<uid>` | the temporary password of a [credential-reset](#authmeshizhurkodecredential-reset) annotation: keys `username`, `password`, `uid`, `expiresAt` | by the reset | once the user has chosen a new password |
 
@@ -2343,7 +2363,7 @@ meshi is the server.
 |---|---|---|
 | `--database` | `$MESHI_DATABASE`, else none | `sqlite:<file>`: keep everything in this SQLite database, and reach no Kubernetes. The file is made when it does not exist, its directory is not. None: meshi keeps everything in Kubernetes. The flag with an empty value is refused; an empty variable counts as none |
 | `--database-key-file` | the database's name with `.key` after it | the file with the key that encrypts the secrets in the database; made when it does not exist. Keep a copy of it, apart from the backups of the database ([when it is lost](install.md#when-the-key-is-lost)). Refused without `--database`, and with an empty value |
-| `--api-bind-address` | `:8080`; with `--database` `127.0.0.1:8080` | the address of the API and the UI |
+| `--api-bind-address` | `:8080`; with `--database` `127.0.0.1:8080` | the address of the API and the UI, with its port. With `--database` meshi tries it before it makes or changes the database |
 | `--health-probe-bind-address` | `:8081`; with `--database` `127.0.0.1:8081` | the address of the [health checks](#health-checks) with their details; `0` turns this port off, and `/healthz` and `/readyz` stay on the port of the API |
 | `--metrics-bind-address` | `:8082`; with `--database` `127.0.0.1:8082` | the address of the Prometheus metrics; `0` turns them off |
 | `--leader-elect` | `false` | elect a leader among the replicas; only the leader runs the controllers (the chart turns it on). Refused with `--database`: only one meshi at a time has a database open |
@@ -2358,8 +2378,9 @@ meshi is the server.
 | `--ump-storage` | `https://ump.zhurko.de/dl` | the base URL of ump's storage, where meshi reads the published [OS profiles](profiles.md#the-storage) and the entries profiles name: `http` or `https`, with a host, and without an `@` (a user or a password), `?` or `#`. meshi starts without it; it is read at the first use: a look at the published profiles, or the check of a profile of your own |
 | `--ump-rescue-version` | `2026.12.16` | the version of ump's rescue image an [install](hosts.md#installing-an-operating-system) loads from that storage: letters, digits, dots, hyphens and underscores, at most 64. Its installer must run detached (its manifest lists `install-run`); an image without that is refused before anything is written |
 | `--auth-mode` | `token` | `token`, or `none` (every request is an admin's; only behind an authenticating proxy) |
-| `--tokens-dir` | `/etc/meshi/tokens`; with `--database` the directory `tokens` beside the database | the directory of the shared token files `admin` and `viewer` (auth mode `token`); empty with `--auth-config`: no shared tokens. With `--database` the first start makes both files, unless this flag, `--auth-config` or `--auth-mode none` is given |
-| `--auth-config` | none | the path of [`auth.yaml`](#authyaml); none: shared tokens only. A directory is refused; a missing file means shared tokens only until it appears |
+| `--sign-in` | what the database has noted: `two-factor` for a new one, `token` for one from before this flag | how people sign in [without Kubernetes](install.md#sign-in-for-people): `two-factor`, with a password and the code of an app; `password`, without a second factor, and a password then has at least 15 characters; `token`, with the shared tokens. `two-factor` holds from then on, `password` while the flag is there, and `token` too where people have accounts already. A new database notes `token` when other machines may reach meshi without HTTPS. Refused without `--database`, with `--auth-config`, with `--auth-mode none` and with an empty value; `two-factor` and `password` also where a browser on the same machine cannot reach meshi at `localhost`, `127.0.0.1` or `[::1]` |
+| `--tokens-dir` | `/etc/meshi/tokens`; with `--database` the directory `tokens` beside the database | the directory of the shared token files `admin` and `viewer` (auth mode `token`); may be empty with `--auth-config`, or on a database whose people have accounts, which a new one begins with then: no shared tokens. With `--database` meshi makes both files at a start that finds none, where the tokens are the way to sign in, and only in the directory beside the database |
+| `--auth-config` | none | the path of [`auth.yaml`](#authyaml); none: shared tokens only, and with `--database` what `--sign-in` says. A directory is refused; a missing file means shared tokens only, as far as there are any, until it appears |
 | `--allowed-hosts` | none | comma-separated host names and addresses the API answers for; others get `421`. None: the check is off (the chart always sets it) |
 | `--trusted-proxies` | none | comma-separated CIDRs or addresses of proxies whose `X-Forwarded-For` names the client's address |
 | `--proxy-user-header` | none | auth mode `none` only: the header in which a trusted proxy names the person, for the audit log and `requestedBy`; it gives no role. Needs `--trusted-proxies` or `trustedProxies` in `auth.yaml` |
@@ -2377,7 +2398,13 @@ The service of the deb and rpm packages gets `--database` as
 `MESHI_DATABASE` and the others as `MESHI_ARGS`, both from
 `/etc/meshi/meshi.env` ([settings](install.md#with-a-package)).
 
-`meshi -h` prints them. A flag meshi cannot use stops it at start with
+One more environment variable is for the image: `MESHI_CONTAINER` says that
+meshi runs in a container. An address like `:8080` is then the container's
+own, and does not count as one that other machines reach (`--sign-in`). The
+image sets it to `true`. Set it in an image of your own, with `--database`,
+too.
+
+`meshi -h` prints the flags. A flag meshi cannot use stops it at start with
 exit code 2 and a message that names the flag. A database it cannot open
 stops it with exit code 1 and one line that says why and what to do.
 Accounts sync two at once; there is no flag for it.
@@ -2399,16 +2426,16 @@ or not. Where meshi runs on Kubernetes, a command refuses and prints the
 |---|---|---|
 | `meshi help [command]` | lists the commands, or says more about one | |
 | `meshi version` | prints the version, as `--version` | |
-| `meshi token show admin\|viewer` | prints the shared token of the role. Refused when the role is off, or when the file holds only the SHA-256 of a token | |
-| `meshi token rotate admin\|viewer` | makes a new random token of 64 hexadecimal digits. The old one ends within seconds, with the sessions that were made with it. It does not print the new one: `token show` does | when the role has a token, and when meshi is stopped and nobody named its `--tokens-dir` |
+| `meshi token show admin\|viewer` | prints the shared token of the role. Refused when the role is off, or when the file holds only the SHA-256 of a token. Where people sign in with accounts of their own meshi has made no token: the command says so, and names the ways on ([a token for a script](install.md#a-token-for-a-script)) | |
+| `meshi token rotate admin\|viewer` | makes a new random token of 64 hexadecimal digits. The old one ends within seconds, with the sessions that were made with it. It does not print the new one: `token show` does. A role that had none is on from then on, also where people sign in with accounts of their own | when the role has a token, and when meshi is stopped and nobody named its `--tokens-dir` |
 | `meshi user list` | prints the users with their states, their roles with the namespaces, where they come from and the last sign-in. A role that a user has only through a group of a provider is not in it | |
-| `meshi user initial-password` | prints the first administrator's one-time password while it is valid ([the first administrator](authentication.md#the-first-administrator)). Once it was used or has run out, it says so and names the command that makes a new one | |
+| `meshi user initial-password` | prints the first administrator's one-time password while it is valid ([the first administrator](authentication.md#the-first-administrator)). Once it was used or has run out, it says so and names the command that makes a new one. Refused where people sign in with the shared tokens | |
 | `meshi user reset-password NAME --reason WHY` | gives a local user a new one-time password and prints it, ends the user's sessions, and a lockout too, and lets an inactive user sign in again ([resets](authentication.md#resets)). With `--reset-mfa` it also removes TOTP and the recovery codes | always |
 | `meshi user enable NAME` | lets a disabled or inactive user sign in again ([user states](authentication.md#user-states)) | |
 | `meshi secret set NAME KEY` | writes a value from the standard input, of at most 1 MiB, into a Secret of meshi's own namespace, for the `clientSecretRef` of an [identity provider](authentication.md#identity-providers). One line break at the end does not count. meshi uses it within 5 minutes. meshi's own Secrets and those of accounts are refused | when the key has another value |
 | `meshi host forget-key NAMESPACE/NAME` | removes a server's recorded SSH host key, after it has said which one it is, and the one that the server's own login saw; the next login records the key that it finds ([host keys](accounts.md#host-keys)). Refused while an operation on the host runs or waits, and while the [server's own login](#hostlogin) names a host key: set that login again | always |
 | `meshi keyring rotate` | makes new session keys and ends every session ([rotating the keyring](authentication.md#rotating-the-keyring)) | always |
-| `meshi database backup FILE` | writes a copy of the database to a new file, as it is at that moment, with mode `0600`. The key and the tokens are not in it: it says which key it needs and where they are. While a `rotate-key` is under way it waits for the end, 10 seconds at most. It ends with 1, with the backup written, when the key file does not have the key ([back up and restore](install.md#back-up-and-restore)) | |
+| `meshi database backup FILE` | writes a copy of the database to a new file, as it is at that moment, with mode `0600`. The key and the shared tokens, where there are any, are not in it: it says which key it needs and where they are. While a `rotate-key` is under way it waits for the end, 10 seconds at most. It ends with 1, with the backup written, when the key file does not have the key ([back up and restore](install.md#back-up-and-restore)) | |
 | `meshi database restore FILE` | puts a backup, or the copy from before an [update](install.md#update-and-go-back), in the place of the database, after it has checked it, its version and the key file. Only while meshi is stopped. The database until then is kept as `<database>.before-<time>`, and so is a write-ahead log that lies there without its database. It takes out of it when servers were last found waiting in the rescue system, and says so ([why](install.md#servers-that-waited-at-the-backup)) | when there is a database |
 | `meshi database rotate-key` | puts a new key in front of the key file, encrypts every secret with it, and removes the keys that nothing needs any more ([a new key](install.md#give-the-database-a-new-key)) | always |
 | `meshi database forget-key` | for a [lost key](install.md#when-the-key-is-lost): deletes the secrets that no key in the key file opens, and nothing else, and makes a new key file when there is none. Only while meshi is stopped. It lists by name what is lost, and refuses when the key file has the key, when the file belongs to another database, when a file beside it has the key, and when one of them may have it and cannot be read. The database until then is kept as `<database>.before-<time>` | when there are secrets; at a terminal it asks for the word `forget` |
@@ -2422,7 +2449,7 @@ terminal it changes nothing, says what it would do, and ends with 1;
 | Flag | What it does |
 |---|---|
 | `--database` | the database, as for the server: `sqlite:<file>`, else `$MESHI_DATABASE`, else the `MESHI_DATABASE` in `/etc/meshi/meshi.env`, the settings of the packaged service |
-| `--database-key-file`, `--tokens-dir`, `--auth-config`, `--system-namespace` | what the server was started with, where it is not the default. With the database from `/etc/meshi/meshi.env` they come from `MESHI_ARGS` there, unless you give them. Needed only while meshi is stopped: one that runs uses its own. Without `--auth-config`, `user reset-password` and `user enable` are refused then, and `user list` leaves out the roles that `auth.yaml` gives and takes the default of 90 days for `users.inactiveAfter`. Without `--tokens-dir` the token commands use the directory `tokens` beside the database, and `token rotate` says so. A command makes no key file: where there is none of that name, it is refused. Only `database forget-key` makes one |
+| `--database-key-file`, `--tokens-dir`, `--auth-config`, `--system-namespace` | what the server was started with, where it is not the default. With the database from `/etc/meshi/meshi.env` they come from `MESHI_ARGS` there, unless you give them. Needed only while meshi is stopped: one that runs uses its own. Without `--auth-config`, a database that has noted `two-factor` ([`--sign-in`](#flags)) is taken for one without an `auth.yaml`, and the commands say so; with any other, `user reset-password` and `user enable` are refused then, and `user list` takes the default of 90 days for `users.inactiveAfter`. `user list` leaves out the roles that `auth.yaml` gives. Without `--tokens-dir` the token commands use the directory `tokens` beside the database, and `token rotate` says so. A command makes no key file: where there is none of that name, it is refused. Only `database forget-key` makes one |
 | `--yes` | do what cannot be undone without asking |
 | `--reset-mfa` | `user reset-password`: also remove the second factor |
 | `--reason` | why, 3 to 500 characters, for the audit log. `user reset-password` needs it, `user enable` takes it |
@@ -2480,7 +2507,7 @@ commands have no address as `source` and no `requestID`.
 | `auth.throttled` | an address refused with `429 too_many_failures`, for failed authentications or for too many provider sign-in starts (`kind` `address` or `provider_start`); the first refusals one by one, then a count |
 | `auth.provider.tested` | a user-admin ran a test sign-in |
 | `auth.identity_conflict` | a provider sign-in met an email pinned to another subject |
-| `auth.config.loaded` | `auth.yaml` was read, with its SHA-256 and the settings below their floor |
+| `auth.config.loaded` | `auth.yaml` was read, with its SHA-256 and the settings below their floor. Without a file, at the start: the settings that meshi has built in, with `built-in` as `target` and `secondFactor` in `details` |
 | `auth.config.rejected` | `auth.yaml` was refused, with the reason |
 | `auth.external-change` | a user or binding was created, changed or deleted outside meshi's API, with the field manager |
 | `session.created` | a session was made |

@@ -20,7 +20,8 @@ and GitOps work alongside.
 The routes for sign-in, sessions, users and role bindings are a view of
 `MeshiUser`, `MeshiSession` and `MeshiRoleBinding` in meshi's own
 namespace, and are served only while `auth.yaml` sets `publicURL`
-([Authentication](authentication.md)).
+([Authentication](authentication.md)), or where a meshi without Kubernetes
+[has people sign in](install.md#sign-in-for-people) by itself.
 
 ## Authentication and roles
 
@@ -38,7 +39,8 @@ and the sign-in routes marked public below. A principal is one of:
   its port, and the session of a local user needs a second value: the
   answer that sets the cookie has it in the header `X-Meshi-Page`, and
   every request with the cookie sends it back in the same header, the
-  event stream included. The same holds between the steps of a local
+  event stream included. Without Kubernetes and without an `auth.yaml` the
+  sessions are there too, on these three names with any port. The same holds between the steps of a local
   sign-in: each answer has the value for the next step. Without it the
   answer is `401 page_value_required`
   ([why](security.md#over-http-the-value-of-the-page)).
@@ -1970,7 +1972,10 @@ only.
 
 These routes are served while `auth.yaml` sets `publicURL`, on
 publicURL's host; elsewhere they are `404 not_found`, and so is a
-method that is off. They need no principal. The `POST`s need
+method that is off. A meshi without Kubernetes and without an `auth.yaml`
+serves them too when [people sign in with
+accounts](install.md#sign-in-for-people): its `publicURL` is
+`http://127.0.0.1` with the port that it listens on. They need no principal. The `POST`s need
 `X-Meshi-CSRF: 1`. A wrong credential counts toward the client
 address's throttle (`429 too_many_failures`), and a local user's toward
 the lockout ([Lockout and

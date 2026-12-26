@@ -35,6 +35,7 @@ const (
 	kindHosts    = "meshihosts.infrastructure.cluster.x-k8s.io"
 	kindUsers    = "meshiusers.auth.meshi.zhurko.de"
 	kindSecrets  = "secrets"
+	kindLeases   = "leases.coordination.k8s.io"
 )
 
 // forgetWord is what a person types to have a lost key forgotten.
@@ -295,6 +296,7 @@ func dataKeys(s *corev1.Secret) []string {
 func (l *losses) stays() string {
 	kinds := maps.Clone(l.lost.Kinds)
 	kinds[kindSecrets] -= len(l.lost.Secrets)
+	delete(kinds, kindLeases)
 	for _, n := range kinds {
 		if n > 0 {
 			return ": " + contents(kinds)

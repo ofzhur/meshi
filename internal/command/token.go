@@ -43,7 +43,11 @@ func tokenShow(_ context.Context, e *Env, c Call, a *Answer) error {
 	if err != nil {
 		return err
 	}
-	text, err := files.Show(authz.Role(c.Args[0]))
+	role := authz.Role(c.Args[0])
+	text, err := files.Show(role)
+	if errors.Is(err, token.ErrNoToken) {
+		err = e.noToken(err, role)
+	}
 	if err != nil && e.DefaultTokensDir {
 		return fmt.Errorf("%w. If meshi is started with --tokens-dir, name that directory here too", err)
 	}
@@ -52,6 +56,19 @@ func tokenShow(_ context.Context, e *Env, c Call, a *Answer) error {
 	}
 	a.line("%s", text)
 	return nil
+}
+
+// noToken says to err, that role has no token, why that is so and which ways
+// there are.
+func (e *Env) noToken(err error, role authz.Role) error {
+	const ways = "For a person, 'meshi user initial-password' prints the first administrator's one-time password. For a script, 'meshi token rotate %s' makes a token"
+	switch e.SignIn {
+	case SignInAccounts:
+		return fmt.Errorf("%w. People sign in with accounts of their own here, so meshi has made none. "+ways, err, role)
+	case SignInUnknown:
+		return fmt.Errorf("%w. meshi makes none where people sign in with accounts of their own, as they do with a new database. "+ways, err, role)
+	}
+	return fmt.Errorf("%w. 'meshi token rotate %s' makes one", err, role)
 }
 
 func tokenRotate(ctx context.Context, e *Env, c Call, a *Answer) error {
@@ -93,5 +110,8 @@ func tokenRotate(ctx context.Context, e *Env, c Call, a *Answer) error {
 		a.note("meshi is stopped, and this is the directory that it uses without --tokens-dir. If it is started with that flag, its tokens are elsewhere, and the old one goes on working.")
 	}
 	a.line("To see it: meshi token show %s", role)
+	if e.SignIn == SignInAccounts {
+		a.note("Whoever has it can do what the role %s can, over the API and on the sign-in page, without a password and a second factor. To end it, empty the file.", role)
+	}
 	return nil
 }

@@ -110,6 +110,7 @@ func openForCommand(ctx context.Context, f *sqlstore.File, files command.Files, 
 	// Each database that a meshi has opened has a key file: when there is
 	// none of this name, the name is wrong.
 	with.KeyFile, with.KeyFileMustExist = files.KeyFile, true
+	with.First = opts.firstObjects() // of a file without tables
 	store, err := f.Open(ctx, with)
 	if err != nil {
 		return nil, nil, err
@@ -129,12 +130,36 @@ func openForCommand(ctx context.Context, f *sqlstore.File, files command.Files, 
 		}
 		env.Files, env.Database, env.Store = files, f.Name(), store
 		env.NoAuthConfig = settings == nil && opts.settingsFile == ""
+		env.SignIn = command.SignInFile
+		if settings == nil {
+			if env.SignIn, settings, err = opts.signInForCommand(ctx, c); err != nil {
+				return nil, err
+			}
+		}
 		return env, env.Local.SetConfig(settings)
 	}()
 	if err != nil {
 		return nil, nil, errors.Join(err, store.Close())
 	}
 	return env, store.Close, nil
+}
+
+// signInForCommand is how people sign in to a meshi that does not run and has
+// no auth.yaml that anybody has named, as its database notes. The settings are
+// those that meshi has built in; their address and the second factor mean
+// nothing to a command.
+func (o Options) signInForCommand(ctx context.Context, c client.Reader) (command.SignIn, *config.Config, error) {
+	noted, err := notedSignIn(ctx, c, o.SystemNamespace)
+	switch {
+	case err != nil:
+		return "", nil, err
+	case noted == SignInTwoFactor:
+		settings, err := config.BuiltIn("http://"+databaseHost+DefaultAPIBindAddress, true)
+		return command.SignInAccounts, settings, err
+	case o.settingsFile == "":
+		return command.SignInUnknown, nil, nil
+	}
+	return command.SignInTokens, nil, nil
 }
 
 // commandEnv is the part of an Env that works with objects. reader reads
@@ -171,6 +196,16 @@ func (d *Database) commands(mgr ctrl.Manager, opts Options, stack *authStack, re
 	if stack != nil {
 		env.Local, env.Keyring, env.Sessions = stack.local, stack.ring, stack.sessions
 		srv.SignIn = stack.started
+	}
+	switch {
+	case opts.AuthMode != apiserver.AuthModeToken:
+		env.SignIn = command.SignInNobody
+	case opts.AuthConfig != "":
+		env.SignIn = command.SignInFile
+	case opts.builtIn != nil:
+		env.SignIn = command.SignInAccounts
+	default:
+		env.SignIn = command.SignInTokens
 	}
 	env.Files, env.Database, env.Store = opts.commandFiles(d.path), d.path, d.store
 	env.KeyFile = d.keyFile

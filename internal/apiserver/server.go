@@ -504,6 +504,11 @@ func (s *Server) applyAuthConfig(c *config.Config) {
 		s.opts.Log.Error(nil, "auth mode none does not take publicURL: sign-in sessions stay off; remove publicURL from auth.yaml, or use auth mode token", "publicURL", publicURL)
 		publicURL = ""
 	}
+	if c.BuiltIn {
+		// The check has nothing to add there, so nothing asks for it: people
+		// sign in at the names of this machine only, whatever leads to it.
+		s.hosts.warnedOff.Store(true)
+	}
 	s.hosts.setConfigHosts(publicURL, f.AllowedHosts)
 	proxies, err := ParseTrustedProxies(f.TrustedProxies)
 	if err != nil {

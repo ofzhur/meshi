@@ -20,7 +20,8 @@ EnvironmentFile=/etc/meshi/meshi.env
 ExecStart=/usr/bin/meshi $MESHI_ARGS
 User=meshi
 Group=meshi
-# /var/lib/meshi has the database, its key and the tokens.
+# /var/lib/meshi has the database, its key, and the shared tokens if there
+# are any.
 StateDirectory=meshi
 StateDirectoryMode=0700
 UMask=0077

@@ -42,9 +42,10 @@ ump's storage ([OS profiles](profiles.md)). meshi lists and checks
 profiles, and installs one on a server when a person asks for it
 ([installing an operating system](hosts.md#installing-an-operating-system)).
 
-Who may do what through the UI and the API is meshi's own matter. By
-default two shared tokens give `admin` or `viewer` in every namespace.
-With sign-in sessions, people hold the roles `viewer`, `operator` or
+Who may do what through the UI and the API is meshi's own matter. On
+Kubernetes two shared tokens give `admin` or `viewer` in every namespace by
+default; a new meshi without Kubernetes begins with a person, who has a
+password and a second factor. With sign-in sessions, people hold the roles `viewer`, `operator` or
 `admin` per namespace through role bindings, and `user-admin` manages
 who may sign in. Those people, bindings and sessions are custom
 resources too (`MeshiUser`, `MeshiRoleBinding`, `MeshiSession`, in the

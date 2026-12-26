@@ -99,9 +99,10 @@ start](#quick-start) begins with the choice.
 - **Has a UI.** A fast, simple web UI to search, filter and sort hosts,
   see their hardware and provider details, label them, put them in
   maintenance and run operations; light and dark.
-- **Signs people in, when you want it to.** Out of the box two API
-  tokens, `admin` and `viewer`, open the UI and the API. Set a public
-  URL and people sign in with your identity provider (Google, GitHub,
+- **Signs people in.** Without Kubernetes a new meshi asks for a password
+  and the code of an app from its first start. On Kubernetes two API
+  tokens, `admin` and `viewer`, open the UI and the API at first. Set a
+  public URL and people sign in with your identity provider (Google, GitHub,
   Microsoft Entra ID, GitLab, Okta, Keycloak, Auth0 or any OIDC
   provider) or as local users with two-factor authentication; role
   bindings give them `viewer`, `operator` or `admin` per namespace, and
@@ -193,7 +194,9 @@ labels, the notes, the prices and the history of the hosts stay behind.
 > there, begin with a server that nobody needs. The packages, the files for
 > Docker Compose and the binaries are in the
 > [releases](https://github.com/ofzhur/meshi/releases) from v0.1.0-rc.2 on;
-> v0.1.0-rc.1 runs on Kubernetes only. Helm takes a pre-release only by its
+> v0.1.0-rc.1 runs on Kubernetes only. Up to v0.1.0-rc.5 they begin with a
+> shared token: `meshi token show admin` in the place of
+> `meshi user initial-password`. Helm takes a pre-release only by its
 > version: add `--version 0.1.0-rc.5` to the command below. You can also
 > [build all of it yourself](docs/install.md#build-them-yourself).
 
@@ -272,15 +275,19 @@ $ sudo dnf install ./meshi-*.x86_64.rpm
 
 On arm64 the names end with `_arm64.deb` and `.aarch64.rpm`.
 
-Start the service, now and at every boot, and print the admin token:
+Start the service, now and at every boot, and print the one-time password
+of the first administrator:
 
 ```console
 $ sudo systemctl enable --now meshi
-$ sudo meshi token show admin
+$ sudo meshi user initial-password
 ```
 
-Browse to <http://127.0.0.1:8080> on that machine, paste the token, and
-[add an account](#add-accounts). meshi listens on that machine only. From
+Browse to <http://127.0.0.1:8080> on that machine and sign in as `admin`
+with it. meshi asks for an app on your phone that shows codes, and for a
+password of your own ([the first
+sign-in](docs/install.md#the-first-sign-in)). Then [add an
+account](#add-accounts). meshi listens on that machine only. From
 another one, open a tunnel first, and then the same address there:
 
 ```console
@@ -299,12 +306,14 @@ its own. In that directory:
 
 ```console
 $ docker compose up -d
-$ docker compose exec meshi /meshi token show admin
+$ docker compose exec meshi /meshi user initial-password
 ```
 
-Browse to <http://127.0.0.1:8080> on that machine, paste the token, and
-[add an account](#add-accounts). Everything is in the volume
-`meshi_data`. For several people and a name of your own,
+The second line prints a one-time password. Browse to
+<http://127.0.0.1:8080> on that machine, sign in as `admin` with it ([the
+first sign-in](docs/install.md#the-first-sign-in)), and [add an
+account](#add-accounts). Everything is in the volume `meshi_data`. For
+people on other machines and a name of your own,
 `compose.https.yaml` puts a proxy with a certificate in front.
 [Installation](docs/install.md#with-docker-compose) has both, with the
 backup and the update.
@@ -321,13 +330,15 @@ $ mkdir -m 700 data
 $ ./meshi --database "sqlite:$PWD/data/meshi.db"
 ```
 
-In another terminal, in the same directory, print the admin token:
+In another terminal, in the same directory, print the one-time password of
+the first administrator:
 
 ```console
-$ ./meshi token show admin --database "sqlite:$PWD/data/meshi.db"
+$ ./meshi user initial-password --database "sqlite:$PWD/data/meshi.db"
 ```
 
-Browse to <http://127.0.0.1:8080> and paste it. Ctrl-C stops meshi, and
+Browse to <http://127.0.0.1:8080> and sign in as `admin` with it ([the
+first sign-in](docs/install.md#the-first-sign-in)). Ctrl-C stops meshi, and
 the same line starts it again where it was. To look at meshi without an
 ISP account, `make dev` in a checkout runs it with
 [made-up servers](#development).
