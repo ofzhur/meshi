@@ -156,6 +156,9 @@ type rescueHost struct {
 	// writeSteps is the step the operation was at with each write of the
 	// host's status, "cleanup" once it cleans up.
 	writeSteps []string
+	// lost, when set, is the error of a write whose answer did not come, with
+	// which the host controller may end a look.
+	lost error
 	// says are the lines of the operation's progress, as they were written.
 	says []string
 	// again is when the last reconcile asked to run again, and everyLook says that
@@ -409,6 +412,7 @@ func (d *rescueHost) staying(c *installtest.Command) (int, bool) {
 
 func (d *rescueHost) usesDisks(c *installtest.Command) (int, bool) {
 	_, _ = io.Copy(io.Discard, c.Stdin)
+	d.expectHoldRecorded(c.Line)
 	d.mu.Lock()
 	d.useCalls = append(d.useCalls, c.Line)
 	uses := d.uses
@@ -427,6 +431,24 @@ func (d *rescueHost) usesDisks(c *installtest.Command) (int, bool) {
 	d.mu.Unlock()
 	_, _ = io.WriteString(c.Stdout, inspecttest.DiskUseAnswer(said...))
 	return 0, true
+}
+
+// expectHoldRecorded checks, as the command comes that holds the disks or takes
+// that back, that the install which runs has recorded before that they may be held.
+func (d *rescueHost) expectHoldRecorded(command string) {
+	if command == inspect.DiskUseCommand {
+		return
+	}
+	h, err := d.s.getHost(d.key.Namespace, d.key.Name)
+	if err != nil {
+		d.t.Error(err)
+		return
+	}
+	op := h.Status.LastOperation
+	rec, err := readInstallRecord(op.Checkpoint)
+	if err != nil || op.State != v1alpha1.OperationRunning || !rec.Held || command == inspect.HoldDisksCommand && (op.Step != v1alpha1.StepLoadImage || op.Cleanup != nil) {
+		d.t.Errorf("%q came while the last operation is %+v", command, op)
+	}
 }
 
 // starts counts the systems that the server started, by what may start one.
@@ -600,7 +622,7 @@ func (d *rescueHost) once() ctrl.Result {
 		d.restart()
 		return ctrl.Result{}
 	}
-	if err != nil {
+	if err != nil && (d.lost == nil || !errors.Is(err, d.lost)) {
 		d.t.Fatalf("reconcile: %v", err)
 	}
 	if d.again = res.RequeueAfter; d.looked != nil {

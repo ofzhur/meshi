@@ -61,7 +61,8 @@ const (
 	// proofLimit is how long the login may take that has a new server prove once more
 	// that it is one.
 	proofLimit = inspect.Timeout + inspectSecretsAllowance + inspect.AgeTimeout
-	// proofHolds is how old that proof may be when the request to shut down goes out.
+	// proofHolds is how old that proof may be when the request to shut down goes out,
+	// from the question that the server answered (inspect.Age.Asked).
 	proofHolds = 10 * time.Second
 )
 
@@ -254,8 +255,9 @@ func usesServer(action string) bool {
 
 // provesNew says why the login of an acquisition does not prove that a server is
 // new; "" where it does. n is what this meshi saw of it as it came, and closed when
-// the list of the account's servers was closed.
-func provesNew(h *v1alpha1.MeshiHost, n newcomer, closed *metav1.Time, in *login, now time.Time) string {
+// the list of the account's servers was closed. The answer counts from the time at which
+// the server was asked: whatever meshi did since took its time.
+func provesNew(h *v1alpha1.MeshiHost, n newcomer, closed *metav1.Time, in *login) string {
 	if closed == nil {
 		return leftOpenList
 	}
@@ -265,11 +267,11 @@ func provesNew(h *v1alpha1.MeshiHost, n newcomer, closed *metav1.Time, in *login
 	if in.readings.InMemory {
 		return handedOver(in)
 	}
-	if why := unused(in, now); why != "" {
+	if why := unused(in); why != "" {
 		return why
 	}
 	// (what was made since then was made while the account did not have the server)
-	since := min(now.Sub(n.without), now.Sub(closed.Time))
+	since := min(in.age.Asked.Sub(n.without), in.age.Asked.Sub(closed.Time))
 	if in.age.Made > since || in.age.Uptime > since {
 		return leftOld
 	}
@@ -292,7 +294,7 @@ func notByKey(h *v1alpha1.MeshiHost, in *login) string {
 
 // unused says why a system that runs from a server's disks does not show that nobody
 // has used it; "" where it does.
-func unused(in *login, now time.Time) string {
+func unused(in *login) string {
 	switch a := in.age; {
 	case in.readings.InMemoryUnknown:
 		return leftUnsure
@@ -304,7 +306,7 @@ func unused(in *login, now time.Time) string {
 		return a.Used
 	case in.others:
 		return leftLogins
-	case a.Clock.Sub(now).Abs() > clockOff:
+	case a.Clock.Sub(a.Asked).Abs() > clockOff:
 		return leftClockOff
 	case !slices.Contains(a.HostKeys, in.shown):
 		return leftOtherKey
@@ -399,7 +401,7 @@ func (r *HostReconciler) acquiredNew(ctx context.Context, h *v1alpha1.MeshiHost,
 	case !seen:
 		why = leftAnew
 	default:
-		if why = provesNew(h, n, closedAt(acct), in, now); why == "" {
+		if why = provesNew(h, n, closedAt(acct), in); why == "" {
 			why = v1alpha1.RescueProblem(h, acct)
 		}
 		if out, _ := verdict(out.checks); why == "" && out {
@@ -410,6 +412,8 @@ func (r *HostReconciler) acquiredNew(ctx context.Context, h *v1alpha1.MeshiHost,
 			waits, err = r.waitsAlready(ctx, h, acct, opReq, in)
 			var away *awayError
 			switch {
+			case errors.Is(err, errTaken):
+				out.err = err // (nobody hears of it: finish)
 			case errors.As(err, &away):
 				out.err = fmt.Errorf("the server waits in the ISP's rescue system, and meshi could not turn password logins off there: %w", err)
 			case err != nil:
@@ -478,6 +482,13 @@ func (r *HostReconciler) waitsAlready(ctx context.Context, h *v1alpha1.MeshiHost
 	if len(line) > v1alpha1.MaxWaitingHostKey {
 		return nil, fmt.Errorf("its host key is longer than the %d bytes that meshi keeps", v1alpha1.MaxWaitingHostKey)
 	}
+	// The login took a while since the acquisition was recorded, and who has the server
+	// by now may use a password there.
+	if err := r.disksOf(h, opReq.ID).before(ctx); errors.Is(err, errTaken) {
+		return nil, err
+	} else if err != nil {
+		return nil, &awayError{err}
+	}
 	try, cancel := context.WithTimeout(ctx, stayLimit)
 	defer cancel()
 	if err := t.closeForPasswords(try, keys[at], signer); err != nil {
@@ -541,11 +552,13 @@ func (r *HostReconciler) syncNew(ctx context.Context, h *v1alpha1.MeshiHost, d *
 	return again, err // (the decision brings a look of its own: disksChanged)
 }
 
-// leave is leaveNew as a write of its own.
+// leave is leaveNew as a write of its own, on a host that no operation has begun on
+// since it was decided.
 func (r *HostReconciler) leave(ctx context.Context, h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, why string) error {
-	switch err := r.writeFound(ctx, h, func(h *v1alpha1.MeshiHost, now time.Time) { leaveNew(h, why, now) }); {
-	case apierrors.IsNotFound(err):
-		return nil
+	w := r.over(h, h.Status.LastOperation)
+	switch err := r.writeFound(ctx, h, w, func(h *v1alpha1.MeshiHost, now time.Time) { leaveNew(h, why, now) }); {
+	case apierrors.IsNotFound(err), errors.Is(err, errTaken):
+		return nil // (that write brings the host here again)
 	case err != nil:
 		return err
 	}
@@ -558,8 +571,8 @@ func (r *HostReconciler) leave(ctx context.Context, h *v1alpha1.MeshiHost, d *v1
 
 // decideByRule writes the decision of the account's rule for new servers: what the
 // look of the acquisition found may be erased, a system and nothing else. Whoever
-// decided meanwhile, or looked again, wins. why says that no such decision can be
-// made.
+// decided meanwhile, looked again, or asked for something, wins, and so does another
+// process that has the host. why says that no such decision can be made.
 func (r *HostReconciler) decideByRule(ctx context.Context, h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks) (why string, err error) {
 	survey, ok := hostdisks.Decode(d.Status.Survey)
 	if !ok || survey.Word() != umpdisks.OldSystem {
@@ -578,8 +591,17 @@ func (r *HostReconciler) decideByRule(ctx context.Context, h *v1alpha1.MeshiHost
 		Source: v1alpha1.DecisionByPolicy, Policy: v1alpha1.PolicyNewServers, By: RequestedBy, At: metav1.NewTime(r.now()),
 	}
 	key, notes, wrote := client.ObjectKeyFromObject(h), r.Options.newcomers, false
+	was := h.Status.LastOperation.DeepCopy()
+	p := r.disksPatcher(h, func(h *v1alpha1.MeshiHost) bool {
+		return v1alpha1.CameNew(h) && !v1alpha1.OperationActive(h) && sameRecord(h.Status.LastOperation, was)
+	})
+	look := p.before
+	p.before = func(ctx context.Context) error {
+		wrote = false // (a write before this one was refused: a conflict)
+		return look(ctx)
+	}
 	notes.decides(key, true)
-	err = patchMeta(ctx, r.patcher(), d, true, func(d *v1alpha1.MeshiHostDisks) {
+	err = patchMeta(ctx, p, d, true, func(d *v1alpha1.MeshiHostDisks) {
 		if wrote = d.Spec.Decision == nil && d.Status.Survey != nil && d.Status.Survey.Hash == kept.Survey; wrote {
 			d.Spec.Decision = kept.DeepCopy()
 		}
@@ -588,7 +610,7 @@ func (r *HostReconciler) decideByRule(ctx context.Context, h *v1alpha1.MeshiHost
 		notes.decides(key, false) // (of any other error, nobody knows whether it was written)
 	}
 	switch {
-	case apierrors.IsNotFound(err):
+	case apierrors.IsNotFound(err), errors.Is(err, errTaken):
 		return "", nil
 	case err != nil:
 		return "", fmt.Errorf("writing the decision of the account's rule for new servers failed: %w", err)
@@ -654,7 +676,9 @@ func (r *HostReconciler) askNew(ctx context.Context, h *v1alpha1.MeshiHost, d *v
 		logf.FromContext(ctx).Info("a new server: meshi moves it to the rescue system", "operation", req.ID)
 		return nil
 	}
-	notes.asks(key, "")
+	if !added {
+		notes.asks(key, "")
+	}
 	switch {
 	case apierrors.IsNotFound(err):
 		return nil
@@ -740,13 +764,13 @@ func (r *HostReconciler) ruleHolds(ctx context.Context, h *v1alpha1.MeshiHost) (
 // again. nil: it is, and its host has what was found. Any other ends the move, before
 // anything was touched; one that answers nothing now is looked at again, for
 // returnWithin.
-func (r *HostReconciler) beginNew(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) *outcome {
+func (r *HostReconciler) beginNew(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest, w writer) *outcome {
 	key, notes, start := client.ObjectKeyFromObject(h), r.Options.newcomers, r.now()
 	n, seen := notes.of(h)
 	if !seen {
 		return &outcome{err: errors.New(leftAnew)}
 	}
-	out, in := r.proves(ctx, h, acct, opReq.ID, n.hostKeys)
+	out, in := r.proves(ctx, h, acct, opReq.ID, n.hostKeys, w)
 	now := r.now()
 	switch {
 	case out != nil && out.err == nil && !n.silent.IsZero() && now.Sub(n.silent) > returnWithin:
@@ -764,7 +788,7 @@ func (r *HostReconciler) beginNew(ctx context.Context, h *v1alpha1.MeshiHost, ac
 	if out != nil {
 		return out
 	}
-	return r.keepProof(ctx, h, in)
+	return r.keepProof(ctx, h, in, w)
 }
 
 // proves has a new server prove once more that nobody has used it, right before a move
@@ -773,8 +797,9 @@ func (r *HostReconciler) beginNew(ctx context.Context, h *v1alpha1.MeshiHost, ac
 // proved it first, or that was shut down for the rescue system. out is nil where the
 // login proves it, which says all that was found then. Else out.err is why it does not,
 // and out.mutate what the host says of that; or the server did not let meshi in, which
-// may pass (out.wait).
-func (r *HostReconciler) proves(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, id string, keys []string) (out *outcome, in *login) {
+// may pass (out.wait). The operation id need not run yet: w writes what the look found
+// (writer).
+func (r *HostReconciler) proves(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, id string, keys []string, w writer) (out *outcome, in *login) {
 	switch twin, err := r.sameServer(ctx, h, acct); {
 	case err != nil:
 		return &outcome{message: "whether another account has the server too could not be read: " + oneLine(err.Error()), wait: returnLook}, nil
@@ -783,7 +808,7 @@ func (r *HostReconciler) proves(ctx context.Context, h *v1alpha1.MeshiHost, acct
 	}
 	loginCtx, cancel := context.WithTimeout(ctx, proofLimit)
 	defer cancel()
-	in, err := r.logIn(loginCtx, h, acct, inspect.ModeInspect, &v1alpha1.OperationRequest{ID: id})
+	in, err := r.logIn(loginCtx, h, acct, inspect.ModeInspect, &v1alpha1.OperationRequest{ID: id}, w.disks)
 	switch why := refusesNew(err); {
 	case err != nil && why != "":
 		return &outcome{err: errors.New(why), mutate: r.loginFailed(err).mutate}, nil
@@ -803,20 +828,20 @@ func (r *HostReconciler) proves(ctx context.Context, h *v1alpha1.MeshiHost, acct
 // of one that waited in the rescue system, that nobody has used its old system since it
 // was new; "" where it does.
 func (r *HostReconciler) disproves(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, in *login, keys []string) string {
-	why, now := notByKey(h, in), r.now()
+	why := notByKey(h, in)
 	switch {
 	case why != "":
 		return why
 	case in.readings.InMemory:
 		return leftInRescue
 	case h.Status.Waiting != nil:
-		why = nonEmpty(unused(in, now), onlyItsSystem(in))
+		why = nonEmpty(unused(in), onlyItsSystem(in))
 	default:
 		n, seen := r.Options.newcomers.of(h)
 		if !seen {
 			return leftAnew
 		}
-		why = provesNew(h, n, closedAt(acct), in, now)
+		why = provesNew(h, n, closedAt(acct), in)
 	}
 	if why == "" && !slices.Contains(keys, in.shown) {
 		why = leftOtherSystem
@@ -825,9 +850,14 @@ func (r *HostReconciler) disproves(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAc
 }
 
 // keepProof writes what the login of proves found to the host. nil where the rule's
-// decision covers that; any other ends the move.
-func (r *HostReconciler) keepProof(ctx context.Context, h *v1alpha1.MeshiHost, in *login) *outcome {
-	if err := r.writeFound(ctx, h, func(h *v1alpha1.MeshiHost, _ time.Time) { in.record(h) }); err != nil {
+// decision covers that; any other ends the move, or leaves it to the process that has
+// it by now (errTaken).
+func (r *HostReconciler) keepProof(ctx context.Context, h *v1alpha1.MeshiHost, in *login, w writer) *outcome {
+	err := r.writeFound(ctx, h, w, func(h *v1alpha1.MeshiHost, _ time.Time) { in.record(h) })
+	if errors.Is(err, errTaken) {
+		return &outcome{err: err}
+	}
+	if err != nil {
 		return &outcome{message: "what the last look before the move found could not be written: " + oneLine(err.Error()), wait: returnLook}
 	}
 	if why := noRule(h); why != "" {
@@ -836,17 +866,21 @@ func (r *HostReconciler) keepProof(ctx context.Context, h *v1alpha1.MeshiHost, i
 	return nil
 }
 
-// writeFound writes what was found of a new server to its host.
-func (r *HostReconciler) writeFound(ctx context.Context, h *v1alpha1.MeshiHost, found func(h *v1alpha1.MeshiHost, now time.Time)) error {
+// writeFound writes what was found of a new server to its host, with w: errTaken where
+// another process has it.
+func (r *HostReconciler) writeFound(ctx context.Context, h *v1alpha1.MeshiHost, w writer, found func(h *v1alpha1.MeshiHost, now time.Time)) error {
 	now := r.now()
 	var change phaseChange
 	phases := phasesOf(r.Client, h)
-	err := patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
+	held, err := w.host(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
 		found(h, now)
 		change = phases.setPhase(h, now)
 	})
 	if err != nil {
 		return err
+	}
+	if !held {
+		return errTaken
 	}
 	recordPhaseEvent(r.Recorder, h, change)
 	return nil
@@ -877,22 +911,24 @@ func (t *rescueTrip) provesStill(ctx context.Context) (out stepOutcome, ok bool)
 	} else if n, seen := r.Options.newcomers.of(h); seen {
 		keys = n.hostKeys
 	}
-	not, in := r.proves(ctx, h, t.s.account, t.s.id, keys)
-	t.proven = r.now()
+	w := t.s.writer()
+	not, in := r.proves(ctx, h, t.s.account, t.s.id, keys, w)
 	if not == nil {
-		t.rec.Shut.OwnLogins = in.logins
-		not = r.keepProof(ctx, h, in)
+		t.proven, t.rec.Shut.OwnLogins = &in.age.Asked, in.logins
+		not = r.keepProof(ctx, h, in, w)
 	}
 	switch {
 	case not == nil:
 		return stepOutcome{}, true
+	case t.s.taken:
+		return stepFailed(errTaken), false
 	case not.err == nil:
 		out = stepAgain(slowLook).with(t.checkpoint(), not.message)
 		out.mutate = not.mutate
 		return out, false
 	}
 	why := not.err.Error()
-	err := r.writeFound(ctx, h, func(h *v1alpha1.MeshiHost, now time.Time) {
+	err := r.writeFound(ctx, h, w, func(h *v1alpha1.MeshiHost, now time.Time) {
 		if not.mutate != nil {
 			not.mutate(h)
 		}
@@ -905,9 +941,16 @@ func (t *rescueTrip) provesStill(ctx context.Context) (out stepOutcome, ok bool)
 }
 
 // provenNow says whether what provesStill found still counts as the request to shut down
-// goes out; always for a server that it does not ask.
+// goes out; always for a server that it does not ask. Where the machine that meshi runs on
+// was suspended since then, the clock that Go measures a time with stood still. The time
+// of day (Round) went on, but somebody may have set that back. So both have to say so.
 func (t *rescueTrip) provenNow() bool {
-	return t.proven.IsZero() || t.s.r.now().Sub(t.proven) <= proofHolds
+	if t.proven == nil {
+		return true
+	}
+	now := t.s.r.now()
+	byDay := now.Round(0).Sub(*t.proven)
+	return now.Sub(*t.proven) <= proofHolds && byDay <= proofHolds && byDay >= 0
 }
 
 // sameServer says whether another account that this meshi has, in any namespace,

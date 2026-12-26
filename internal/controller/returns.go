@@ -422,9 +422,11 @@ func (r *HostReconciler) askReturn(ctx context.Context, h *v1alpha1.MeshiHost, a
 		why = r.notBack(h, acct, req.ID, now)
 		return why == ""
 	})
+	if !added {
+		notes.asks(key, "")
+	}
 	switch {
 	case err != nil:
-		notes.asks(key, "")
 		return err
 	case added:
 		logf.FromContext(ctx).Info("the server waited in the rescue system, restarted, and its old system runs: meshi moves it back", "operation", req.ID)
@@ -436,6 +438,9 @@ func (r *HostReconciler) askReturn(ctx context.Context, h *v1alpha1.MeshiHost, a
 	}
 	phases := phasesOf(r.Client, h)
 	return patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
+		if v1alpha1.OperationActive(h) {
+			return // (that says what becomes of the server)
+		}
 		staysOut(h, notBackText+why)
 		phases.setPhase(h, now)
 	})
@@ -453,7 +458,7 @@ func staysOut(h *v1alpha1.MeshiHost, what string) {
 // that the server runs its old system still, and nothing else. nil: it does. Any
 // other ends the move, before anything was touched; one that answers nothing now
 // is looked at again, for as long as it may be moved at all (longAgo).
-func (r *HostReconciler) beginReturn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) *outcome {
+func (r *HostReconciler) beginReturn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest, w writer) *outcome {
 	switch twin, err := r.twin(ctx, h, acct); {
 	case err != nil:
 		return &outcome{message: "whether another account has the server too could not be read: " + oneLine(err.Error()), wait: returnLook}
@@ -466,7 +471,7 @@ func (r *HostReconciler) beginReturn(ctx context.Context, h *v1alpha1.MeshiHost,
 	switch look.found {
 	case foundOther:
 		if look.old && v1alpha1.CameNew(h) {
-			return r.beginNewAgain(ctx, h, acct, opReq)
+			return r.beginNewAgain(ctx, h, acct, opReq, w)
 		}
 		if look.old {
 			return nil
@@ -485,10 +490,10 @@ func (r *HostReconciler) beginReturn(ctx context.Context, h *v1alpha1.MeshiHost,
 // beginNewAgain is beginReturn for a new server, whose disks the account's rule still
 // lets be erased: that holds only as long as nobody uses its old system, which has to
 // prove that as it did before the first move (proves). One that does not is a person's.
-func (r *HostReconciler) beginNewAgain(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) *outcome {
-	out, in := r.proves(ctx, h, acct, opReq.ID, h.Status.Waiting.OwnKeys)
+func (r *HostReconciler) beginNewAgain(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest, w writer) *outcome {
+	out, in := r.proves(ctx, h, acct, opReq.ID, h.Status.Waiting.OwnKeys, w)
 	if out == nil {
-		out = r.keepProof(ctx, h, in)
+		out = r.keepProof(ctx, h, in, w)
 	}
 	if out == nil {
 		return nil
@@ -509,12 +514,12 @@ func (r *HostReconciler) beginNewAgain(ctx context.Context, h *v1alpha1.MeshiHos
 
 // begin makes sure, right before a move of meshi's own that has its turn starts, that
 // the server is still as it was as meshi asked for the move: beginReturn, or
-// beginNew.
-func (r *HostReconciler) begin(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) *outcome {
+// beginNew. What it finds it writes with w.
+func (r *HostReconciler) begin(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest, w writer) *outcome {
 	if opReq.Reason == v1alpha1.ReasonNewServer {
-		return r.beginNew(ctx, h, acct, opReq)
+		return r.beginNew(ctx, h, acct, opReq, w)
 	}
-	return r.beginReturn(ctx, h, acct, opReq)
+	return r.beginReturn(ctx, h, acct, opReq, w)
 }
 
 // ownDecision says why the decision about a server's disks keeps meshi from a move of
@@ -527,8 +532,13 @@ func (r *HostReconciler) ownDecision(ctx context.Context, h *v1alpha1.MeshiHost,
 }
 
 // putsOff ends a move of meshi's own that does not begin now, as out says (begin), or
-// has it look at its server again, without a turn until that answers.
-func (r *HostReconciler) putsOff(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest, out outcome) (ctrl.Result, error) {
+// has it look at its server again, without a turn until that answers. Another process
+// may have had the move meanwhile: decided is the record that this one went by.
+func (r *HostReconciler) putsOff(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest, decided *v1alpha1.OperationStatus, out outcome) (ctrl.Result, error) {
+	if errors.Is(out.err, errTaken) {
+		return r.standAside(ctx, h), nil
+	}
+	out.over = decided
 	if out.err != nil {
 		r.Options.moves.answers(opReq.ID)
 		return r.endOwn(ctx, h, value, opReq, out)

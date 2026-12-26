@@ -36,7 +36,7 @@ import (
 // nothing to log in to.
 func (r *HostReconciler) readServer(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode, opReq *v1alpha1.OperationRequest) (in *login, look *waitingLook, err error) {
 	if h.Status.Waiting == nil {
-		in, err = r.logIn(ctx, h, acct, mode, opReq)
+		in, err = r.logIn(ctx, h, acct, mode, opReq, r.disksOf(h, opReq.ID))
 		return in, nil, err
 	}
 	look = r.lookWaiting(ctx, h, acct)
@@ -63,7 +63,7 @@ func (r *HostReconciler) readServer(ctx context.Context, h *v1alpha1.MeshiHost, 
 	case silent && v1alpha1.MayBeInRescue(h) && v1alpha1.KnownHostKey(h) == "":
 		err = errors.New("the server was left in the rescue system, and nothing answered there: check again")
 	default:
-		if in, err = r.logIn(ctx, h, acct, mode, opReq); silent {
+		if in, err = r.logIn(ctx, h, acct, mode, opReq, r.disksOf(h, opReq.ID)); silent {
 			look.loggedIn(in, err)
 		}
 	}
@@ -110,7 +110,7 @@ func (r *HostReconciler) readInRescue(ctx context.Context, h *v1alpha1.MeshiHost
 	hw.Source, hw.CollectedAt = v1alpha1.HardwareSourceSSH, ptrTime(now)
 	return &login{
 		hw: hw, readings: res.Readings, summary: oneLine(hardwareSummary(hw)), at: now, inRescue: true,
-		disks: r.lookInRescue(ctx, h, acct, opReq.ID, session, machineUUID(hw), opReq.Params[v1alpha1.ParamFolders] == "true"),
+		disks: r.lookInRescue(ctx, r.disksOf(h, opReq.ID), h, acct, opReq.ID, session, machineUUID(hw), opReq.Params[v1alpha1.ParamFolders] == "true"),
 	}, nil
 }
 

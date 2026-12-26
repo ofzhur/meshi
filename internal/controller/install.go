@@ -477,10 +477,11 @@ func takeHold(ctx context.Context, s *stepRun) stepOutcome {
 	// Strict: a CRD older than meshi would drop spec.hold without a word.
 	p := s.r.patcher()
 	p.c = client.WithFieldValidation(p.c, client.FieldValidation(metav1.FieldValidationStrict))
-	refused := ""
+	refused, taken := "", false
 	err = changeHold(ctx, p, h, func(h *v1alpha1.MeshiHost) {
-		refused = ""
+		refused, taken = "", !s.holds(h)
 		switch c := h.Spec.ConsumerRef; {
+		case taken:
 		case isArchived(h):
 			refused = fmt.Sprintf("%s was archived before the install began", v1alpha1.Title(h))
 		case c != nil:
@@ -498,6 +499,8 @@ func takeHold(ctx context.Context, s *stepRun) stepOutcome {
 			"upgrade meshi's CRDs (docs/install.md), then try again", v1alpha1.GroupVersion.Group))
 	case err != nil:
 		return stepFailed(fmt.Errorf("holding the host failed: %w", err))
+	case taken:
+		return stepFailed(errTaken)
 	case refused != "":
 		return stepFailed(errors.New(refused))
 	}
@@ -1220,11 +1223,6 @@ func loadImage(ctx context.Context, s *stepRun) stepOutcome {
 		return stepAgain(installLook).with(run.rec.String(), "another install loads ump's rescue image now; this one waits")
 	}
 	defer slot.give(s.id)
-	if run.rec.keeps() && run.rec.startsThere() {
-		if err := run.noteHold(ctx); err != nil {
-			return stepFailed(err)
-		}
-	}
 	if run.rec.startsThere() && !run.rec.jumped() {
 		return run.loadThere(ctx)
 	}
@@ -1326,13 +1324,23 @@ func (run *installRun) addInstall(h *v1alpha1.MeshiHost) {
 }
 
 // leaveInstall disarms the provider's rescue system where this install's
-// arm may still be there; it neither resets nor switches the server.
+// arm may still be there, and takes back that the disks are read-only on a
+// server that waits on (releaseDisks); it neither resets nor switches the
+// server.
 func leaveInstall(ctx context.Context, s *stepRun) stepOutcome {
 	rec, err := readInstallRecord(s.checkpoint())
 	if err != nil {
 		return stepFailed(err)
 	}
-	if rec.Rescue == nil {
+	switch {
+	case rec.Rescue != nil:
+	case rec.Held:
+		// it ended in check, which was to look again: nothing is armed
+		if err := s.releaseDisks(ctx); err != nil {
+			return stepFailed(err)
+		}
+		return stepDone(outcome{message: "the rescue system is not armed"})
+	default:
 		return stepFailed(errors.New("the operation's checkpoint does not say how far it went"))
 	}
 	if cp := rec.Rescue; cp.Step != install.StepDone {
@@ -1358,7 +1366,9 @@ func leaveInstall(ctx context.Context, s *stepRun) stepOutcome {
 	}
 	switch waits := rec.Waited != nil && !rec.mayHaveWritten(); {
 	case rec.Held && waits && (rec.Left == leftWaits || !rec.touched()):
-		s.r.releaseDisks(ctx, s.host, s.account)
+		if err := s.releaseDisks(ctx); err != nil {
+			return stepFailed(err)
+		}
 	case waits:
 	case rec.keeps() && !slices.Contains(rec.cleanup(true), v1alpha1.StepBootBack):
 		// nothing looks at the server after this step
@@ -1399,7 +1409,7 @@ func restoreHold(ctx context.Context, s *stepRun) stepOutcome {
 	if err != nil {
 		return stepFailed(err)
 	}
-	if err := s.r.untakeDecision(ctx, s.host, s.id, rec); err != nil {
+	if err := s.r.untakeDecision(ctx, s, rec); err != nil {
 		return stepFailed(err)
 	}
 	h := s.host
@@ -1448,7 +1458,11 @@ func holdRestored(ctx context.Context, s *stepRun) (stepOutcome, checkVerdict) {
 // old system comes with it once something may have been written.
 func installNote(op *v1alpha1.OperationStatus) string {
 	rec, err := readInstallRecord(op.Checkpoint)
-	note := rec.endNote(err)
+	said := ""
+	if op.Cleanup != nil {
+		said = op.Cleanup.Message
+	}
+	note := rec.endNote(err, said)
 	if err == nil && (rec.verified() || rec.mayHaveWritten()) {
 		return joinNotes(note, rec.warning())
 	}
@@ -1456,8 +1470,8 @@ func installNote(op *v1alpha1.OperationStatus) string {
 }
 
 // endNote is installNote without the warning; err says that the record could not
-// be read.
-func (rec *installRecord) endNote(err error) string {
+// be read, and said is the message so far.
+func (rec *installRecord) endNote(err error, said string) string {
 	// an earlier install wrote its system completely, and this one nothing
 	written := err == nil && rec.Prev != nil && !rec.mayHaveWritten()
 	switch {
@@ -1491,7 +1505,7 @@ func (rec *installRecord) endNote(err error) string {
 		// the message says it
 		return ""
 	case rec.Waited != nil && rec.keeps() && rec.Left == leftRescue:
-		return joinNotes(rec.waitedNote(), rec.asItWasNote())
+		return joinNotes(rec.waitedNote(), rec.asItWasNote(said))
 	case rec.Waited != nil:
 		return rec.waitedNote()
 	}

@@ -744,14 +744,15 @@ func TestKnownServersInStore(t *testing.T) {
 		known.IDs = append(known.IDs, fmt.Sprintf("%0*d", v1alpha1.MaxKnownID, i))
 	}
 	accounts := s.directAccounts(t, interceptor.Funcs{}, events.NewFakeRecorder(1000))
-	if err := accounts.writeKnown(context.Background(), s.mustAccount(t, ns, "rule-required"), known); err != nil {
+	if err := accounts.writeKnown(context.Background(), s.mustAccount(t, ns, "rule-required"), nil, known); err != nil {
 		t.Fatalf("a full list: %v", err)
 	}
-	if got := v1alpha1.KnownOf(s.mustAccount(t, ns, "rule-required")); got == nil || !slices.Equal(got.IDs, known.IDs) {
+	got := v1alpha1.KnownOf(s.mustAccount(t, ns, "rule-required"))
+	if got == nil || !slices.Equal(got.IDs, known.IDs) {
 		t.Errorf("a full list was not kept: %+v", got)
 	}
 	known.IDs = append(known.IDs, "one-more")
-	if err := accounts.writeKnown(context.Background(), s.mustAccount(t, ns, "rule-required"), known); err == nil {
+	if err := accounts.writeKnown(context.Background(), s.mustAccount(t, ns, "rule-required"), got, known); err == nil || errors.Is(err, errListMoved) {
 		t.Error("the CRD keeps more servers than the list may have")
 	}
 }

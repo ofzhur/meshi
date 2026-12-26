@@ -811,6 +811,13 @@ func TestRunAsksForTheAge(t *testing.T) {
 	if res, err = Run(t.Context(), target); err != nil || res.Age.Problem != "" || res.Age.Used != "" || !slices.Equal(res.Age.HostKeys, []string{res.HostKey}) || res.Age.Made < 4*time.Minute || res.Age.Made > 6*time.Minute {
 		t.Errorf("a fresh system: %+v, %v", res.Age, err)
 	}
+	// (it counts from before the question, however long the answer takes)
+	at, ages := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC), srv.Ages()
+	target.Now = func() time.Time { return at.Add(time.Duration(srv.Ages()-ages) * time.Hour) }
+	if res, err = Run(t.Context(), target); err != nil || !res.Age.Asked.Equal(at) {
+		t.Errorf("asked at %s, want %s: %v", res.Age.Asked, at, err)
+	}
+	target.Now = nil
 	srv.SetAge(inspecttest.Age{Silent: true})
 	if res, err = Run(t.Context(), target); err != nil || res.Age.Problem != ageNoAnswer || res.Age.Answered || res.Disks == nil || res.Disks.Survey == nil {
 		t.Errorf("no answer: %+v, %v", res.Age, err)

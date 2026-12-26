@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"unsafe"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -52,6 +53,7 @@ func TestProvesNew(t *testing.T) {
 		{name: "a clock that is 10 minutes slow", age: func(a *inspect.Age) { a.Clock = now.Add(-10 * time.Minute) }},
 		{name: "a clock that is slower", age: func(a *inspect.Age) { a.Clock = now.Add(-10*time.Minute - time.Second) }, why: leftClockOff},
 		{name: "a clock that is faster", age: func(a *inspect.Age) { a.Clock = now.Add(10*time.Minute + time.Second) }, why: leftClockOff},
+		{name: "nobody knows when it was asked", age: func(a *inspect.Age) { a.Asked = time.Time{} }, why: leftClockOff},
 		{name: "no clock", age: func(a *inspect.Age) { a.Clock = time.Time{} }, why: leftClockOff},
 		{name: "another host key than its system has", age: func(a *inspect.Age) { a.HostKeys = []string{"SHA256:another"} }, why: leftOtherKey},
 		{name: "no host key in its system", age: func(a *inspect.Age) { a.HostKeys = nil }, why: leftOtherKey},
@@ -67,7 +69,7 @@ func TestProvesNew(t *testing.T) {
 	} {
 		h := &v1alpha1.MeshiHost{}
 		in := &login{byKey: true, shown: key, readings: inspect.Readings{Root: true},
-			age: &inspect.Age{Answered: true, Clock: now, Uptime: time.Minute, Made: 2 * time.Minute, HostKeys: []string{"SHA256:rsa", key}}}
+			age: &inspect.Age{Answered: true, Asked: now, Clock: now, Uptime: time.Minute, Made: 2 * time.Minute, HostKeys: []string{"SHA256:rsa", key}}}
 		finds(v1alpha1.DisksOldSystem)(in)
 		closed := ago(30 * time.Minute)
 		switch {
@@ -85,9 +87,52 @@ func TestProvesNew(t *testing.T) {
 		if tt.login != nil {
 			tt.login(in)
 		}
-		if why := provesNew(h, newcomer{without: now.Add(-10 * time.Minute), came: now.Add(-5 * time.Minute)}, closed, in, now); why != tt.why {
+		if why := provesNew(h, newcomer{without: now.Add(-10 * time.Minute), came: now.Add(-5 * time.Minute)}, closed, in); why != tt.why {
 			t.Errorf("%s: %q, want %q", tt.name, why, tt.why)
 		}
+	}
+}
+
+// TestProvenNow: the proof that nobody uses a new server counts for 10 seconds, by each of
+// the two clocks that a time in Go has: the one that measures stands still while the
+// machine is suspended, and the other one may be set back.
+func TestProvenNow(t *testing.T) {
+	at := time.Now()
+	// passes is the time after d, on a machine that was suspended for off of it.
+	passes := func(d, off time.Duration) time.Time {
+		now := at.Add(d - off)
+		// (nothing else makes a time whose two clocks do not agree: its seconds, as
+		// package time keeps them beside the reading of the clock that measures)
+		type both struct {
+			wall uint64
+			_    int64
+			_    *time.Location
+		}
+		(*both)(unsafe.Pointer(&now)).wall += uint64(int64(off/time.Second) << 30)
+		if ran, passed := now.Sub(at), now.Round(0).Sub(at); ran != d-off || passed != d {
+			t.Fatalf("%s ran and %s passed, want %s and %s", ran, passed, d-off, d)
+		}
+		return now
+	}
+	for name, tt := range map[string]struct {
+		now  time.Time
+		want bool
+	}{
+		"at once":                                 {at, true},
+		"10 seconds later":                        {passes(proofHolds, 0), true},
+		"11 seconds later":                        {passes(proofHolds+time.Second, 0), false},
+		"suspended for an hour":                   {passes(time.Hour+time.Second, time.Hour), false},
+		"suspended for a while":                   {passes(proofHolds, 5*time.Second), true},
+		"set back, a second later":                {passes(time.Second-time.Hour, -time.Hour), false},
+		"set back by 5 seconds, 11 seconds later": {passes(6*time.Second, -5*time.Second), false},
+	} {
+		trip := &rescueTrip{s: &stepRun{r: &HostReconciler{Options: Options{Clock: &testClock{now: tt.now}}}}, proven: &at}
+		if got := trip.provenNow(); got != tt.want {
+			t.Errorf("%s: %t, want %t", name, got, tt.want)
+		}
+	}
+	if !(&rescueTrip{}).provenNow() {
+		t.Error("a server that is not asked has to prove something")
 	}
 }
 
@@ -125,13 +170,13 @@ func TestProvesNewInRescue(t *testing.T) {
 		{name: "not root", word: v1alpha1.DisksBlank, login: func(in *login) { in.readings.Root = false }, why: leftNoRoot},
 	} {
 		in := &login{byKey: true, readings: inspect.Readings{Root: true, InMemory: true}, age: &inspect.Age{
-			Answered: true, Problem: "its system has no SSH host keys in /etc/ssh", Made: 1000 * time.Hour, Clock: now, Uptime: 2 * time.Hour, LogBegan: now.Add(-2*time.Hour + time.Minute),
+			Answered: true, Asked: now, Problem: "its system has no SSH host keys in /etc/ssh", Made: 1000 * time.Hour, Clock: now, Uptime: 2 * time.Hour, LogBegan: now.Add(-2*time.Hour + time.Minute),
 		}}
 		finds(tt.word)(in)
 		if tt.login != nil {
 			tt.login(in)
 		}
-		if why := provesNew(&v1alpha1.MeshiHost{}, newcomer{without: now, came: now}, ptrTime(now.Add(-time.Hour)), in, now); why != tt.why {
+		if why := provesNew(&v1alpha1.MeshiHost{}, newcomer{without: now, came: now}, ptrTime(now.Add(-time.Hour)), in); why != tt.why {
 			t.Errorf("%s: %q, want %q", tt.name, why, tt.why)
 		}
 	}

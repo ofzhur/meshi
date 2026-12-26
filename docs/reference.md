@@ -2702,7 +2702,7 @@ factor, `permission` and `namespace` on other `403`, and `rules` on a `422 passw
 | `too_many_failures` | 429 | the throttle of the client address or of the user name; `Retry-After` |
 | `too_many_streams` | 429 | an event stream cap (10 per session, 50 per token role or address, 500 per replica); `Retry-After: 30` |
 | `internal` | 500 | anything else; meshi's log has the details under the request's ID |
-| `unavailable` | 503 | the event stream is not served on this server; ump's storage could not be read for a published OS profile; with `--database`, the database does not answer or cannot store anything, such as with a full disk; more plans for disks, or more host keys being read, at once than the replica takes (`Retry-After: 1`) |
+| `unavailable` | 503 | the event stream is not served on this server; ump's storage could not be read for a published OS profile; with `--database`, the database does not answer or cannot store anything, such as with a full disk; the write of a new account got no answer, and the message says what may be there; more plans for disks, or more host keys being read, at once than the replica takes (`Retry-After: 1`) |
 | `auth_unavailable` | 503 | the keyring or the secret store cannot be read for now, or a session made a moment ago on another replica cannot be read yet, or more password checks run at once than the replica takes (`Retry-After: 2`); `Retry-After`. The session stays |
 
 ### Session end reasons

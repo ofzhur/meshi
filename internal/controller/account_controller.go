@@ -330,7 +330,11 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 	// sync that stopped halfway, the hosts of that sync would wait for an
 	// acquisition instead of staying Available.
 	if !v1alpha1.AcquisitionEnabled(acct) && acct.Status.Acquisition != nil {
-		if err := r.patchAccount(ctx, acct, func(a *v1alpha1.MeshiAccount) { a.Status.Acquisition = nil }); err != nil {
+		if err := r.patchAccount(ctx, acct, func(a *v1alpha1.MeshiAccount) {
+			if !v1alpha1.AcquisitionEnabled(a) { // (as it is now)
+				a.Status.Acquisition = nil
+			}
+		}); err != nil {
 			if errors.Is(err, errAccountGone) {
 				return ctrl.Result{}, nil
 			}
@@ -347,6 +351,9 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 	switch {
 	case errors.Is(err, errAccountGone):
 		return ctrl.Result{}, nil
+	case errors.Is(err, errListMoved):
+		log.Info("this sync ends, and tells nobody of its listing", "why", err.Error(), "looksAgainIn", asideTime)
+		return ctrl.Result{RequeueAfter: asideTime}, nil
 	case err != nil:
 		// no host hears of the listing: one that came would be taken for what it is not
 		return r.syncFailed(ctx, acct, interval, observed, request, err)
@@ -395,7 +402,7 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 		} else {
 			a.Status.LastSyncError = truncate(syncedMsg, maxSyncError)
 		}
-		if acquisitionOn && (a.Status.Acquisition == nil || a.Status.Acquisition.EnabledSince == nil) {
+		if acquisitionOn && v1alpha1.AcquisitionEnabled(a) && (a.Status.Acquisition == nil || a.Status.Acquisition.EnabledSince == nil) {
 			if a.Status.Acquisition == nil {
 				a.Status.Acquisition = &v1alpha1.AccountAcquisitionStatus{}
 			}
@@ -630,6 +637,14 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 	if needsRefresh {
 		if _, err := requestOperation(ctx, r.patcher(), h, operationRequest(v1alpha1.ActionRefresh, now)); err != nil {
 			return err
+		}
+	}
+	if h.Status.FirstSeen == nil && arrived.mayBeNew(h) {
+		switch late, err := r.notFirst(ctx, acct, h, listedAt); {
+		case err != nil:
+			return err
+		case late:
+			arrived.tooLate(h)
 		}
 	}
 	var change phaseChange

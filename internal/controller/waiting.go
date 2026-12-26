@@ -175,6 +175,10 @@ func (l *waitingLook) stillThere() bool {
 	return l != nil && (l.found == foundThere || l.found == foundLocked || l.found == foundKeyless)
 }
 
+// letIn says whether the look is logged in to the rescue system that the server
+// waits in, and to no other one (conn).
+func (l *waitingLook) letIn() bool { return l.found == foundThere && l.fresh == "" }
+
 // lookWaiting looks whether a server still runs the rescue system that it was
 // left in: one login there as root, with the account's key only, and only to
 // the host key of that system. It asks for nothing else, and no password goes

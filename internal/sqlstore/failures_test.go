@@ -476,6 +476,35 @@ func TestLateWrite(t *testing.T) {
 	}
 }
 
+// TestDryRunWaits: a write that keeps nothing waits for the one before it, so
+// that a read after it shows what came of that one. Who has lost the answer to a
+// write asks so what is there (the API's look for an account that it added).
+func TestDryRunWaits(t *testing.T) {
+	s := openTest(t, testOptions(t))
+	c := newClient(t, s)
+	secret := newSecret("robot-main", "x")
+	must(t, c.Create(t.Context(), secret))
+	for what, write := range map[string]func() error{
+		"a deletion": func() error { return c.Delete(t.Context(), secret.DeepCopy(), client.DryRunAll) },
+		"a creation": func() error { return c.Create(t.Context(), newSecret("robot-new", "x"), client.DryRunAll) },
+	} {
+		before, err := s.db.beginWrite(t.Context())
+		must(t, err)
+		_, err = before.next(t.Context()) // (it holds what every write takes)
+		must(t, err)
+		done := make(chan error, 1)
+		go func() { done <- write() }()
+		select {
+		case err := <-done:
+			t.Errorf("%s did not wait: %v", what, err)
+			done <- nil
+		case <-time.After(200 * time.Millisecond):
+		}
+		must(t, before.Rollback())
+		must(t, <-done)
+	}
+}
+
 // TestCancelledWrites: clients that give up in the middle of their writes
 // are no failure of the database.
 func TestCancelledWrites(t *testing.T) {

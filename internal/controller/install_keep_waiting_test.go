@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -455,6 +454,97 @@ func warnsOfRoot(d *rescueHost) {
 
 const uncleanWarning = "/dev/system/root was not unmounted cleanly: the journal holds changes that the survey does not show"
 
+// warnsAndFormatsMore has it plan another thing than was decided besides.
+func warnsAndFormatsMore(d *rescueHost) {
+	d.srv.Configure(func(o *installtest.Options) {
+		o.Plan = func(plan map[string]any) {
+			plan["warnings"] = []any{uncleanWarning}
+			plan["format"] = append(plan["format"].([]any), map[string]any{
+				"device": "/dev/data/pg", "filesystem": "ext4", "mountpoint": "/var/lib/postgresql", "how": "mkfs", "subvolume": "", "was": "xfs", "label": "", "size_mb": 1000 << 10,
+				"uuid": "00000000-0000-4000-8000-000000000001",
+			})
+		}
+	})
+}
+
+// uncleanSaid is what the message of an install that started in the rescue system
+// says of such a root, once.
+const uncleanSaid = "ts old system did not shut down cleanly before it was moved to the rescue system (" + uncleanWarning + "): " + v1alpha1.ThenInstall
+
+// expectUncleanSaid checks of a server that such an install left in ump's rescue
+// system: the message says why where the host says that the old system did not shut
+// down cleanly, and only there.
+func expectUncleanSaid(t *testing.T, h *v1alpha1.MeshiHost) {
+	t.Helper()
+	msg, w, times := h.Status.LastOperation.Message, h.Status.Waiting, 0
+	if cleanWord(w.Clean) == "false" {
+		times = 1
+	}
+	if w.Runs == v1alpha1.WaitingRunsRescue && (strings.Count(msg, uncleanSaid) != times || times == 1 && strings.Contains(msg, asItWas)) {
+		t.Errorf("the host says clean %s, and the message: %s", cleanWord(w.Clean), msg)
+	}
+}
+
+// TestInstallKeepUncleanNote: the installer finds the same, and the install ends for
+// another reason: its plan is not as decided, or somebody cancels the install, right
+// before that is recorded or later. The host says from then on that the old system
+// did not shut down cleanly, and the message says why, and what a person does.
+func TestInstallKeepUncleanNote(t *testing.T) {
+	s := needSuite(t)
+	// cancelsAt has somebody cancel it before the n-th write of a record that says so
+	cancelsAt := func(n int, warns func(*rescueHost)) func(*rescueHost) {
+		return func(d *rescueHost) {
+			warns(d)
+			d.atWrite = func(rec *rescueAcquisition) error {
+				if rec.Waited == nil || cleanWord(rec.Waited.Clean) != "false" {
+					return nil
+				}
+				if n--; n == 0 {
+					d.withdrawMeanwhile()
+				}
+				return nil
+			}
+		}
+	}
+	const differs = "Nothing was written. node-1 stays in ump's rescue system. Since anna decided: the installer would format /dev/data/pg"
+	for name, tc := range map[string]struct {
+		meets func(*rescueHost)
+		later bool // it is cancelled before the decision is taken
+		says  string
+	}{
+		"the plan is another one":                           {warnsAndFormatsMore, false, differs},
+		"the same, and it is cancelled as that is recorded": {cancelsAt(1, warnsAndFormatsMore), false, differs},
+		"it is cancelled as that is recorded":               {cancelsAt(1, warnsOfRoot), false, "cancelled: "},
+		"it is cancelled as the step ends":                  {cancelsAt(2, warnsOfRoot), false, "cancelled: "},
+		"it is cancelled before the decision is taken":      {warnsOfRoot, true, "cancelled: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d, decision, before := s.keepWaiting(t, robotType)
+			effects := d.srv.Effects()
+			tc.meets(d)
+			d.install(decision)
+			if tc.later {
+				d.run(v1alpha1.StepTakeDecision)
+				d.removeRequest()
+			}
+			h := d.run("")
+			op := h.Status.LastOperation
+			if op.State != v1alpha1.OperationFailed || !strings.HasPrefix(op.Message, tc.says) || !strings.HasSuffix(op.Message, "; cleanup: done"+inImageNote+"; nothing was written; i"+uncleanSaid) {
+				t.Errorf("ended %s at %s: %s", op.State, op.Step, op.Message)
+			}
+			if w := h.Status.Waiting; w.Runs != v1alpha1.WaitingRunsRescue || cleanWord(w.Clean) != "false" {
+				t.Errorf("the host says %+v", w)
+			}
+			expectUncleanSaid(t, h)
+			d.expectEffects(append(effects, "entry")...)
+			d.expectDataKept(before)
+			d.expectNotHeld(h)
+			d.expectTruth(h)
+		})
+	}
+}
+
 // TestInstallKeepUncleanPlan: the installer finds that the old root was not
 // unmounted cleanly, which nothing showed before. An install that started in the
 // rescue system ends before it writes, as the host said another thing, and the
@@ -487,6 +577,7 @@ func TestInstallKeepUncleanPlan(t *testing.T) {
 				d.expectDataKept(before)
 				d.expectNotHeld(h)
 				d.expectTruth(h)
+				expectUncleanSaid(t, h)
 				if problem := v1alpha1.WaitingKeepProblem(h, false); !strings.Contains(problem, "was not shut down cleanly") {
 					t.Errorf("an install again: %q", problem)
 				}
@@ -719,17 +810,7 @@ var keepFails = []struct {
 	{"too little memory", v1alpha1.StepLoadImage, entryEnds(installtest.Refuse), "", installtest.SystemRescue, staysThereNote},
 	{"ump's entry script fails", v1alpha1.StepLoadImage, entryEnds(installtest.Fail), "", installtest.SystemRescue, staysThereNote},
 	{"the connection ends each time", v1alpha1.StepLoadImage, entryEnds(installtest.LoseConnection), "", installtest.SystemRescue, "; the server still waits in the rescue system"},
-	{"cancelled as it jumps", v1alpha1.StepLoadImage, func(d *rescueHost) {
-		var once sync.Once
-		d.srv.Configure(func(o *installtest.Options) {
-			before := o.Effect
-			o.Effect = func(name string) {
-				if before(name); name == "entry" {
-					once.Do(d.withdrawMeanwhile)
-				}
-			}
-		})
-	}, "was cancelled, and " + leftInSome, installtest.SystemImage, inSomeNote + "; " + mayHaveRun},
+	{"cancelled as it jumps", v1alpha1.StepLoadImage, (*rescueHost).withdrawAsItJumps, "was cancelled, and " + leftInSome, installtest.SystemImage, inSomeNote + "; " + mayHaveRun},
 	{"cancelled in ump's rescue system", v1alpha1.StepCheckDisks, (*rescueHost).removeRequestOf, "was cancelled, and " + leftInImage, installtest.SystemImage, inImageNote + "; " + asItWas},
 	{"cancelled before the decision is taken", v1alpha1.StepTakeDecision, (*rescueHost).removeRequestOf, "was cancelled, and " + leftInImage, installtest.SystemImage, inImageNote + "; " + asItWas},
 	{"another machine", v1alpha1.StepCheckDisks, (*rescueHost).otherServer, "failed, and " + leftInImage, installtest.SystemImage, inImageNote + "; " + asItWas},

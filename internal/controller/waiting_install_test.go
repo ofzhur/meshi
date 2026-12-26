@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -328,6 +329,30 @@ func (d *rescueHost) withdrawMeanwhile() {
 	d.s.waitCached(d.t, h)
 }
 
+// withdrawAsItJumps removes the operation request as the server jumps, before meshi
+// looks what it runs: the server's side of the jump goes on beside meshi, which could
+// else see ump's rescue system answer first, and would say so.
+func (d *rescueHost) withdrawAsItJumps() {
+	var once sync.Once
+	gone := make(chan struct{})
+	d.srv.Configure(func(o *installtest.Options) {
+		before := o.Effect
+		o.Effect = func(name string) {
+			if before(name); name == "entry" {
+				once.Do(func() {
+					defer close(gone)
+					d.withdrawMeanwhile()
+				})
+			}
+		}
+	})
+	d.between = func() {
+		if d.srv.Count("entry") > 0 {
+			<-gone
+		}
+	}
+}
+
 // entryEnds has ump's entry script end so, and installerEnds its installer.
 func entryEnds(how installtest.Outcome) func(*rescueHost) {
 	return func(d *rescueHost) { d.srv.Configure(func(o *installtest.Options) { o.Entry = how }) }
@@ -353,16 +378,7 @@ var installFails = []struct {
 	{"ump's entry script cannot be fetched", v1alpha1.StepLoadImage, entryEnds(installtest.FetchFail), "", installtest.SystemRescue, staysThereNote},
 	{"too little memory", v1alpha1.StepLoadImage, entryEnds(installtest.Refuse), "", installtest.SystemRescue, staysThereNote},
 	{"ump's entry script fails", v1alpha1.StepLoadImage, entryEnds(installtest.Fail), "", installtest.SystemRescue, staysThereNote},
-	{"cancelled as it jumps", v1alpha1.StepLoadImage, func(d *rescueHost) {
-		d.srv.Configure(func(o *installtest.Options) {
-			before := o.Effect
-			o.Effect = func(name string) {
-				if before(name); name == "entry" {
-					d.withdrawMeanwhile()
-				}
-			}
-		})
-	}, "was cancelled, and " + leftInSome, installtest.SystemImage, inSomeNote},
+	{"cancelled as it jumps", v1alpha1.StepLoadImage, (*rescueHost).withdrawAsItJumps, "was cancelled, and " + leftInSome, installtest.SystemImage, inSomeNote},
 	{"cancelled in ump's rescue system", v1alpha1.StepCheckDisks, (*rescueHost).removeRequestOf, "was cancelled, and " + leftInImage, installtest.SystemImage, inImageNote},
 	{"another machine", v1alpha1.StepCheckDisks, (*rescueHost).otherServer, "failed, and " + leftInImage, installtest.SystemImage, inImageNote},
 	{"the installer refuses", v1alpha1.StepRunInstaller, installerEnds(installtest.Refuse), "failed, and " + leftInImage, installtest.SystemImage, inImageNote},

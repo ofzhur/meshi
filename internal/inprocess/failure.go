@@ -76,6 +76,27 @@ func IsUnknown(err error) bool {
 	return apierrors.HasStatusCause(err, causeEndUnknown) || ended != nil && ended.Op != "Get"
 }
 
+// MayBeStored says whether the change that ended with err may be stored all
+// the same, in a store of this process (IsUnknown) or in a cluster: an API
+// server that failed, or whose answer did not come, may have stored it before
+// that. It is false for every refusal. It is also true for a change that was
+// never sent, so who has to know looks whether it is there.
+func MayBeStored(err error) bool {
+	var answer apierrors.APIStatus
+	switch {
+	case err == nil:
+		return false
+	case IsUnknown(err):
+		return true
+	case apierrors.HasStatusCause(err, causeStoreFailed):
+		return false
+	case errors.As(err, &answer):
+		code := answer.Status().Code
+		return code < http.StatusBadRequest || code >= http.StatusInternalServerError || code == http.StatusRequestTimeout
+	}
+	return true
+}
+
 // FailureMessage is what people are told about err, for which IsFailure is
 // true. Of a request whose time was over it does not say more than that the
 // database does not answer. So a store that has more to say answers before

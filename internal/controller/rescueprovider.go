@@ -167,7 +167,7 @@ func (p *rescueProvider) PowerOff(ctx context.Context, m provider.Machine, hard 
 }
 
 // errNotNow is the error of AskOff for a request that did not go out.
-var errNotNow = errors.New("the request to shut down waited too long for its turn, and did not go out")
+var errNotNow = errors.New("the request to shut down came too late, and did not go out")
 
 // AskOff asks the server's system to shut down where may says that it still can as the
 // request has its turn: one that waits for a free slot of the account may wait for

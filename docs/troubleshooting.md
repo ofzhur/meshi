@@ -298,6 +298,26 @@ $ kubectl -n default get macct robot-main \
   `kubectl annotate` without `--overwrite` fails when the annotation is
   already there; give it `--overwrite` and a new value.
 
+### Nobody knows whether an account was created
+
+Adding an account ended with `nobody knows whether meshiaccount <account> was
+created`: the API server or meshi's database failed in the middle of the write,
+and did not answer the question for the account either. meshi then deletes
+nothing, as the account may be there and need its Secrets.
+
+1. When the UI and the API answer again, look for the account in the list.
+2. If it is there, all is well; it syncs by itself. Its Secrets may lack their
+   owner: then they stay when you delete the account, and you delete them by
+   hand.
+3. If it is not there, delete the Secrets that the message names, then add the
+   account again. As long as they are there, the answer is `secret ... already
+   exists`. Without Kubernetes you cannot delete them: give the account another
+   name.
+
+`<secret> of this request could not be deleted` and `there was no answer to the
+write of <secret>` mean the same for one Secret: the account was not created,
+and that Secret may be left.
+
 ### The key is not at the ISP
 
 With `registerKey`, each sync looks for the account's key at the ISP and
@@ -1094,7 +1114,7 @@ starts none there.
 | `... in the rescue system, and an install that keeps its data cannot start there: ...`, or `... is in a rescue system, and nobody knows whether its old system was shut down cleanly: ...` | The old system may not have written out all its data before the server was moved there, or somebody started a rescue system at the ISP, or the rescue system is not ready. The message says which. | [Start it from its disks, and install once its system runs](hosts.md#keep-on-waiting). |
 | `Nothing was written and ... was not restarted. Its disks are in use in the rescue system that it waits in: ...` | The install was to keep the data, and something there may write to the server's disks: somebody mounted a volume, or runs a repair or a copy, or an array rebuilds. The message says what and where. The server waits on. | Unmount or stop it there, or let it finish, then install again. A file system that `is still in use, although it is mounted nowhere` was unmounted while a program used it, or is mounted in a container: stop that program, or start the server from its disks. |
 | `Nothing was written and ... was not restarted. Meshi could not tell whether its disks are in use in the rescue system that it waits in: ...` | The rescue system did not answer that question in full. | Look at the rest of the message, and at the server; then ask again. |
-| `Nothing was written and ... was not restarted. Its old system did not unmount ... cleanly before it was moved to the rescue system: ...`, or `Nothing was written. ... stays in ump's rescue system. Its old system did not shut down cleanly before it was moved to the rescue system (...): ...` | The ISP said that the server was off, but the old system had not written out all of its data: the power may have been cut while it shut down. | Start the server from its disks, so that the old system repairs its file systems, then install again. |
+| `Nothing was written and ... was not restarted. Its old system did not unmount ... cleanly before it was moved to the rescue system: ...`, or `Nothing was written. ... stays in ump's rescue system. Its old system did not shut down cleanly before it was moved to the rescue system (...): ...`, or the same at the end of another message | The ISP said that the server was off, but the old system had not written out all of its data: the power may have been cut while it shut down. | Start the server from its disks, so that the old system repairs its file systems, then install again. |
 | `Nothing was written and ... was not restarted. Nothing has answered for 2 minutes in the rescue system that it was in. ...` | The install was to keep the data. meshi resets no server that it does not see, as its own system may run by now. | Look at the server at its ISP. Install again once the rescue system answers, or start the server from its disks and install then. If the message says that the server is not to start from its disks, an earlier install left them half-written: switch it off, then install again. |
 | `Nothing was written and ... was not restarted. It is off: the rescue system went with its power, and nobody knows what ran there before. ...` | The server waited in the rescue system, and somebody or something switched it off. | If its old system did not run since the move, install again: a server that is off needs no shutdown. Else switch it on, and install once its system runs. |
 | `Nothing was written and ... was not restarted. It does not wait ready any more: ...` | The rescue system does not let meshi in any more, for example as the account has another key by now. | [Make it ready again](hosts.md#when-a-server-that-waits-is-moved-again), then install; or start it from its disks, and install then. |

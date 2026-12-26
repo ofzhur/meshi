@@ -573,7 +573,8 @@ actions.
   and is then missing from `started`. A step that waits long writes a
   progress line of its own in between (`progress`), which records
   nothing. The record gives up when the operation is no longer at that
-  step, or (forward steps only) its request was removed or replaced or
+  step, when [another process](#two-processes-at-one-operation) is at it,
+  or (forward steps only) its request was removed or replaced or
   the host archived meanwhile; the step then does nothing. When the API
   server does not take the record, the step does nothing either and
   fails, and the cleanup is chosen from the record that is there.
@@ -644,6 +645,58 @@ actions.
   after <action>; wait for it`), and refuses to delete the host or its
   account while an operation of several steps is under way or
   requested.
+
+#### Two processes at one operation
+
+One process of meshi runs the operations. But for a moment two may believe
+that they do: one that was paused, or cut off from the API server, goes on
+where it was, while another one has taken over. Both must not send the same
+reboot, or start the same installer twice. So everything that restarts a
+server or writes to it is sent only after a write of `lastOperation` that says
+so, and that write goes only over the record this process knows
+(`internal/controller/taken.go`):
+
+- An operation of one step begins, or is taken up again, only over the
+  `lastOperation` it was decided on. Its end and its waits are written only
+  over the `Running` that this process wrote.
+- Before a move of meshi's own begins, meshi logs in to the server once more
+  ([new servers](#new-servers)). What that finds, and why a move does not begin, is
+  written only over the `lastOperation` that the move was decided on (`over`). The
+  login takes a while, and another process may have begun the move meanwhile, or ended
+  it.
+- A run of a step writes only over the `stepStartedAt` and the `checkpoint` it
+  found, or over those it wrote itself. This is true of its records, its
+  progress lines and its end. A write that failed counts as its own, until a
+  later one is stored: only the answer may be lost.
+- Before a step, the phase of the host may have to be written (`keepPhase`). Where
+  that write finds another record than the one this process has read, no step runs.
+- A `MeshiHostDisks` does not say who runs the operation. So an operation reads
+  the host again before it writes there, and writes only while the operation is
+  its own, and only over the copy it read before that. Otherwise a process that
+  wakes up late could mark a decision as used, and disks as written to, for an
+  install that was cancelled. The next install would then not compare them with
+  the decision.
+- A command that does no harm twice, but does where it comes late, has no write
+  before it: the host is only read again, past the cache (`still`). There are two.
+  One makes the disks of a server that waits writable again
+  ([keeping the data from there](#keeping-the-data-from-there)). The other turns
+  password logins off in the rescue system that a new server was handed over in.
+
+Where another record is there, this process stands aside. It sends nothing,
+writes nothing and tells nobody of a failure; the operation goes on in the
+other process. It looks at the host again after a minute, for an operation of
+one step after as long as that may run, and later while the record moves. When
+nothing moved by then, nobody runs the operation any more, and it is taken up
+as after a restart.
+
+One process alone never stands aside for its own writes: it decides on a copy
+read past the cache, so that a late cache changes nothing.
+
+This does not catch everything. A request that was on its way when its process
+was paused cannot be called back. And a process that reads the host after
+another one recorded the start of a step cannot tell that one from a process
+that crashed: it goes on by the step's resume rule. Two that go on with the same
+step at the same time are caught only where their records differ.
 
 Auto inspection: when the account's inspection has `auto` set, the sync
 worker, at each sync, asks for an `inspect` of every host that is
@@ -1867,6 +1920,21 @@ the system) and `api/v1alpha1/newservers.go` (the limits).
   another meshi saw come is left to a person at the next sync, unless it was asked to shut
   down already. The price: a server that comes while meshi is restarted or updated waits
   for a person.
+- **Two processes** may list an account at the same time, and one of them may be late
+  ([above](#two-processes-at-one-operation)). A sync writes the list only over the one that
+  it read, and only for an account that still has the setting and the credentials that it was
+  listed with. Else the sync ends there, tells no host of its listing, and comes again after a
+  minute (`errListMoved`). Before it makes the host of a server that may be new, it looks
+  whether another sync ended since its own listing began, also one that failed at some other
+  host, or went through since this process saw the server come (`notFirst`). That one may
+  have made the host already, and somebody may have removed it since: the server is `Before`
+  then. A sync that stopped halfway, or is not over yet, does not show there. The rule's
+  decision, and that a server is left to a person, are written only while no operation began or
+  ended since they were made.
+- **A request without an answer.** meshi asks for its own moves with a write to the host. Where
+  that gets no answer, it looks whether the request is there (`requestWhile`), and then goes
+  on with it. It asks once more only where nobody has written to the host since. Else somebody
+  may have withdrawn the request already, and meshi does not ask again.
 - **Which one may be new** (`notFresh`): the list is closed, the listing is complete, at most
   `MaxNewServers` (25) unknown servers came with it, no more than 7 days passed since the
   last sync that went through, and the clock did not go back. Its number had no host yet,
@@ -1948,11 +2016,15 @@ the system) and `api/v1alpha1/newservers.go` (the limits).
   begun to use the server by then. Every run of the step that would press the power button asks
   first, also the second press for a server that did not take the first one. Before that the
   server has to show one of the proven host keys, without a login (`stillNew`). The press may
-  have to wait for one of the account's requests that go out at the same time. So the answer is
-  looked at once more as its turn comes (`AskOff`): where it is older than `proofHolds` (10
-  seconds), the button is not pressed, and the step begins anew. What is left is that time and
-  the request itself, which at Hetzner Robot is two: ump reads first whether the server can be
-  shut down.
+  have to wait for one of the account's requests that go out at the same time, meshi may stand
+  still, and its store may be slow. So the age of the answer is looked at once more as the turn
+  of the press comes (`AskOff`). It counts from right before the question went out
+  (`Age.Asked`), not from when meshi had read or stored the answer. Where it is more than
+  `proofHolds` (10 seconds), the button is not pressed, and the step begins anew. Two clocks
+  have to agree on that (`provenNow`): the one that measures stands still while a machine is
+  suspended, and the time of day may be set back. What is left is that time and the request
+  itself, which at Hetzner Robot is two: ump reads first whether the server can be shut down.
+  A virtual machine that is paused may have both clocks stand still, and cannot tell.
 - **Moved back.** A new server that waited and restarted runs its old system, which somebody
   may use. The rule freed it because nobody had. So the move back asks the same question as the
   first one, at both places (`beginNewAgain`); only the age is not asked again.
@@ -1980,7 +2052,8 @@ the system) and `api/v1alpha1/newservers.go` (the limits).
   question, of which only the signs of use count: its `/etc/machine-id` is as old as the ISP's
   image of that system, and so is the shell history that it comes with. With empty disks `waitsAlready` does what the
   step `stay` does for a server that was moved: password logins go off, the host key is
-  pinned, and the host is `Ready`. It restarts nothing, so `status.waiting.clean` says nothing.
+  pinned, and the host is `Ready`. The host is read again right before the first of these.
+  It restarts nothing, so `status.waiting.clean` says nothing.
 - **An older CRD** would drop the list without a word, and each server would be unknown at
   each sync. So it is written with strict field validation, and the sync ends there
   (`errKnownUnknown`), before a host is written.
@@ -2280,8 +2353,15 @@ again, and takes that back where something was faster. What somebody activates l
 is a device of its own that this does not cover: the script finds devices by their
 numbers, under any name and in any `chroot`, but only those there are. A kernel ends with the kexec, and the flag with
 it. Where nothing jumped, `leave-rescue`, or the step itself before it looks again,
-takes it back (`releaseDisks`): `Held` is in the record before the first script
-goes out.
+takes it back (`releaseDisks`). The step may not get that far: the server may refuse
+the login, or nobody can say whose the install is. So `Held` stays in the record when
+`check` looks again, and an install that ends there has `leave-rescue` too, although
+nothing was armed. Both scripts go out only while the install is this
+process's own ([above](#two-processes-at-one-operation)): a late one would make the
+disks of a server read-only that waits on, or writable right before another install
+jumps. So the login comes first. Then the record gets `Held` right before the script
+that holds, each time (`noteHold`), and the host is read again right before the one
+that takes it back (`still`).
 
 **What the disks say of `clean`.** The script also reads the first bytes of the
 file systems that are not mounted: whether the journal of ext4, the log of xfs or
@@ -2289,8 +2369,10 @@ the log tree of btrfs holds something. Where that is one that the old system
 mounted (`hostdisks.NotUnmounted`), the install ends and writes `clean: false`: the
 ISP's word was wrong. ump's installer says the same of the old root in its plan's
 warnings, which its library lets pass. `notePlan` keeps such a warning in the
-record; an install that started there ends on it before the decision is taken
-(`uncleanInPlan`). Any other has shut the old system down itself or found the
+record, also of an install that somebody cancels right then; an install that started
+there ends on it before the decision is taken (`uncleanInPlan`). Where it ends before
+that for another reason, its message says it at the end (`asItWasNote`): the host has
+`clean: false` from then on. Any other has shut the old system down itself or found the
 server off, so that starting it once more changes nothing: it goes on, and the
 warning is in the progress and in the message at the end (`Warned`).
 
@@ -2565,6 +2647,38 @@ its write, and its patch of the account reads the Secret again on every
 attempt: when another write landed meanwhile, the patch changes nothing
 and the answer is `409`, so the annotation names the key the Secret
 holds.
+
+### Adding an account
+
+`POST /api/v1/accounts` writes the Secrets first and then the account, so that
+no account is there without its credentials
+(`internal/apiserver/accounts_add.go`). When the account is refused, the Secrets
+are deleted again. But an error does not always say that nothing was written:
+the API server, or the database, may have stored the account and then failed, or
+its answer got lost (`inprocess.MayBeStored`). The Secrets may then hold the
+only copy of a key. So the handler looks first, past the cache and for up to ten
+seconds:
+
+| The account | The Secrets | The answer |
+|---|---|---|
+| is there, as sent | stay, and get their owner | `201` |
+| is not there | are deleted | the error; `503` where the database gave no answer |
+| of that name is another one | are deleted, but one that the other account names | `409` |
+| cannot be read either | stay | `503`, which names them |
+
+A database may still be busy with a write that got no answer, and a read does
+not show it. So the look begins with a dry run of a write, which waits for the
+one before it. An API server has nothing like that: an account that it stores
+only after the look is there without its Secrets.
+
+When an account that is there cannot be made the owner of its Secrets, the
+account is deleted again, and the Secrets only once it is gone. An account that
+the handler only found there stays, with its Secrets: somebody else may have
+made the same one at the same time.
+
+A Secret whose own write got no answer is not deleted, only named: it may be
+somebody else's. A Secret is deleted only as meshi wrote it. What cannot be
+deleted is named in the answer and in the log.
 
 ### API server
 
