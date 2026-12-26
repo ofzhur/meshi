@@ -18,7 +18,7 @@
 //	go run ./hack/devserver totp <user>
 //
 // --auth=token (the default) serves the shared tokens only, as a quick
-// start does. --auth=all turns sign-in sessions on (make dev-auth): fake
+// start with Helm does. --auth=all turns sign-in sessions on (make dev-auth): fake
 // identity providers (oidctest and githubtest) on localhost, local users
 // with fixed passwords and TOTP seeds, the bootstrap user, and role
 // bindings, so that every sign-in method and role can be tried in a

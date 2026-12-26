@@ -55,11 +55,12 @@ const (
 	authStartTimeout = time.Minute
 )
 
-// authStack is meshi's sign-in in auth mode token with --auth-config:
-// auth.yaml and its watcher, the shared tokens and the throttle, the
-// secret store, the keyring, the sessions, the role bindings, the
-// identity providers, the local users, the sign-in and administration
-// endpoints, and the auth controllers.
+// authStack is meshi's sign-in in auth mode token with --auth-config, or
+// with the settings that meshi has built in for a database of its own, which
+// take the place of auth.yaml (signin.go): auth.yaml and its watcher, the
+// shared tokens and the throttle, the secret store, the keyring, the
+// sessions, the role bindings, the identity providers, the local users, the
+// sign-in and administration endpoints, and the auth controllers.
 //
 // Everything is made in New, and nothing of it runs or writes before
 // auth.yaml sets publicURL: no informer of the auth kinds, no keyring
@@ -91,6 +92,8 @@ type authStack struct {
 	summary    *controllers.AccessSummary
 	external   *controllers.ExternalChange
 	noTokens   bool
+	// builtIn says that there is no auth.yaml.
+	builtIn bool
 
 	// settled is set once the start-up auth.yaml was read and, when it
 	// sets publicURL, sessions were tried once: the readiness check.
@@ -119,13 +122,16 @@ func authKinds() []client.Object {
 // log.
 func newAuthStack(mgr ctrl.Manager, opts Options, rec audit.Recorder, log logr.Logger) (*authStack, error) {
 	ns := opts.SystemNamespace
-	a := &authStack{mgr: mgr, ns: ns, log: log, retry: opts.authRetry, noTokens: opts.noTokens()}
+	a := &authStack{mgr: mgr, ns: ns, log: log, retry: opts.authRetry, noTokens: opts.noTokens(), builtIn: opts.builtIn != nil}
 	if a.retry <= 0 {
 		a.retry = authRetryInterval
 	}
-	a.watcher = config.NewWatcher(opts.AuthConfig, config.WatcherOptions{
-		Interval: opts.authConfigInterval, Log: log.WithName("config"), Recorder: rec,
-	})
+	from := config.WatcherOptions{Interval: opts.authConfigInterval, Log: log.WithName("config"), Recorder: rec}
+	if a.builtIn {
+		a.watcher = config.NewBuiltInWatcher(opts.builtIn, from)
+	} else {
+		a.watcher = config.NewWatcher(opts.AuthConfig, from)
+	}
 	a.gate = newConfigGate(a.watcher, opts.DevelopmentIdleTimeout)
 
 	// Secrets are read with GETs past the cache: meshi may not list or
@@ -162,7 +168,7 @@ func newAuthStack(mgr ctrl.Manager, opts Options, rec audit.Recorder, log logr.L
 		Namespace: ns, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Secrets: store,
 		Sealer:   local.StepCookie(a.sessions.Sealer(), func() string { return a.svc.StepCookieName() }),
 		Throttle: a.throttle, Bindings: a.authorizer, NameKey: a.ring, Recorder: rec, Log: log.WithName("local"),
-		Hash: opts.passwordHash,
+		Hash: opts.passwordHash, Alone: opts.database != nil && !opts.tokenSecret,
 	})
 	if err != nil {
 		return nil, err
@@ -237,6 +243,10 @@ func servedWhileOff(rt apiserver.Route) bool {
 // the users, role bindings and sessions are neither watched nor written
 // while they are off.
 func (a *authStack) whileOn(h http.Handler) http.Handler {
+	message := "sign-in sessions are off: set publicURL in auth.yaml (and install the auth CRDs); meshi's log says why they are off"
+	if a.builtIn {
+		message = "nobody can sign in yet: meshi is starting, or its log says what is wrong"
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if a.gate.isOpen() {
 			h.ServeHTTP(w, r)
@@ -247,7 +257,7 @@ func (a *authStack) whileOn(h http.Handler) http.Handler {
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]map[string]string{"error": {
 			"code":    "not_found",
-			"message": "sign-in sessions are off: set publicURL in auth.yaml (and install the auth CRDs); meshi's log says why they are off",
+			"message": message,
 		}})
 	})
 }
@@ -302,6 +312,8 @@ func (a *authStack) Start(ctx context.Context) error {
 	switch {
 	case a.noTokens && !c.SessionsEnabled():
 		a.log.Info("WARNING: no shared tokens (--tokens-dir is empty) and auth.yaml sets no publicURL: every API request is refused until one of them is set")
+	case a.noTokens && a.builtIn:
+		a.log.Info("no shared tokens: --tokens-dir is empty; people sign in with accounts of their own")
 	case a.noTokens:
 		a.log.Info("no shared tokens: --tokens-dir is empty; people sign in with the methods of auth.yaml")
 	}
@@ -352,6 +364,10 @@ func (a *authStack) turnOn(ctx context.Context) {
 			"shared tokens work. Install them (the chart's crds.install, or kubectl apply -f config/crd/bases); meshi tries again",
 			"retryIn", a.retry.String())
 		return
+	case err != nil && a.builtIn:
+		a.log.Error(err, "nobody can sign in with an account yet: meshi could not read the users, role bindings and sessions in its database; meshi tries again",
+			"retryIn", a.retry.String())
+		return
 	case err != nil:
 		a.log.Error(err, "sign-in sessions stay off: meshi could not watch the users, role bindings and sessions in its namespace "+
 			"(its Role there must allow get, list and watch of them); shared tokens work; meshi tries again",
@@ -364,7 +380,7 @@ func (a *authStack) turnOn(ctx context.Context) {
 	if err := a.addRunnables(); err != nil {
 		a.broken = true
 		if ctx.Err() == nil {
-			a.log.Error(err, "sign-in sessions stay off until meshi restarts; shared tokens work")
+			a.log.Error(err, "sign-in sessions stay off until meshi restarts; shared tokens work, where there are any")
 		}
 		return
 	}

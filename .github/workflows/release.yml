@@ -201,17 +201,20 @@ jobs:
             ```console
             sudo apt install ./meshi_${{ steps.version.outputs.chart }}_amd64.deb
             sudo systemctl enable --now meshi
-            sudo meshi token show admin
+            sudo meshi user initial-password
             ```
 
             With Docker Compose, in a directory with `compose.yaml` from below:
 
             ```console
             docker compose up -d
-            docker compose exec meshi /meshi token show admin
+            docker compose exec meshi /meshi user initial-password
             ```
 
             Both have the UI on <http://127.0.0.1:8080>, for this machine.
+            Sign in there as `admin` with the password that the last command prints.
+            meshi then asks for an app on your phone that shows codes, for example
+            Google Authenticator.
             `SHA256SUMS` has the checksums of the packages, the archives with the
             binary and the Docker Compose files.
 

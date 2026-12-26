@@ -26,6 +26,9 @@ type sqliteDialect struct {
 	file string
 	// lock is nil until open takes it, unless the caller of openWith has it.
 	lock *fileLock
+	// begin stores what a new database begins with, in the transaction that
+	// makes its tables; nil for nothing.
+	begin func(ctx context.Context, tx transaction) error
 	// writer has one connection, so writes run one after the other.
 	// readers has several: in WAL mode they never wait for a write, nor a
 	// write for them. The one exception is emptyLog, which waits a moment
@@ -65,7 +68,11 @@ func (d *sqliteDialect) open(ctx context.Context) (readers querier, err error) {
 }
 
 func (d *sqliteDialect) update(ctx context.Context) error {
-	return d.catchUp(ctx, migrations, objectVersion)
+	steps := migrations
+	if d.begin != nil {
+		steps = beginningWith(steps, d.begin)
+	}
+	return d.catchUp(ctx, steps, objectVersion)
 }
 
 func (d *sqliteDialect) openKeys(ctx context.Context, file string) (Keys, error) {

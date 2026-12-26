@@ -48,8 +48,12 @@ type bootstrapState struct {
 	// noSecret says that no bootstrap secret was there, without a name to
 	// make one for: it is not looked for again until there is one.
 	noSecret bool
+	// unfinished is the user that this replica last found half made
+	// (settleUnfinished), and unfinishedSince when it first did.
+	unfinished      types.UID
+	unfinishedSince time.Time
 	// checked are the settings with which a Bootstrapper last ended its
-	// check, whatever came of it.
+	// check, whatever came of it but a user who is still being made.
 	checked atomic.Pointer[Settings]
 }
 
@@ -135,15 +139,18 @@ func (b *Bootstrapper) Start(ctx context.Context) error {
 	t := time.NewTimer(0)
 	defer t.Stop()
 	<-t.C
+	began := time.Now()
 	for {
 		set := b.s.settings.Load()
 		waits, err := b.s.syncBootstrap(ctx)
 		if err != nil && ctx.Err() == nil {
 			b.s.log.Error(err, "the bootstrap user could not be checked; meshi tries again in a minute")
 		}
-		b.s.boot.checked.Store(set)
 		next := b.interval
-		if waits {
+		if waits != waitsForUser || time.Since(began) >= b.interval { // nobody waits for ever
+			b.s.boot.checked.Store(set)
+		}
+		if waits != waitsForNothing {
 			next = min(next, bindingsInterval)
 		}
 		t.Reset(next)
@@ -174,14 +181,27 @@ func (s *Service) SyncBootstrap(ctx context.Context) error {
 	return err
 }
 
-// syncBootstrap is SyncBootstrap; waits says that this replica's authorizer
-// does not have the user's own bindings yet.
-func (s *Service) syncBootstrap(ctx context.Context) (waits bool, err error) {
+// waiting is what a sync of the bootstrap user leaves for the next one, which
+// then comes soon.
+type waiting int
+
+const (
+	waitsForNothing waiting = iota
+	// waitsForBindings: this replica's authorizer does not have the user's own
+	// bindings yet.
+	waitsForBindings
+	// waitsForUser: the user is half made, by another replica or by a meshi
+	// that is gone.
+	waitsForUser
+)
+
+// syncBootstrap is SyncBootstrap, and says what it waits for.
+func (s *Service) syncBootstrap(ctx context.Context) (waits waiting, err error) {
 	set := s.Settings()
 	name := set.Bootstrap
 	if !set.Enabled {
 		s.setBootstrap(name, "")
-		return false, nil
+		return waitsForNothing, nil
 	}
 	if name != "" && !validName(name) {
 		if s.boot.once("invalid:" + name) {
@@ -191,27 +211,39 @@ func (s *Service) syncBootstrap(ctx context.Context) (waits bool, err error) {
 	}
 	if name == "" {
 		s.setBootstrap(set.Bootstrap, "")
-		return false, s.expireBootstrap(ctx, false)
+		return waitsForNothing, s.expireBootstrap(ctx, false)
 	}
 	u, err := s.liveUser(ctx, name)
 	if err != nil {
-		return false, err
+		return waitsForNothing, err
 	}
-	if u == nil {
+	if u != nil {
+		if u, err = s.settleUnfinished(ctx, u); err != nil || u == nil {
+			s.setBootstrap(name, "")
+			return waitsForUser, err
+		}
+	} else {
 		s.setBootstrap(name, "")
 		if u, err = s.makeBootstrap(ctx, set); err != nil || u == nil {
-			return false, errors.Join(err, s.expireBootstrap(ctx, true))
+			return waitsForNothing, errors.Join(err, s.expireBootstrap(ctx, true))
 		}
 	}
 	if !s.isBootstrapUser(u, set) {
 		s.setBootstrap(name, "")
 		if u.DeletionTimestamp.IsZero() && s.boot.once("other:"+string(u.UID)) {
-			s.log.Info("WARNING: the user named in local.bootstrap.username was not made by meshi as its first administrator; the name gives them no role",
+			lost, err := s.LostAccess(ctx)
+			if err != nil {
+				s.log.Error(err, "who can manage access could not be read")
+			}
+			s.log.Info("WARNING: the user named in "+set.bootstrapName()+" was not made by meshi as its first administrator; the name gives them no role"+also(lost),
 				"user", name)
 		}
-		return false, s.expireBootstrap(ctx, true)
+		return waitsForNothing, s.expireBootstrap(ctx, true)
 	}
-	waits, err = s.syncBindings(ctx, u)
+	late, err := s.syncBindings(ctx, u)
+	if late {
+		waits = waitsForBindings
+	}
 	return waits, errors.Join(err, s.expireBootstrap(ctx, true))
 }
 
@@ -265,16 +297,21 @@ func (s *Service) makeBootstrap(ctx context.Context, set Settings) (*authv1alpha
 		return nil, err
 	}
 	if !fresh {
+		lost, err := s.LostAccess(ctx)
+		if err != nil {
+			return nil, err
+		}
 		s.boot.mu.Lock()
 		s.boot.notFresh = name
 		s.boot.mu.Unlock()
-		s.log.Info("WARNING: local.bootstrap.username is set, but this is not a fresh installation (a local user exists, or a binding gives access.manage); meshi makes no user of that name, and nobody gets a role from it",
+		s.log.Info("WARNING: "+set.bootstrapName()+" names a first administrator, but this is not a fresh installation (a local user exists, or a binding gives access.manage); meshi makes no user of that name, and nobody gets a role from it"+also(lost),
 			"username", name)
 		return nil, nil
 	}
 	u := &authv1alpha1.MeshiUser{
-		ObjectMeta: metav1.ObjectMeta{Namespace: s.ns, Name: name, Finalizers: []string{authv1alpha1.FinalizerCredentials}},
-		Spec:       authv1alpha1.MeshiUserSpec{Type: authv1alpha1.UserLocal},
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.ns, Name: name, Finalizers: []string{authv1alpha1.FinalizerCredentials},
+			Annotations: map[string]string{authv1alpha1.AnnotationUnfinished: ""}},
+		Spec: authv1alpha1.MeshiUserSpec{Type: authv1alpha1.UserLocal},
 	}
 	if err := s.client.Create(ctx, u); err != nil {
 		if apierrors.IsAlreadyExists(err) {
@@ -283,6 +320,9 @@ func (s *Service) makeBootstrap(ctx context.Context, set Settings) (*authv1alpha
 		}
 		return nil, fmt.Errorf("local: making the bootstrap user %s: %w", name, err)
 	}
+	// Whoever ends meshi now does not want a user whom nobody can use.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bootstrapWriteTime)
+	defer cancel()
 	temp := password.Generate(password.TemporaryLength)
 	hash, err := s.Hasher().Hash(ctx, temp)
 	if err != nil {
@@ -322,6 +362,9 @@ func (s *Service) makeBootstrap(ctx context.Context, set Settings) (*authv1alpha
 		s.abandon(ctx, done, CreatedByMeshi)
 		return nil, fmt.Errorf("local: writing the bootstrap secret: %w", err)
 	}
+	if done, err = s.markFinished(ctx, done); err != nil {
+		return nil, err // the next sync does it
+	}
 	where := "item " + secrets.ItemBootstrap
 	if s.backend == secrets.Kubernetes {
 		where = "Secret " + secrets.KubernetesSecretName(secrets.ItemBootstrap)
@@ -344,7 +387,9 @@ func (s *Service) freshInstallation(ctx context.Context, set Settings) (bool, er
 		return false, fmt.Errorf("local: listing users: %w", err)
 	}
 	for i := range users.Items {
-		if users.Items[i].Spec.Type == authv1alpha1.UserLocal {
+		// One that is half made, under a name that the file had before, is
+		// nobody.
+		if u := &users.Items[i]; u.Spec.Type == authv1alpha1.UserLocal && !unfinished(u) {
 			return false, nil
 		}
 	}

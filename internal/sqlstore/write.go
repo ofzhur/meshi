@@ -45,17 +45,11 @@ type writeOptions struct {
 
 // create stores the new object o, which the kind's rules have decoded.
 func (s *Store) create(ctx context.Context, k *kind, o *unstructured.Unstructured, opts writeOptions) (*record, error) {
-	if o.GetResourceVersion() != "" {
-		return nil, apierrors.NewBadRequest("resourceVersion should not be set on objects to be created")
+	r, err := newRecord(ctx, k, o, opts.manager)
+	if err != nil {
+		return nil, err
 	}
-	prepareCreate(k, o)
-	k.writers.note(nil, o, opts.manager, "")
-	errs := apivalidation.ValidateObjectMetaAccessor(o, k.namespaced, apivalidation.NameIsDNSSubdomain, field.NewPath("metadata"))
-	if errs = append(errs, k.rules.validateCreate(ctx, o)...); len(errs) > 0 {
-		return nil, apierrors.NewInvalid(k.gvk.GroupKind(), o.GetName(), errs)
-	}
-	r := &record{kind: k, namespace: o.GetNamespace(), name: o.GetName(), uid: string(o.GetUID()), object: o}
-	err := s.writeWhole(ctx, opts.dryRun, func(tx *writeTx) error { return tx.insert(ctx, r) })
+	err = s.writeWhole(ctx, opts.dryRun, func(tx *writeTx) error { return tx.insert(ctx, r) })
 	if err != nil {
 		return nil, err
 	}
@@ -63,6 +57,21 @@ func (s *Store) create(ctx context.Context, k *kind, o *unstructured.Unstructure
 		o.SetResourceVersion("")
 	}
 	return r, nil
+}
+
+// newRecord is the new object o as writeTx.insert takes it, with what the
+// server decides filled in, and checked.
+func newRecord(ctx context.Context, k *kind, o *unstructured.Unstructured, manager string) (*record, error) {
+	if o.GetResourceVersion() != "" {
+		return nil, apierrors.NewBadRequest("resourceVersion should not be set on objects to be created")
+	}
+	prepareCreate(k, o)
+	k.writers.note(nil, o, manager, "")
+	errs := apivalidation.ValidateObjectMetaAccessor(o, k.namespaced, apivalidation.NameIsDNSSubdomain, field.NewPath("metadata"))
+	if errs = append(errs, k.rules.validateCreate(ctx, o)...); len(errs) > 0 {
+		return nil, apierrors.NewInvalid(k.gvk.GroupKind(), o.GetName(), errs)
+	}
+	return &record{kind: k, namespace: o.GetNamespace(), name: o.GetName(), uid: string(o.GetUID()), object: o}, nil
 }
 
 // prepareCreate fills in the metadata that the server decides.

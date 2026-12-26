@@ -149,11 +149,13 @@ func errForbidden(perm authz.Permission, format string, args ...any) error {
 }
 
 // errSessionsOff is the 404 of a sign-in endpoint where sign-in sessions
-// are not served: no publicURL, or another host than publicURL's.
-var errSessionsOff = &httpError{
-	status:  http.StatusNotFound,
-	code:    codeNotFound,
-	message: "sign-in sessions are not served on this host; set publicURL in auth.yaml and open meshi at it",
+// are not served: no publicURL, or another host than publicURL's, which it
+// then names.
+func (s *Service) errSessionsOff() error {
+	if c := s.config(); c.SessionsEnabled() {
+		return errNotFound("sign-in sessions are not served on this host; open meshi at %s", publicURLOf(c))
+	}
+	return errNotFound("sign-in sessions are not served on this host; set publicURL in auth.yaml and open meshi at it")
 }
 
 // writeError answers err as JSON: an *authz.RuleError (403 escalation,

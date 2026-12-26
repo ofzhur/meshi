@@ -50,10 +50,14 @@ func completed(t *testing.T, variable string, args ...string) (Options, error) {
 		t.Fatalf("parsing %v: %v", args, err)
 	}
 	getenv := func(name string) string {
-		if name != DatabaseVariable {
+		switch name {
+		case DatabaseVariable:
+			return variable
+		case ContainerVariable: // and this is none
+		default:
 			t.Errorf("$%s was read", name)
 		}
-		return variable
+		return ""
 	}
 	if err := o.CompleteFlags(fs, getenv); err != nil {
 		return o, err
@@ -208,6 +212,7 @@ func TestEveryFlagWithDatabase(t *testing.T) {
 		"max-automatic-operations-per-account": "1", "acquisition-for-new-accounts": "false", "ump-storage": "http://127.0.0.1:9", "ump-rescue-version": "2026.12.16",
 		"auth-mode": "none", "tokens-dir": "/t", "ui-dir": "/u", "auth-config": "/a/auth.yaml", "allowed-hosts": "meshi.example.com",
 		"trusted-proxies": "192.0.2.0/24", "proxy-user-header": "", "system-namespace": "a", "database-key-file": "/k",
+		"sign-in": "password",
 	}
 	refused := map[string]string{"kubeconfig": "/k", "leader-elect": "true", "leader-election-namespace": "a"}
 	fs := flag.NewFlagSet("meshi", flag.ContinueOnError)
@@ -484,7 +489,7 @@ func notifySocket(t *testing.T) func() string {
 func TestRunOnDatabase(t *testing.T) {
 	dir := t.TempDir()
 	systemd := notifySocket(t)
-	m := startOnDatabase(t, dir)
+	m := startOnDatabase(t, dir, "--sign-in=token")
 	var info struct{ Role, Storage string }
 	code, body := m.send(http.MethodGet, "/api/v1/info", "")
 	if err := json.Unmarshal([]byte(body), &info); err != nil || code != http.StatusOK || info.Role != "admin" || info.Storage != "sqlite" {
@@ -998,7 +1003,7 @@ func TestDatabaseInUseForAMoment(t *testing.T) {
 	dir := t.TempDir()
 	open := func(ctx context.Context, name string) (string, error) {
 		t.Helper()
-		opts, err := completed(t, "", "--database=sqlite:"+filepath.Join(dir, name), "--database-key-file="+filepath.Join(dir, "key"))
+		opts, err := completed(t, "", "--database=sqlite:"+filepath.Join(dir, name), "--database-key-file="+filepath.Join(dir, "key"), "--api-bind-address="+testport.Addr(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1052,7 +1057,7 @@ func TestOpenDatabaseWarnings(t *testing.T) {
 	}
 	open := func(args ...string) string {
 		t.Helper()
-		opts, err := completed(t, "", append([]string{"--database=sqlite:" + filepath.Join(dir, "meshi.db")}, args...)...)
+		opts, err := completed(t, "", append([]string{"--database=sqlite:" + filepath.Join(dir, "meshi.db"), "--api-bind-address=" + testport.Addr(t)}, args...)...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1071,7 +1076,7 @@ func TestOpenDatabaseWarnings(t *testing.T) {
 		}
 		return log.String()
 	}
-	if l := open(); strings.Contains(l, "WARNING") {
+	if l := open("--sign-in=token"); strings.Contains(l, "WARNING") {
 		t.Errorf("the first start warns:\n%s", l)
 	}
 	admin, file, key := filepath.Join(dir, "tokens", "admin"), filepath.Join(dir, "meshi.db"), filepath.Join(dir, "meshi.db.key")

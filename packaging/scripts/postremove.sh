@@ -18,8 +18,8 @@ rmdir /var/lib/meshi 2>/dev/null || true # when there is nothing in it
 if [ -d /var/lib/meshi ]; then
 	cat <<'TEXT'
 
-meshi is removed. Its database stays in /var/lib/meshi, with the database's
-key and the tokens, unless /etc/meshi/meshi.env named another place.
+meshi is removed. Its database stays in /var/lib/meshi, with everything that
+belongs to it, such as its key, unless /etc/meshi/meshi.env named another place.
   Delete them for good:  sudo rm -r /var/lib/meshi
 TEXT
 fi

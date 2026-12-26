@@ -17,6 +17,7 @@ import (
 
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/auth/config"
 )
 
 func TestStartServesAndShutsDown(t *testing.T) {
@@ -210,6 +211,22 @@ func TestPipelineHostCheckOff(t *testing.T) {
 	}
 	if !warned {
 		t.Error("no WARNING that the Host check is off while publicURL is set")
+	}
+}
+
+// With the settings that meshi has built in, people sign in at the names of
+// this machine only, so nothing warns that the check is off.
+func TestPipelineHostCheckOffBuiltIn(t *testing.T) {
+	c, err := config.BuiltIn("http://127.0.0.1:8080", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnvWith(t, envConfig{opts: func(o *Options) { o.AuthConfig = &testConfig{conf: c} }})
+	expectStatus(t, serve(e, hostRequest("127.0.0.1:18080", "/api/v1/info")), http.StatusOK)
+	for _, l := range e.logs.all() {
+		if strings.Contains(l, "WARNING") {
+			t.Errorf("a line warns: %s", l)
+		}
 	}
 }
 

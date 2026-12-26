@@ -115,7 +115,7 @@ local:
 	}
 	withAuth := "--auth-config=" + auth
 
-	m := s.start(nil)
+	m := s.start(nil, withTokens)
 	s.secrets["the admin token"] = token("admin")
 	m.stop()
 	s.store(func(c client.Client) error {
@@ -475,7 +475,9 @@ func TestCommandBesideStart(t *testing.T) {
 		}
 		return nil
 	})
-	s.must("", "token", "show", "admin")
+	if out := s.must("", "user", "initial-password"); len(strings.TrimSpace(out)) != 20 {
+		t.Errorf("the one-time password has %d characters", len(strings.TrimSpace(out)))
+	}
 	m.stop()
 	// Once the database is there, the command may have it open first. meshi
 	// waits for it then.

@@ -15,7 +15,8 @@ info:
     `/api/v1/sessions`, `/api/v1/users`, `/api/v1/rolebindings`,
     `/api/v1/roles` and `/api/v1/identity-providers` sign people in and
     manage who may do what; they are served while auth.yaml sets
-    `publicURL` (sign-in sessions), on publicURL's host.
+    `publicURL` (sign-in sessions), on publicURL's host. On a meshi with a
+    database of its own and without an auth.yaml, `--sign-in` sets it.
     Times are RFC 3339 in UTC, sizes are bytes as integers.
 
     Objects follow these rules: unknown objects and times are `null`
@@ -3432,7 +3433,8 @@ components:
           type: boolean
           description: |
             Sign-in sessions are on for this host: publicURL's or, with an http
-            one of this machine, localhost, 127.0.0.1 and [::1] with its port.
+            one of this machine, localhost, 127.0.0.1 and [::1] with its port,
+            and without an auth.yaml with any port.
         publicURL:
           type: string
           description: Where sessions are served, when auth.yaml sets publicURL.

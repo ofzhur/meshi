@@ -29,7 +29,7 @@ func (s *Service) handleTokenLogin(w http.ResponseWriter, r *http.Request) error
 	c := s.config()
 	switch {
 	case !sessionsHere(r, c):
-		return errSessionsOff
+		return s.errSessionsOff()
 	case !tokenSessionsHere(r, c):
 		return errNotFound("a shared token becomes a session at %s only; send it as a bearer token here", publicURLOf(c))
 	}

@@ -17,14 +17,16 @@
 // It reads the cluster from the usual places (--kubeconfig, $KUBECONFIG,
 // the pod's service account). With --database, or $MESHI_DATABASE, it
 // looks at none of them: it keeps everything in a database of its own, in
-// one file, and needs no Kubernetes:
+// one file, and needs no Kubernetes. People then sign in with a password and
+// the code of an app, unless --sign-in or --auth-config says otherwise, or
+// the database is from before that:
 //
 //	meshi --database sqlite:/var/lib/meshi/meshi.db
 //
 // With a command in front of the flags, it does one thing on such a
 // database, whether the server runs or not (internal/command):
 //
-//	meshi token show admin --database sqlite:/var/lib/meshi/meshi.db
+//	meshi user initial-password --database sqlite:/var/lib/meshi/meshi.db
 //
 // Commands: meshi help, and docs/reference.md. Flags: meshi -h, and
 // docs/design.md. The audit log goes to stderr, one JSON line per event
@@ -56,7 +58,8 @@ func main() {
 
 // authUsage is the help's paragraph on authentication.
 const authUsage = `Authentication: in auth mode token (the default) the API takes the shared
-tokens of --tokens-dir. --auth-config names auth.yaml; when it sets
+tokens of --tokens-dir. With --database, people sign in with a password and
+the code of an app (see Storage). --auth-config names auth.yaml; when it sets
 publicURL, people also sign in with identity providers, local users or a
 shared token, and role bindings give them their roles. The users, role
 bindings, sessions and sign-in Secrets are kept in --system-namespace.
@@ -69,15 +72,20 @@ const databaseUsage = `Storage: meshi keeps everything in the Kubernetes cluster
 --kubeconfig names. With --database sqlite:<file> it needs no Kubernetes and
 keeps everything in that file. It then listens on 127.0.0.1 only, unless the
 --...-bind-address flags say otherwise, and makes at the first start what is
-missing: the database, its key file (--database-key-file), and the tokens, in
-the directory tokens beside the database, unless --tokens-dir, --auth-config
-or --auth-mode none says how people sign in. --kubeconfig and --leader-elect
-do not go with it.
+missing: the database, its key file (--database-key-file), and the first
+administrator, whose one-time password 'meshi user initial-password' prints.
+--sign-in says how people sign in: two-factor, which is the default of a new
+database, password, or token. With token meshi makes two shared tokens, in the
+directory tokens beside the database. That is also the default of a database
+from before --sign-in, and where meshi listens on an address in the network:
+http does not keep a password from there. --tokens-dir, --auth-config and
+--auth-mode none say how people sign in too. --kubeconfig and --leader-elect do
+not go with a database.
 `
 
 // commandUsage is the help's paragraph on the commands.
 const commandUsage = `Commands: for a meshi with --database there are commands that show and change
-what kubectl does on Kubernetes, such as meshi token show admin, or
+what kubectl does on Kubernetes, such as meshi user initial-password, or
 meshi database backup. They work while meshi runs, and while it is stopped.
 meshi help lists them.
 `

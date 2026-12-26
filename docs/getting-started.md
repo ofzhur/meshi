@@ -33,9 +33,10 @@ decide: do it only on a server you may erase.
   UI](#3-add-a-hetzner-cloud-project-in-the-ui). What the tutorial shows
   in the UI and with the API is the same for you. Leave out what it does
   with `kubectl`, and add the Robot account in the UI as you add the first
-  one. Where it reads the token for the API with `kubectl`, meshi's own
-  command does that: with the package it is `TOKEN=$(sudo meshi token show
-  admin)`, and [installation](install.md#commands) has the other ways.
+  one. Where it reads the token for the API with `kubectl`, make one first,
+  as meshi has made none here: with the package that is `sudo meshi token
+  rotate admin`, and then `TOKEN=$(sudo meshi token show admin)`.
+  [Installation](install.md#a-token-for-a-script) has the other ways.
 - **You want the servers for Cluster API.** Follow [Cluster
   API](cluster-api.md) to add meshi to a management cluster with
   `clusterctl init --infrastructure meshi`, then continue here at [2.

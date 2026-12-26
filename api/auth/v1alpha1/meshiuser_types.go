@@ -35,6 +35,11 @@ const AnnotationCredentialReset = Group + "/credential-reset"
 // MeshiUser it was made for, and it goes with that user.
 const AnnotationFirstAdministrator = Group + "/first-administrator"
 
+// AnnotationUnfinished marks the first administrator from the moment meshi
+// begins to make them until there is a one-time password to sign in with. When
+// meshi is ended in between, it makes the user anew at its next start.
+const AnnotationUnfinished = Group + "/unfinished"
+
 // AnnotationSignInGroups on a MeshiUser of an identity provider holds those
 // groups of the user's last sign-in that a role binding names, as a JSON list.
 // They say whether the user can manage access through a group while no session

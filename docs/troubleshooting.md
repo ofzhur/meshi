@@ -1614,8 +1614,9 @@ $ curl -sS -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/info
 ```
 
 Without Kubernetes, the first line is `TOKEN=$(meshi token show admin)`.
-When that says that the role has no token, `meshi token rotate admin`
-makes one.
+When that says that the role has no token, people sign in there with accounts
+of their own ([the first sign-in](install.md#the-first-sign-in)), and `meshi
+token rotate admin` makes a token for a script.
 
 | Symptom | Cause | Fix |
 |---|---|---|
@@ -1635,14 +1636,15 @@ makes one.
 With `api.auth.publicURL`, people sign in with an identity provider or
 as local users. [Authentication](authentication.md#troubleshooting)
 lists every sentence of the sign-in page and every API answer with what
-to check; the common cases:
+to check; the common cases, and further down those of [a meshi with a
+database](#the-first-sign-in-does-not-work):
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| The sign-in page offers only the token and `Sign in with an account at https://meshi.example.com` | The page is open at another address than `publicURL` (a port-forward, another Ingress host). Sessions belong to the host of `publicURL`. | Open `publicURL`. |
+| The sign-in page offers only the token and `Sign in with an account at https://meshi.example.com` | The page is open at another address than `publicURL` (a port-forward, another Ingress host). Sessions belong to the host of `publicURL`. | Open `publicURL`. Without Kubernetes and without an `auth.yaml` that is `http://127.0.0.1:8080` on the machine itself, or [through a tunnel](install.md#in-the-network-without-https). |
 | `On an http address a sign-in belongs to the tab it was made in. Sign in again in this one.` | Over `http` a local user's session needs a value that only the page has which signed in, and no other tab of this address gave it: all were closed, or the browser does not let tabs talk to each other. Or meshi was updated, and the session is older. | Reload the page and sign in ([sign-in over http](authentication.md#sign-in-over-http)). |
 | `page_value_required` in a script | A script signed in over `http` and sent the cookie alone. | Send the `X-Meshi-Page` of the sign-in's answer with it ([API](api.md#credentials)), or use a bearer token. |
-| There is no field for a token | No shared token is set, or `tokens.uiSignIn` is `false`. | Sign in as a person; `meshi token rotate admin` or the chart's `api.auth.tokens.enabled` makes one. |
+| There is no field for a token | No shared token is set, as without Kubernetes until somebody makes one, or `tokens.uiSignIn` is `false`. | Sign in as a person; `meshi token rotate admin` or the chart's `api.auth.tokens.enabled` makes one. |
 | `Nobody can sign in here yet: neither users nor a shared token is set up for this page.` | No shared token is set, and people cannot sign in either: `api.auth.publicURL` (`auth.yaml` without Kubernetes) is not set, sets no local users and no provider, or was refused. | Set one of them ([sign-in methods](authentication.md#sign-in-methods)). When it is set, `meshi_auth_config_valid` is 0 and meshi's log says what is wrong with `auth.yaml`. |
 | A provider's button says it is unavailable | meshi cannot read the provider's discovery document or keys: a wrong issuer, a private CA meshi does not trust, or a NetworkPolicy without egress to the provider. **Administration → Identity providers** and meshi's log say which. | Correct the issuer or add the CA ([network and private CAs](authentication.md#network-and-private-cas)); with `networkPolicy.enabled`, allow egress to the provider ([the chart](helm.md#network-policy)). |
 | `You signed in, but you have no role in meshi.` | No role binding names the person, their email or one of their groups. | Run a test sign-in as the person and grant a role ([test sign-in](authentication.md#test-sign-in)). |
@@ -1818,14 +1820,49 @@ directory, or that a file belongs to another user, see [who can do what
 with the files](security.md#meshis-database).
 
 An exit code of 2 means that meshi cannot use a flag; the message names
-it.
+it. With `--sign-in` these are:
+
+| The message says | What to do |
+|---|---|
+| `flag provided but not defined: -sign-in` | This meshi is older than the flag, as after [going back](install.md#update-and-go-back). Take the flag out. |
+| `--sign-in "...": use two-factor, password or token`, or `--sign-in is empty` | Write one of the three words, or leave the flag out. |
+| `--sign-in does not go with --auth-config: ...` | The `auth.yaml` says how people sign in. Take one of the two out. `local.mfa.required: false` in the file turns the second factor off. |
+| `--sign-in=two-factor is not possible here: meshi listens on ..., an address in the network, ...` | A password does not go over `http` in a network. Let meshi listen on `127.0.0.1`, and use a tunnel, or [put HTTPS in front](install.md#in-the-network-without-https). |
+| `--sign-in is for a meshi with --database. ...` | On Kubernetes the chart's values say how people sign in. |
+| `--api-bind-address: ...: write it with a port, as in 127.0.0.1:8080` | The address has no port, or one that does not exist. Nothing has been made or changed. |
+| `--tokens-dir is empty, ...` | There are no shared tokens then, and nobody could sign in with an account here. Leave `--tokens-dir` out, or do what the message says. |
+
+`the database notes that people sign in with "...", which this meshi does not
+know` ends meshi with exit code 1: a newer version has written that. Start
+that version, or say with `--sign-in` how people sign in. So does `--tokens-dir
+is empty, and the shared tokens are the way to sign in to this database`: leave
+that flag out, or [go over to people](install.md#from-shared-tokens-to-people).
+
+### The first sign-in does not work
+
+A new meshi without an `auth.yaml` has the user `admin` with a one-time
+password ([the first sign-in](install.md#the-first-sign-in)).
+
+| What you see | Why | What to do |
+|---|---|---|
+| `meshi user initial-password` says `people sign in with the shared tokens here, so there is no one-time password` | The database is from before `--sign-in`, or was made with `--sign-in=token`, or other machines reach this meshi without HTTPS, or did at its first start; then the log has a WARNING that says so. | `meshi token show admin` prints the token. Or [go over to people](install.md#from-shared-tokens-to-people), or [in a network](install.md#in-the-network-without-https) put HTTPS in front first. |
+| `there is no one-time password: that of admin ran out at ..., unused` | It works for 24 hours. | `meshi user reset-password admin --reason "first sign-in"` prints a new one. |
+| `there is no one-time password: admin has used it` | Somebody has signed in with it, and has chosen a password. | Sign in with that one. If it was not you: make a new one with `meshi user reset-password admin --reset-mfa --reason "..."`, and look in the audit log for `auth.login.success`. |
+| `there is no one-time password` right after the start | meshi makes the user some moments after it has begun to answer. | Wait for `meshi is ready` in the log. When it does not come, a line above says why. |
+| `meshi token show admin` says `the role admin has no token: ...` | People sign in with accounts of their own, so meshi has made none. | For a person `meshi user initial-password`, for a script `meshi token rotate admin`. |
+| `The code is not right. Check that the time on your phone is right, and enter the newest code.` while you set up the app, or `Sign-in failed. Check your user name, password and code.` after its code at a later sign-in | The clocks of the phone and of the machine that meshi runs on differ by more than half a minute. | Set both by the network, and take the next code. |
+| The page has only a link to `http://127.0.0.1:8080` | You have opened meshi under another name or address, over `http`. | Open it on the machine itself, or [through a tunnel](install.md#in-the-network-without-https). Behind a web server with HTTPS, meshi needs an [`auth.yaml`](install.md#an-authyaml-of-your-own) with that address. |
+| `No user here can manage access`, in the log or from `meshi user initial-password` | The first administrator is from an older meshi, whose `auth.yaml` gave them the role, and you start this one without that file. They can sign in, and may do nothing. | [Start this version once with that file](install.md#from-shared-tokens-to-people), without `--sign-in`. |
+| The log says `the first administrator was left half made, ... meshi makes them again` | meshi ended while it made the user, as when the power goes. | Nothing. Ask for the password again. |
+| After an update or a restore there is a page for a token in the place of accounts, or the other way round | The database decides: it notes how people sign in, and one from before `--sign-in` has tokens. | [What it notes](install.md#sign-in-for-people). |
 
 ### The port is taken
 
 `bind: address already in use` in the log means that another program has
 the port that the line names: 8080 is the UI's and the API's, 8081 the
 health checks', 8082 the metrics'. meshi does not start without any of
-them. Give it another one with
+them. `cannot assign requested address` means that this machine does not have
+the address. Give it another one with
 `--api-bind-address`, `--health-probe-bind-address` or
 `--metrics-bind-address`. With the package they go into `MESHI_ARGS` in
 `/etc/meshi/meshi.env`:
@@ -1855,13 +1892,14 @@ Each says why in one line:
 | `root does not open the database ... while meshi is stopped: ... has the mode 0770, so other users can put another file in its place` | The same, as a group or everybody may write in a directory on the way. | If meshi runs as `root`, take that right away with `sudo chmod go-w <directory>`. Else give the directory and the database to the user who runs meshi, and run its commands as that one. |
 | `root does not use the token in ... while meshi is stopped: ...` | The same for the directory of the tokens, which `--tokens-dir` names. | As in the two lines above, for that directory. |
 | `the database ... belongs to the user ...: run this command as that user`, or `... with sudo` | Only the user who runs meshi may use the commands; `root` may too while meshi runs. | `sudo meshi ...` with the package. Elsewhere `sudo -u <user> meshi ... --database sqlite:<file>`, as sudo does not pass `MESHI_DATABASE` on, or `docker compose exec` for a container. |
-| `meshi is still starting, and nobody can sign in yet` | The command is about users. meshi has not read `auth.yaml` or made its session keys within a minute. | Look in its log for an ERROR, and try again. |
+| `meshi is still starting, and nobody can sign in yet` | The command is about users. meshi has not read `auth.yaml` or its database, or made its session keys, within a minute. | Look in its log for an ERROR, and try again. |
 | `there is no database ...` | The name leads nowhere, and a command makes no database. Before the first start of meshi there is none. A command waits for that start for 5 seconds when the settings or `MESHI_DATABASE` name the database. | Start meshi once, or name the right file. |
 | `nothing has changed. With --yes, ...` | The command cannot be undone, and nobody is at a terminal to ask. | Read what would happen, and add `--yes`. |
 | `another process has the database ... open, most likely meshi, and cannot take commands` | The name of the database is too long for a socket beside it: more than 94 bytes on macOS, 98 on Linux. | Stop meshi for the command, or move the files into a directory with a shorter name. |
 | `another process has the database ... open and takes no commands` | meshi starts or ends just now, another command runs, or meshi could not make its socket. | Try again. If it stays so, look in the log for `meshi's commands work only while meshi is stopped`, which says why, and stop meshi for the command. |
-| `the role ... has no token: there is no file ...`, or a new token does not work | meshi is stopped, and is started with a `--tokens-dir` that the command does not know. | Name the same directory with `--tokens-dir`. |
+| `the role ... has no token: there is no file ...` | People sign in with accounts of their own, and meshi has made no token. Or meshi is stopped, and is started with a `--tokens-dir` that the command does not know. | `meshi token rotate admin` makes one [for a script](install.md#a-token-for-a-script). Or name the same directory with `--tokens-dir`; so too when a new token does not work. |
 | `name the file with --auth-config` | meshi is stopped, and the command needs what is in `auth.yaml`. | Add `--auth-config` as for the server. |
+| `people sign in with the shared tokens here, so there is no password to reset` | This meshi has no accounts. | `meshi token show admin`, or [go over to people](install.md#from-shared-tokens-to-people). |
 | `the backup is written, but the key ... is not in the key file` | The key file beside the database is another one, or somebody has changed the key just then. | `meshi database check` says which keys the database needs. Put the right key file there, and make another backup. |
 | `the lock of the database, ..., is a symbolic link` | Somebody has put a link in the place of the file `meshi.db.lock`. meshi follows none there, as that would change the file it leads to. | Find out who did, remove the link, and try again. |
 | `meshi runs on the database ...: stop it first` | `database restore` puts another file in the place of the database, and `database forget-key` deletes secrets that meshi uses. | Stop meshi, run the command, and start it. Before `forget-key`, look at the key file that the message names: a meshi that runs has opened the secrets with it. |
@@ -1887,7 +1925,7 @@ With sign-in sessions people are signed out while that lasts, with `You
 were signed out after 15 minutes without activity.` also when they were
 active: meshi could not store that they were, and the log has `the activity
 of a session could not be recorded`. Nobody can sign in again before there
-is room. The shared tokens go on to work in the API.
+is room. Shared tokens, where there are any, go on to work in the API.
 
 `/readyz` says `ok` as long as the database can be read, and `not ready`
 when it cannot; then the log has the cause once, as `the database cannot

@@ -29,6 +29,9 @@ The sign-in page depends on how meshi is set up
 
 - With the chart's defaults it asks for an API token, as in the quick
   start ([below](#with-an-api-token)).
+- A new meshi without Kubernetes asks for a user name, a password and the
+  code of an app ([the first sign-in](install.md#the-first-sign-in)), and
+  makes a sign-in session ([below](#with-sign-in-sessions)).
 - With `api.auth.publicURL` it offers the identity providers, local
   users and the token, and makes a sign-in session
   ([below](#with-sign-in-sessions)).
@@ -57,8 +60,8 @@ token per role in the Secret `meshi-api-tokens`:
 $ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
 ```
 
-[Without Kubernetes](install.md#commands), `meshi token show admin`
-prints it.
+[Without Kubernetes](install.md#a-token-for-a-script), `meshi token show
+admin` prints it, where there is one.
 
 - The `admin` token may do everything with hosts and accounts; the
   `viewer` token may only look ([roles](#roles-and-what-you-may-do)).
@@ -88,7 +91,8 @@ offers what is turned on, from the top:
   user](authentication.md#local-users), and **Sign in**.
 - **Use an API token**, folded: the token form. meshi makes a session
   of the token and the UI forgets the token. `api.auth.tokens.uiSignIn:
-  false` hides it, and it is not there where no shared token is set;
+  false` hides it, and it is not there where no shared token is set, as in
+  a new meshi without Kubernetes;
   without providers and local users the form is shown open. When nothing
   is set up, the page says `Nobody can sign in here yet`
   ([what to do](authentication.md#troubleshooting)).
@@ -149,7 +153,8 @@ such as a port-forward to an installation whose `publicURL` is its
 Ingress, the page offers the token form and `Sign in with an account
 at https://meshi.example.com`. With an `http` publicURL, `localhost`,
 `127.0.0.1` and `[::1]` with its port offer the same sign-in with a
-password, and a person signs in at each they use. A token typed at another
+password, and a person signs in at each they use. Without Kubernetes and
+without an `auth.yaml` any port of theirs does, as behind a tunnel. A token typed at another
 of them than `publicURL`'s stays in its tab. For identity providers the
 page has a link to `publicURL` there: `Sign in with GitHub at
 http://localhost:8080`.

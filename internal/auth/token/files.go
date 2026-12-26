@@ -100,18 +100,28 @@ func (f Files) Has(role authz.Role) bool {
 	return err == nil && strings.TrimSpace(string(b)) != ""
 }
 
+// ErrNoToken is the error of a role that has no token at all.
+var ErrNoToken = errors.New("the role has no token")
+
+// noToken is an ErrNoToken in words.
+type noToken string
+
+func (e noToken) Error() string      { return string(e) }
+func (noToken) Is(target error) bool { return target == ErrNoToken }
+
 // Show returns role's token. Its errors are for a person who wants to read
-// it: the role may be off, or its file may hold the token's SHA-256 only.
+// it: the role may be off, which is an ErrNoToken, or its file may hold the
+// token's SHA-256 only.
 func (f Files) Show(role authz.Role) (string, error) {
 	b, _, err := f.Read(context.Background(), role, "")
 	text := strings.TrimSpace(string(b))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("the role %s has no token: there is no file %s", role, f.Where(role))
+		return "", noToken(fmt.Sprintf("the role %s has no token: there is no file %s", role, f.Where(role)))
 	case err != nil:
 		return "", err
 	case text == "":
-		return "", fmt.Errorf("the role %s has no token: the file %s is empty", role, f.Where(role))
+		return "", noToken(fmt.Sprintf("the role %s has no token: the file %s is empty", role, f.Where(role)))
 	case strings.HasPrefix(strings.ToLower(text), VerifierPrefix):
 		return "", fmt.Errorf("the file %s holds only the SHA-256 of the token of %s: the token itself is where somebody has kept it", f.Where(role), role)
 	case len(text) < MinLength:

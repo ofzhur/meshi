@@ -532,6 +532,9 @@ type Config struct {
 	BelowFloor []BelowFloor
 	// SHA256 is the hex SHA-256 of the file, for the audit log.
 	SHA256 string
+	// BuiltIn says that there is no file: these are the settings of the
+	// function BuiltIn.
+	BuiltIn bool
 }
 
 // BelowFloor is a setting weaker than its floor: accepted, but logged and

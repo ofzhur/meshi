@@ -151,10 +151,17 @@ func tokenSessionsHere(r *http.Request, c *config.Config) bool {
 // one place. The browser keeps the cookies of each apart, so a person signs in
 // at each. A sign-in with an identity provider starts at publicURL's own name:
 // the provider knows one address to come back to.
+//
+// The settings that meshi has built in take every port. Nobody has written
+// their publicURL: it has the port that meshi listens on, and a tunnel, or a
+// container's port that is published as another one, leads there too.
 func onOtherName(r *http.Request, c *config.Config) bool {
 	names := config.LoopbackNames(c.File.PublicURL)
 	if !slices.Contains(names, normalizeHost(r.Host)) {
 		return false
+	}
+	if c.BuiltIn {
+		return true
 	}
 	u, err := url.Parse(c.File.PublicURL)
 	return err == nil && httpPort(r.Host) == httpPort(u.Host)

@@ -424,13 +424,13 @@ func TestAdministratorBindingNamesTaken(t *testing.T) {
 func TestBootstrapperWaitsForBindings(t *testing.T) {
 	e := newEnv(t, authYAML(namesAdmin, ""))
 	waits, err := e.svc.syncBootstrap(e.ctx)
-	if err != nil || !waits {
+	if err != nil || waits != waitsForBindings {
 		t.Fatalf("waits %v, %v", waits, err)
 	}
 	if err := e.authz.Sync(e.ctx, e.c); err != nil {
 		t.Fatal(err)
 	}
-	if waits, err = e.svc.syncBootstrap(e.ctx); err != nil || waits {
+	if waits, err = e.svc.syncBootstrap(e.ctx); err != nil || waits != waitsForNothing {
 		t.Errorf("after the authorizer has them: waits %v, %v", waits, err)
 	}
 	if bindingsInterval >= BootstrapInterval || bindingsInterval < time.Second {

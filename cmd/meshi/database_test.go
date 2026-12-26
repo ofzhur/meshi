@@ -227,6 +227,10 @@ func (s *site) args(more ...string) []string {
 		"--ump-storage=http://127.0.0.1:9"}, more...)
 }
 
+// withTokens starts a new meshi with the shared tokens, which are the way in
+// for the tests of everything but the sign-in (signin_test.go).
+const withTokens = "--sign-in=token"
+
 // start starts meshi on the site, and returns when it is ready.
 func (s *site) start(env []string, more ...string) *meshi {
 	s.t.Helper()
@@ -359,7 +363,7 @@ func (s *site) waitOperation(id int64, action, state string) host {
 func (s *site) store(do func(c client.Client) error) {
 	s.t.Helper()
 	opts := manager.DefaultOptions()
-	opts.Database = "sqlite:" + s.file("meshi.db")
+	opts.Database, opts.APIBindAddress = "sqlite:"+s.file("meshi.db"), s.api
 	db, err := manager.OpenDatabase(s.t.Context(), opts)
 	if err != nil {
 		s.t.Fatal(err)
@@ -498,7 +502,7 @@ func TestStandalone(t *testing.T) {
 	s.secrets["the ISP's token"], s.secrets["the SSH password"] = providerToken, password
 
 	// The first start makes what is missing, and says so without a secret.
-	m := s.start(nil)
+	m := s.start(nil, withTokens)
 	s.checkPrivate("after the first start")
 	for what, name := range map[string]string{"the admin token": "tokens/admin", "the viewer token": "tokens/viewer", "the key": "meshi.db.key"} {
 		b, err := os.ReadFile(s.file(name))
@@ -806,7 +810,7 @@ current-context: trap
 	address, port, _ := net.SplitHostPort(listener.Addr().String())
 	env := []string{"KUBECONFIG=" + cluster, "KUBERNETES_SERVICE_HOST=" + address, "KUBERNETES_SERVICE_PORT=" + port}
 
-	m := s.start(env, "--watch-namespaces=team-a,team-b")
+	m := s.start(env, "--watch-namespaces=team-a,team-b", withTokens)
 	b, err := os.ReadFile(s.file("tokens/admin"))
 	if err != nil {
 		t.Fatal(err)
@@ -838,7 +842,12 @@ current-context: trap
 // TestStartErrors: each is one line that names the place and what to do,
 // and the exit code says that it was no good.
 func TestStartErrors(t *testing.T) {
-	dir := t.TempDir()
+	dir, here := t.TempDir(), "--api-bind-address="+testport.Addr(t)
+	other, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
 	letter, key := filepath.Join(dir, "letter"), filepath.Join(dir, "wrong.key")
 	for file, text := range map[string]string{letter: "This is a letter, and nothing of meshi's.", key: "cGxhbnRlZC1rZXk="} {
 		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
@@ -853,8 +862,10 @@ func TestStartErrors(t *testing.T) {
 		{[]string{"--database="}, 2, `^meshi: --database is empty: write sqlite:<file>, or leave the flag out`},
 		{[]string{"--database=sqlite:" + filepath.Join(dir, "missing", "meshi.db")}, 1, `^meshi: the directory \S+/missing of the database does not exist: make it, `},
 		{[]string{"--database=sqlite:" + dir}, 1, `^meshi: opening the database \S+: it is a directory: name a file in it`},
-		{[]string{"--database=sqlite:" + letter}, 1, `^meshi: opening the database \S+/letter: .*not a database.*: name the database of a meshi, or a file that does not exist yet`},
-		{[]string{"--database=sqlite:" + filepath.Join(dir, "meshi.db"), "--database-key-file=" + key}, 1, `^meshi: the database's key file: \S+/wrong.key, line 1: .*: name the key file of this database, or put it back`},
+		{[]string{"--database=sqlite:" + letter, here}, 1, `^meshi: opening the database \S+/letter: .*not a database.*: name the database of a meshi, or a file that does not exist yet`},
+		{[]string{"--database=sqlite:" + filepath.Join(dir, "meshi.db"), "--database-key-file=" + key, here}, 1, `^meshi: the database's key file: \S+/wrong.key, line 1: .*: name the key file of this database, or put it back`},
+		{[]string{"--database=sqlite:" + filepath.Join(dir, "meshi.db"), "--api-bind-address=127.0.0.1"}, 2, `^meshi: --api-bind-address: address 127.0.0.1: missing port in address: write it with a port, as in 127.0.0.1:8080`},
+		{[]string{"--database=sqlite:" + filepath.Join(dir, "meshi.db"), "--api-bind-address=" + other.Addr().String()}, 1, `^meshi: the API and the UI \(--api-bind-address\): listen tcp \S+: bind: address already in use`},
 		{[]string{"--database=mysql://meshi:planted@db.example.com/meshi"}, 2, `^meshi: --database must be sqlite:<file>`},
 		{[]string{"--database=sqlite:meshi.db", "--kubeconfig=x"}, 2, `^meshi: --kubeconfig does not go with --database`},
 		{[]string{"--database=sqlite:meshi.db", "--leader-elect"}, 2, `^meshi: --leader-elect does not go with --database`},
@@ -874,7 +885,7 @@ func TestStartErrors(t *testing.T) {
 // what they asked for, and no error. The next start is as any other.
 func TestStopWhileOpening(t *testing.T) {
 	opts := manager.DefaultOptions()
-	opts.Database = "sqlite:" + filepath.Join(t.TempDir(), "meshi.db")
+	opts.Database, opts.APIBindAddress = "sqlite:"+filepath.Join(t.TempDir(), "meshi.db"), testport.Addr(t)
 	stopped, stop := context.WithCancel(t.Context())
 	stop()
 	var out bytes.Buffer

@@ -6,9 +6,12 @@ SPDX-License-Identifier: Apache-2.0
 
 # Authentication
 
-Who may use meshi's UI and API, and what they may do. Out of the box
-meshi takes two shared tokens, `admin` and `viewer`, as in
-[getting started](getting-started.md). With `api.auth.publicURL` set,
+Who may use meshi's UI and API, and what they may do. On Kubernetes,
+meshi takes two shared tokens out of the box, `admin` and `viewer`, as in
+[getting started](getting-started.md). [Without
+Kubernetes](install.md#sign-in-for-people) a new meshi begins with a
+person, a password and the code of an app instead, and needs no settings
+for it. With `api.auth.publicURL` set,
 people sign in as themselves: through your identity provider (Google,
 GitHub, Microsoft Entra ID, GitLab, Okta, Keycloak, Auth0 or any other
 OpenID Connect provider), or as local users with a password and a TOTP
@@ -28,9 +31,9 @@ and `https://meshi.example.com` as the address people open meshi at.
 
 | Method | On when | For | What it gives |
 |---|---|---|---|
-| Shared tokens `admin` and `viewer` | by default (`api.auth.tokens.enabled: true`) | the quick start, scripts, break-glass | the role `admin` or `viewer` in every watched namespace; never the management of users and bindings |
+| Shared tokens `admin` and `viewer` | by default (`api.auth.tokens.enabled: true`); without Kubernetes [where somebody has made one](install.md#a-token-for-a-script), or with `--sign-in=token` | the quick start, scripts, break-glass | the role `admin` or `viewer` in every watched namespace; never the management of users and bindings |
 | Identity providers | `api.auth.publicURL` and `api.auth.identityProviders` | people, in production | the roles of the bindings that name the person |
-| Local users | `api.auth.publicURL` and `api.auth.local.enabled` | people where there is no identity provider; break-glass | the roles of the bindings that name the user |
+| Local users | `api.auth.publicURL` and `api.auth.local.enabled`; without Kubernetes from the first start | people where there is no identity provider; break-glass | the roles of the bindings that name the user |
 | Auth mode `none` | `api.auth.mode: none` | behind an authenticating proxy | `admin` for every request |
 
 Shared tokens, identity providers and local users can be on at once.
@@ -39,8 +42,9 @@ Auth mode `none` excludes the others: the chart refuses it together with
 
 ### Without publicURL: shared tokens only
 
-With the chart's defaults meshi works as in the quick start. The
-sign-in page asks for an API token; the UI keeps it in the tab's
+With the chart's defaults meshi works as in the quick start, and without
+Kubernetes with `--sign-in=token`, or with a database from before that flag.
+The sign-in page asks for an API token; the UI keeps it in the tab's
 `sessionStorage` and sends it as a bearer token. No cookie is set or
 read. meshi reads and creates no `MeshiUser`, `MeshiRoleBinding` or
 `MeshiSession`, and the chart renders no `auth.yaml` and no Role for
@@ -100,6 +104,10 @@ in `meshi-system`, and three ClusterRoles for people (see
   at `publicURL` only, too. Under the other names it stays in its tab and
   goes with every request as a bearer token, as it does without
   `publicURL`; there `tokens.uiSignIn: false` does not hide the field.
+- Without Kubernetes and without an `auth.yaml` nobody has written the
+  publicURL: it is `http://127.0.0.1` with the port that meshi listens on.
+  There every port of the three names counts, as a tunnel or a container
+  may lead to meshi from another one.
 - With an `http` publicURL the cookie of a local user's session is not
   enough: meshi also wants a value that only its own page has
   ([Sign-in over http](#sign-in-over-http)).
@@ -186,7 +194,10 @@ $ kubectl -n meshi-system port-forward svc/meshi 8080:80
 Open <http://localhost:8080>, or the same port on `127.0.0.1`. What is
 different there: [Sign-in over http](#sign-in-over-http).
 
-Without Kubernetes the settings go into an
+Without Kubernetes a new meshi has local users on from its first start, for
+its own machine: `--sign-in` says with a second factor or without ([sign-in
+for people](install.md#sign-in-for-people)). Every other setting, an
+address with HTTPS among them, goes into an
 [`auth.yaml`](reference.md#authyaml) that `--auth-config` names, and
 sign-in works as this page says. meshi's own namespace is `meshi` there,
 not `meshi-system`, and what this page does with `kubectl` the program
@@ -270,7 +281,9 @@ meshi reads its sign-in settings from one file, `auth.yaml` (kind
 `AuthConfig`, flag `--auth-config`). The chart renders it from
 `api.auth`; with `api.auth.existingConfigMap` it mounts a ConfigMap of
 yours instead, and the clusterctl components always mount the optional
-ConfigMap `meshi-auth`. The file has the same settings as the values,
+ConfigMap `meshi-auth`. Without Kubernetes and without the flag there is no
+file: meshi has the few settings of [`--sign-in`](install.md#sign-in-for-people)
+built in. The file has the same settings as the values,
 plus `allowedHosts` and `trustedProxies`, which the chart passes as
 flags:
 
@@ -891,8 +904,9 @@ Secret `meshi-auth-bootstrap` (keys `username`, `password`, `expiresAt`,
 $ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
 ```
 
-Without Kubernetes, `local.bootstrap.username` is set in `auth.yaml`,
-and this prints the password:
+Without Kubernetes a new meshi makes the user `admin` in the same way, and
+with an `auth.yaml` the one whom `local.bootstrap.username` names. This
+prints the password:
 
 ```console
 $ meshi user initial-password
@@ -908,6 +922,9 @@ $ meshi user initial-password
   meshi then deletes the Secret. An unused password expires after 24
   hours, and meshi deletes the Secret then too; see
   [Lost bootstrap password](#lost-bootstrap-password).
+- **meshi ends in the middle of making the user**, as when the power goes:
+  the next start makes the user anew, with another password. Until then
+  nobody can sign in with the half-made one, and nobody can change it.
 - When the user is deleted, meshi deletes the two bindings with them, so
   that a user made later under the same name gets nothing. Bindings that
   somebody else made for that name stay.
@@ -1732,7 +1749,8 @@ $ helm upgrade meshi oci://ghcr.io/ofzhur/charts/meshi -n meshi-system -f meshi-
 Keep the whole list in the file: `--set-json` on `roleBindings` would
 replace it. With `existingConfigMap`, add the binding to its
 `auth.yaml`. Without Kubernetes, add it to the `auth.yaml` that
-`--auth-config` names; meshi reads it again within 10 seconds. A
+`--auth-config` names; meshi reads it again within 10 seconds. Where there is
+none, [write one](install.md#an-authyaml-of-your-own) with the binding in it. A
 user-admin who is only disabled, inactive or locked out needs no binding:
 [A locked-out administrator](#a-locked-out-administrator). Or, on
 Kubernetes, with rights to write `MeshiRoleBinding` objects in
@@ -1766,8 +1784,8 @@ remove the recovery binding.
   hours (meshi logs "the bootstrap password expired unused"). Reset the
   user through Kubernetes, as in [Resets](#resets), and read the new
   temporary password from `meshi-auth-resets-<uid>`; without Kubernetes,
-  `meshi user reset-password admin --reason "…"` prints it. The user
-  keeps their role bindings.
+  `meshi user reset-password admin --reason "…"` prints it, also when
+  nobody has signed in yet. The user keeps their role bindings.
 - The user chose a password and lost it: the same reset, or a
   user-admin's **Reset password…**.
 
@@ -1974,11 +1992,17 @@ More symptoms:
   another host than `publicURL`'s (a port-forward to an installation
   served on its Ingress), or `auth.yaml` was refused:
   `meshi_auth_config_valid` is 0 and meshi's log says why.
+- **It only names another address, `http://127.0.0.1:8080`.** This is a
+  meshi without Kubernetes and without an `auth.yaml`, and you have opened it
+  under another name or address: over `http` people sign in on the machine
+  itself only. Open a tunnel, `ssh -L 8080:127.0.0.1:8080 <machine>`, and the
+  same address on your own machine, or put [HTTPS](install.md#sign-in-for-people)
+  in front.
 - **"Nobody can sign in here yet: neither users nor a shared token is set
   up for this page."** The same without a shared token, so that there is no
   field for one either. Set `api.auth.publicURL` and local users or a
-  provider (without Kubernetes in `auth.yaml`), or a shared token
-  (`api.auth.tokens.enabled`, or `meshi token rotate admin`). When they are
+  provider (without Kubernetes with `--sign-in=two-factor` or in
+  `auth.yaml`), or a shared token (`api.auth.tokens.enabled`, or `meshi token rotate admin`). When they are
   set already, `auth.yaml` was refused: look at `meshi_auth_config_valid`
   and at meshi's log.
 - **The redirect fails at the provider** (`redirect_uri_mismatch` or

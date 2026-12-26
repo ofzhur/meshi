@@ -27,7 +27,7 @@ npm run dev        # the UI on :5173, /api, /auth/ and /healthz proxied to :8080
 
 `MESHI_API=http://host:port npm run dev` proxies to another API.
 
-`make dev` serves the shared tokens only, as a quick start does; the
+`make dev` serves the shared tokens only, as a quick start with Helm does; the
 banner prints them. For sign-in sessions (local users with two-factor
 authentication, fake identity providers, role bindings), run
 `make -C .. dev-auth`. Sessions belong to the dev server's `publicURL`,
