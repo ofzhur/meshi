@@ -13,15 +13,12 @@ import (
 	"github.com/ofzhur/meshi/api/v1alpha1"
 )
 
-// fleetSize is the number of hosts the benchmarks have in the database.
-const fleetSize = 1000
-
-// openFleet is a client of a database with fleetSize hosts of the size
-// that a controller makes them.
-func openFleet(b *testing.B) client.Client {
+// openFleet is a client of a database with some hosts of the size that a
+// controller makes them.
+func openFleet(b *testing.B, hosts int) client.Client {
 	b.Helper()
 	c := newClient(b, openTest(b, testOptions(b)))
-	for i := range fleetSize {
+	for i := range hosts {
 		o := newHost(fmt.Sprintf("robot-main-%d", i))
 		o.Labels = map[string]string{"meshi.zhurko.de/account": "robot-main"}
 		must(b, c.Create(b.Context(), o))
@@ -43,7 +40,7 @@ func openFleet(b *testing.B) client.Client {
 // has written the data. Without fullfsync, which only macOS has (connect),
 // it takes about 1 ms there.
 func BenchmarkStatusPatch(b *testing.B) {
-	c := openFleet(b)
+	c := openFleet(b, 1000)
 	o := newHost("robot-main-500")
 	must(b, c.Get(b.Context(), client.ObjectKeyFromObject(o), o))
 	n := 0
@@ -55,16 +52,20 @@ func BenchmarkStatusPatch(b *testing.B) {
 	}
 }
 
-// BenchmarkList reads all the hosts, as a cache does when it starts. It
-// takes about 125 ms on an Apple M2; a quarter of that is bringing every
-// object into the form of today's CRDs (rules.upgrade).
+// BenchmarkList reads all the hosts, as a cache does when it starts. 1,000
+// of them take about 125 ms on an Apple M2; a quarter of that is bringing
+// every object into the form of today's CRDs (rules.upgrade).
 func BenchmarkList(b *testing.B) {
-	c := openFleet(b)
-	for b.Loop() {
-		var list v1alpha1.MeshiHostList
-		must(b, c.List(b.Context(), &list))
-		if len(list.Items) != fleetSize {
-			b.Fatalf("%d hosts", len(list.Items))
-		}
+	for _, hosts := range []int{1000, 2000} {
+		b.Run(fmt.Sprint(hosts), func(b *testing.B) {
+			c := openFleet(b, hosts)
+			for b.Loop() {
+				var list v1alpha1.MeshiHostList
+				must(b, c.List(b.Context(), &list))
+				if len(list.Items) != hosts {
+					b.Fatalf("%d hosts", len(list.Items))
+				}
+			}
+		})
 	}
 }

@@ -198,9 +198,10 @@ the inventory:
 $ kubectl get macct,mhost
 ```
 
-The hosts of an account added in the UI stay `Pending` until meshi
-logged in to their servers and checked them ([from a new account to
-Available hosts](accounts.md#from-a-new-account-to-available-hosts)).
+The hosts of an account added in the UI stay `Pending` until meshi checked their
+servers and somebody moved each one to the ISP's rescue system, ready for an install
+([from a new account to Available
+hosts](accounts.md#from-a-new-account-to-available-hosts)).
 An account you declare has that off unless its `spec.acquisition` turns
 it on.
 
@@ -266,7 +267,7 @@ data:
     local:
       enabled: true
       bootstrap:
-        username: alice
+        username: admin
 ```
 
 ```console
@@ -276,13 +277,13 @@ $ kubectl apply -f meshi-auth.yaml
 The kubelet fills the mounted file within a minute or two, without a
 restart, and meshi reads it within 10 seconds of that. Then read the
 bootstrap user's one-time password and sign in at
-<http://localhost:8080> as `alice`, through the port-forward of step 4:
+<http://localhost:8080> as `admin`, through the port-forward of step 4:
 
 ```console
 $ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
 ```
 
-meshi asks `alice` to set up TOTP and to choose a new password.
+meshi asks `admin` to set up TOTP and to choose a new password.
 
 - Behind an Ingress, `publicURL` is its `https://` address, and the
   file also holds what the chart would pass as flags: `allowedHosts`

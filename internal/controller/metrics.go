@@ -17,37 +17,41 @@ import (
 	"github.com/ofzhur/meshi/internal/hostdisks"
 )
 
-// diskCounts counts the hosts by what is on their disks and by their
-// condition DisksFree when Prometheus asks, from the cache: the numbers
-// are those of the host list, without archived hosts.
-type diskCounts struct {
-	hosts       atomic.Pointer[client.Reader]
-	words, free *prometheus.Desc
+// hostCounts counts the hosts by what is on their disks, by their condition
+// DisksFree, and by where their servers are, seen from the provider's rescue
+// system, when Prometheus asks, from the cache: the numbers are those of the
+// host list, without archived hosts.
+type hostCounts struct {
+	hosts               atomic.Pointer[client.Reader]
+	words, free, rescue *prometheus.Desc
 }
 
 // countTime is how long a count may take.
 const countTime = 5 * time.Second
 
-var hostsByDisks = &diskCounts{
+var hostsCounted = &hostCounts{
 	words: prometheus.NewDesc("meshi_hosts_disks", "Hosts by the word for what is on their disks (not-looked where nobody looked).", []string{"word"}, nil),
 	free:  prometheus.NewDesc("meshi_hosts_disks_free", "Hosts by the reason of their condition DisksFree.", []string{"reason"}, nil),
+	// (the hosts that the API's summary counts too: v1alpha1.CountedRescueState)
+	rescue: prometheus.NewDesc("meshi_hosts_rescue", "Hosts by whether their servers wait in the provider's rescue system, where their account requires it or somebody moved them, without Missing ones.", []string{"state"}, nil),
 }
 
 func init() {
-	metrics.Registry.MustRegister(hostsByDisks)
+	metrics.Registry.MustRegister(hostsCounted)
 }
 
 // countHosts has the metrics count the hosts that reader has.
 func countHosts(reader client.Reader) {
-	hostsByDisks.hosts.Store(&reader)
+	hostsCounted.hosts.Store(&reader)
 }
 
-func (c *diskCounts) Describe(ch chan<- *prometheus.Desc) {
+func (c *hostCounts) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.words
 	ch <- c.free
+	ch <- c.rescue
 }
 
-func (c *diskCounts) Collect(ch chan<- prometheus.Metric) {
+func (c *hostCounts) Collect(ch chan<- prometheus.Metric) {
 	reader := c.hosts.Load()
 	if reader == nil {
 		return
@@ -64,10 +68,14 @@ func (c *diskCounts) Collect(ch chan<- prometheus.Metric) {
 	}
 	free := map[string]float64{}
 	for _, r := range []string{
-		v1alpha1.DisksFreeBlank, v1alpha1.DisksFreeFreed, v1alpha1.DisksFreeUndecided, v1alpha1.DisksFreeDecided, v1alpha1.DisksFreeKeepsData,
+		v1alpha1.DisksFreeBlank, v1alpha1.DisksFreeFreed, v1alpha1.DisksFreePolicy, v1alpha1.DisksFreeUndecided, v1alpha1.DisksFreeDecided, v1alpha1.DisksFreeKeepsData,
 		v1alpha1.DisksFreeChanged, v1alpha1.DisksFreeRunOut, v1alpha1.DisksFreeNotLooked,
 	} {
 		free[r] = 0
+	}
+	rescue := map[string]float64{}
+	for _, state := range v1alpha1.InRescueStates {
+		rescue[state] = 0
 	}
 	for i := range list.Items {
 		h := &list.Items[i]
@@ -84,11 +92,17 @@ func (c *diskCounts) Collect(ch chan<- prometheus.Metric) {
 				free[cond.Reason]++
 			}
 		}
+		if state, ok := v1alpha1.CountedRescueState(h); ok {
+			rescue[state]++
+		}
 	}
 	for w, n := range words {
 		ch <- prometheus.MustNewConstMetric(c.words, prometheus.GaugeValue, n, w)
 	}
 	for r, n := range free {
 		ch <- prometheus.MustNewConstMetric(c.free, prometheus.GaugeValue, n, r)
+	}
+	for state, n := range rescue {
+		ch <- prometheus.MustNewConstMetric(c.rescue, prometheus.GaugeValue, n, state)
 	}
 }

@@ -25,7 +25,10 @@ func userList(ctx context.Context, e *Env, _ Call, a *Answer) error {
 	if err != nil {
 		return err
 	}
-	if e.NoAuthConfig {
+	switch {
+	case e.NoAuthConfig && e.SignIn == SignInAccounts:
+		a.note("If meshi is started with --auth-config, name the file here too: the roles that it gives are missing here.")
+	case e.NoAuthConfig:
 		a.note("meshi is stopped, and nobody has named its auth.yaml (--auth-config). Without it, the roles that the file gives are missing here, and users count as inactive after %d days without a sign-in.",
 			int(e.Local.Settings().InactiveAfter.Hours()/24))
 	}
@@ -58,7 +61,28 @@ func userList(ctx context.Context, e *Env, _ Call, a *Answer) error {
 }
 
 func userInitialPassword(ctx context.Context, e *Env, _ Call, a *Answer) error {
+	if e.SignIn == SignInTokens {
+		return errors.New(tokensHere("there is no one-time password"))
+	}
 	p, err := e.Local.InitialPassword(ctx)
+	if none := (*local.NoInitialPasswordError)(nil); errors.As(err, &none) {
+		if !e.NoAuthConfig { // which may give somebody the right
+			lost, lostErr := e.Local.LostAccess(ctx)
+			if lostErr != nil {
+				return lostErr
+			}
+			if lost != "" {
+				a.note("%s.", lost)
+			}
+		}
+		if none.Username == "" && e.SignIn == SignInUnknown {
+			return fmt.Errorf("%w. If meshi is started with one, name it here too (--auth-config). If people sign in with the shared tokens: 'meshi token show admin'", err)
+		}
+		if none.Username == "" {
+			return fmt.Errorf("%w. meshi user list shows who is there, and this makes a one-time password for one of them: %s", err, resetHint("NAME"))
+		}
+		return fmt.Errorf("%w. This makes a new one: %s", err, resetHint(none.Username))
+	}
 	if err != nil {
 		return err
 	}
@@ -68,10 +92,12 @@ func userInitialPassword(ctx context.Context, e *Env, _ Call, a *Answer) error {
 }
 
 func userResetPassword(ctx context.Context, e *Env, c Call, a *Answer) error {
-	if e.NoAuthConfig {
+	switch {
+	case e.SignIn == SignInTokens:
+		return errors.New(tokensHere("there is no password to reset"))
+	case e.SignIn == SignInUnknown:
 		return errors.New("the rules for passwords are in auth.yaml, and meshi is stopped: name the file with --auth-config")
-	}
-	if !e.Local.Settings().Enabled {
+	case !e.Local.Settings().Enabled:
 		return errors.New("local users are off in auth.yaml (local.enabled), so there is no password to reset")
 	}
 	name := c.Args[0]
@@ -97,6 +123,12 @@ func userResetPassword(ctx context.Context, e *Env, c Call, a *Answer) error {
 	case p.User.Status.MFA != nil && p.User.Status.MFA.TOTP:
 		a.note("The second factor stays. If it is lost too, add --reset-mfa.")
 	}
+	if p.Reactivated {
+		a.note("%s was inactive after a long time without a sign-in, and can sign in again.", name)
+	}
+	if e.NoAuthConfig {
+		a.note("If meshi is started with --auth-config, name the file here too: its rules for passwords may be others.")
+	}
 	if p.User.Spec.Disabled {
 		a.note("%s is disabled, and cannot sign in before: meshi user enable %s", name, name)
 	}
@@ -107,6 +139,12 @@ func userResetPassword(ctx context.Context, e *Env, c Call, a *Answer) error {
 // fill in.
 func resetHint(name string) string { return "meshi user reset-password " + name + " --reason WHY" }
 
+// tokensHere is an error, what, of a command for people where the shared
+// tokens are the way to sign in.
+func tokensHere(what string) string {
+	return "people sign in with the shared tokens here, so " + what + ": 'meshi token show admin' prints the token. For accounts with a password and a second factor, start meshi with --sign-in=two-factor where it listens on 127.0.0.1 only; where other machines reach it, put HTTPS in front of it, and say in an auth.yaml how people sign in (--auth-config)"
+}
+
 func validUntil(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -115,7 +153,7 @@ func validUntil(t time.Time) string {
 }
 
 func userEnable(ctx context.Context, e *Env, c Call, a *Answer) error {
-	if e.NoAuthConfig {
+	if e.SignIn == SignInUnknown {
 		return errors.New("auth.yaml says when a user is inactive (users.inactiveAfter), and meshi is stopped: name the file with --auth-config")
 	}
 	name := c.Args[0]

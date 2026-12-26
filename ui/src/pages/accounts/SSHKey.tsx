@@ -5,7 +5,6 @@
 import { CircleAlert, KeySquare } from 'lucide-react';
 import { useState, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { errorMessage } from '../../api/client';
 import { useNewSSHKey } from '../../api/queries';
 import type { Account } from '../../api/types';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
@@ -17,6 +16,8 @@ import { presentKeyAtISP } from '../../lib/ispKey';
 import { providerLabel } from '../../lib/providers';
 import { cn } from '../../lib/util';
 import { KeyAtISP } from './KeyAtISP';
+import { keyChangeFailed, useOldKeyServers } from './oldKeyServers';
+import { OldKeyWarning } from './OldKeyWarning';
 
 /** The Secret meshi writes an account's key into. */
 function sshKeySecretOf(account: Pick<Account, 'name'>): string {
@@ -54,6 +55,8 @@ export function SSHKeyBlock({
   const [asking, setAsking] = useState(false);
   const toast = useToast();
   const newKey = useNewSSHKey();
+  const [failed, setFailed] = useState('');
+  const oldKeyServers = useOldKeyServers(account, asking);
   const inspection = account.inspection;
   if (!inspection) return null;
   const ssh = account.ssh;
@@ -118,7 +121,7 @@ export function SSHKeyBlock({
           className="-ml-2.5"
           icon={<KeySquare className="size-3.5" />}
           onClick={() => {
-            newKey.reset();
+            setFailed('');
             setAsking(true);
           }}
         >
@@ -134,19 +137,25 @@ export function SSHKeyBlock({
               open
               danger={Boolean(named)}
               busy={newKey.isPending}
-              error={newKey.error ? errorMessage(newKey.error) : undefined}
+              error={failed || undefined}
               title={replaces ? `New SSH key for ${account.name}?` : `Let meshi make a key for ${account.name}?`}
               confirmLabel={replaces ? 'Make a new key' : 'Make a key'}
               onClose={() => setAsking(false)}
-              onConfirm={() =>
-                newKey.mutate(account, {
-                  onSuccess: (acct) => {
-                    toast.success(replaces ? 'New SSH key made' : 'SSH key made', account.name);
-                    setAsking(false);
-                    onNewKey?.(acct);
+              onConfirm={() => {
+                setFailed('');
+                newKey.mutate(
+                  // Only for servers that the dialog shows: whoever confirms read of them.
+                  { account, force: oldKeyServers.there.length > 0 },
+                  {
+                    onSuccess: (acct) => {
+                      toast.success(replaces ? 'New SSH key made' : 'SSH key made', account.name);
+                      setAsking(false);
+                      onNewKey?.(acct);
+                    },
+                    onError: (err) => setFailed(keyChangeFailed(err, oldKeyServers)),
                   },
-                })
-              }
+                );
+              }}
             >
               <p>
                 {replaces ? (
@@ -180,6 +189,7 @@ export function SSHKeyBlock({
                   first, or acquire it through the rescue system later.
                 </p>
               )}
+              <OldKeyWarning servers={oldKeyServers} />
             </ConfirmDialog>
           </div>,
           document.body,

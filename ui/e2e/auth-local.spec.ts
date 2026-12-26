@@ -10,9 +10,11 @@
 import { type APIRequestContext } from '@playwright/test';
 import {
   CSRF,
+  PAGE_HEADER,
   aliceOf,
   apiSignIn,
   currentSession,
+  declineNewApp,
   errorCode,
   expect,
   firstSignIn,
@@ -66,7 +68,7 @@ test('alice signs in with her password and a TOTP code', async ({ page, browserN
   const alice = aliceOf(browserName);
   await signInAs(page, alice);
   await expect(page.getByTestId('role-badge')).toHaveText('admin');
-  expect((await currentSession(page.request, baseURL!))?.principal).toBe(`user:${alice.name}`);
+  expect((await currentSession(page, baseURL!))?.principal).toBe(`user:${alice.name}`);
   const menu = await openUserMenu(page);
   await expect(menu).toContainText('Local user');
   await expect(menu.getByRole('menuitem', { name: 'Change password' })).toBeVisible();
@@ -77,7 +79,7 @@ test('alice signs in with her password and a TOTP code', async ({ page, browserN
   await page.keyboard.press('Escape');
   await expect(sessions).toBeHidden();
   await signOutFromMenu(page);
-  expect(await currentSession(page.request, baseURL!)).toBeNull();
+  expect(await currentSession(page, baseURL!)).toBeNull();
 });
 
 // The user of the first sign-in, for the tests after it.
@@ -120,8 +122,7 @@ test('a recovery code signs in once; the password changes from the user menu', a
   await mfa.getByLabel('Recovery code', { exact: true }).fill(codes[0]!);
   await mfa.getByRole('button', { name: 'Verify' }).click();
   await expect(page.getByTestId('user-menu')).toBeVisible();
-  await expect(page.getByText('You signed in with a recovery code')).toBeVisible();
-  await expect(page.getByText(`${codes.length - 1} codes are left.`, { exact: false })).toBeVisible();
+  await declineNewApp(page, `${codes.length - 1} codes are left.`);
 
   // A new password: the current one and a code of the app.
   const menu = await openUserMenu(page);
@@ -144,6 +145,7 @@ test('a recovery code signs in once; the password changes from the user menu', a
   await mfa.getByLabel('Recovery code', { exact: true }).fill(codes[1]!);
   await mfa.getByRole('button', { name: 'Verify' }).click();
   await expect(page.getByTestId('user-menu')).toBeVisible();
+  await declineNewApp(page, `${codes.length - 2} codes are left.`);
   await signOutFromMenu(page);
 
   // A used recovery code is refused, with the answer of any failure.
@@ -163,7 +165,10 @@ test('failed sign-ins lock the user; an administrator unlocks it', async ({ page
     const pw = await postPassword(page.request, locked.name, `${locked.password}-wrong`);
     expect(pw.status()).toBe(200);
     expect(((await pw.json()) as { next: string }).next).toBe('mfa');
-    const code = await page.request.post('/api/v1/auth/login/mfa', { headers: CSRF, data: { code: '000000' } });
+    const code = await page.request.post('/api/v1/auth/login/mfa', {
+      headers: { ...CSRF, [PAGE_HEADER]: pw.headers()[PAGE_HEADER.toLowerCase()] ?? '' },
+      data: { code: '000000' },
+    });
     expect(code.status()).toBe(401);
   }
 
@@ -187,8 +192,8 @@ test('failed sign-ins lock the user; an administrator unlocks it', async ({ page
   await expect(row.getByTestId('user-state')).toHaveText('Active');
 
   // And the user signs in.
-  await apiSignIn(page.request, baseURL!, locked);
-  expect((await currentSession(page.request, baseURL!))?.principal).toBe(`user:${locked.name}`);
+  await apiSignIn(page.context(), baseURL!, locked);
+  expect((await currentSession(page, baseURL!))?.principal).toBe(`user:${locked.name}`);
 });
 
 test('two passwords for one user name within a second: the page says to wait', async ({ page, browserName }) => {
@@ -244,5 +249,5 @@ test('the bootstrap user signs in once with the one-time password', async ({ pag
   const state = await userState(adminPage.request, BOOTSTRAP_USER);
   expect(state.state).toBe('Active');
   expect(state.mfa).toBe(true);
-  await apiSignIn(page.request, AUTH_URL, user);
+  await apiSignIn(page.context(), AUTH_URL, user);
 });

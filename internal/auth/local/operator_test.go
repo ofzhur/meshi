@@ -20,15 +20,21 @@ import (
 var jane = audit.OSActor("jane", "")
 
 // TestInitialPassword: the one-time password is given for as long as it
-// works, and no longer.
+// works, and no longer; then the answer says why, and whose it was.
 func TestInitialPassword(t *testing.T) {
 	yaml := authYAML("bootstrap: {username: admin}\nmfa: {required: false}", "")
+	none := func(e *testEnv, username, why string) {
+		t.Helper()
+		p, err := e.svc.InitialPassword(e.ctx)
+		var ne *NoInitialPasswordError
+		if !errors.As(err, &ne) || ne.Username != username || !strings.Contains(err.Error(), why) {
+			t.Errorf("want none of %q, as %q: %+v %v", username, why, p, err)
+		}
+	}
 	boot := func() (*testEnv, *InitialPassword) {
 		t.Helper()
 		e := newEnv(t, yaml)
-		if _, err := e.svc.InitialPassword(e.ctx); !errors.Is(err, ErrNoInitialPassword) {
-			t.Errorf("before there is any: %v", err)
-		}
+		none(e, "", "meshi has not made admin")
 		if err := e.svc.SyncBootstrap(e.ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -42,16 +48,28 @@ func TestInitialPassword(t *testing.T) {
 		}
 		return e, p
 	}
-	e, p := boot()
-	e.login(&testUser{name: "admin", uid: e.user("admin").UID, password: p.Password})
-	if _, err := e.svc.InitialPassword(e.ctx); !errors.Is(err, ErrNoInitialPassword) {
-		t.Errorf("after it was used: %v", err)
+	config := func(e *testEnv, local string) {
+		t.Helper()
+		if err := e.svc.SetConfig(mustConfig(t, authYAML(local, ""))); err != nil {
+			t.Fatal(err)
+		}
 	}
+	e, p := boot()
+	// Whatever name the file has by then.
+	config(e, "bootstrap: {username: root}")
+	if again, err := e.svc.InitialPassword(e.ctx); err != nil || again.Username != "admin" || again.Password != p.Password {
+		t.Errorf("after another name in the file: %v", err)
+	}
+	config(e, "mfa: {required: false}")
+	e.login(&testUser{name: "admin", uid: e.user("admin").UID, password: p.Password})
+	none(e, "admin", "admin has used it")
 	e, _ = boot()
 	e.clock.Add(BootstrapLifetime + time.Second)
-	if _, err := e.svc.InitialPassword(e.ctx); !errors.Is(err, ErrNoInitialPassword) {
-		t.Errorf("after it has expired: %v", err)
+	none(e, "admin", "that of admin ran out at 2026-12-0")
+	if err := e.svc.SyncBootstrap(e.ctx); err != nil {
+		t.Fatal(err)
 	}
+	none(e, "admin", "that of admin ran out at 2026-12-0")
 	// A reset gives another one, and leaves the Secret of the first.
 	e, _ = boot()
 	e.clock.Add(time.Minute)
@@ -60,9 +78,10 @@ func TestInitialPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.secret(reset.Password)
-	if p, err := e.svc.InitialPassword(e.ctx); !errors.Is(err, ErrNoInitialPassword) {
-		t.Errorf("after a reset: %+v %v", p, err)
-	}
+	none(e, "admin", "admin got another one by a reset")
+	e = newEnv(t, authYAML("mfa: {required: false}", ""))
+	e.addUser("alice", userSpec{createdBy: "user:bob"})
+	none(e, "", "auth.yaml names none")
 }
 
 // TestOperatorReset: the operator needs no role, and does what a user-admin

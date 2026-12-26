@@ -216,8 +216,43 @@ describe('ApiClient', () => {
         expect(call[1]?.credentials).toBe('same-origin');
         expect(headersOf(call).Authorization).toBe(token ? `Bearer ${token}` : undefined);
       }
-      expect(c.authHeaders()).toEqual(token ? { 'X-Meshi-CSRF': '1', Authorization: `Bearer ${token}` } : { 'X-Meshi-CSRF': '1' });
+      expect(c.authHeaders('/events')).toEqual(token ? { 'X-Meshi-CSRF': '1', Authorization: `Bearer ${token}` } : { 'X-Meshi-CSRF': '1' });
     }
+  });
+
+  it('keeps the page value of an answer without content, and sends it without a token only', async () => {
+    const page = { valueFor: vi.fn(() => 'value-1'), keep: vi.fn(), another: vi.fn() };
+    const { calls, fetchImpl } = recorder(() => new Response(null, { status: 204, headers: { 'X-Meshi-Page': 'value-2' } }));
+    await new ApiClient({ token: null, page, fetchImpl }).changePassword({ currentPassword: 'a', newPassword: 'b' });
+    expect(headersOf(calls[0])['X-Meshi-Page']).toBe('value-1');
+    expect(page.keep).toHaveBeenCalledExactlyOnceWith('/session/password', 'value-2', undefined);
+    expect(new ApiClient({ token: 't', page, fetchImpl }).authHeaders('/events')).toEqual({ 'X-Meshi-CSRF': '1', Authorization: 'Bearer t' });
+  });
+
+  it('sends a request again once with the page value of another tab', async () => {
+    const onUnauthorized = vi.fn();
+    const refused = errorAnswer(401, { code: 'page_value_required', message: 'no' });
+    const values = ['old', 'new', 'newer'];
+    const page = {
+      valueFor: vi.fn(() => values[0] ?? null),
+      keep: vi.fn(),
+      another: vi.fn(() => {
+        values.shift();
+        return Promise.resolve(values[0] ?? null);
+      }),
+    };
+    const { calls, fetchImpl } = recorder(() => (values[0] === 'new' ? new Response(null, { status: 204 }) : refused()));
+    const c = new ApiClient({ token: null, page, onUnauthorized, fetchImpl });
+    await c.deleteAccount('default', 'a');
+    expect(calls.map((x) => headersOf(x)['X-Meshi-Page'])).toEqual(['old', 'new']);
+    expect(page.another).toHaveBeenCalledExactlyOnceWith('/accounts/default/a', 'old');
+    expect(onUnauthorized).not.toHaveBeenCalled();
+
+    // Refused again: the session is over for this tab.
+    values.splice(0, values.length, 'old', 'other');
+    await expect(c.deleteAccount('default', 'a')).rejects.toMatchObject({ code: 'page_value_required' });
+    expect(calls).toHaveLength(4);
+    expect(onUnauthorized).toHaveBeenCalledOnce();
   });
 
   it('passes the 401 to onUnauthorized, but not the refusal of a password', async () => {

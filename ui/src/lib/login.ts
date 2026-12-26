@@ -6,7 +6,7 @@
 // what the host's page says about it, and when it can be set.
 
 import type { Account, HostAcquisition, HostAction, HostDetail, HostLogin, LoginAuth } from '../api/types';
-import { isOperationActive } from './status';
+import { busyProblem } from './power';
 
 /** What a login logs in with, in a sentence. */
 const LOGS_IN_WITH: Record<LoginAuth, string> = {
@@ -33,7 +33,7 @@ export function loginProblem(host: HostDetail): string | null {
 
 /** Why a host's login cannot be removed now, as the API refuses it; null when it can, also of a host that its account lost. */
 export function removeLoginProblem(host: HostDetail): string | null {
-  return isOperationActive(host.lastOperation?.state) ? 'An operation is running on this host' : null;
+  return busyProblem(host, true) ?? null;
 }
 
 /**

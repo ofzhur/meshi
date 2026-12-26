@@ -104,11 +104,16 @@ func (rec *installRecord) noteShutdown(now time.Time) {
 // keepCleanup is rescueRecord.cleanup for an install that keeps the data: a
 // server whose system was shut down, or told to, is started again also
 // where no reset went out. One whose system did not shut down is not: ump
-// takes the shutdown back then (ErrRefused), and the system runs on.
+// takes the shutdown back then (ErrRefused), and the system runs on. Nor is one
+// that waited in the rescue system: nobody asked for its old system.
 func (rec *installRecord) keepCleanup() []string {
 	switch {
 	case rec.Rescue == nil || rec.Rescue.Rescue == nil:
 		return nil
+	case rec.Waited != nil && !rec.Held:
+		return rec.rescueRecord.cleanup()
+	case rec.Waited != nil:
+		// (its disks may be read-only where it waits)
 	case rec.ResetAt != nil || rec.ShutAt != nil:
 		return []string{v1alpha1.StepLeaveRescue, v1alpha1.StepBootBack}
 	}
@@ -125,7 +130,13 @@ func (rec *installRecord) keepCleanup() []string {
 // also where the host has a login of its own: that one says who logs in, on
 // which port and to which host key. No password goes out, and the server may
 // know two of them (passwords). The port of this look is the one that counts
-// from here on (installRecord.Port).
+// from here on (installRecord.Port). One that runs from memory is no system
+// that could be shut down for its data: somebody may have started a rescue system
+// at the ISP, the server may have been left in one that nobody saw
+// (v1alpha1.WaitingRunsUnknown), or a restart that somebody asked for did nothing
+// (v1alpha1.WaitingRunsLeaving). Where that restart was a moment ago (startsNow), the
+// look waits for the server's own system: whoever is told to start the server and to
+// install then may ask for both at once.
 func (run *installRun) lookToKeep(ctx context.Context, use *diskUse) stepOutcome {
 	s, rec, r := run.s, run.rec, run.s.r
 	title := v1alpha1.Title(s.host)
@@ -141,7 +152,7 @@ func (run *installRun) lookToKeep(ctx context.Context, use *diskUse) stepOutcome
 	rec.Power, rec.Port = v1alpha1.PowerState(state), v1alpha1.LoginPort(s.host, s.account)
 	next := func(progress string) stepOutcome {
 		rec.WaitSince = nil
-		return stepNext(v1alpha1.StepEnterProviderRescue).with(rec.String(), progress)
+		return stepNext(v1alpha1.StepEnterProviderRescue).with(rec.String(), rec.says(progress))
 	}
 	if rec.Power == v1alpha1.PowerOff {
 		return next("the server is off: there is no system to shut down, and its disks are looked at in the rescue system")
@@ -164,6 +175,9 @@ func (run *installRun) lookToKeep(ctx context.Context, use *diskUse) stepOutcome
 	if err == nil {
 		res, err = r.Options.Inspect(ctx, target)
 	}
+	again := func(why string) stepOutcome {
+		return stepAgain(installLook).with(rec.String(), stillStarts(s.host, why))
+	}
 	const unseen = "Nothing was written and %s was not restarted. Its disks could not be looked at before the shutdown: %s"
 	switch {
 	case err != nil && rec.Earlier:
@@ -173,13 +187,19 @@ func (run *installRun) lookToKeep(ctx context.Context, use *diskUse) stepOutcome
 		return next("no look before the restart: an earlier install wrote to the disks, which are looked at in the rescue system")
 	case errors.As(err, new(*unknownPassword)), errors.Is(err, inspect.ErrPasswordInAnswer):
 		return stepFailed(&endMessage{err: err, text: fmt.Sprintf(unseen, title, oneLine(err.Error()))})
+	case err != nil && !errors.Is(err, inspect.ErrLoginRefused) && startsNow(s.host, r.now()):
+		return again("its own system does not answer yet")
 	case err != nil:
-		why := " (" + oneLine(err.Error()) + "): look"
+		// (the move there needs no login: the ISP's button shuts the server down)
+		why := " (" + oneLine(err.Error()) + "): "
 		if errors.Is(err, inspect.ErrLoginRefused) {
-			why = ": meshi shuts it down with the account's key only. Put that key on the server, look"
+			why = ": meshi shuts it down with the account's key only. Put that key on the server, "
 		}
 		return stepFailed(&endMessage{err: err, text: fmt.Sprintf(
-			"%s lets nobody in, so it cannot be shut down cleanly%s through the rescue system, or choose another way", title, why)})
+			"%s lets nobody in, so it cannot be shut down cleanly%shave it wait in the rescue system first, without a reset, and install there, or choose another way", title, why)})
+	case res.Readings.InMemory && !rec.Earlier && !mayRunThere(s.host.Status.Waiting):
+		// (somebody started a rescue system there, and not through meshi)
+		return stepFailed(rec.unknownThere(s.host))
 	case res.Disks == nil || res.Disks.Survey == nil:
 		why := "the look failed"
 		if res.Disks != nil {
@@ -190,11 +210,61 @@ func (run *installRun) lookToKeep(ctx context.Context, use *diskUse) stepOutcome
 		}
 		return stepFailed(&endMessage{text: fmt.Sprintf(unseen, title, why)})
 	}
+	if w := s.host.Status.Waiting; mayRunThere(w) {
+		pinned, answers := run.trip.showsPinned(ctx, w)
+		switch {
+		case !rec.Earlier && (res.Readings.InMemory || pinned) && startsNow(s.host, r.now()):
+			return again("the rescue system still answers there")
+		case res.Readings.InMemory, pinned:
+			return stepFailed(rec.unknownThere(s.host))
+		case !answers:
+			return stepFailed(&endMessage{text: fmt.Sprintf(unseen, title, "nothing answered there right after the look, and the server may be in the rescue system")})
+		}
+	}
 	if key := res.HostKey; key != "" && !slices.Contains(rec.Keys, key) {
 		// none was recorded: the system that shows this one is as decided
 		rec.Keys = append(rec.Keys, key)
 	}
-	return run.lookedToKeep(ctx, use, res.Disks, machineUUID(&res.Hardware))
+	out := run.lookedToKeep(ctx, use, res.Disks, machineUUID(&res.Hardware))
+	if was := out.mutate; was != nil && !res.Readings.InMemoryUnknown {
+		now := r.now()
+		out.mutate = func(h *v1alpha1.MeshiHost) {
+			was(h)
+			ownRuns(h, now)
+		}
+	}
+	return out
+}
+
+// showsPinned says whether the server shows the host key of the rescue system that
+// it waited in: it still runs there, whatever that system says of itself. It is
+// asked for a key of that type, as a login may have shown one of another. Where the
+// login went to another port, no rescue system answered it. answers is false where
+// nothing answered.
+func (t *rescueTrip) showsPinned(ctx context.Context, w *v1alpha1.HostWaiting) (pinned, answers bool) {
+	key := parseHostKey(w.HostKey)
+	if key == nil || v1alpha1.LoginPort(t.s.host, t.s.account) != rescuePort {
+		return false, true
+	}
+	for range pinnedTries {
+		if shown := t.hostKeyAt(ctx, rescuePort, key.Type()); shown != nil {
+			return sameKey(key, shown), true
+		}
+	}
+	return false, false
+}
+
+// pinnedTries is how often showsPinned asks a server that let meshi in just now.
+const pinnedTries = 3
+
+// unknownThere is the end of an install that keeps the data on a server that is in
+// a rescue system, where nobody knows how its old system ended.
+func (rec *installRecord) unknownThere(h *v1alpha1.MeshiHost) error {
+	why := "nobody knows whether its old system was shut down cleanly: " + v1alpha1.ThenInstall
+	if rec.Earlier {
+		why = v1alpha1.ThenOffAndInstall
+	}
+	return &endMessage{text: fmt.Sprintf("Nothing was written and %s was not restarted. It is in a rescue system, and %s", v1alpha1.Title(h), why)}
 }
 
 // lookedToKeep keeps a look at the system that the server runs and compares
@@ -206,11 +276,10 @@ func (run *installRun) lookedToKeep(ctx context.Context, use *diskUse, look *ins
 	now := r.now()
 	if diffs := hostdisks.Differences(use.decision.Check(look.Survey, use.half)); len(diffs) > 0 {
 		r.noteNews(ctx, s, news)
-		return stepFailed(&endMessage{text: fmt.Sprintf("Nothing was written and %s was not restarted. Since %s decided: %s",
-			v1alpha1.Title(s.host), v1alpha1.PersonText(use.kept.By), changedText(diffs))})
+		return stepFailed(notAsDecided(s.host, use, diffs))
 	}
 	rec.WaitSince = nil
-	out := stepNext(v1alpha1.StepEnterProviderRescue).with(rec.String(), "the disks are as decided; arming the rescue system and shutting the server down next")
+	out := stepNext(v1alpha1.StepEnterProviderRescue).with(rec.String(), rec.says("the disks are as decided; arming the rescue system and shutting the server down next"))
 	out.mutate = func(h *v1alpha1.MeshiHost) { news.apply(h, now) }
 	return out
 }
@@ -592,6 +661,7 @@ func (k *lookKeeper) into(ctx context.Context, in *install.Installation) {
 		k.keep(ctx)
 	}
 	in.Planned = func(text []byte) {
+		k.run.rec.notePlan(text)
 		k.plan = cutBytes(strings.ToValidUTF8(string(text), "?"), v1alpha1.MaxDiskPlan)
 		if read, err := umpdisks.ParseKeepPlan(text); err == nil && read.Refused == "" {
 			k.read = &read
@@ -755,6 +825,9 @@ const (
 	leftOnUnseen = "on-unseen"
 	// leftUnknown: nothing says whether it runs.
 	leftUnknown = "unknown"
+	// leftWaits: it runs the rescue system that it waited in before the
+	// operation, which no reset restarted.
+	leftWaits = "waits"
 )
 
 // leftAs is how a cleanup without boot-back leaves the server, by one look at

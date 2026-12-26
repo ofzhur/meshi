@@ -115,7 +115,7 @@ local:
 	}
 	withAuth := "--auth-config=" + auth
 
-	m := s.start(nil)
+	m := s.start(nil, withTokens)
 	s.secrets["the admin token"] = token("admin")
 	m.stop()
 	s.store(func(c client.Client) error {
@@ -187,7 +187,7 @@ local:
 		if out := s.must("", "user", "list", withAuth); !regexp.MustCompile(`(?m)^alice +Disabled +\S.*admin\(\*\)`).MatchString(out) {
 			t.Errorf("%s, the users are\n%s", when, out)
 		}
-		s.refuses("there is no one-time password of a first administrator", "user", "initial-password", withAuth)
+		s.refuses("there is no one-time password: alice has used it, .*: meshi user reset-password alice --reason WHY", "user", "initial-password", withAuth)
 		s.must("", "user", "enable", "alice", withAuth)
 		s.refuses("With --yes, the password of alice stops working", "user", "reset-password", "alice", "--reason=ticket 123", withAuth)
 		password := strings.TrimSpace(s.must("", "user", "reset-password", "alice", "--yes", "--reason=ticket 123", withAuth))
@@ -475,7 +475,9 @@ func TestCommandBesideStart(t *testing.T) {
 		}
 		return nil
 	})
-	s.must("", "token", "show", "admin")
+	if out := s.must("", "user", "initial-password"); len(strings.TrimSpace(out)) != 20 {
+		t.Errorf("the one-time password has %d characters", len(strings.TrimSpace(out)))
+	}
 	m.stop()
 	// Once the database is there, the command may have it open first. meshi
 	// waits for it then.

@@ -85,7 +85,10 @@ type WebServer = Extract<NonNullable<PlaywrightTestConfig['webServer']>, { comma
 
 const tokenServer: WebServer = {
   command: `go run ../hack/devserver --store ${STORE} --port ${PORT} --token ${ADMIN_TOKEN} --viewer-token ${VIEWER_TOKEN}`,
-  url: `${baseURL}/healthz`,
+  // The banner comes once meshi answers, and says how to restart a server at
+  // its fake ISP, and how to order one: make-ready.spec.ts reads where that is
+  // from MESHI_E2E_RESCUE_ISP, and new-servers.spec.ts from MESHI_E2E_ARRIVAL_ISP.
+  wait: { stdout: / -d type=hw (?<meshi_e2e_rescue_isp>http:\S+)\/reset\/[\s\S]*' (?<meshi_e2e_arrival_isp>http:\S+)\/servers\n/ },
   reuseExistingServer: false,
   timeout: 180_000,
   gracefulShutdown,
@@ -121,10 +124,11 @@ const authServers: WebServer[] = [
     stdout: 'ignore',
   },
   {
-    // Every session there ends after IDLE_MINUTES without activity.
+    // Every session there ends after IDLE_MINUTES without activity, and no
+    // shared token is set.
     ...devserver(
       'idle',
-      `--auth=all --port ${IDLE_PORT} --token ${ADMIN_TOKEN} --viewer-token ${VIEWER_TOKEN} --auth-idle-timeout ${IDLE_MINUTES}m --audit-log ${auditLogPath(IDLE_PORT)}`,
+      `--auth=all --port ${IDLE_PORT} --token= --viewer-token= --auth-idle-timeout ${IDLE_MINUTES}m --audit-log ${auditLogPath(IDLE_PORT)}`,
     ),
     wait: { stdout: /Ctrl-C stops the dev server/ },
     stdout: 'ignore',

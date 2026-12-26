@@ -6,6 +6,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClie
 import { useApi } from '../auth/auth-context';
 import { historyBehind } from '../lib/archive';
 import { KEEP_ALL, keepWish } from '../lib/keep';
+import { leaveAsItIs, rescueOf } from '../lib/rescueSetting';
 import { isOperationActive } from '../lib/status';
 import { ApiError, isAuthUnavailable } from './client';
 import { qk } from './keys';
@@ -87,6 +88,12 @@ export function useStartTotp() {
   });
 }
 
+/** useStartTotp with the ticket of a sign-in with a recovery code, in place of the password and a code. */
+export function useStartRecoveredTotp() {
+  const api = useApi();
+  return useMutation({ mutationFn: (ticket: string) => api.startRecoveredTotp(ticket) });
+}
+
 /** Confirms a new TOTP with a code; answers the recovery codes, shown once. */
 export function useConfirmTotp() {
   const api = useApi();
@@ -125,12 +132,14 @@ export function useSummary(namespace: string) {
   });
 }
 
-export function useHosts(filters: HostFilters) {
+/** The hosts that match the filters; nothing is read while enabled is false. */
+export function useHosts(filters: HostFilters, { enabled = true }: { enabled?: boolean } = {}) {
   const api = useApi();
   const qc = useQueryClient();
   const { pollInterval } = useLive();
   return useQuery({
     queryKey: qk.hosts(filters),
+    enabled,
     queryFn: async ({ signal }) => {
       const list = await api.listHosts(filters, signal);
       return { ...list, items: list.items.map((h) => withRequestedOperation(qc, h)) };
@@ -208,6 +217,7 @@ export function useDiskDecision() {
     },
     onSettled: (_answer, _err, { host }) => {
       void qc.invalidateQueries({ queryKey: ['host-disks', host.namespace, host.name] });
+      void qc.invalidateQueries({ queryKey: qk.diskPlansOf(host.namespace, host.name) });
       void qc.invalidateQueries({ queryKey: qk.host(host.namespace, host.name) });
       void qc.invalidateQueries({ queryKey: qk.hostsAll });
       void qc.invalidateQueries({ queryKey: qk.summaryAll });
@@ -601,6 +611,26 @@ export function usePatchAccount() {
   });
 }
 
+/**
+ * Answers "leave it as it is" to what Available is to mean in an account. It
+ * reads the account first: a page that is behind takes back nothing that
+ * somebody has set meanwhile. Its answer is the account as it is then.
+ */
+export function useLeaveAsItIs() {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ namespace, name }: HostRef) => {
+      const now = await api.getAccount(namespace, name);
+      return rescueOf(now).answered ? now : api.patchAccount(namespace, name, { acquisition: leaveAsItIs(now) });
+    },
+    onSuccess: (acct) => {
+      storeAccount(qc, acct);
+      void invalidateAccounts(qc);
+    },
+  });
+}
+
 export function useSyncAccount() {
   const api = useApi();
   const qc = useQueryClient();
@@ -611,15 +641,16 @@ export function useSyncAccount() {
 }
 
 /**
- * Makes a new SSH key for an account. The answer carries the new key's
- * public half; the list is not fetched again, as it would show the old
- * key until the account controller reads the new one.
+ * Makes a new SSH key for an account; force also while servers wait in the
+ * rescue system. The answer carries the new key's public half; the list is not
+ * fetched again, as it would show the old key until the account controller
+ * reads the new one.
  */
 export function useNewSSHKey() {
   const api = useApi();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (account: HostRef) => api.newSSHKey(account.namespace, account.name),
+    mutationFn: ({ account, force }: { account: HostRef; force: boolean }) => api.newSSHKey(account.namespace, account.name, force),
     onSuccess: (acct) => storeAccount(qc, acct),
   });
 }

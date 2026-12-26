@@ -111,6 +111,9 @@ const (
 	reasonWrongCode     = "wrong_code"
 	reasonCodeUsed      = "code_used"
 	reasonWrongRecovery = "wrong_recovery_code"
+	// reasonTicket: the ticket for a new app does not fit the session, or its
+	// time is over (auth.mfa.enrollment.started).
+	reasonTicket = "ticket_invalid"
 )
 
 // maxWriteAttempts bounds the writes of a status or a secret that other
@@ -147,6 +150,9 @@ type Settings struct {
 	HashAlgorithm string
 	// Bootstrap is local.bootstrap.username.
 	Bootstrap string
+	// BuiltIn says that there is no auth.yaml: these are the settings that
+	// meshi has built in (config.BuiltIn).
+	BuiltIn bool
 	// Issuer is the issuer an authenticator app shows: "meshi
 	// (meshi.example.com)".
 	Issuer string
@@ -175,10 +181,19 @@ func SettingsFrom(c *config.Config) Settings {
 		InactiveAfter:     f.Users.InactiveAfter.Duration,
 		HashAlgorithm:     l.Hash.Algorithm,
 		Bootstrap:         l.Bootstrap.Username,
+		BuiltIn:           c.BuiltIn,
 		Issuer:            issuer(f.PublicURL),
 		bindings:          c.Bindings(),
 		providers:         c.ProviderRules(),
 	}
+}
+
+// bootstrapName is what the messages call the setting Bootstrap.
+func (s Settings) bootstrapName() string {
+	if s.BuiltIn {
+		return "the setting that meshi has built in"
+	}
+	return "local.bootstrap.username"
 }
 
 // issuer is the issuer of TOTP authenticators: "meshi", and the host of
@@ -240,6 +255,9 @@ type Options struct {
 	// NameKey keys the hash of unknown user names in the audit log (the
 	// keyring); nil records them as "hmac:unavailable".
 	NameKey audit.NameKey
+	// Alone says that no other process works on these users, so that nobody
+	// is still at one that is half made.
+	Alone bool
 	// Recorder receives the audit events of local users; nil records
 	// nothing.
 	Recorder audit.Recorder
@@ -276,6 +294,7 @@ type Service struct {
 	sleep     func(ctx context.Context, d time.Duration) error
 	minAnswer time.Duration
 	hashOpts  password.Options
+	alone     bool
 
 	settings atomic.Pointer[Settings]
 	hasher   atomic.Pointer[password.Hasher]
@@ -306,6 +325,7 @@ func New(opts Options) (*Service, error) {
 		ns: opts.Namespace, client: opts.Client, api: opts.APIReader, store: opts.Secrets, backend: opts.Backend,
 		sealer: opts.Sealer, throttle: opts.Throttle, bindings: opts.Bindings, rec: opts.Recorder, log: opts.Log,
 		now: opts.Now, sleep: opts.Sleep, minAnswer: opts.MinAnswerTime, hashOpts: opts.Hash,
+		alone:   opts.Alone,
 		changed: make(chan struct{}, 1),
 	}
 	s.cleaned = map[types.UID]string{}
@@ -461,6 +481,11 @@ func errInvalidRequest(msg string) *authz.AuthError {
 // there.
 func errNoUser(name string) *authz.AuthError {
 	return &authz.AuthError{Status: http.StatusNotFound, Code: "not_found", Message: fmt.Sprintf("no user %s", name)}
+}
+
+// errUnfinished: whatever is done to this user goes with them.
+func errUnfinished(name string) *authz.AuthError {
+	return &authz.AuthError{Status: http.StatusConflict, Code: "conflict", Message: fmt.Sprintf("meshi has begun to make %s, its first administrator, and has not finished: it does that within a minute while it runs", name)}
 }
 
 // invalid is the answer of a failed sign-in: it never says which factor
@@ -620,7 +645,7 @@ func (s *Service) writeStatus(ctx context.Context, u *authv1alpha1.MeshiUser, ch
 		if err := change(next); err != nil {
 			return cur, err
 		}
-		next.Status.State = s.stateOf(next, s.now())
+		next.Status.State = s.stateOf(ctx, next, s.now())
 		err := s.client.Status().Update(ctx, next)
 		if err == nil {
 			return next, nil
@@ -641,13 +666,19 @@ func (s *Service) writeStatus(ctx context.Context, u *authv1alpha1.MeshiUser, ch
 
 // stateOf is the state a user's status shows, from its fields: disabled,
 // inactive, locked, without credentials, with a temporary password, or
-// active.
-func (s *Service) stateOf(u *authv1alpha1.MeshiUser, now time.Time) authv1alpha1.UserState {
-	set := s.Settings()
-	switch {
-	case u.Spec.Disabled:
+// active. When nobody can tell whether the user is inactive, it stays what
+// it was.
+func (s *Service) stateOf(ctx context.Context, u *authv1alpha1.MeshiUser, now time.Time) authv1alpha1.UserState {
+	if u.Spec.Disabled {
 		return authv1alpha1.UserDisabled
-	case Inactive(u, set.InactiveAfter, now):
+	}
+	inactive, err := s.inactive(ctx, u, now)
+	if err != nil {
+		s.log.Error(err, "meshi cannot tell now whether a user is inactive", "user", u.Name)
+		inactive = u.Status.State == authv1alpha1.UserInactive
+	}
+	switch {
+	case inactive:
 		return authv1alpha1.UserInactive
 	case u.Spec.Type != authv1alpha1.UserLocal:
 		return authv1alpha1.UserActive
@@ -696,11 +727,16 @@ func mustChange(u *authv1alpha1.MeshiUser, maxAge time.Duration, now time.Time) 
 
 // refuseState refuses a disabled or inactive user, once every factor the
 // user has was right.
-func (s *Service) refuseState(u *authv1alpha1.MeshiUser, set Settings, now time.Time) error {
-	switch {
-	case u.Spec.Disabled:
+func (s *Service) refuseState(ctx context.Context, u *authv1alpha1.MeshiUser, now time.Time) error {
+	if u.Spec.Disabled {
 		return errDisabled
-	case Inactive(u, set.InactiveAfter, now):
+	}
+	inactive, err := s.inactive(ctx, u, now)
+	switch {
+	case err != nil:
+		s.log.Error(err, "meshi cannot tell now whether a user is inactive", "user", u.Name)
+		return errWriteFailed
+	case inactive:
 		return errInactive
 	}
 	return nil
@@ -832,6 +868,8 @@ func (s *Service) adminUser(ctx context.Context, name string, localOnly bool) (*
 		return nil, errNoUser(name)
 	case localOnly && u.Spec.Type != authv1alpha1.UserLocal:
 		return nil, errInvalidRequest(fmt.Sprintf("%s is a provider user: its credentials are the provider's", name))
+	case unfinished(u):
+		return nil, errUnfinished(name)
 	}
 	return u, nil
 }

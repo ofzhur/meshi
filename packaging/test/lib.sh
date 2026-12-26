@@ -35,7 +35,7 @@ if command -v apt-get >/dev/null; then
 	format=deb licences=/usr/share/doc/meshi
 	export DEBIAN_FRONTEND=noninteractive
 	put_in() { apt-get install -y -q "$1"; }
-	put_back() { apt-get install -y -q --allow-downgrades "$1"; }
+	put_back() { apt-get install -y -q --allow-downgrades "$@"; }
 	take_out() { apt-get remove -y -q meshi; }
 	before() { dpkg --compare-versions "$1" lt "$2"; }
 else
@@ -111,7 +111,7 @@ system_user() {
 # first_install: the last lines say what to do next.
 first_install() {
 	put_in "$old" >/root/out 2>&1 || { cat /root/out; return 1; }
-	for line in "sudo systemctl enable --now meshi" "sudo meshi token show admin" "http://127.0.0.1:8080"; do
+	for line in "sudo systemctl enable --now meshi" "sudo meshi user initial-password" "http://127.0.0.1:8080" "sudo meshi token rotate admin"; do
 		grep -F "$line" /root/out || { cat /root/out; return 1; }
 	done
 }
@@ -119,6 +119,9 @@ first_install() {
 version() { [ "$(meshi version)" = "$1" ] || { meshi version; return 1; }; }
 
 ready() { curl -fsS -m 5 -o /dev/null http://127.0.0.1:8081/readyz; }
+
+# ready_for_all: the port of the UI says it too, to whoever asks.
+ready_for_all() { [ "$(curl -fsS -m 5 http://127.0.0.1:8080/readyz)" = ok ]; }
 
 # the_ui: its page, and a script that this loads.
 the_ui() {
@@ -128,6 +131,37 @@ the_ui() {
 	size=$(curl -fsS -m 20 "http://127.0.0.1:8080/$script" | wc -c)
 	[ "$size" -gt 10000 ] || { echo "$script has $size bytes"; return 1; }
 }
+
+# signs_in STEPS signs admin in as a browser on this machine does, and the
+# sign-in has these steps after the password. The administrator's rights are
+# there after it. The first time it reads the one-time password.
+own="sentence 1 of the test"
+signs_in() {
+	/pkg/signin -state /root/admin.json -own "$own" -get /api/v1/users >/root/out 2>&1 &&
+		[ "$(head -n 1 /root/out)" = "steps: $1" ] && grep -q '"name":"admin".*"role":"user-admin"' /root/out || { cat /root/out; return 1; }
+}
+signs_in_first() { sudo meshi user initial-password >/root/first-password && signs_in "$1" </root/first-password; }
+
+no_tokens() { [ ! -e /var/lib/meshi/tokens ] || { ls -l /var/lib/meshi/tokens; return 1; }; }
+
+# no_secret: the first password, the app's secret and the person's password
+# are not in what meshi has written so far.
+no_secret() {
+	[ -s /root/first-password ] && [ -s /root/admin.json ] || { echo "there is nothing to look for"; return 1; }
+	seed=$(sed -n 's/.*"seed":"\([A-Z2-7]*\)".*/\1/p' /root/admin.json)
+	[ ${#seed} -ge 32 ] || { echo "the app has no secret"; return 1; }
+	for secret in "$(cat /root/first-password)" "$own" "$seed"; do
+		! "$@" 2>&1 | grep -qF -- "$secret" || { echo "a secret is in the log"; return 1; }
+	done
+}
+
+# token_for_scripts: with people, meshi has none before somebody asks for it.
+token_for_scripts() {
+	refused "People sign in with accounts of their own here" meshi token show admin || return 1
+	refused "'meshi token rotate admin' makes a token" meshi token show admin || return 1
+	says "without a password and a second factor" meshi token rotate admin && [ ! -e /var/lib/meshi/tokens/viewer ]
+}
+has_access() { api GET info >/dev/null 2>&1; }
 
 # api METHOD PATH [BODY]
 api() {

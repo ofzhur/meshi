@@ -54,6 +54,23 @@ func (way ownWay) step() string {
 	return v1alpha1.StepEnterProviderRescue
 }
 
+// began is the first step of that operation on the way there.
+func (way ownWay) began() string {
+	if way == ownAcquire {
+		return v1alpha1.StepArmRescue
+	}
+	return way.step()
+}
+
+// restart is what a message calls what brought the server there: an
+// acquire-rescue starts one that is off by then.
+func (way ownWay) restart() string {
+	if way == ownAcquire {
+		return "start"
+	}
+	return "reset"
+}
+
 // ownSetup is a server whose firmware starts its disks although the rescue
 // system is armed.
 type ownSetup struct {
@@ -63,6 +80,16 @@ type ownSetup struct {
 	// recorded: a login saw the host key of its system. refuses: that system
 	// does not let the account's key in.
 	recorded, refuses bool
+}
+
+// asked is how often the provider is asked to restart or switch the server on the
+// way there: one that is on is shut down first by an acquire-rescue. (An install
+// that keeps the data has the server's own system do that.)
+func (o ownSetup) asked() int {
+	if o.way == ownAcquire && !o.off {
+		return 2
+	}
+	return 1
 }
 
 func (o ownSetup) String() string {
@@ -109,7 +136,7 @@ func (s *testSuite) ownHost(t *testing.T, o ownSetup) (d *rescueHost, ask func()
 // again: says is what that system says of itself, "" where its host key told.
 func ownText(o ownSetup, says string) string {
 	text := "node-1 started from its own disks again, not into the rescue system"
-	if !o.off {
+	if !o.off && o.way != ownAcquire {
 		text += ", or the reset did not restart it"
 	}
 	text += ": " + says
@@ -139,8 +166,11 @@ func (d *rescueHost) expectOwn(o ownSetup, before *v1alpha1.MeshiHost, disks *um
 	d.t.Helper()
 	d.expectOld(false, disks)
 	want := []string{"arm", "reset", "disarm"}
-	if o.off && o.typ == robotType {
-		// Robot switches a server on with its power button
+	switch {
+	case o.way == ownAcquire && !o.off:
+		want = []string{"arm", "power-off", "power-on", "disarm"}
+	case o.way == ownAcquire, o.off && o.typ == robotType:
+		// (Robot switches a server on with its power button)
 		want[1] = "power-on"
 	}
 	if o.way == ownKeep && !o.off {
@@ -148,7 +178,7 @@ func (d *rescueHost) expectOwn(o ownSetup, before *v1alpha1.MeshiHost, disks *um
 	}
 	d.expectEffects(want...)
 	d.mu.Lock()
-	if len(d.restarted) != 1 {
+	if len(d.restarted) != o.asked() {
 		d.t.Errorf("the provider was asked to restart or switch the server: %q", d.restarted)
 	}
 	d.mu.Unlock()
@@ -251,7 +281,7 @@ func testOwnSystem(t *testing.T, s *testSuite, o ownSetup) {
 	want, note := "", ""
 	switch {
 	case !told:
-		want, note = o.way.step()+" of "+d.action+" failed: the rescue system did not let meshi in within 15m0s of the server's reset: ", mayRun
+		want, note = o.way.step()+" of "+d.action+" failed: the rescue system did not let meshi in within 15m0s of the server's "+o.way.restart()+": ", mayRun
 	case o.off && !o.recorded:
 		want, note = ownText(o, d.ownSays()), stillRuns
 	default:
@@ -314,7 +344,7 @@ func testOwnSystemRestarts(t *testing.T, s *testSuite, o ownSetup) {
 	if writes < 8 || len(effects) < 3 {
 		t.Fatalf("%d writes, side effects %q: nothing to stop at", writes, effects)
 	}
-	first := slices.Index(d.writeSteps, o.way.step()) + 1
+	first := slices.Index(d.writeSteps, o.way.began()) + 1
 	check := func(t *testing.T, d *rescueHost, ask func() v1alpha1.OperationRequest) {
 		t.Helper()
 		disks := d.srv.Disks()
@@ -345,11 +375,12 @@ func testOwnSystemRestarts(t *testing.T, s *testSuite, o ownSetup) {
 			}
 		}
 		// the reset into the rescue system is the only one that its own system
-		// sees; one that keeps the data shut it down before
+		// sees, or the request to shut down; one that keeps the data shut it down
+		// before
 		if want := map[bool]int{true: 1}[!o.off && o.way != ownKeep]; own > want {
 			t.Errorf("the server's own system was restarted or switched off: %q", d.restarted)
 		}
-		if strings.Contains(op.Message, startedOwn) && len(d.restarted) > 1 {
+		if strings.Contains(op.Message, startedOwn) && len(d.restarted) > o.asked() {
 			t.Errorf("the provider was asked for %q; the message says %s", d.restarted, op.Message)
 		}
 	}
@@ -367,6 +398,12 @@ func testOwnSystemRestarts(t *testing.T, s *testSuite, o ownSetup) {
 		t.Run("at "+stop, func(t *testing.T) {
 			d, ask := s.ownHost(t, o)
 			d.stopEffect = stop
+			if e == "shutdown" {
+				// on a slow machine it would be down before the next host
+				// controller looks, which cannot tell that from a way there
+				// that is gone, and rightly leaves the server as it is
+				d.downOnceSeen()
+			}
 			check(t, d, ask)
 		})
 	}
@@ -477,7 +514,7 @@ func TestOwnSystemThenRescue(t *testing.T) {
 					silent.Store(true)
 					start := d.clock.Now()
 					h := d.run("")
-					note := map[bool]string{false: "the server may be shut down: look at it at its provider, and reset it there if nothing runs", true: mayRun}[off]
+					note := map[bool]string{false: leftText(leftSilent), true: mayRun}[off]
 					d.expectFailed(h, note)
 					if took := d.clock.Now().Sub(start); took < backLimit || took > backLimit+time.Minute {
 						t.Errorf("ended after %s", took)
@@ -501,6 +538,7 @@ func (d *rescueHost) ownRecord() {
 			d.t.Fatal(err)
 		}
 		delete(cp, "asked")
+		delete(cp, "shut")
 		rescue := cp["rescue"].(map[string]any)
 		rescue["host_keys"] = map[string]any{"rescue": own}
 		// Hetzner Cloud reports no host key
@@ -565,14 +603,18 @@ func TestOwnSystemOldRecord(t *testing.T) {
 					if len(d.restarted) > 0 || len(d.commands) > 0 || len(d.srv.Entries()) > 0 {
 						t.Errorf("the provider was asked for %q; on the server ran %q, entries %q", d.restarted, d.commands, d.srv.Entries())
 					}
-					note := map[bool]string{true: stillRuns}[off]
+					note, says := map[bool]string{true: stillRuns}[off], ownText(o, d.ownSays())
+					if o.way == ownAcquire && !off {
+						// (that meshi shut nothing down, and reset the server)
+						says = strings.Replace(says, "rescue system: ", "rescue system, or the reset did not restart it: ", 1)
+					}
 					switch {
 					case tc.step == v1alpha1.StepBootBack && !cancel:
 						if op.State != v1alpha1.OperationSucceeded || off && !strings.HasSuffix(op.Message, "; "+stillRuns) {
 							t.Errorf("ended %s: %s", op.State, op.Message)
 						}
 						return
-					case !cancel && !strings.HasPrefix(op.Message, ownText(o, d.ownSays())+"; cleanup: done"):
+					case !cancel && !strings.HasPrefix(op.Message, says+"; cleanup: done"):
 						t.Errorf("ended %s: %s", op.State, op.Message)
 					}
 					d.expectFailed(h, note)
@@ -1010,7 +1052,7 @@ func TestOwnSystemStranger(t *testing.T) {
 						t.Errorf("ended %s: %s\nwant %s", op.State, op.Message, want)
 					}
 				} else {
-					if want := o.way.step() + " of " + d.action + " failed: the rescue system did not let meshi in within 15m0s of the server's reset: "; !strings.HasPrefix(op.Message, want) {
+					if want := o.way.step() + " of " + d.action + " failed: the rescue system did not let meshi in within 15m0s of the server's " + o.way.restart() + ": "; !strings.HasPrefix(op.Message, want) {
 						t.Errorf("ended %s: %s\nwant %s", op.State, op.Message, want)
 					}
 					d.expectFailed(h, map[bool]string{false: inAnotherSystem, true: mayRun}[o.off])
@@ -1022,7 +1064,7 @@ func TestOwnSystemStranger(t *testing.T) {
 				d.expectNotHeld(h)
 				d.mu.Lock()
 				defer d.mu.Unlock()
-				if len(d.restarted) != 1 || len(d.commands) > 0 || len(d.srv.Entries()) > 0 {
+				if len(d.restarted) != o.asked() || len(d.commands) > 0 || len(d.srv.Entries()) > 0 {
 					t.Errorf("the provider was asked for %q; on the server ran %q, entries %q", d.restarted, d.commands, d.srv.Entries())
 				}
 			})
@@ -1088,10 +1130,10 @@ func TestOwnSystemUnseen(t *testing.T) {
 				}
 				now.Store(&tc.always)
 				if tc.always == silent {
-					d.until("a request to the provider", func(*v1alpha1.MeshiHost) bool { return len(d.restarted) > 1 })
+					d.until("a request to the provider", func(*v1alpha1.MeshiHost) bool { return len(d.restarted) > o.asked() })
 				} else {
 					d.expectFailed(d.run(""), map[bool]string{false: inAnotherSystem, true: mayRun}[o.off])
-					if len(d.restarted) != 1 {
+					if len(d.restarted) != o.asked() {
 						t.Errorf("the provider was asked for %q", d.restarted)
 					}
 					d.expectOld(false, disks)
@@ -1108,8 +1150,9 @@ func TestOwnSystemUnseen(t *testing.T) {
 // memory; then it hangs, and shows no host key any more. The server is reset
 // back to its disks once the reset into the rescue system is backLimit ago; one
 // that was off before is switched off at once. One that answers nothing at all
-// may restart: it is reset once that has lasted for backLimit, and one that was
-// off is asked to shut down first.
+// may have restarted. Once that has lasted for backLimit an install resets it; an
+// acquire-rescue asks it to shut down, and starts it. One that was off is asked to
+// shut down by both.
 func TestRescueHangs(t *testing.T) {
 	s := needSuite(t)
 	for i, how := range []struct {
@@ -1140,7 +1183,7 @@ func TestRescueHangs(t *testing.T) {
 							switch {
 							case noWay.Load():
 								return nil, dialError(network, syscall.ENETUNREACH)
-							case !hangs.Load() || len(d.restarted) > 1:
+							case !hangs.Load() || len(d.restarted) > o.asked():
 								return way(ctx, network, addr)
 							case how.err != nil:
 								return nil, dialError(network, how.err)
@@ -1165,7 +1208,7 @@ func TestRescueHangs(t *testing.T) {
 						d.clock.Add(d.once().RequeueAfter)
 						noWay.Store(false)
 					}
-					if len(d.restarted) != 1 {
+					if len(d.restarted) != o.asked() {
 						t.Errorf("the provider was asked for %q too early", d.restarted)
 					}
 					silence := d.clock.Now()
@@ -1183,7 +1226,11 @@ func TestRescueHangs(t *testing.T) {
 					if took > want {
 						t.Errorf("it took %s", took)
 					}
-					if op := h.Status.LastOperation; strings.Contains(op.Message, "look at it") || len(d.restarted) != 2 {
+					asked := o.asked() + 1
+					if silent && !off && tc.way == ownAcquire {
+						asked++
+					}
+					if op := h.Status.LastOperation; strings.Contains(op.Message, "look at it") || len(d.restarted) != asked {
 						t.Errorf("ended %s: %s; the provider was asked for %q", op.State, op.Message, d.restarted)
 					}
 					d.expectOld(off, disks)
@@ -1241,13 +1288,13 @@ func TestRescueNoWay(t *testing.T) {
 					}
 					d.clock.Add(next)
 				}
-				if len(d.restarted) != 1 {
+				if len(d.restarted) != o.asked() {
 					t.Errorf("the provider was asked for %q while meshi had no way there", d.restarted)
 				}
 				noWay.Store(false)
-				h, want := d.run(""), 2
+				h, want := d.run(""), o.asked()+1
 				if restarted {
-					want = 1
+					want--
 				}
 				if op := h.Status.LastOperation; strings.Contains(op.Message, "look at it") || len(d.restarted) != want {
 					t.Errorf("ended %s: %s; the provider was asked for %q", op.State, op.Message, d.restarted)
@@ -1404,8 +1451,9 @@ func TestOwnSystemAfterRescue(t *testing.T) {
 // TestBackLate: a server answers nothing after the reset into the rescue system,
 // or refuses connections, and the operation is cancelled. meshi's workers are
 // busy with other hosts, so that each look comes later than it was asked for. One
-// that answers nothing is reset back to its disks all the same, and one that
-// refuses connections is left, within the time that a cleanup has.
+// that answers nothing is reset back to its disks all the same, or shut down and
+// started for an acquire-rescue, and one that refuses connections is left, within
+// the time that a cleanup has.
 func TestBackLate(t *testing.T) {
 	s := needSuite(t)
 	for _, late := range []time.Duration{time.Minute, 3 * time.Minute} {
@@ -1418,7 +1466,7 @@ func TestBackLate(t *testing.T) {
 					d.srv.Configure(func(o *installtest.Options) { o.RescueDoesNotStart = false })
 					d.through(func(way dialer) dialer {
 						return func(ctx context.Context, network, addr string) (net.Conn, error) {
-							if d.srv.Count("reset") == 1 {
+							if d.srv.Count("reset")+d.srv.Count("power-on") == 1 {
 								return nil, dialError(network, looks)
 							}
 							return way(ctx, network, addr)
@@ -1429,7 +1477,11 @@ func TestBackLate(t *testing.T) {
 					d.resetInto()
 					d.withdraw()
 					start := d.clock.Now()
-					h := d.until("", func(*v1alpha1.MeshiHost) bool { d.clock.Add(late); return false })
+					h := d.until("", func(*v1alpha1.MeshiHost) bool {
+						d.awaitBoot()
+						d.clock.Add(late)
+						return false
+					})
 					took := d.clock.Now().Sub(start)
 					d.expectNotHeld(h)
 					if took >= CleanupTimeout {
@@ -1440,7 +1492,7 @@ func TestBackLate(t *testing.T) {
 						d.expectServer(installtest.SystemRescue)
 						return
 					}
-					d.expectFailed(h, "")
+					d.expectFailed(h, map[bool]string{true: leftText(leftUp)}[way == ownAcquire])
 					d.expectOld(false, disks)
 				})
 			}
@@ -1462,7 +1514,7 @@ func TestFewConnections(t *testing.T) {
 			var dials atomic.Int32
 			d.through(func(way dialer) dialer {
 				return func(ctx context.Context, network, addr string) (net.Conn, error) {
-					if d.srv.Count("reset") == 0 {
+					if d.srv.Count("power-on") == 0 {
 						return way(ctx, network, addr)
 					}
 					dials.Add(1)
@@ -1617,16 +1669,16 @@ func TestRescueBackNotTaken(t *testing.T) {
 		changed bool
 		asked   int
 	}{
-		{"the provider reported its host keys", robotType, false, 3},
-		{"the provider reported no host key", cloudType, false, 2},
-		{"another key", cloudType, true, 1},
+		{"the provider reported its host keys", robotType, false, 4},
+		{"the provider reported no host key", cloudType, false, 3},
+		{"another key", cloudType, true, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			d, _ := s.ownHost(t, ownSetup{way: ownAcquire, typ: tc.typ})
 			d.srv.Configure(func(o *installtest.Options) { o.RescueDoesNotStart = false })
 			disks := d.srv.Disks()
-			d.stopEffect, d.atEffect = "reset 1", d.withdraw
+			d.stopEffect, d.atEffect = "power-on 1", d.withdraw
 			d.request(false)
 			d.until("the cleanup", func(h *v1alpha1.MeshiHost) bool { return h.Status.LastOperation.Cleanup != nil })
 			d.srv.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = true })
@@ -1635,7 +1687,7 @@ func TestRescueBackNotTaken(t *testing.T) {
 			}
 			start := d.clock.Now()
 			if tc.typ == robotType {
-				d.until("the reset back", func(*v1alpha1.MeshiHost) bool { return d.srv.Count("reset") > 1 })
+				d.until("the reset back", func(*v1alpha1.MeshiHost) bool { return d.srv.Count("reset") > 0 })
 				d.srv.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = false })
 			}
 			h := d.run("")

@@ -7,6 +7,7 @@ package apiserver
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/auth/config"
 )
 
 func TestStartServesAndShutsDown(t *testing.T) {
@@ -30,8 +32,11 @@ func TestStartServesAndShutsDown(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	if srv.Listening() {
+		t.Error("it listens before Start")
+	}
 	go func() { done <- srv.Start(ctx) }()
-	waitFor(t, func() bool { return srv.Addr() != nil })
+	waitFor(t, srv.Listening)
 	base := "http://" + srv.Addr().String()
 
 	resp, err := http.Get(base + "/healthz")
@@ -68,6 +73,57 @@ func TestStartServesAndShutsDown(t *testing.T) {
 	}
 	if _, err := http.Get(base + "/healthz"); err == nil {
 		t.Error("the server still answers after shutdown")
+	}
+	if srv.Listening() {
+		t.Error("it says that it listens after shutdown")
+	}
+}
+
+// TestReady: /readyz says yes or no to anybody, and nothing else. The
+// cause, the names of checks and what else somebody may ask for are not in
+// it, and a no is no line in the log for each time.
+func TestReady(t *testing.T) {
+	var cause error
+	asked := 0
+	e := newEnvWith(t, envConfig{opts: func(o *Options) {
+		o.AllowedHosts = []string{"meshi.example.com"}
+		o.Ready = func() error {
+			asked++
+			return cause
+		}
+	}})
+	e.audit.Reset() // the tokens that it has read
+	ask := func(method, target string, status int, body string) {
+		t.Helper()
+		r := newRequest(t, method, target, "")
+		r.Host = "192.0.2.10:8080" // a load balancer asks by address
+		r.Header.Set("Authorization", "Bearer not-a-token")
+		rec := serve(e, r)
+		if rec.Code != status || rec.Body.String() != body {
+			t.Errorf("%s %s: %d %q, want %d %q", method, target, rec.Code, rec.Body.String(), status, body)
+		}
+		if h := rec.Header(); h.Get("Cache-Control") != "no-store" || h.Get("Content-Type") != "text/plain; charset=utf-8" {
+			t.Errorf("%s %s: %v", method, target, h)
+		}
+		checkSecurityHeaders(t, rec.Header())
+	}
+	ask(http.MethodGet, "/readyz", http.StatusOK, "ok")
+	cause = errors.New("database: /srv/meshi/meshi.db: disk I/O error")
+	for range 5 {
+		ask(http.MethodGet, "/readyz", http.StatusServiceUnavailable, "not ready")
+	}
+	ask(http.MethodGet, "/readyz?verbose&exclude=database", http.StatusServiceUnavailable, "not ready")
+	ask(http.MethodGet, "/healthz", http.StatusOK, "ok")
+	if asked != 7 {
+		t.Errorf("readiness was asked %d times, want 7: /healthz has nothing to do with it", asked)
+	}
+	for _, line := range e.logs.all() {
+		if strings.Contains(line, "/readyz") && !strings.Contains(line, `"level"=1`) {
+			t.Errorf("the log has %s", line)
+		}
+	}
+	if n := len(e.audit.Events()); n != 0 {
+		t.Errorf("the audit log has %d events: %+v", n, e.audit.Events())
 	}
 }
 
@@ -155,6 +211,22 @@ func TestPipelineHostCheckOff(t *testing.T) {
 	}
 	if !warned {
 		t.Error("no WARNING that the Host check is off while publicURL is set")
+	}
+}
+
+// With the settings that meshi has built in, people sign in at the names of
+// this machine only, so nothing warns that the check is off.
+func TestPipelineHostCheckOffBuiltIn(t *testing.T) {
+	c, err := config.BuiltIn("http://127.0.0.1:8080", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnvWith(t, envConfig{opts: func(o *Options) { o.AuthConfig = &testConfig{conf: c} }})
+	expectStatus(t, serve(e, hostRequest("127.0.0.1:18080", "/api/v1/info")), http.StatusOK)
+	for _, l := range e.logs.all() {
+		if strings.Contains(l, "WARNING") {
+			t.Errorf("a line warns: %s", l)
+		}
 	}
 }
 

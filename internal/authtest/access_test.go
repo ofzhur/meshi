@@ -23,6 +23,7 @@ import (
 	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
+	"github.com/ofzhur/meshi/internal/auth/httpauth"
 	"github.com/ofzhur/meshi/internal/auth/idp/oidctest"
 	"github.com/ofzhur/meshi/internal/auth/session"
 	"github.com/ofzhur/meshi/internal/auth/session/ulid"
@@ -71,6 +72,7 @@ func (b *browser) stream(r *replica) (<-chan streamed, func()) {
 	for _, ck := range b.jar.Cookies(req.URL) {
 		req.AddCookie(ck)
 	}
+	req.Header.Set(httpauth.PageHeader, b.pageValue())
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		cancel()
@@ -431,6 +433,12 @@ func TestAccess(t *testing.T) {
 	thief := in.browser("copied record")
 	thief.setCookie(session.SessionCookie, "v1."+copyName+rootCookie[strings.LastIndexByte(rootCookie, '.'):])
 	eventually(t, "the copied record refused", 10*time.Second, func() error { return thief.refused(r, "invalid_session") })
+	// The real cookie, as another program of the machine may get it: it
+	// opens nothing without the value of the admin's page.
+	thief.setCookie(session.SessionCookie, rootCookie)
+	if err := thief.refused(r, "page_value_required"); err != nil {
+		t.Error(err)
+	}
 	if err := root.works(r); err != nil {
 		t.Errorf("the admin's own session: %v", err)
 	}

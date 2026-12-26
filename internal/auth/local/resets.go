@@ -72,7 +72,7 @@ func (e *PolicyError) Unwrap() error { return &e.AuthError }
 // temporary password is not kept in it, and may not be chosen), the hash,
 // and the status. The credential generation goes up, so that every
 // session of the user ends. A temporary password's reset secret, and the
-// bootstrap secret of the bootstrap user, go.
+// bootstrap secret of a user meshi made, go.
 func (s *Service) setPassword(ctx context.Context, set Settings, u *authv1alpha1.MeshiUser, c *credentials, newPassword string, actor audit.Actor, origin token.Origin, stale error) (*authv1alpha1.MeshiUser, *credentials, error) {
 	h := s.Hasher()
 	wasTemporary := temporary(u)
@@ -137,7 +137,7 @@ func (s *Service) setPassword(ctx context.Context, set Settings, u *authv1alpha1
 	}
 	if wasTemporary {
 		s.dropResetSecret(ctx, done)
-		if s.isBootstrapUser(done, set) {
+		if madeByMeshi(done) {
 			s.consumeBootstrap(ctx, done)
 		}
 	}
@@ -201,6 +201,8 @@ type TemporaryPassword struct {
 	ExpiresAt time.Time
 	// User is the user as written.
 	User *authv1alpha1.MeshiUser
+	// Reactivated says that the user was inactive, and is no more.
+	Reactivated bool
 }
 
 // temporaryCredentials sets a new temporary password in u's credentials,
@@ -263,12 +265,27 @@ func (s *Service) credentialError(ctx context.Context, err error, u *authv1alpha
 
 // checkReset applies the rules of a reset of someone else's credentials:
 // not of oneself, and only of users whose bindings give nothing the
-// caller lacks.
+// caller lacks, nor would give it in the release before.
 func (s *Service) checkReset(caller *authz.Principal, u *authv1alpha1.MeshiUser) error {
 	if s.bindings == nil {
 		return errors.New("local: no role bindings are configured")
 	}
-	return s.bindings.Snapshot().CheckCredentialReset(caller, u, s.now())
+	if err := s.bindings.Snapshot().CheckCredentialReset(caller, u, s.now()); err != nil {
+		return err
+	}
+	if !s.isBootstrapUser(u, s.Settings()) {
+		return nil
+	}
+	// v0.1.0-rc.5 gives this user every role of a first administrator for as
+	// long as the file names them, also one that was taken away since: as a
+	// replica during an update, or after going back. So whoever lacks one of
+	// them does not get into the account.
+	for _, b := range administratorBindings {
+		if err := authz.CheckCovers(caller, authz.FixedGrants(b.role)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ResetInput is a user-admin's reset of someone else's credentials:
@@ -309,20 +326,33 @@ func (s *Service) ResetPassword(ctx context.Context, in ResetInput) (*TemporaryP
 	if err := s.checkReset(in.Caller, u); err != nil {
 		return nil, err
 	}
-	return s.giveTemporary(ctx, set, u, in.ResetMFA, reason, audit.ActorOf(in.Caller), in.Origin)
+	return s.giveTemporary(ctx, set, u, temporaryGrant{mfa: in.ResetMFA, reason: reason, actor: audit.ActorOf(in.Caller), origin: in.Origin})
 }
 
-// giveTemporary gives u a temporary password, and with mfa takes the TOTP
-// authenticator and the recovery codes away. actor is who asked for it,
-// and may.
-func (s *Service) giveTemporary(ctx context.Context, set Settings, u *authv1alpha1.MeshiUser, mfa bool, reason string, actor audit.Actor, origin token.Origin) (*TemporaryPassword, error) {
-	temp, err := s.temporaryCredentials(ctx, set, u, mfa)
+// temporaryGrant is a temporary password to give.
+type temporaryGrant struct {
+	// mfa takes the TOTP authenticator and the recovery codes away.
+	mfa bool
+	// wake lets an inactive user sign in again: only for whoever runs
+	// meshi. A user-admin reactivates a user on their own.
+	wake   bool
+	reason string
+	// actor is who asked for it, and may.
+	actor  audit.Actor
+	origin token.Origin
+}
+
+// giveTemporary gives u a temporary password.
+func (s *Service) giveTemporary(ctx context.Context, set Settings, u *authv1alpha1.MeshiUser, g temporaryGrant) (*TemporaryPassword, error) {
+	temp, err := s.temporaryCredentials(ctx, set, u, g.mfa)
 	if err != nil {
-		return nil, s.credentialError(ctx, err, u, origin)
+		return nil, s.credentialError(ctx, err, u, g.origin)
 	}
 	now := s.now()
+	woke := false
 	done, err := s.writeStatus(ctx, u, func(n *authv1alpha1.MeshiUser) error {
-		temporaryStatus(n, now, set.TemporaryLifetime, mfa)
+		woke = g.wake && s.wakeForReset(ctx, n, now)
+		temporaryStatus(n, now, set.TemporaryLifetime, g.mfa)
 		return nil
 	})
 	switch {
@@ -333,70 +363,57 @@ func (s *Service) giveTemporary(ctx context.Context, set Settings, u *authv1alph
 		return nil, errWriteFailed
 	}
 	s.dropResetSecret(ctx, done)
-	s.record(ctx, audit.Event{
-		Event: audit.PasswordReset, Outcome: audit.Success, Actor: actor,
-		Source: origin.Source(), RequestID: origin.RequestID, Target: s.userTarget(done.Name),
-		Reason: reason, Details: map[string]string{"mfa": strconv.FormatBool(mfa)},
-	})
-	if mfa {
-		s.record(ctx, audit.Event{
-			Event: audit.MFAReset, Outcome: audit.Success, Actor: actor,
-			Source: origin.Source(), RequestID: origin.RequestID, Target: s.userTarget(done.Name),
-			Reason: reason,
-		})
-	}
-	tp := &TemporaryPassword{Password: temp, User: done}
+	s.recordReset(ctx, done, g, woke, nil)
+	tp := &TemporaryPassword{Password: temp, User: done, Reactivated: woke}
 	if p := done.Status.Password; p != nil && p.ExpiresAt != nil {
 		tp.ExpiresAt = p.ExpiresAt.Time
 	}
 	return tp, nil
 }
 
-// ResetMFA removes a local user's TOTP authenticator and recovery codes:
-// the next sign-in enrols a new one when MFA is required. The credential
-// generation goes up and every session of the user ends.
-func (s *Service) ResetMFA(ctx context.Context, in ResetInput) (*authv1alpha1.MeshiUser, error) {
-	if !s.Settings().Enabled {
-		return nil, errLocalOff
-	}
-	if err := requireManager(in.Caller); err != nil {
-		return nil, err
-	}
-	reason, err := requireReason(in.Reason)
+// wakeForReset is wake for a reset, whose password is written already:
+// what cannot be told now does not stop it.
+func (s *Service) wakeForReset(ctx context.Context, n *authv1alpha1.MeshiUser, now time.Time) bool {
+	was, err := s.wake(ctx, n, now)
 	if err != nil {
-		return nil, err
+		s.log.Error(err, "meshi cannot tell now whether a user is inactive", "user", n.Name)
 	}
-	u, err := s.adminUser(ctx, in.Name, true)
-	if err != nil {
-		return nil, err
+	return was
+}
+
+// recordReset records what a reset of u did: the password, the second
+// factor, and the end of the inactivity.
+func (s *Service) recordReset(ctx context.Context, u *authv1alpha1.MeshiUser, g temporaryGrant, woke bool, details map[string]string) {
+	event := func(name string, more map[string]string) {
+		d := maps.Clone(details)
+		for k, v := range more {
+			if d == nil {
+				d = map[string]string{}
+			}
+			d[k] = v
+		}
+		s.record(ctx, audit.Event{
+			Event: name, Outcome: audit.Success, Actor: g.actor,
+			Source: g.origin.Source(), RequestID: g.origin.RequestID, Target: s.userTarget(u.Name),
+			Reason: g.reason, Details: d,
+		})
 	}
-	if err := s.checkReset(in.Caller, u); err != nil {
-		return nil, err
+	event(audit.PasswordReset, map[string]string{"mfa": strconv.FormatBool(g.mfa)})
+	if g.mfa {
+		event(audit.MFAReset, nil)
 	}
-	if _, err := s.changeCredentials(ctx, u, func(data map[string][]byte) {
-		delete(data, totp.Key)
-		delete(data, recovery.Key)
-	}); err != nil {
-		return nil, s.credentialError(ctx, err, u, in.Origin)
+	if woke {
+		event(audit.UserReactivated, nil)
 	}
-	done, err := s.writeStatus(ctx, u, func(n *authv1alpha1.MeshiUser) error {
-		n.Status.CredentialGeneration++
-		n.Status.MFA = nil
-		return nil
-	})
-	switch {
-	case errors.Is(err, errUserChanged):
-		return nil, errNoUser(in.Name)
-	case err != nil:
-		s.log.Error(err, "the MFA of a local user is removed, but not from its status; reset it again", "user", u.Name)
-		return nil, errWriteFailed
-	}
-	s.record(ctx, audit.Event{
-		Event: audit.MFAReset, Outcome: audit.Success, Actor: audit.ActorOf(in.Caller),
-		Source: in.Origin.Source(), RequestID: in.Origin.RequestID, Target: s.userTarget(done.Name),
-		Reason: reason,
-	})
-	return done, nil
+}
+
+// ResetMFA removes a local user's TOTP authenticator and recovery codes, and
+// gives a temporary password with it: whoever knows the password the user
+// had could else sign in with it alone and set up an app of their own. The
+// credential generation goes up and every session of the user ends.
+func (s *Service) ResetMFA(ctx context.Context, in ResetInput) (*TemporaryPassword, error) {
+	in.ResetMFA = true
+	return s.ResetPassword(ctx, in)
 }
 
 // NewUserInput is a user-admin's new local user: POST /api/v1/users.
@@ -474,8 +491,10 @@ func (s *Service) CreateUser(ctx context.Context, in NewUserInput) (*TemporaryPa
 // finalizer then destroys what was written of its credentials. It marks
 // the user with controllers.AnnotationDeletedBy (by, the principal that
 // asked for the user) first, so the deletion is not taken for one made
-// with kubectl.
+// with kubectl. It does so also when ctx has ended: that may be why.
 func (s *Service) abandon(ctx context.Context, u *authv1alpha1.MeshiUser, by string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bootstrapWriteTime)
+	defer cancel()
 	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
 		"annotations": map[string]string{controllers.AnnotationDeletedBy: audit.Truncate(by, 253)},
 	}})
@@ -533,7 +552,8 @@ func (s *Service) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result,
 }
 
 // finalize destroys a deleted local user's credentials and the secret of
-// an annotation reset, then removes the finalizer.
+// an annotation reset, deletes the role bindings meshi made for them as the
+// first administrator, then removes the finalizer.
 func (s *Service) finalize(ctx context.Context, u *authv1alpha1.MeshiUser) error {
 	if !controllerutil.ContainsFinalizer(u, authv1alpha1.FinalizerCredentials) {
 		return nil
@@ -547,6 +567,9 @@ func (s *Service) finalize(ctx context.Context, u *authv1alpha1.MeshiUser) error
 		default:
 			return fmt.Errorf("local: destroying the credentials of user %s: %w", u.Name, err)
 		}
+	}
+	if err := s.dropAdministratorBindings(ctx, u); err != nil {
+		return err
 	}
 	s.cleanedMu.Lock()
 	delete(s.cleaned, u.UID)
@@ -610,7 +633,9 @@ func (s *Service) handleReset(ctx context.Context, cached *authv1alpha1.MeshiUse
 		return err
 	}
 	where := s.resetLocation(u.UID)
+	woke := false
 	done, err := s.writeStatus(ctx, u, func(n *authv1alpha1.MeshiUser) error {
+		woke = s.wakeForReset(ctx, n, now)
 		temporaryStatus(n, now, set.TemporaryLifetime, r.MFA)
 		n.Status.ObservedResetID = r.ID
 		apimeta.SetStatusCondition(&n.Status.Conditions, metav1.Condition{
@@ -630,11 +655,7 @@ func (s *Service) handleReset(ctx context.Context, cached *authv1alpha1.MeshiUse
 	}
 	s.log.Info("a credential reset through the annotation is done", "user", done.Name, "id", r.ID, "mfa", r.MFA,
 		"by", actor.Name, "secret", where)
-	details := map[string]string{"id": r.ID, "mfa": strconv.FormatBool(r.MFA)}
-	s.record(ctx, audit.Event{Event: audit.PasswordReset, Outcome: audit.Success, Actor: actor, Target: s.userTarget(done.Name), Reason: r.Reason, Details: details})
-	if r.MFA {
-		s.record(ctx, audit.Event{Event: audit.MFAReset, Outcome: audit.Success, Actor: actor, Target: s.userTarget(done.Name), Reason: r.Reason, Details: map[string]string{"id": r.ID}})
-	}
+	s.recordReset(ctx, done, temporaryGrant{mfa: r.MFA, reason: r.Reason, actor: actor}, woke, map[string]string{"id": r.ID})
 	return s.removeResetAnnotation(ctx, done, value)
 }
 

@@ -62,9 +62,11 @@ A release needs a released ump ([releasing](#releasing)).
 | Target | What it does |
 |---|---|
 | `make build` | `bin/meshi`, with whatever `ui/dist` holds (run `make ui-deps ui-build` first for a binary with the UI) |
-| `make test` | the Go tests with the race detector, those that need a store on both: `make test-envtest`, then `make test-sqlite` |
+| `make test` | the Go tests with the race detector, those that need a store on each: `make test-envtest`, then `make test-sqlite`, and `make test-postgres` if `MESHI_TEST_POSTGRES` is set; with `PART=2/5` each runs [the second of five parts](#the-parts-of-the-go-tests) |
 | `make test-envtest` | all Go tests, with envtest as the store (downloads envtest first) |
 | `make test-sqlite` | the Go tests that need a store, with SQLite as the store; needs no envtest |
+| `make test-postgres` | the same with PostgreSQL as the store, on [the server](#three-stores) that `MESHI_TEST_POSTGRES` names |
+| `make test-postgres-store` | of those only the tests of the store itself, with one more that lets the server crash |
 | `make test-short` | the Go unit tests only |
 | `make envtest` | download `kube-apiserver` and `etcd` for envtest into `bin/k8s/<version>` |
 | `make fmt`, `make vet` | `gofmt -w`, `go vet ./...` |
@@ -114,12 +116,16 @@ directory, as [`--database`](install.md#without-kubernetes) runs it, the
 fake Hetzner Robot and Cloud APIs of `internal/fakehetzner` with made-up
 servers, and a small copy of ump's storage of OS profiles
 (`internal/osprofile/osprofiletest`). It needs no cluster and no
-envtest. It seeds four accounts in the namespace `default`,
+envtest. It seeds six accounts in the namespace `default`,
 `robot-demo`, `cloud-demo`, `existing-demo` (whose servers have [logins
-of their own](#servers-with-a-login-of-their-own)) and `takeover-demo`
+of their own](#servers-with-a-login-of-their-own)), `takeover-demo`
 (whose servers [were there before](#servers-that-were-there-before)),
-syncing every minute, gives `cloud-demo` a key that its first sync
-[registers at the fake project](accounts.md#the-key-at-the-isp), leaves
+`rescue-demo` (whose servers [start a rescue
+system](#servers-that-start-a-rescue-system)) and `new-servers-demo` (where you
+[order servers](#servers-that-arrive)),
+syncing every minute (`rescue-demo` every hour), gives `cloud-demo`, `rescue-demo` and
+`new-servers-demo` a key that their first sync
+[registers at their fakes](accounts.md#the-key-at-the-isp), leaves
 one server of `robot-demo` alone once it is listed (`nbg-backup-01`, so
 that there is a `Held` host to look at), records [an
 install](hosts.md#installing-an-operating-system) that went through on
@@ -179,17 +185,18 @@ it and removes its temporary directory, the database included.
 The dev server embeds `ui/dist` as it was when it was compiled: build
 the UI first for the UI as it is now, or work on the UI with Vite's dev
 server ([Working on the UI](#working-on-the-ui)). SSH inspections and acquisitions run
-there only on the servers of `existing-demo` and `takeover-demo`. The
+there only on the servers of `existing-demo`, `takeover-demo` and
+`rescue-demo`, and on those that you order in `new-servers-demo`. The
 addresses of all fake servers are documentation addresses: the dev server
-connects meshi to the SSH servers behind those of these two accounts and
+connects meshi to the SSH servers behind those of these four accounts and
 to nothing else, so any other address fails at once. The hosts of an
 account you add in the UI therefore stay `Pending`: their servers [were
 there before](concepts.md#servers-that-were-there-before), so meshi
 waits for you, and an inspection or an acquisition that you ask for
 fails, until you accept them or turn the account's acquisition off. An
 acquisition through the rescue system waits 15 minutes for a server that
-never answers: cancel it. `robot-demo` and `cloud-demo` have acquisition
-off.
+never answers: cancel it. Those of `rescue-demo` answer. `robot-demo`,
+`cloud-demo` and `rescue-demo` have acquisition off.
 
 ### Servers with a login of their own
 
@@ -234,6 +241,77 @@ servers until you ask for it:
 They are SSH servers like those of `existing-demo`: they answer with
 recordings and run no command. The account's key is new in each run.
 
+### Servers that start a rescue system
+
+The account `rescue-demo` is there to try what restarts a server. Its two
+servers, `rack-spare-01` and `rack-spare-02`, have an old Debian on their
+disks and take the account's key. They are played by the fake machine of
+ump's tests (`installtest`), which their fake Robot resets and switches off
+and on, and which starts the rescue system where that is armed:
+
+- **Acquire through rescue…** shuts `rack-spare-01` down, goes through in
+  less than a minute, and leaves the server in the rescue system if you ask
+  for that ([a server that waits
+  there](hosts.md#a-server-that-waits-in-the-rescue-system)). **Check
+  again** and **Start from its disks…** work too.
+- `rack-spare-02` takes no notice of its power button, so it [does not shut
+  down](hosts.md#when-the-server-does-not-shut-down). With the box about the
+  reset ticked it is reset after 5 minutes. Without it the operation fails:
+  it asks for 15 minutes, and watches the server for 15 more.
+- **Install OS…** goes through as well: on the server as it is at first,
+  which is reset into the rescue system for it, and on the server that waits
+  there, which [goes on from
+  there](hosts.md#an-install-on-a-server-that-waits). The machine answers as
+  ump's installer does, and has the new system on its disks afterwards. The
+  host is held then, as after every install.
+- **What `Available` is to mean** is open for this account alone, so the UI
+  asks: on the hosts page and on the account's card. **Have them wait in the
+  rescue system…** leads to the box; saved, the host is `Pending` until you
+  choose **Make ready for an install…**, for one server or for both, and decide
+  about their disks, there or afterwards ([servers
+  that wait in the rescue
+  system](accounts.md#servers-that-wait-in-the-rescue-system)). Turn the box
+  off, or start the dev server again, to begin anew.
+- **A server that restarts while it waits.** The banner has a `curl` that resets
+  `rack-spare-01` at its fake Robot, as somebody at the ISP would. With the box
+  above ticked and the server waiting in the rescue system, meshi [moves it
+  back](hosts.md#when-a-server-that-waits-restarts) once it sees that: within 10
+  minutes by itself, or a minute or two after a **Check again** that finds its old
+  system.
+- **The account syncs every hour**, the others every minute: meshi counts
+  the syncs as requests to Robot, and a minute would leave [one move an
+  hour](accounts.md#how-many-moves-an-hour). **Sync now** does not wait.
+
+The account's key is new in each run, and the servers are as before when you
+start the dev server again.
+
+### Servers that arrive
+
+The account `new-servers-demo` is there to try [new servers that meshi moves by
+itself](accounts.md#new-servers-by-themselves). It has a fake Cloud project of its own that
+takes orders, and one server at first, `app-old-01`, which was there before. The dev server
+writes that the list of its servers was closed an hour ago: otherwise you would wait 10
+minutes for that. The banner has the address of the project, and the command that orders a
+server:
+
+```console
+$ curl -H 'Authorization: Bearer dev-new-servers-token' -d '{"name":"app-01"}' http://127.0.0.1:<port>/servers
+```
+
+- The server comes with the next sync, which **Sync now** does at once. meshi acquires it,
+  sees that its system is new, and moves it: about a minute later its host is `Available`,
+  and its server waits in the rescue system. Nobody has to do anything.
+- To see it left to a person, order one with `"image":"snapshot"`: it has the system and
+  the data of another server, and the host says why meshi does not move it.
+- To stop the move, be quick: leave the server alone, or cancel the move on the host's page.
+- **Install OS…** works on the server that waits there, as in `rescue-demo`.
+- To see how the setting begins, delete the account and add one of your own for Hetzner
+  Cloud with the token `dev-new-servers-token`: the box is ticked there. The servers that you
+  order 10 minutes after its first sync are new ones. The key that meshi registers for the new
+  account gets into the servers that you order from then on.
+- 40 servers can be ordered in one run, and none is ever deleted. meshi starts no more than
+  one such move at a time.
+
 ### Sign-in in the dev stack
 
 ```console
@@ -270,8 +348,10 @@ says how to sign in:
   a `kubectl` command for the `MeshiUser`, `MeshiRoleBinding` and
   `MeshiSession` objects.
 
-Other hosts, such as `localhost:8080` when `publicURL` is
-`127.0.0.1:8080`, get the shared tokens only, as an installation does.
+`localhost`, `127.0.0.1` and `[::1]` with `publicURL`'s port offer the
+same sign-in with a password, as in an installation, and a link to
+`publicURL` for the providers. `--token= --viewer-token=` runs it without
+shared tokens.
 
 ```console
 $ go run ./hack/devserver totp alice
@@ -331,11 +411,11 @@ $ cd ui && npm run dev
   `oidctest` and `githubtest`, the rules of access).
 - **Integration tests** (`make test`): the controllers, the API, the
   sign-in and the secrets on a real store, with the fake Hetzner APIs.
-  They run on [two stores](#two-stores).
-- **The store** (`internal/sqlstore`): a contract test on both stores
+  They run on [each store](#three-stores).
+- **The store** (`internal/sqlstore`): a contract test on each store
   (`internal/sqlstore/contract`), and beside it what only the database
   has. `go test ./internal/sqlstore -run '^$' -bench .` measures a
-  status patch and a list of 1,000 hosts.
+  status patch and lists of 1,000 and 2,000 hosts.
 - **Sign-in end to end in Go** (`internal/authtest`, part of `make
   test`): meshi's manager as the binary builds it, on one store,
   with several installations side by side and up to three replicas
@@ -362,8 +442,9 @@ $ cd ui && npm run dev
   operations, a backup put back in another directory, and no secret in
   the raw files, the log or what a command says that is not there to show
   it. Every command runs against a running and a stopped meshi, and
-  `database rotate-key` and `database restore` are killed at random
-  moments. With every way to name a cluster set to a trap, nothing
+  `database rotate-key`, `database restore` and `database forget-key` are
+  killed at random moments. A meshi whose key file is lost is followed to
+  its new credentials. With every way to name a cluster set to a trap, nothing
   connects to it. On macOS a sandbox keeps the process from the network.
 - **UI** (`make ui-test`): Vitest and Testing Library, the API mocked.
 - **End to end** (`make ui-e2e`): Playwright drives Chromium against the
@@ -378,12 +459,12 @@ $ cd ui && npm run dev
   in `ui/test-results/servers/`. [UI development](../ui/README.md#end-to-end-tests)
   has the details.
 - **Helm** (`make chart-check`): `helm lint`, `helm template` with each
-  value set in `charts/meshi/ci/` piped to kubeconform (`-strict`,
-  Kubernetes' schemas, and `MeshiAccount` against its CRD's schema made
-  by `hack/crdschema`), what each set must render, values the chart
-  must refuse, and the chart's CRDs equal to `config/crd/bases`. A new
-  value gets a line in a `ci/` set and, with `make chart-docs`, a row in
-  the chart's README.
+  value set in `charts/meshi/ci/` given to kubeconform
+  (`hack/kubeconform.sh`: `-strict`, Kubernetes' schemas, and
+  `MeshiAccount` against its CRD's schema made by `hack/crdschema`), what
+  each set must render, values the chart must refuse, and the chart's CRDs
+  equal to `config/crd/bases`. A new value gets a line in a `ci/` set and,
+  with `make chart-docs`, a row in the chart's README.
 - **kind** (`make kind-test`, `hack/kind-test.sh`): the image installed
   with the chart into a kind cluster (Kubernetes 1.34 by default,
   `KIND_NODE_IMAGE`), `helm test`, the API with and without the admin
@@ -413,17 +494,19 @@ $ cd ui && npm run dev
 Both use the commands of [the installation](install.md#without-kubernetes),
 and remove the containers, volumes and images that they make.
 
-### Two stores
+### Three stores
 
 meshi keeps its objects in Kubernetes, or with `--database` in [a store
-in SQLite](design.md#the-store-in-sqlite). The tests that need a store
-run on both. `MESHI_TEST_STORE` selects it; only the tests read that
+in SQLite](design.md#the-store-in-sqlite). That store has a side for
+PostgreSQL too, which only the tests select so far. The tests that need a
+store run on each. `MESHI_TEST_STORE` selects it; only the tests read that
 variable:
 
 | `MESHI_TEST_STORE` | The store | Needs |
 |---|---|---|
 | `envtest`, or not set | a real kube-apiserver and etcd | `KUBEBUILDER_ASSETS`, which the `make` targets set to `bin/k8s/<version>` |
 | `sqlite` | a new database for each environment | nothing |
+| `postgres` | the same on a PostgreSQL server | `MESHI_TEST_POSTGRES`, the URL of the server with a superuser |
 
 To run one test yourself:
 
@@ -433,23 +516,77 @@ $ make envtest
 $ KUBEBUILDER_ASSETS=$PWD/bin/k8s/1.34.1 go test ./internal/controller/ -run TestRobotAccountSync -v
 ```
 
-With neither variable set the suites that need a store are skipped, and
-with `-short` they are on either store. With `MESHI_TEST_STORE=envtest`,
-as `make test-envtest` sets it, they fail without `KUBEBUILDER_ASSETS`,
-so that a run without tests does not pass for a good one. The store's own
-tests (`internal/sqlstore`, and its contract on SQLite) need no envtest
-and run with `-short` too, except what starts a second process: the crash
-test, and a part of the test of the lock. A value that names no store
-fails the suites.
+The server for `postgres` can be any one of version 15 or newer, such as
+
+```console
+$ docker run --rm -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=meshi-test postgres:19
+$ export MESHI_TEST_POSTGRES=postgres://postgres:meshi-test@127.0.0.1:5432/postgres
+$ MESHI_TEST_STORE=postgres go test ./internal/sqlstore/...
+```
+
+Each environment makes a database and a role with a random name
+(`meshi_test_...`) and drops them at its end (`internal/testpostgres`). Two
+tests of the store also set `synchronous_standby_names` for some seconds, and
+another one lets the server crash, so do not take a server that others use.
+The crash ends every connection to the server, those of other tests too. So
+that test runs only with `MESHI_TEST_POSTGRES_ALONE=true`, which `make
+test-postgres-store` sets.
+
+Some tests of the store start further processes, from their own test program,
+and stop, kill or cut off one of them in the middle of a write. Those take up
+to a minute, as they wait for the time-outs of the server, and run beside each
+other. `TestPostgresCutOff` puts its process into a network namespace on the
+bridge of the server's container. So it needs Linux, a server in a container
+on the same machine, and `sudo` without a password. Without them it is
+skipped, but not where `CI` is set: there it fails.
+`TestKeyFileOfAnotherUser`, which gives a file to another user, needs such a
+`sudo` too, and does the same without it.
+
+Other tests of the store let a server stop, start again, or lose its place to a
+standby. They start servers of their own (`testpostgres.StartOwn`), with the
+programs of the one that `MESHI_TEST_POSTGRES` names. So that one has to run on
+the same machine, or in a container of it on Linux, where they use `docker
+exec`. Otherwise they are skipped too, and fail where `CI` is set.
+
+With none of the variables set the suites that need a store are skipped,
+and with `-short` they are on any store. With `MESHI_TEST_STORE=envtest`,
+as `make test-envtest` sets it, they fail without `KUBEBUILDER_ASSETS`, and
+with `postgres` without `MESHI_TEST_POSTGRES`, so that a run without tests
+does not pass for a good one. The store's own tests (`internal/sqlstore`, and
+its contract on the database) need no envtest and run with `-short` too,
+except what starts a second process or a server: the crash test, a part of the
+test of the lock, and those tests on PostgreSQL. They are for
+SQLite unless `MESHI_TEST_STORE` is `postgres`: `fileOptions` skips a test
+about the file then, and `postgresOptions` one about PostgreSQL otherwise. A
+value that names no store fails the suites.
 
 The suites write the database's errors to standard error, with their
 causes, which the answers to requests leave out.
 
+`TestWaitingWalks` (`internal/controller`) takes servers that [waited in the
+rescue system](hosts.md#a-server-that-waits-in-the-rescue-system) through
+random events, with an install at the end, and compares after each what the
+server runs, and how its own system ended, with what the host and the
+operation's message say. Among them are systems that ignore the request to shut
+down, or are slow to: none may be cut off unless a person allowed that, or its
+disks were empty. Meanwhile somebody turns the account's setting on and off that
+its servers wait there, and the host's phase and its condition `InRescue` have to
+follow. In half of the walks somebody also resets the server, cuts its power or
+starts it at the provider while an operation runs. In `TestWaitingWalksKeep` the data is
+[to be kept](hosts.md#keep-on-waiting). `TestWaitingWalksOfNewServers` does the
+same with servers that come to an account which has meshi [move its new
+ones](accounts.md#new-servers-by-themselves): among them are some that were there before, that
+somebody uses, or that are not what they seem, and meshi may touch none of those. In some
+walks somebody decides to keep the data of a new one. Each walk is made from a seed.
+A usual run takes a few fixed ones; `MESHI_TEST_WALKS=300` takes the seeds 1 to
+300, some 20 minutes with the race detector. A failure lists the events, and the
+command that walks them again.
+
 A test that needs a store starts a `testenv.Environment`
 (`internal/testenv`), not envtest itself. What differs between the
-stores is there too: `CreateNamespace` (SQLite has none to create),
+stores is there too: `CreateNamespace` (a database has none to create),
 `Unreachable` and `Forbidden` (clients whose requests fail), and
-`KubernetesOnly`, which skips a test about Kubernetes itself on SQLite,
+`KubernetesOnly`, which skips a test about Kubernetes itself on a database,
 with the reason. Use it only where the database has nothing to test:
 installing CRDs while meshi runs is the one case today.
 
@@ -460,7 +597,10 @@ meshi listens on it.
 
 After a change of the types or their markers, `TestObjectVersion` in
 `internal/sqlstore` fails until you have decided whether [the version of
-the objects](design.md#versions) goes up; its message says what to do.
+the objects](design.md#versions) goes up; its message says what to do. A
+merge that conflicts in `formats` (`internal/sqlstore/version.go`) means
+that somebody else has changed the CRDs, or that a release came in between:
+take the lines of `main`, and run the test again.
 
 ### No real accounts
 
@@ -535,13 +675,15 @@ by side:
 | Job | What |
 |---|---|
 | Check | gofmt, `go vet`, the generated files (`make generate` must change nothing: run it after you change the types or their markers, and commit what it writes), `TestChartValueSets`, which needs helm, the UI (`npm ci`, lint, type-check, tests, build), `make build`, and the chart with Helm 4 (`make chart-check`, the chart's README up to date, `make release-manifests` validated with kubeconform) |
-| Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for `TestChartValueSets` |
-| Go tests (sqlite) | `make test-sqlite`: those that need a store, on SQLite |
+| Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for `TestChartValueSets`; in eight parts, "Go test part 1 of 8 (envtest)" and so on |
+| Go tests (sqlite) | `make test-sqlite`: those that need a store, on SQLite; in eight parts as well |
+| Go tests (postgres) | `make test-postgres`: the same on PostgreSQL 19, the newest version that the store is for; in eight parts as well |
+| Go tests of the store (PostgreSQL 15) | `make test-postgres-store` on the oldest version |
 | Packages | the deb and rpm packages, built, and tested on Debian 13 with the service |
 
 In Check each group of checks runs even when an earlier one failed, so
-one run reports every failure. The Go tests take longest, about a quarter
-of an hour on each store. The workflow does not run:
+one run reports every failure. The Go tests take longest, some ten
+minutes for a part. The workflow does not run:
 
 - for a draft pull request; it runs once the draft is marked ready, so
   open one as a draft while you still push to it;
@@ -590,10 +732,39 @@ after a dependency update for example, keeps CI fast.
 
 Every job has a timeout (5 to 45 minutes), so that a job that hangs does
 not run for GitHub's default of six hours. Actions are pinned to commit
-SHAs. The workflows' token may only read the repository (`permissions:
-contents: read`; the release jobs that publish may also write packages
-and releases), and checkouts do not keep it (`persist-credentials:
-false`), so a later step cannot push with it.
+SHAs, and the images of PostgreSQL to digests. Dependabot does not update
+those: take new ones when you change the versions. The workflows' token may
+only read the repository (`permissions: contents: read`; the release jobs
+that publish may also write packages and releases), and checkouts do not
+keep it (`persist-credentials: false`), so a later step cannot push with it.
+
+### The parts of the Go tests
+
+Each store's tests run in jobs side by side, five of them, and seven for
+PostgreSQL. "Go tests (envtest)", "Go tests (sqlite)" and "Go tests
+(postgres)" test nothing themselves: each is green only when all parts of
+its store are. To run a part that failed on your machine:
+
+```console
+$ make test-sqlite PART=2/5
+```
+
+One test alone runs as [on any store](#three-stores).
+
+No list says which test is in which part. Each part goes through all
+packages and takes their tests by turns, in the order in which `go test
+-list` names them (`hack/test-part.sh`), so a new test or package is in a
+part by itself. It moves the tests after it to other parts: run a part on
+the sources that it failed on. No test may count on another one that ran
+before it. The script asks each package's test program for its list with
+`-test.short`, and the package fails in every part when it gets anything
+else than names, or nothing: a `TestMain` prints nothing to the standard
+output and always calls `m.Run`.
+
+When a part takes more than ten minutes, add the next number to the list
+`part:` of its store in `ci.yml`; how many parts there are follows from the
+list. `go test` ends a package after `TEST_TIMEOUT` (`Makefile`) and says
+which test hangs, and the jobs may take longer than that.
 
 ## Releasing
 
@@ -661,6 +832,16 @@ Before tagging:
 
 - **Generated files are current**: `make generate chart-docs` changes
   nothing.
+- **The format of the database has the release's name.** In
+  `internal/sqlstore/version.go`, write the tag into the first line of
+  `formats`, whose last value is empty: `"v0.2.0"`. When the first line has
+  the name of the last release already, nothing has changed since then: put
+  a copy of it before it, whose last two values are the last release and the
+  new one. Then run `go test -run TestFormats ./internal/sqlstore`. It
+  prints the line for `internal/sqlstore/testdata/releases.txt`: put it
+  before the others there. From then on, the next change of the CRDs takes a
+  new line ([versions](design.md#versions)). The tests that run for the tag
+  fail without the name, and nothing is published.
 - **The documents speak of this release.** While there are only
   pre-releases, README.md ("Which release?") and
   [install.md](install.md) ("What is in a release") name the newest one,

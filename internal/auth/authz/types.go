@@ -86,8 +86,8 @@ const (
 	// it also archives and restores hosts, and, with hosts.operate, sets
 	// their reverse DNS (the action set-rdns), accepts hosts that are not
 	// acquired (the action accept), acquires them through the rescue
-	// system (the action acquire-rescue) and leaves servers alone (the
-	// action hold).
+	// system, or leaves their servers there (the action acquire-rescue),
+	// and leaves servers alone (the action hold).
 	HostsUpdate Permission = "hosts.update"
 	// AccountsSync asks for an account's sync.
 	AccountsSync Permission = "accounts.sync"
@@ -436,6 +436,7 @@ const (
 	CodeInvalidToken       = "invalid_token"       // 401: a bearer token that is no shared token
 	CodeInvalidSession     = "invalid_session"     // 401: a malformed cookie, a wrong secret or MAC
 	CodeSessionEnded       = "session_ended"       // 401: with a Reason
+	CodePageValueRequired  = "page_value_required" // 401: with an http publicURL, a cookie without the value of its page
 	CodeInvalidCredentials = "invalid_credentials" // 401: a failed local sign-in, no reason
 	CodeUserDisabled       = "user_disabled"       // 401: a local sign-in of a disabled user
 	CodeUserInactive       = "user_inactive"       // 401: a local sign-in of an inactive user
@@ -464,6 +465,7 @@ const (
 	ReasonUserDisabled       = "user_disabled"
 	ReasonUserDeleted        = "user_deleted"
 	ReasonCredentialsChanged = "credentials_changed"
+	ReasonMFARequired        = "mfa_required" // begun without a second factor, which is required now
 	ReasonTokenRotated       = "token_rotated"
 	ReasonKeyRetired         = "key_retired"
 )

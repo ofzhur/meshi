@@ -93,7 +93,7 @@ export const USER_STATE: Record<string, { label: string; tone: Tone; help: strin
   Disabled: { label: 'Disabled', tone: 'danger', help: 'Cannot sign in; its sessions ended' },
   Inactive: { label: 'Inactive', tone: 'warning', help: 'No sign-in for too long; a user-admin must reactivate it' },
   PendingPasswordChange: { label: 'Password change pending', tone: 'info', help: 'Has a temporary password and chooses a new one at the next sign-in' },
-  NoCredentials: { label: 'No password', tone: 'neutral', help: 'Made with kubectl; cannot sign in until its password is reset' },
+  NoCredentials: { label: 'No password', tone: 'neutral', help: 'Made with kubectl, or its password went with a lost key of the database; cannot sign in until its password is reset' },
 };
 
 export function userState(u: User): { label: string; tone: Tone; help: string } {

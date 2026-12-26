@@ -6,7 +6,7 @@
 // She acts on hosts in default only, sees team-b without changing it, and
 // has no administration.
 
-import { CSRF, expect, olivia, signOutFromMenu, test } from './auth';
+import { CSRF, expect, olivia, pageHeader, signOutFromMenu, test } from './auth';
 import { TEAM_HOST, TEAM_NAMESPACE } from './env';
 import { signInAs } from './helpers';
 
@@ -22,18 +22,19 @@ test('an operator in one namespace and viewer in another acts only where the ope
   await expect(page.getByRole('link', { name: 'Administration' })).toHaveCount(0);
 
   // She reads accounts and hosts in two namespaces: the UI shows them.
-  const info = (await (await page.request.get('/api/v1/info')).json()) as { namespaces: string[]; multiNamespace: boolean };
+  const headers = await pageHeader(page);
+  const info = (await (await page.request.get('/api/v1/info', { headers })).json()) as { namespaces: string[]; multiNamespace: boolean };
   expect(info.namespaces).toEqual(expect.arrayContaining(['default', TEAM_NAMESPACE]));
   expect(info.multiNamespace).toBe(true);
   await expect(page.getByRole('combobox', { name: 'Namespace' })).toBeVisible();
 
-  const hosts = ((await (await page.request.get('/api/v1/hosts')).json()) as { items: Host[] }).items;
+  const hosts = ((await (await page.request.get('/api/v1/hosts', { headers })).json()) as { items: Host[] }).items;
   const own = hosts.find((h) => h.namespace === 'default');
   const team = hosts.find((h) => h.namespace === TEAM_NAMESPACE && h.serverName === TEAM_HOST);
   expect(own, 'a host in default').toBeDefined();
   expect(team, `${TEAM_HOST} in ${TEAM_NAMESPACE}`).toBeDefined();
 
-  const refresh = { headers: CSRF, data: { action: 'refresh' } };
+  const refresh = { headers: { ...CSRF, ...headers }, data: { action: 'refresh' } };
   const allowed = await page.request.post(`/api/v1/hosts/default/${own!.name}/actions`, refresh);
   expect(allowed.status(), 'refresh in default').toBe(202);
   const refused = await page.request.post(`/api/v1/hosts/${TEAM_NAMESPACE}/${team!.name}/actions`, refresh);

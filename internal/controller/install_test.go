@@ -893,7 +893,7 @@ func TestInstallRefused(t *testing.T) {
 		{
 			name: "Hetzner Cloud without the leave to trust the first key", typ: cloudType,
 			account: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.PasswordToNewHostKey = false },
-			message: `turn on "Trust a rescue system's first host key" in the account's SSH settings (spec.inspection.passwordToNewHostKey)`,
+			message: `turn on "Trust a rescue system's first host key" in the account's settings (spec.acquisition.rescue.trustFirstHostKey)`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

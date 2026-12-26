@@ -20,12 +20,17 @@ EnvironmentFile=/etc/meshi/meshi.env
 ExecStart=/usr/bin/meshi $MESHI_ARGS
 User=meshi
 Group=meshi
-# /var/lib/meshi has the database, its key and the tokens.
+# /var/lib/meshi has the database, its key, and the shared tokens if there
+# are any.
 StateDirectory=meshi
 StateDirectoryMode=0700
 UMask=0077
 Restart=on-failure
 RestartSec=5
+# meshi says when it is ready. After an update it may have to change the whole
+# database first, in one step: a start that systemd ends in the middle of it
+# would begin again each time.
+TimeoutStartSec=300
 # meshi gives its own work 30 seconds to end.
 TimeoutStopSec=45
 

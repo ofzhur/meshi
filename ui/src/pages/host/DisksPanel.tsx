@@ -33,10 +33,11 @@ import {
 import { formatDiskSize, formatNumber, plural } from '../../lib/format';
 import { hostTitle } from '../../lib/host';
 import { noLoginText } from '../../lib/login';
+import { busyProblem } from '../../lib/power';
 import { rescueProblem } from '../../lib/rescue';
-import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
+import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { cn } from '../../lib/util';
-import { ActionConfirm } from './HostActions';
+import { useRescueAsking } from './rescue-asking';
 
 /**
  * What meshi saw last on the server's disks: a word and a sentence, a bar
@@ -132,20 +133,18 @@ function Reason({ host, reason, survey, canUpdate }: { host: HostDetail; reason:
   );
 }
 
-const BUSY = 'An operation is running on this host';
-
 /** Looks at the disks: an inspection, as the host's Inspect button asks for it. */
 function LookButton({ host, again }: { host: HostDetail; again: boolean }) {
   const toast = useToast();
   const inspect = useHostAction();
-  const busy = isOperationActive(host.lastOperation?.state);
+  const busy = busyProblem(host);
   return (
     <Button
       size="sm"
       icon={<ScanSearch className="size-3.5" />}
-      disabled={busy || inspect.isPending}
+      disabled={busy !== undefined || inspect.isPending}
       loading={inspect.isPending}
-      title={busy ? BUSY : ACTION_HELP.inspect}
+      title={busy ?? ACTION_HELP.inspect}
       onClick={() =>
         inspect.mutate(
           { host, action: 'inspect' },
@@ -164,26 +163,29 @@ function LookButton({ host, again }: { host: HostDetail; again: boolean }) {
 /**
  * Looks at the disks through the ISP's rescue system, which restarts the
  * server: an acquire-rescue, with its dialog. help says so below the
- * button, or beside it (inline).
+ * button, or beside it (inline). makeReady: the dialog starts at the answer
+ * that the server stays there.
  */
 export function RescueLook({
   host,
+  label = 'Look through the rescue system…',
   help = 'It restarts the server, and looks at every disk as root.',
   inline = false,
+  makeReady = false,
 }: {
   host: HostDetail;
+  label?: string;
   help?: string;
   inline?: boolean;
+  makeReady?: boolean;
 }) {
   const { can } = useAuth();
   const toast = useToast();
-  const mutation = useHostAction();
-  const [asking, setAsking] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const ask = useRescueAsking();
   const accounts = useAccounts(host.namespace);
   const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
   const action = 'acquire-rescue' as const;
-  const problem = isOperationActive(host.lastOperation?.state) ? BUSY : rescueProblem(host, account, can('accounts.write', host.namespace));
+  const problem = busyProblem(host, true) ?? rescueProblem(host, account, can('accounts.write', host.namespace));
   return (
     <div className={inline ? 'flex flex-wrap items-center gap-x-2 gap-y-1' : undefined}>
       <Button
@@ -191,39 +193,18 @@ export function RescueLook({
         icon={<LifeBuoy className="size-3.5" />}
         disabled={problem !== null}
         title={problem ?? ACTION_HELP[action]}
-        onClick={() => {
-          setError(null);
-          setAsking(true);
-        }}
+        onClick={() =>
+          ask({
+            makeReady,
+            onRequested: () => toast.success(`${ACTION_LABEL[action]} requested`, `${hostTitle(host)}: the operation runs in the background.`),
+          })
+        }
       >
-        Look through the rescue system…
+        {label}
       </Button>
       {/* The banner above says already who left a held host alone. */}
-      {!(problem && host.hold) && (
+      {!(problem && host.hold) && (problem || help) && (
         <p className={cn('text-xs text-muted', !inline && 'mt-2')}>{problem ? `${problem}.` : help}</p>
-      )}
-      {asking && (
-        <ActionConfirm
-          action={action}
-          host={host}
-          busy={mutation.isPending}
-          error={error}
-          canForce={false}
-          onClose={() => setAsking(false)}
-          onConfirm={() => {
-            setError(null);
-            mutation.mutate(
-              { host, action, confirm: host.name },
-              {
-                onSuccess: () => {
-                  toast.success(`${ACTION_LABEL[action]} requested`, `${hostTitle(host)}: the operation runs in the background.`);
-                  setAsking(false);
-                },
-                onError: (err) => setError(`${ACTION_LABEL[action]} was refused: ${errorMessage(err)}`),
-              },
-            );
-          }}
-        />
       )}
     </div>
   );

@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -28,11 +29,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 	ctrlzap "sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	"github.com/ofzhur/meshi/config/crd"
 	"github.com/ofzhur/meshi/internal/apiserver"
 	"github.com/ofzhur/meshi/internal/command"
 	"github.com/ofzhur/meshi/internal/inprocess"
 	"github.com/ofzhur/meshi/internal/sqlstore"
+	"github.com/ofzhur/meshi/internal/testenv"
 	"github.com/ofzhur/meshi/internal/testport"
+	"github.com/ofzhur/meshi/internal/testpostgres"
 )
 
 // completed are the options of a command line, with $MESHI_DATABASE.
@@ -46,10 +50,14 @@ func completed(t *testing.T, variable string, args ...string) (Options, error) {
 		t.Fatalf("parsing %v: %v", args, err)
 	}
 	getenv := func(name string) string {
-		if name != DatabaseVariable {
+		switch name {
+		case DatabaseVariable:
+			return variable
+		case ContainerVariable: // and this is none
+		default:
 			t.Errorf("$%s was read", name)
 		}
-		return variable
+		return ""
 	}
 	if err := o.CompleteFlags(fs, getenv); err != nil {
 		return o, err
@@ -204,6 +212,7 @@ func TestEveryFlagWithDatabase(t *testing.T) {
 		"max-automatic-operations-per-account": "1", "acquisition-for-new-accounts": "false", "ump-storage": "http://127.0.0.1:9", "ump-rescue-version": "2026.12.16",
 		"auth-mode": "none", "tokens-dir": "/t", "ui-dir": "/u", "auth-config": "/a/auth.yaml", "allowed-hosts": "meshi.example.com",
 		"trusted-proxies": "192.0.2.0/24", "proxy-user-header": "", "system-namespace": "a", "database-key-file": "/k",
+		"sign-in": "password",
 	}
 	refused := map[string]string{"kubeconfig": "/k", "leader-elect": "true", "leader-election-namespace": "a"}
 	fs := flag.NewFlagSet("meshi", flag.ContinueOnError)
@@ -480,7 +489,7 @@ func notifySocket(t *testing.T) func() string {
 func TestRunOnDatabase(t *testing.T) {
 	dir := t.TempDir()
 	systemd := notifySocket(t)
-	m := startOnDatabase(t, dir)
+	m := startOnDatabase(t, dir, "--sign-in=token")
 	var info struct{ Role, Storage string }
 	code, body := m.send(http.MethodGet, "/api/v1/info", "")
 	if err := json.Unmarshal([]byte(body), &info); err != nil || code != http.StatusOK || info.Role != "admin" || info.Storage != "sqlite" {
@@ -491,6 +500,9 @@ func TestRunOnDatabase(t *testing.T) {
 	}
 	if code, body, err := get(m.health+"/readyz/database", ""); err != nil || code != http.StatusOK {
 		t.Errorf("the readiness check of the database: %d %s (%v)", code, body, err)
+	}
+	if code, body, err := get(m.api+"/readyz", ""); err != nil || code != http.StatusOK || body != "ok" {
+		t.Errorf("readiness on the API port: %d %s (%v)", code, body, err)
 	}
 	if code, _, _ := get(m.health+"/healthz/database", ""); code != http.StatusNotFound {
 		t.Errorf("the liveness has a check of the database: %d", code)
@@ -550,6 +562,17 @@ func TestRunOnDatabase(t *testing.T) {
 			t.Errorf("readiness without the database: %d %s", code, body)
 		}
 	}
+	// The API port says so too, and no more: anybody can ask it. Its answers
+	// count for a second.
+	waitFor(t, "/readyz of the API port without the database", 30*time.Second, func() error {
+		if code, body, err := get(m.api+"/readyz", ""); err != nil || code != http.StatusServiceUnavailable || body != "not ready" {
+			return fmt.Errorf("%d %q (%v)", code, body, err)
+		}
+		return nil
+	})
+	if code, body, err := get(m.api+"/healthz", ""); err != nil || code != http.StatusOK || body != "ok" {
+		t.Errorf("liveness on the API port without the database: %d %q (%v)", code, body, err)
+	}
 	if l := m.log.String(); len(regexp.MustCompile(`"level":"error".*"logger":"database".*the database cannot be read.*"error":"sql: database is closed"`).FindAllString(l, -1)) != 1 {
 		t.Errorf("the log lacks the cause, or repeats it:\n%s", l)
 	}
@@ -602,6 +625,72 @@ func TestMetricsAddressTaken(t *testing.T) {
 	}
 	if l := log.String(); strings.Contains(l, "meshi is ready") {
 		t.Errorf("the log has\n%s", l)
+	}
+}
+
+// TestDatabaseOver: a newer meshi takes over the database while this one runs
+// on it. It stops as when somebody stops it, and Run says why. That is about
+// PostgreSQL, which no flag selects yet, so the store comes in here.
+func TestDatabaseOver(t *testing.T) {
+	if testenv.Database() != testenv.Postgres {
+		t.Skip("only one process at a time has a database file open")
+	}
+	dir, addr, health := shortDir(t), testport.Addr(t), testport.Addr(t)
+	log := &syncBuffer{}
+	opts, err := completed(t, "", "--database=sqlite:"+filepath.Join(dir, "meshi.db"), "--ump-storage="+noStorage,
+		"--api-bind-address="+addr, "--health-probe-bind-address="+health, "--metrics-bind-address=0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Logger, opts.AuditLog, opts.skipNameValidation = ctrlzap.New(ctrlzap.WriteTo(log)), log, true
+	crds, err := fs.Sub(crd.Bases, "bases")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, drop, err := testpostgres.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := drop(); err != nil {
+			t.Error(err)
+		}
+	}()
+	keys := filepath.Join(dir, "meshi.key")
+	store, err := sqlstore.Open(t.Context(), sqlstore.Options{Postgres: (*sqlstore.Postgres)(&at), KeyFile: keys, CRDs: crds, Log: opts.Logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := &Database{store: store, log: opts.Logger, path: filepath.Join(dir, "meshi.db"), keyFile: keys, tokenFiles: map[string]fs.FileInfo{}}
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- db.Run(ctx, opts) }()
+	waitFor(t, "readiness", time.Minute, func() error {
+		code, body, err := get("http://"+health+"/readyz", "")
+		if err == nil && code != http.StatusOK {
+			err = fmt.Errorf("/readyz %d: %s", code, body)
+		}
+		return err
+	})
+	if err := testpostgres.Run(at, `UPDATE meta SET object_version = object_version + 1, written_by = 'v0.2.0'`); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if want := "a newer meshi (v0.2.0) has taken over the database: update this one"; err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("it stopped with %v, want %q", err, want)
+		}
+	case <-time.After(time.Minute):
+		t.Error("it goes on")
+	}
+	if t.Failed() {
+		t.Logf("the log:\n%s", log)
 	}
 }
 
@@ -666,8 +755,10 @@ func TestDatabaseFailure(t *testing.T) {
 	if code, body := m.send(http.MethodGet, "/api/v1/osprofiles", ""); code != http.StatusOK {
 		t.Errorf("a read: %d %s", code, body)
 	}
-	if code, body, err := get(m.health+"/readyz", ""); err != nil || code != http.StatusOK {
-		t.Errorf("readiness: %d %s (%v)", code, body, err)
+	for _, port := range []string{m.health, m.api} {
+		if code, body, err := get(port+"/readyz", ""); err != nil || code != http.StatusOK || body != "ok" {
+			t.Errorf("readiness, %s: %d %s (%v)", port, code, body, err)
+		}
 	}
 	if _, text, _ := get(m.metrics+"/metrics", ""); !regexp.MustCompile(`meshi_database_errors_total\{type="write"\} [1-9]`).MatchString(text) {
 		t.Error("the metrics count no error")
@@ -912,7 +1003,7 @@ func TestDatabaseInUseForAMoment(t *testing.T) {
 	dir := t.TempDir()
 	open := func(ctx context.Context, name string) (string, error) {
 		t.Helper()
-		opts, err := completed(t, "", "--database=sqlite:"+filepath.Join(dir, name), "--database-key-file="+filepath.Join(dir, "key"))
+		opts, err := completed(t, "", "--database=sqlite:"+filepath.Join(dir, name), "--database-key-file="+filepath.Join(dir, "key"), "--api-bind-address="+testport.Addr(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -966,7 +1057,7 @@ func TestOpenDatabaseWarnings(t *testing.T) {
 	}
 	open := func(args ...string) string {
 		t.Helper()
-		opts, err := completed(t, "", append([]string{"--database=sqlite:" + filepath.Join(dir, "meshi.db")}, args...)...)
+		opts, err := completed(t, "", append([]string{"--database=sqlite:" + filepath.Join(dir, "meshi.db"), "--api-bind-address=" + testport.Addr(t)}, args...)...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -985,7 +1076,7 @@ func TestOpenDatabaseWarnings(t *testing.T) {
 		}
 		return log.String()
 	}
-	if l := open(); strings.Contains(l, "WARNING") {
+	if l := open("--sign-in=token"); strings.Contains(l, "WARNING") {
 		t.Errorf("the first start warns:\n%s", l)
 	}
 	admin, file, key := filepath.Join(dir, "tokens", "admin"), filepath.Join(dir, "meshi.db"), filepath.Join(dir, "meshi.db.key")

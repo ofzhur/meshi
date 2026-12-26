@@ -132,6 +132,21 @@ type actionCode struct {
 	// ends, when set, is what the action adds to the end of its
 	// operations.
 	ends *actionEnds
+	// owes, when set, says of an operation's record whether it switched the
+	// server off, or may have, and still owes it a start: its cleanup may take
+	// StartTimeout then. off says that nothing but the provider's word is
+	// missing to start a server that is off.
+	owes func(op *v1alpha1.OperationStatus) (owed, off bool)
+}
+
+// cleanupTimeout is how long the cleanup of an operation may take.
+func (code actionCode) cleanupTimeout(op *v1alpha1.OperationStatus) time.Duration {
+	if code.owes != nil {
+		if owed, _ := code.owes(op); owed {
+			return StartTimeout
+		}
+	}
+	return CleanupTimeout
 }
 
 // actionEnds is what an action adds to the end of its operations, each
@@ -141,6 +156,9 @@ type actionEnds struct {
 	// note says what the end leaves that a person must know; "" for
 	// nothing. A failed operation's message ends with it.
 	note func(op *v1alpha1.OperationStatus) string
+	// over is what the message of an operation whose cleanup ended has of why
+	// its forward steps did, where that speaks of the cleanup.
+	over func(why string) string
 	// record writes the action's own record of the end, in the write of
 	// the end, with op's state and message set.
 	record func(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Time)
@@ -148,7 +166,8 @@ type actionEnds struct {
 	// server ran before it: the host's own login, which was to that one,
 	// goes as the operation ends.
 	systemGone func(op *v1alpha1.OperationStatus) bool
-	// audit are details the operation's audit event adds.
+	// audit are details the operation's audit event adds. The operation may
+	// have ended before it had a checkpoint.
 	audit func(op *v1alpha1.OperationStatus) map[string]string
 }
 
@@ -233,8 +252,10 @@ type stepRun struct {
 	// guard, when set, refuses the records of a forward step on a fresh
 	// copy of the host that the operation must not go on with (an install
 	// whose hold was removed): the record writes nothing and returns its
-	// error, and the step stops before its side effect.
-	guard func(h *v1alpha1.MeshiHost) error
+	// error, and the step stops before its side effect. acct is the host's account,
+	// as accounts has it at that moment (nil: the cache), and nil where it is gone.
+	guard    func(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) error
+	accounts client.Reader
 }
 
 // op is the operation's record as the step last read or wrote it.
@@ -310,14 +331,22 @@ func (s *stepRun) recordWith(ctx context.Context, checkpoint, progress string, a
 	// The write is on a copy: one that fails changes it all the same, and
 	// what the cleanup undoes is read from the record the API server has.
 	written := fresh.DeepCopy()
-	err = patchStatus(ctx, r.patcher(), written, func(h *v1alpha1.MeshiHost) {
+	var waited *v1alpha1.HostWaiting
+	var change phaseChange
+	accounts := s.accounts
+	if accounts == nil {
+		accounts = r.Client
+	}
+	phases := phasesOf(accounts, written)
+	err = patchStatus(ctx, phases.with(r.patcher()), written, func(h *v1alpha1.MeshiHost) {
 		op := h.Status.LastOperation
+		waited, change = h.Status.Waiting.DeepCopy(), phaseChange{}
 		gaveUp, refused = !s.same(h), nil
 		if gaveUp {
 			return
 		}
 		if s.guard != nil && !s.cleaning {
-			if refused = s.guard(h); refused != nil {
+			if refused = s.guard(h, phases.account); refused != nil {
 				return
 			}
 		}
@@ -334,6 +363,7 @@ func (s *stepRun) recordWith(ctx context.Context, checkpoint, progress string, a
 		if also != nil {
 			also(h)
 		}
+		change = phases.setPhase(h, now.Time)
 	})
 	switch {
 	case apierrors.IsNotFound(err):
@@ -342,6 +372,8 @@ func (s *stepRun) recordWith(ctx context.Context, checkpoint, progress string, a
 		return fmt.Errorf("recording the start of %s: %w", s.step, err)
 	}
 	s.host = written
+	recordPhaseEvent(r.Recorder, written, change)
+	r.tellWaiting(written, waited)
 	if gaveUp {
 		return errGaveUp
 	}
@@ -406,7 +438,9 @@ type stepOutcome struct {
 	// change (outcome.mutate); for a cleanup step, the step is done.
 	done *outcome
 	// after looks again after this long: the step waits for something
-	// outside meshi and runs again then (resumed).
+	// outside meshi and runs again then (resumed). Beside err, it is how long
+	// after it failed a cleanup step runs again, where that is longer than
+	// CleanupRetry.
 	after time.Duration
 	// err is why the step failed.
 	err error

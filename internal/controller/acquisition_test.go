@@ -73,7 +73,9 @@ func gateServer(id int) fakehetzner.CloudServer {
 }
 
 // newGate makes the account cloud-main with the servers of ids; mutate
-// changes it before it is created, opts the controllers' options.
+// changes it before it is created, opts the controllers' options. Each gate
+// has a store and a clock of its own: a test that lets days pass runs beside
+// others (t.Parallel).
 func newGate(t *testing.T, ids []int, mutate func(*v1alpha1.MeshiAccount), opts func(*Options)) *gate {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -584,8 +586,16 @@ func TestWaitingMessages(t *testing.T) {
 	password := func(a *v1alpha1.MeshiAccount) {
 		a.Spec.Inspection.SSHKeyRef, a.Spec.Inspection.PasswordRef = nil, &v1alpha1.SecretReference{Name: "inspection-password"}
 	}
+	keyAndPassword := func(toNewKey bool) func(*v1alpha1.MeshiAccount) {
+		return func(a *v1alpha1.MeshiAccount) {
+			a.Spec.Inspection.PasswordRef, a.Spec.Inspection.PasswordToNewHostKey = &v1alpha1.SecretReference{Name: "inspection-password"}, toNewKey
+		}
+	}
 	own := func(l v1alpha1.HostLogin) func(*v1alpha1.MeshiHost) {
 		return func(h *v1alpha1.MeshiHost) { h.Spec.Login = &l }
+	}
+	powerless := func(status string) func(*v1alpha1.MeshiHost) {
+		return func(h *v1alpha1.MeshiHost) { h.Status.Power, h.Status.Provider.Status = v1alpha1.PowerUnknown, status }
 	}
 	for _, tc := range []struct {
 		name  string
@@ -600,7 +610,34 @@ func TestWaitingMessages(t *testing.T) {
 		{name: "no details", host: func(h *v1alpha1.MeshiHost) { h.Status.DetailsUpdated = nil }, want: "details are not read yet"},
 		{name: "no address", host: func(h *v1alpha1.MeshiHost) { h.Status.Addresses.IPv4 = "" }, want: "no IPv4 address: accept the host"},
 		{name: "off", host: func(h *v1alpha1.MeshiHost) { h.Status.Power = v1alpha1.PowerOff }, want: "the server is off: meshi acquires it once it is on"},
+		{name: "off, and a new server", host: func(h *v1alpha1.MeshiHost) {
+			h.Status.Power, h.Status.Acquisition = v1alpha1.PowerOff, &v1alpha1.HostAcquisition{Arrival: v1alpha1.ArrivalNew}
+		}, want: "the server is off: meshi looks whether it is a new one once it is switched on at the ISP"},
 		{name: "power unknown", host: func(h *v1alpha1.MeshiHost) { h.Status.Power = v1alpha1.PowerUnknown }, want: "the power is unknown: ask for acquire"},
+		{name: "power unknown, handed over", host: powerless("ready")},
+		{name: "power unknown, being made", host: powerless("in process"), want: "the power is unknown: ask for acquire"},
+		{name: "power unknown, cancelled", host: powerless("cancelled"), want: "the power is unknown: ask for acquire"},
+		{name: "power unknown, on its way", host: powerless("starting"), want: "the power is unknown: ask for acquire"},
+		{name: "power unknown, a password", acct: func(a *v1alpha1.MeshiAccount) { password(a); a.Spec.Inspection.PasswordToNewHostKey = true },
+			host: powerless("ready"), want: "the power is unknown: ask for acquire"},
+		{name: "power unknown, a key, and a password to a new key", acct: keyAndPassword(true), host: powerless("ready"), want: "the power is unknown: ask for acquire"},
+		{name: "power unknown, a key, and a password to a new key, a recorded key", acct: keyAndPassword(true), host: func(h *v1alpha1.MeshiHost) {
+			h.Status.Inspection = &v1alpha1.InspectionStatus{HostKey: "SHA256:test"}
+			powerless("ready")(h)
+		}},
+		{name: "power unknown, a key, and a password to a recorded key", acct: keyAndPassword(false), host: powerless("ready")},
+		{name: "power unknown, a key, and a password to a new key, a key of its own", acct: keyAndPassword(true), host: func(h *v1alpha1.MeshiHost) {
+			own(v1alpha1.HostLogin{Auth: v1alpha1.LoginKey})(h)
+			powerless("ready")(h)
+		}},
+		{name: "power unknown, a password of its own", acct: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection = nil }, host: func(h *v1alpha1.MeshiHost) {
+			own(v1alpha1.HostLogin{Auth: v1alpha1.LoginPassword, HostKey: "SHA256:test"})(h)
+			powerless("ready")(h)
+		}},
+		{name: "power unknown, there before", host: func(h *v1alpha1.MeshiHost) {
+			h.Status.Acquisition = &v1alpha1.HostAcquisition{Arrival: v1alpha1.ArrivalBefore}
+			powerless("ready")(h)
+		}, want: lookFirst},
 		{name: "claimed", host: func(h *v1alpha1.MeshiHost) { h.Spec.ConsumerRef = &corev1.ObjectReference{Name: "m"} }, want: "once it is released", phase: v1alpha1.HostClaimed},
 		{name: "left alone", host: func(h *v1alpha1.MeshiHost) {
 			h.Spec.Hold, h.Spec.Maintenance = &v1alpha1.HostHold{Reason: v1alpha1.HoldInUse}, true
@@ -769,6 +806,7 @@ func TestAcquisitionQueueOfAllAccounts(t *testing.T) {
 // keeps failing gets one history entry and one audit event, not one an
 // hour.
 func TestAcquisitionRetry(t *testing.T) {
+	t.Parallel()
 	g := newGate(t, []int{101}, nil, nil)
 	g.cameLater()
 	g.discover(101)

@@ -6,7 +6,8 @@
 // else: a store, the fake Hetzner Robot and Cloud APIs of
 // internal/fakehetzner with their made-up fleets, SSH servers of
 // internal/inspect/inspecttest behind the addresses of four of the servers, a
-// small copy of ump's storage of OS profiles
+// machine of ump's installtest behind that of a fifth, which restarts and has a
+// rescue system, a small copy of ump's storage of OS profiles
 // (internal/osprofile/osprofiletest), and meshi's controllers, API and UI
 // against them. It is `make dev`, and the stack the UI's Playwright tests run
 // against.
@@ -17,7 +18,7 @@
 //	go run ./hack/devserver totp <user>
 //
 // --auth=token (the default) serves the shared tokens only, as a quick
-// start does. --auth=all turns sign-in sessions on (make dev-auth): fake
+// start with Helm does. --auth=all turns sign-in sessions on (make dev-auth): fake
 // identity providers (oidctest and githubtest) on localhost, local users
 // with fixed passwords and TOTP seeds, the bootstrap user, and role
 // bindings, so that every sign-in method and role can be tried in a
@@ -31,9 +32,9 @@
 // bin/k8s/<version> of the checkout (make envtest downloads them there).
 //
 // Nothing reaches a real ISP, identity provider, storage or server: accounts
-// added in the UI talk to the fakes, and meshi's logins go to the SSH servers
-// of the accounts existing-demo and takeover-demo, which the banner tells of,
-// or nowhere.
+// added in the UI talk to the fakes, and meshi's logins go to the servers of the
+// accounts existing-demo, takeover-demo, rescue-demo and new-servers-demo, which
+// the banner tells of, or nowhere.
 package main
 
 import (
@@ -74,23 +75,24 @@ import (
 
 // The credentials the fakes take. The seeded accounts use them; an
 // account added in the UI with them lists the fakes' servers too, but for
-// those of existingAccount and takeoverAccount, which have a fake Robot each.
+// those of existingAccount, takeoverAccount and rescueAccount, which have a
+// fake Robot each, and of arrivalAccount, which has a project of its own.
 const (
 	RobotLogin    = "dev-robot-login"
 	RobotPassword = "dev-robot-password"
 	CloudToken    = "e2e-cloud-token"
 )
 
-// The seeded accounts, in the namespace "default", besides existingAccount
-// and takeoverAccount.
+// The seeded accounts, in the namespace "default", besides existingAccount,
+// takeoverAccount, rescueAccount and arrivalAccount.
 const (
 	namespace    = "default"
 	robotAccount = "robot-demo"
 	cloudAccount = "cloud-demo"
 )
 
-// syncInterval is the seeded accounts' sync interval, and the default of
-// new ones: short, for a demo.
+// syncInterval is the sync interval of the seeded accounts but rescueAccount,
+// and the default of new ones: short, for a demo.
 const syncInterval = time.Minute
 
 // modulePath identifies the checkout's go.mod.
@@ -173,7 +175,7 @@ func parseFlags(args []string, stderr io.Writer) (cfg config, code int) {
 	fs.StringVar(&cfg.store, "store", storeSQLite, "where meshi keeps everything: sqlite (a new database in the temporary directory) or kubernetes (envtest's kube-apiserver and etcd, for kubectl)")
 	fs.StringVar(&cfg.address, "address", "127.0.0.1", "address meshi's API and UI listen on")
 	fs.IntVar(&cfg.port, "port", 8080, "port of meshi's API and UI")
-	fs.StringVar(&cfg.token, "token", "dev-admin-token-for-local-development-only", "the API's admin token")
+	fs.StringVar(&cfg.token, "token", "dev-admin-token-for-local-development-only", "the API's admin token; empty turns the role off with --auth=all")
 	fs.StringVar(&cfg.viewerToken, "viewer-token", "dev-viewer-token-for-local-development-only", "the API's viewer token; empty turns the role off")
 	fs.StringVar(&cfg.uiDir, "ui-dir", "", "serve the UI from this directory (a build, ui/dist) instead of the one embedded at compile time")
 	fs.BoolVar(&cfg.verbose, "v", false, "log the controllers' and the providers' details")
@@ -250,7 +252,8 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		return fmt.Errorf("starting the fake Robot API: %w", err)
 	}
 	defer stopRobot()
-	cloudURL, stopCloud, err := serveFake(cloud)
+	project := newArrivals()
+	cloudURL, stopCloud, err := serveFake(project.beside(cloud))
 	if err != nil {
 		return fmt.Errorf("starting the fake Cloud API: %w", err)
 	}
@@ -265,6 +268,17 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		return fmt.Errorf("starting the fake Robot API of %s: %w", takeoverAccount, err)
 	}
 	defer stopTakeover()
+	rescueRobot := newExistingRobot(rescueServers())
+	rescueURL, stopRescue, err := serveFake(rescueRobot)
+	if err != nil {
+		return fmt.Errorf("starting the fake Robot API of %s: %w", rescueAccount, err)
+	}
+	defer stopRescue()
+	arrivalURL, stopArrivals, err := serveFake(project)
+	if err != nil {
+		return fmt.Errorf("starting the fake Cloud API of %s: %w", arrivalAccount, err)
+	}
+	defer stopArrivals()
 	// The storage of the published OS profiles.
 	storageURL, stopStorage, err := serveFake(osprofiletest.New())
 	if err != nil {
@@ -286,11 +300,14 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 	if err != nil {
 		return fmt.Errorf("creating a client of the store: %w", err)
 	}
-	if err := seed(ctx, c, robotURL, cloudURL, existingURL); err != nil {
+	if err := seed(ctx, c, robotURL, cloudURL, existingURL, rescueURL); err != nil {
 		return err
 	}
 	takeoverKey, err := seedTakeover(ctx, c, takeoverURL)
 	if err != nil {
+		return err
+	}
+	if err := seedArrivals(ctx, c, arrivalURL); err != nil {
 		return err
 	}
 
@@ -343,6 +360,18 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 	if err := sshd.startTakeover(takeoverKey); err != nil {
 		return err
 	}
+	rescueKey, err := accountKey(ctx, c, rescueAccount)
+	if err != nil {
+		return err
+	}
+	if err := sshd.startRescue(rescueRobot, rescueKey); err != nil {
+		return err
+	}
+	arrivalKey, err := accountKey(ctx, c, arrivalAccount)
+	if err != nil {
+		return err
+	}
+	project.answersAt(sshd, arrivalKey)
 
 	// meshi.
 	mopts := manager.DefaultOptions().WithTesting(manager.Testing{Dial: sshd.dial, SkipNameValidation: cfg.again})
@@ -408,7 +437,7 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		r.publicURL, r.idps, r.boot = cfg.publicURL, idps, boot
 		authBanner = func(w io.Writer) { printAuthBanner(w, cfg, boot, idps, authFile, st) }
 	}
-	printBanner(stdout, base, cfg, st, robotURL, cloudURL, storageURL, tmp, auditPath, sshd, authBanner)
+	printBanner(stdout, base, cfg, st, robotURL, cloudURL, rescueURL, arrivalURL, storageURL, tmp, auditPath, sshd, authBanner)
 	if cfg.ready != nil {
 		cfg.ready(r)
 	}
@@ -550,9 +579,9 @@ func writeTokens(dir, admin, viewer string) error {
 }
 
 // seed creates the namespace and the demo accounts with their Secrets,
-// pointing at the fakes. cloud-demo has a key as meshi makes one, which its
-// first sync registers at the fake Cloud project.
-func seed(ctx context.Context, c client.Client, robotURL, cloudURL, existingURL string) error {
+// pointing at the fakes. cloud-demo and rescue-demo have a key as meshi makes
+// one, which their first sync registers at their fakes.
+func seed(ctx context.Context, c client.Client, robotURL, cloudURL, existingURL, rescueURL string) error {
 	if err := createNamespace(ctx, c, namespace); err != nil {
 		return err
 	}
@@ -571,6 +600,7 @@ func seed(ctx context.Context, c client.Client, robotURL, cloudURL, existingURL 
 				Type: v1alpha1.ProviderHetznerRobot, SyncInterval: interval,
 				Description: "Dedicated servers of the fake Robot API (dev server)",
 				HostLabels:  map[string]string{"pool": "dedicated"},
+				Acquisition: answered(false),
 			},
 		},
 		{
@@ -580,6 +610,7 @@ func seed(ctx context.Context, c client.Client, robotURL, cloudURL, existingURL 
 				Type: v1alpha1.ProviderHetznerCloud, SyncInterval: interval,
 				Description: "A project of the fake Cloud API, where meshi registers its key (dev server)",
 				HostLabels:  map[string]string{"pool": "cloud"},
+				Acquisition: answered(false),
 			},
 			registersKey: true,
 		},
@@ -590,8 +621,18 @@ func seed(ctx context.Context, c client.Client, robotURL, cloudURL, existingURL 
 				Type: v1alpha1.ProviderHetznerRobot, SyncInterval: interval,
 				Description: "Servers that ran before meshi, each with a login of its own (dev server)",
 				HostLabels:  map[string]string{"pool": "existing"},
-				Acquisition: &v1alpha1.AcquisitionSpec{Enabled: true},
+				Acquisition: answered(true),
 			},
+		},
+		{
+			name:   rescueAccount,
+			secret: map[string]string{"login": RobotLogin, "password": RobotPassword, "url": rescueURL},
+			account: v1alpha1.MeshiAccountSpec{
+				Type: v1alpha1.ProviderHetznerRobot, SyncInterval: &metav1.Duration{Duration: rescueSyncInterval},
+				Description: "A spare server that starts a rescue system (dev server)",
+				HostLabels:  map[string]string{"pool": "spare"},
+			},
+			registersKey: true,
 		},
 	}
 	for _, a := range accounts {
@@ -720,7 +761,7 @@ func waitHealthy(ctx context.Context, url string, done <-chan error) error {
 	}
 }
 
-func printBanner(w io.Writer, base string, cfg config, st *store, robotURL, cloudURL, storageURL, tmp, auditLog string, logins *sshServers, auth func(io.Writer)) {
+func printBanner(w io.Writer, base string, cfg config, st *store, robotURL, cloudURL, rescueURL, arrivalURL, storageURL, tmp, auditLog string, logins *sshServers, auth func(io.Writer)) {
 	fmt.Fprintf(w, `
 meshi (version %s) is running, with %s and fake Hetzner APIs.
 
@@ -732,11 +773,14 @@ meshi (version %s) is running, with %s and fake Hetzner APIs.
 			fmt.Fprintf(w, "  person        the header %s of a request from %s\n", cfg.proxyUserHeader, cfg.trustedProxies)
 		}
 	} else {
-		viewer := cfg.viewerToken
+		admin, viewer := cfg.token, cfg.viewerToken
+		if admin == "" {
+			admin = "(off)"
+		}
 		if viewer == "" {
 			viewer = "(off)"
 		}
-		fmt.Fprintf(w, "  admin token   %s\n  viewer token  %s\n", cfg.token, viewer)
+		fmt.Fprintf(w, "  admin token   %s\n  viewer token  %s\n", admin, viewer)
 	}
 	token := cfg.token
 	if cfg.auth == authNone {
@@ -749,20 +793,22 @@ meshi (version %s) is running, with %s and fake Hetzner APIs.
   OS profiles   %s  (a small copy of ump's storage)
   audit log     %s
 
-Accounts robot-demo, cloud-demo, existing-demo and takeover-demo sync every
-%s. The key of cloud-demo is registered at the fake project. Two hosts of
+The accounts sync every %s, rescue-demo every %s. The keys of cloud-demo,
+rescue-demo and new-servers-demo are registered at their fakes. Two hosts of
 robot-demo are Held: somebody left nbg-backup-01 alone, and meshi installed a
 system on fsn-arm-01 (recorded: its servers and those of cloud-demo answer no
 SSH). What is on the disks was seen on four hosts: fsn-worker-02 has data that
-only a decision disk by disk keeps, nbg-app-01 data that stays when its system
-is replaced, hel-ci-01 an old system only, and those of auction-01 look empty.
+only a decision disk by disk keeps, nbg-app-01 data that stays when its system is
+replaced, hel-ci-01 an old system only, and those of auction-01 look empty.
 Accounts you add talk to the fakes: a Hetzner Cloud account with the token
 above lists the fake project's servers, a Robot account with the login and
 password above the fake dedicated servers. Nothing reaches a real ISP or a
 real server.
-`, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, auditLog, syncInterval)
+`, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, auditLog, syncInterval, rescueSyncInterval)
 	logins.printLogins(w)
 	logins.printTakeover(w)
+	printRescue(w, rescueURL)
+	printArrivals(w, arrivalURL)
 	if auth != nil {
 		auth(w)
 	}
@@ -786,8 +832,8 @@ Run meshi against it, for instance:
 
   go run ./cmd/meshi %s --auth-mode none --ump-storage %s
 
-Accounts robot-demo, cloud-demo, existing-demo and takeover-demo name the
-fakes in their Secrets. No server answers SSH there.
+Accounts robot-demo, cloud-demo, existing-demo, takeover-demo, rescue-demo and
+new-servers-demo name the fakes in their Secrets. No server answers SSH there.
 Ctrl-C stops the stack and removes %s.
 `, what, where, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, st.meshiFlags(), storageURL, tmp)
 }
@@ -806,7 +852,7 @@ func (c *config) check() error {
 		return fmt.Errorf("--auth %q: use %s, %s or %s", c.auth, authToken, authAll, authNone)
 	}
 	switch {
-	case c.auth != authNone && c.token == "":
+	case c.auth == authToken && c.token == "":
 		return errors.New("--token is empty: the API would refuse every request")
 	case c.noMeshi && c.auth != authToken:
 		return fmt.Errorf("--no-meshi runs no meshi, so --auth=%s has nothing to set up: run meshi yourself with --auth-mode or --auth-config", c.auth)

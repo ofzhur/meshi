@@ -6,9 +6,12 @@ SPDX-License-Identifier: Apache-2.0
 
 # Authentication
 
-Who may use meshi's UI and API, and what they may do. Out of the box
-meshi takes two shared tokens, `admin` and `viewer`, as in
-[getting started](getting-started.md). With `api.auth.publicURL` set,
+Who may use meshi's UI and API, and what they may do. On Kubernetes,
+meshi takes two shared tokens out of the box, `admin` and `viewer`, as in
+[getting started](getting-started.md). [Without
+Kubernetes](install.md#sign-in-for-people) a new meshi begins with a
+person, a password and the code of an app instead, and needs no settings
+for it. With `api.auth.publicURL` set,
 people sign in as themselves: through your identity provider (Google,
 GitHub, Microsoft Entra ID, GitLab, Okta, Keycloak, Auth0 or any other
 OpenID Connect provider), or as local users with a password and a TOTP
@@ -28,9 +31,9 @@ and `https://meshi.example.com` as the address people open meshi at.
 
 | Method | On when | For | What it gives |
 |---|---|---|---|
-| Shared tokens `admin` and `viewer` | by default (`api.auth.tokens.enabled: true`) | the quick start, scripts, break-glass | the role `admin` or `viewer` in every watched namespace; never the management of users and bindings |
+| Shared tokens `admin` and `viewer` | by default (`api.auth.tokens.enabled: true`); without Kubernetes [where somebody has made one](install.md#a-token-for-a-script), or with `--sign-in=token` | the quick start, scripts, break-glass | the role `admin` or `viewer` in every watched namespace; never the management of users and bindings |
 | Identity providers | `api.auth.publicURL` and `api.auth.identityProviders` | people, in production | the roles of the bindings that name the person |
-| Local users | `api.auth.publicURL` and `api.auth.local.enabled` | people where there is no identity provider; break-glass | the roles of the bindings that name the user |
+| Local users | `api.auth.publicURL` and `api.auth.local.enabled`; without Kubernetes from the first start | people where there is no identity provider; break-glass | the roles of the bindings that name the user |
 | Auth mode `none` | `api.auth.mode: none` | behind an authenticating proxy | `admin` for every request |
 
 Shared tokens, identity providers and local users can be on at once.
@@ -39,8 +42,9 @@ Auth mode `none` excludes the others: the chart refuses it together with
 
 ### Without publicURL: shared tokens only
 
-With the chart's defaults meshi works as in the quick start. The
-sign-in page asks for an API token; the UI keeps it in the tab's
+With the chart's defaults meshi works as in the quick start, and without
+Kubernetes with `--sign-in=token`, or with a database from before that flag.
+The sign-in page asks for an API token; the UI keeps it in the tab's
 `sessionStorage` and sends it as a bearer token. No cookie is set or
 read. meshi reads and creates no `MeshiUser`, `MeshiRoleBinding` or
 `MeshiSession`, and the chart renders no `auth.yaml` and no Role for
@@ -80,16 +84,33 @@ in `meshi-system`, and three ClusterRoles for people (see
   and password. meshi keeps the session on the server (a `MeshiSession`)
   and gives the browser an `HttpOnly` cookie, `__Host-meshi-session`
   (`meshi-session` with an `http` publicURL).
-- A token typed into the UI is exchanged for a session
+- At `publicURL` a token typed into the UI is exchanged for a session
   (`POST /api/v1/auth/login/token`), and the UI forgets the token. The
   sign-in page shows the token field under **Use an API token**;
-  `api.auth.tokens.uiSignIn: false` hides it. Tokens keep working as
-  bearer tokens for scripts either way, and a bearer token never makes
-  a session or a cookie.
+  `api.auth.tokens.uiSignIn: false` hides it, and where no shared token
+  is set there is none. Tokens keep working as bearer tokens for scripts
+  either way, and a bearer token never makes a session or a cookie.
 - Sessions belong to the host of `publicURL`. A request for another
   host, such as a port-forward to an installation whose `publicURL` is
   its Ingress, gets no cookie and reads none: there the sign-in page
-  offers the token field and a link to `publicURL`.
+  offers the token field, when a shared token is set, and a link to
+  `publicURL`.
+- With an `http` publicURL, `localhost`, `127.0.0.1` and `[::1]` with its
+  port are one place: local users sign in under each of them. The browser
+  keeps the cookies of each name apart, so a person signs in once for each
+  name they use. A sign-in with a provider starts at `publicURL` only,
+  since the provider sends the browser back to that one address: under the
+  other names the page has a link there. A shared token becomes a session
+  at `publicURL` only, too. Under the other names it stays in its tab and
+  goes with every request as a bearer token, as it does without
+  `publicURL`; there `tokens.uiSignIn: false` does not hide the field.
+- Without Kubernetes and without an `auth.yaml` nobody has written the
+  publicURL: it is `http://127.0.0.1` with the port that meshi listens on.
+  There every port of the three names counts, as a tunnel or a container
+  may lead to meshi from another one.
+- With an `http` publicURL the cookie of a local user's session is not
+  enough: meshi also wants a value that only its own page has
+  ([Sign-in over http](#sign-in-over-http)).
 - `api.auth.tokens.enabled: false` turns the shared tokens off
   (`--tokens-dir=`). The chart refuses it unless a provider or local
   users are on.
@@ -101,7 +122,10 @@ meshi looks at a request in this order:
 1. In auth mode `token`, an `Authorization` header of any scheme is a
    bearer token: a shared token, or `401 invalid_token`. A cookie on the
    same request is ignored.
-2. Otherwise, on the host of `publicURL`, the session cookie.
+2. Otherwise, on the host of `publicURL` (with an `http` one under each
+   name of this machine), the session cookie. For a local
+   user's session with an `http` publicURL it needs the header
+   `X-Meshi-Page` beside it, or it is `401 page_value_required`.
 3. Otherwise `401 unauthorized`.
 
 In auth mode `none` meshi reads neither: every request is `admin`'s.
@@ -137,7 +161,7 @@ api:
     local:
       enabled: true
       bootstrap:
-        username: alice
+        username: admin
 ```
 
 ```console
@@ -146,7 +170,7 @@ $ helm upgrade --install meshi oci://ghcr.io/ofzhur/charts/meshi \
 $ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
 ```
 
-Open `https://meshi.example.com`, sign in as `alice` with that password,
+Open `https://meshi.example.com`, sign in as `admin` with that password,
 set up two-factor authentication and choose a new password. The notes
 Helm prints say the same, with the redirect URIs and Secrets of the
 providers in your values.
@@ -160,19 +184,20 @@ api:
     local:
       enabled: true
       bootstrap:
-        username: alice
+        username: admin
 ```
 
 ```console
 $ kubectl -n meshi-system port-forward svc/meshi 8080:80
 ```
 
-Use this for a try only. Over `http`, the cookies have no `__Host-`
-prefix, and browsers send cookies for `localhost` to every port: any
-other program serving on your machine gets meshi's session cookie when
-the browser opens it.
+Open <http://localhost:8080>, or the same port on `127.0.0.1`. What is
+different there: [Sign-in over http](#sign-in-over-http).
 
-Without Kubernetes the settings go into an
+Without Kubernetes a new meshi has local users on from its first start, for
+its own machine: `--sign-in` says with a second factor or without ([sign-in
+for people](install.md#sign-in-for-people)). Every other setting, an
+address with HTTPS among them, goes into an
 [`auth.yaml`](reference.md#authyaml) that `--auth-config` names, and
 sign-in works as this page says. meshi's own namespace is `meshi` there,
 not `meshi-system`, and what this page does with `kubectl` the program
@@ -223,13 +248,42 @@ meshi's own Secrets carry the label `meshi.zhurko.de/system-secret`
 and the annotation `meshi.zhurko.de/system-item`; meshi uses a Secret
 of one of these names only when it carries both.
 
+### Sign-in over http
+
+A browser sends the cookies of `http://localhost:8080` to every port of
+`localhost`: any other program that serves on your machine gets them when
+the browser opens it. So over `http` the session of a local user needs a
+second value, which meshi gives only to the page that signed in. The page
+keeps it in its tab, as the UI keeps a typed token without `publicURL`,
+and sends it with each request. The cookie alone opens nothing.
+
+- **A new tab** asks the other tabs of the same address for the value, and
+  is signed in when one of them answers. When none is open any more, or
+  the browser does not let tabs talk to each other, it asks you to sign
+  in: "On an http address a sign-in belongs to the tab it was made in.
+  Sign in again in this one."
+- **After an update** from a meshi without this value everybody who signed
+  in over `http` signs in once more. A page that was open before is of
+  the old meshi: reload it.
+- **A script** that signs in over `http` and uses the cookie sends the
+  value too ([API](api.md#credentials)). A script with a bearer token
+  needs nothing.
+
+This holds for local users. The session of a provider user, and one made
+with a shared token, still go by the cookie alone over `http`: use those
+on a machine whose programs you trust, or use `https`. With `https`
+nothing of this is needed: the browser sends the cookie to meshi's own
+address only, and meshi asks for no value.
+
 ### auth.yaml without the chart's values
 
 meshi reads its sign-in settings from one file, `auth.yaml` (kind
 `AuthConfig`, flag `--auth-config`). The chart renders it from
 `api.auth`; with `api.auth.existingConfigMap` it mounts a ConfigMap of
 yours instead, and the clusterctl components always mount the optional
-ConfigMap `meshi-auth`. The file has the same settings as the values,
+ConfigMap `meshi-auth`. Without Kubernetes and without the flag there is no
+file: meshi has the few settings of [`--sign-in`](install.md#sign-in-for-people)
+built in. The file has the same settings as the values,
 plus `allowedHosts` and `trustedProxies`, which the chart passes as
 flags:
 
@@ -253,7 +307,7 @@ throttle:
 local:
   enabled: true
   bootstrap:
-    username: alice
+    username: admin
   mfa:
     required: true
   password:
@@ -335,7 +389,7 @@ namespace of the object it touches.
 |---|---|
 | `inventory.read` | read accounts, hosts, what is on their disks, OS profiles (whole, their userdata included), the summary and the event stream of a namespace; ask what a decision about a server's disks would do (`POST .../disks/plan`) |
 | `hosts.operate` | host actions without `force`: refresh, inspect, acquire, power-on, power-off, power-off-hard, reboot, reset; set-rdns, accept, acquire-rescue and hold with `hosts.update`, install, release and an inspect with `folders` with `hosts.install`; cancelling an operation, with the permissions its action needs |
-| `hosts.update` | change a host's labels, settings, price and date (`PATCH`); archive and restore a host; with `hosts.operate`, set the reverse DNS of its addresses (the action `set-rdns`), accept a host that is not acquired (the action `accept`), acquire it through the ISP's rescue system, which restarts the server (the action `acquire-rescue`), and leave a server alone (the action `hold`); take a decision about a server's disks back (`DELETE .../disks/decision`); set and remove a [login of the server's own](api.md#a-login-for-one-server) (`PUT` and `DELETE .../login`), which starts no login, and read the host key that the server shows (`POST .../login/host-key`) |
+| `hosts.update` | change a host's labels, settings, price and date (`PATCH`); archive and restore a host; with `hosts.operate`, set the reverse DNS of its addresses (the action `set-rdns`), accept a host that is not acquired (the action `accept`), acquire it through the ISP's rescue system, which restarts the server, and may leave it there (the action `acquire-rescue`), and leave a server alone (the action `hold`); take a decision about a server's disks back (`DELETE .../disks/decision`); set and remove a [login of the server's own](api.md#a-login-for-one-server) (`PUT` and `DELETE .../login`), which starts no login, and read the host key that the server shows (`POST .../login/host-key`) |
 | `accounts.sync` | sync an account now |
 | `hosts.install` | save a [decision about a server's disks](hosts.md#what-happens-to-a-servers-disks) (`PUT .../disks/decision`), one that lets others erase them too; with `hosts.operate`, [install an operating system](hosts.md#installing-an-operating-system) on a server (the action `install`), release a [held host](hosts.md#held-hosts-and-release) (the action `release`), and with `disks=free` free its disks for others, and ask for an `inspect` with `folders`, which measures the largest folders on its systems' roots. It is the permission for whoever installs systems and decides about disks |
 | `hosts.force` | host actions with `force` |
@@ -555,8 +609,14 @@ and when its user changes:
 | `replaced` | a new sign-in in the same browser |
 | `user_disabled`, `user_deleted` | the user was disabled or deleted |
 | `credentials_changed` | the password or two-factor authentication changed or was reset |
+| `mfa_required` | the session of a local user began without a second factor, and `local.mfa.required` asks for one now |
 | `token_rotated` | the shared token of a token session changed |
 | `key_retired` | its signing key left the keyring |
+
+An ended session opens nothing from that moment on. The record of one that
+ended with `credentials_changed` or `mfa_required` stays for about five
+minutes more, so that a page which is still open can say why;
+**Administration → Sessions** and the user's own list leave it out.
 
 meshi's limits end meshi's session. A provider user then signs in again
 at the provider, which may answer at once from its own session without
@@ -652,6 +712,29 @@ longer at sign-in, without checking them, until a reset.
   recovery code** on the code step. New codes need the password and a
   TOTP code or a recovery code (user menu → **Two-factor
   authentication**).
+- **The phone is lost.** Sign in with the password and a recovery code.
+  Right after it meshi asks: "Phone lost? Set up a new app now". **Set up
+  a new app** shows the QR code of a new secret, and the old app and the
+  old recovery codes stop working once the new app gave its first code.
+  So one recovery code is enough, also the last one. **Not now** leaves
+  everything as it is. The offer holds for ten minutes and for this
+  sign-in only, and then the first code of the new app has to come within
+  ten minutes. The page says so, and when the time is over it says what is
+  left: with another recovery code the account menu, and without one
+  another administrator ([a locked-out
+  administrator](#a-locked-out-administrator)) before the session ends.
+- **A new phone, and the old app is still there**: user menu →
+  **Two-factor authentication** → **Move to a new authenticator app**,
+  with the password and a code. A recovery code does it too, and is used
+  up at once, also when the set-up is not finished. Here too the first code
+  of the new app has to come within ten minutes; after that nothing is
+  changed, and it starts again.
+- **Turned off and required again.** With `mfa.required: false` a user
+  without TOTP signs in with the password alone. When `mfa.required` is
+  turned on again, the sessions that began without a second factor end
+  (`mfa_required`), and the next sign-in sets up the app. Sessions that
+  began with a code go on, and so do those of provider users and of
+  shared tokens.
 
 ### Signing in, and what a failure says
 
@@ -698,10 +781,22 @@ inactive user come only after every factor was right.
 | Reset | By | Effect |
 |---|---|---|
 | **Reset password…** (`POST /api/v1/users/{name}/password-reset`) | a user-admin, not for themselves | a temporary password of 20 characters, shown once, valid for `temporaryLifetime`; TOTP stays unless **Also reset two-factor authentication** is chosen; every session of the user ends |
-| **Reset two-factor…** (`POST /api/v1/users/{name}/mfa-reset`) | a user-admin, not for themselves | TOTP and recovery codes removed; set-up at the next sign-in when MFA is required; sessions end |
-| The annotation `auth.meshi.zhurko.de/credential-reset` on the `MeshiUser` | anyone who may write `MeshiUser` objects in `meshi-system` | as a password reset; the temporary password goes into the Secret `meshi-auth-resets-<uid>`; also clears a lockout |
-| `meshi user reset-password NAME --reason WHY`, without Kubernetes | whoever may run meshi's commands | as a password reset; prints the temporary password; with `--reset-mfa` it removes TOTP and the recovery codes too; also clears a lockout |
+| **Reset two-factor…** (`POST /api/v1/users/{name}/mfa-reset`) | a user-admin, not for themselves | TOTP and recovery codes removed, and a temporary password in place of the old one, shown once; set-up at the next sign-in when MFA is required; every session of the user ends |
+| The annotation `auth.meshi.zhurko.de/credential-reset` on the `MeshiUser` | anyone who may write `MeshiUser` objects in `meshi-system` | as a password reset; the temporary password goes into the Secret `meshi-auth-resets-<uid>`; with `"mfa":true` it removes TOTP and the recovery codes too; also clears a lockout, and lets an inactive user sign in again |
+| `meshi user reset-password NAME --reason WHY`, without Kubernetes | whoever may run meshi's commands | as a password reset; prints the temporary password; with `--reset-mfa` it removes TOTP and the recovery codes too; also clears a lockout, and lets an inactive user sign in again |
 | **Change password** in the user menu (`POST /api/v1/session/password`) | the user | needs the current password, and a code when TOTP is on; the user's other sessions end |
+
+Every reset of the second factor gives a temporary password, whichever
+way it is made. Without that, whoever knows the old password could sign
+in before the user does, and set up an app of their own.
+
+A user-admin resets nobody who holds a permission they lack (`403
+escalation`): the temporary password would be a way to it. As long as
+`local.bootstrap.username` names the first administrator, only somebody
+who holds `user-admin` and `admin` in all namespaces resets this user,
+also when a role was taken away from them: a meshi of v0.1.0-rc.5 or
+older gives this user both roles all the same, beside this one during an
+update or after going back to it.
 
 Every reset by someone else needs a reason of 3 to 500 characters,
 which the audit log records (`auth.password.reset`, `auth.mfa.reset`).
@@ -718,7 +813,8 @@ $ kubectl -n meshi-system get secret meshi-auth-resets-$(kubectl -n meshi-system
     -o jsonpath='{.data.password}' | base64 -d; echo
 ```
 
-`mfa: true` also removes TOTP and the recovery codes. meshi handles
+With `"mfa":true` the user also sets up a new app at the next sign-in;
+without it the app stays. Both give a temporary password. meshi handles
 each `id` once, removes the annotation and records the reset with the
 field manager of the change; a new reset needs a new `id`. The
 condition `CredentialReset` on the user says where the password is, or
@@ -740,13 +836,27 @@ $ meshi user reset-password alice --reset-mfa --reason "lost phone, ticket 123"
 | `Active` | | allowed |
 | `Locked` | a lockout runs | refused, with the same answer as a wrong password |
 | `Disabled` | `spec.disabled: true` | refused (`user_disabled`); sessions end at once |
-| `Inactive` | no sign-in for `users.inactiveAfter`, from the last sign-in or the creation | refused (`user_inactive`) until a user-admin reactivates the user (**Reactivate…**), or without Kubernetes `meshi user enable` does |
+| `Inactive` | no sign-in for `users.inactiveAfter`, from the last sign-in or the creation | refused (`user_inactive`) until a user-admin reactivates the user (**Reactivate…**), or a reset with the annotation or with `meshi user reset-password` does; without Kubernetes also `meshi user enable` |
 | `PendingPasswordChange` | a temporary password is set | password, code, then a new password |
-| `NoCredentials` | a local user made with kubectl, without a password | refused until a reset |
+| `NoCredentials` | a local user without a password: made with kubectl, or its password went with [a lost key](install.md#when-the-key-is-lost) of the database | refused until a reset |
 
-Provider users become inactive the same way. Local users carry the
-finalizer `auth.meshi.zhurko.de/credentials`: meshi deletes the user's
-Secret before the object goes.
+Provider users become inactive the same way.
+
+**The last person who can manage access never becomes inactive**, since
+nobody could reactivate them. meshi counts who has the permission
+`access.manage` in all namespaces as a sign-in counts it: by the bindings
+of the user, of their email and subject, and of the groups of their last
+sign-in; and only people who could sign in, so nobody who is disabled,
+deleted, without a password, or of a provider that is not configured any
+more. When the time is up for all of them, the one who signed in last
+stays active, and the others are inactive. meshi's log then says that the
+user "stays active: nobody else can manage access". Of a person whose last
+sign-in was before the update to this version meshi does not know the
+groups: they count as somebody who can, when a group of their provider
+can.
+
+Local users carry the finalizer `auth.meshi.zhurko.de/credentials`:
+meshi deletes the user's Secret before the object goes.
 
 ## The first administrator
 
@@ -783,10 +893,10 @@ api:
 
 Each provider's section below has its own first binding.
 
-**A local bootstrap user**: `api.auth.local.bootstrap.username: alice`
+**A local bootstrap user**: `api.auth.local.bootstrap.username: admin`
 with `api.auth.local.enabled: true`. On a fresh installation (no local
 user exists, and no binding gives `access.manage`) meshi creates the
-user `alice` and writes a one-time password of 20 characters into the
+user `admin` and writes a one-time password of 20 characters into the
 Secret `meshi-auth-bootstrap` (keys `username`, `password`, `expiresAt`,
 `uid`), valid for 24 hours:
 
@@ -794,26 +904,56 @@ Secret `meshi-auth-bootstrap` (keys `username`, `password`, `expiresAt`,
 $ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
 ```
 
-Without Kubernetes, `local.bootstrap.username` is set in `auth.yaml`,
-and this prints the password:
+Without Kubernetes a new meshi makes the user `admin` in the same way, and
+with an `auth.yaml` the one whom `local.bootstrap.username` names. This
+prints the password:
 
 ```console
 $ meshi user initial-password
 ```
 
-- The user holds `user-admin` and `admin` in all namespaces through an
-  implicit configuration binding named `bootstrap`, for as long as the
-  value is set. It is bound to the user's UID: a user named `alice` that
-  someone else made, or one made again after a deletion, gets nothing
-  from it.
-- At the first sign-in `alice` sets up TOTP and chooses a password.
+- Together with the user meshi makes two role bindings for them:
+  `first-administrator-user-admin` and `first-administrator-admin`, which
+  give `user-admin` and `admin` in all namespaces. They are bindings like
+  all others: **Administration → Role bindings** shows them, and another
+  user-admin can change or delete them. meshi makes them once. A role that
+  somebody took away does not come back with a restart or an update.
+- At the first sign-in `admin` sets up TOTP and chooses a password.
   meshi then deletes the Secret. An unused password expires after 24
   hours, and meshi deletes the Secret then too; see
   [Lost bootstrap password](#lost-bootstrap-password).
-- Once real bindings exist, remove `local.bootstrap.username` from the
-  values. While it is set and another binding gives `access.manage`,
-  meshi logs a WARNING at start. On an installation that is not fresh
-  meshi makes no bootstrap user, and logs a WARNING that says so.
+- **meshi ends in the middle of making the user**, as when the power goes:
+  the next start makes the user anew, with another password. Until then
+  nobody can sign in with the half-made one, and nobody can change it.
+- When the user is deleted, meshi deletes the two bindings with them, so
+  that a user made later under the same name gets nothing. Bindings that
+  somebody else made for that name stay.
+
+What the name in the file does afterwards:
+
+| What you do | What happens |
+|---|---|
+| leave it | nothing. The user has bindings of their own, and a second administrator is no reason for a WARNING |
+| remove it | nothing: the user and their roles stay |
+| write another name | nothing: the user and their roles stay, and no second user is made, since the installation is not fresh any more. meshi logs a WARNING that says so. To rename the administrator, make a new local user in the UI, give them the roles, and delete the old one |
+| write the name of a user that somebody else made | that user gets no role from it, and meshi logs a WARNING |
+
+### An administrator that an older meshi made
+
+Up to v0.1.0-rc.5 the rights of this user hung on the name in the file:
+they were gone when it changed. The first start of a newer meshi that
+finds the user under that name makes the two bindings, and from then on
+the name does not matter. So **update first, let meshi start once, and
+change the file after that**. A name that was changed or removed in the
+same step as the update gives the user nothing, as before: put the old
+name back, start meshi, and change it then. It is the same with a backup
+that an older meshi wrote: the name has to be in the file at the first
+start with it.
+
+Going back to such an older meshi works: it knows the two bindings as
+those of everybody else. While the name is in the file it gives the user
+both roles again, also those that somebody took away: remove
+`local.bootstrap` from the file before you go back, when that matters.
 
 ## Identity providers
 
@@ -916,7 +1056,9 @@ A user-admin checks a provider without granting anything:
 
 The page also shows whether the provider is ready, and why not, the
 callback URL to register, the restrictions and the client secret's
-expiry. A test sign-in is recorded as `auth.provider.tested`.
+expiry. A test sign-in is recorded as `auth.provider.tested`. With an
+`http` publicURL it works at `publicURL` only, and not under the other
+names of the machine: the page says so, with a link.
 
 ### Users made at sign-in
 
@@ -1607,7 +1749,8 @@ $ helm upgrade meshi oci://ghcr.io/ofzhur/charts/meshi -n meshi-system -f meshi-
 Keep the whole list in the file: `--set-json` on `roleBindings` would
 replace it. With `existingConfigMap`, add the binding to its
 `auth.yaml`. Without Kubernetes, add it to the `auth.yaml` that
-`--auth-config` names; meshi reads it again within 10 seconds. A
+`--auth-config` names; meshi reads it again within 10 seconds. Where there is
+none, [write one](install.md#an-authyaml-of-your-own) with the binding in it. A
 user-admin who is only disabled, inactive or locked out needs no binding:
 [A locked-out administrator](#a-locked-out-administrator). Or, on
 Kubernetes, with rights to write `MeshiRoleBinding` objects in
@@ -1623,7 +1766,7 @@ spec:
   role: user-admin
   namespaces: ["*"]
   subjects:
-    - {kind: User, name: alice}
+    - {kind: User, name: admin}
   description: Recovery after the last user-admin left. Remove after use.
 ```
 
@@ -1635,44 +1778,51 @@ remove the recovery binding.
 - The Secret `meshi-auth-bootstrap` still exists: read it again with
   the command in [The first administrator](#the-first-administrator).
   Without Kubernetes, `meshi user initial-password` prints the password,
-  or says that there is none any more.
+  or says why there is none any more, with the command that makes a new
+  one.
 - It is gone: the password was used, or it expired unused after 24
   hours (meshi logs "the bootstrap password expired unused"). Reset the
   user through Kubernetes, as in [Resets](#resets), and read the new
   temporary password from `meshi-auth-resets-<uid>`; without Kubernetes,
-  `meshi user reset-password` prints it. The bootstrap
-  binding stays with the user while `local.bootstrap.username` is set.
+  `meshi user reset-password admin --reason "…"` prints it, also when
+  nobody has signed in yet. The user keeps their role bindings.
 - The user chose a password and lost it: the same reset, or a
   user-admin's **Reset password…**.
 
 ### A locked-out administrator
+
+In the commands `admin` stands for the user's name.
 
 - **Locked after failed sign-ins**: sessions that were open keep
   working. Wait `lockout.duration` (30 minutes), or let another
   user-admin **Unlock…** the user. Without one, a reset through
   Kubernetes, or with `meshi user reset-password`, clears the lockout and
   gives a temporary password.
-- **Lost the phone or the recovery codes**: another user-admin's
+- **Lost the phone**: sign in with a recovery code, and set up a new app
+  in the dialog that follows
+  ([Two-factor authentication](#two-factor-authentication)).
+- **Lost the phone and the recovery codes**: another user-admin's
   **Reset two-factor…**, or a reset through Kubernetes with
-  `"mfa":true`, or `meshi user reset-password alice --reset-mfa --reason
-  "lost phone, ticket 123"`.
+  `"mfa":true`, or `meshi user reset-password admin --reset-mfa --reason
+  "lost phone, ticket 123"`. Each gives a temporary password.
 - **Disabled**: another user-admin enables the user, or with kubectl:
 
   ```console
-  $ kubectl -n meshi-system patch muser alice --type merge -p '{"spec":{"disabled":false}}'
+  $ kubectl -n meshi-system patch muser admin --type merge -p '{"spec":{"disabled":false}}'
   ```
 
   Without Kubernetes:
 
   ```console
-  $ meshi user enable alice
+  $ meshi user enable admin
   ```
 
 - **Inactive** after `users.inactiveAfter` without sign-in: another
-  user-admin's **Reactivate…**; without one, `meshi user enable` where
-  meshi has a database of its own, and on Kubernetes
-  [Nobody can manage access](#nobody-can-manage-access) for a binding
-  to another person.
+  user-admin's **Reactivate…**. A local user can sign in again after a
+  reset through Kubernetes or with `meshi user reset-password` too, and
+  where meshi has a database of its own `meshi user enable` does it
+  without a new password. The last person who can manage access does not
+  become inactive.
 
 A provider user's lockout and MFA are the provider's.
 
@@ -1812,6 +1962,7 @@ line "provider sign-in refused" with the failed check and its message.
 | `401 invalid_token` | a bearer token that is no shared token | the token; one shorter than 32 characters turns its role off |
 | `401 invalid_session` | a session cookie that is malformed or fails its check, or an expired sign-in step | sign in again; a session record changed outside meshi is recorded as `session.mac_invalid` |
 | `401 session_ended` | the session ended, with a reason ([Sessions](#sessions)) | sign in again |
+| `401 page_value_required` | over `http`, the cookie of a local user came without the value of its page ([Sign-in over http](#sign-in-over-http)) | reload the page and sign in again; a script sends `X-Meshi-Page` |
 | `401 invalid_credentials` | a local sign-in failed | the sentence says what to check; the lockout counts it |
 | `401 user_disabled`, `401 user_inactive` | a local user who may not sign in | enable or reactivate the user |
 | `403 forbidden` | a permission the caller lacks, with the permission and namespace | a binding that gives it |
@@ -1841,6 +1992,19 @@ More symptoms:
   another host than `publicURL`'s (a port-forward to an installation
   served on its Ingress), or `auth.yaml` was refused:
   `meshi_auth_config_valid` is 0 and meshi's log says why.
+- **It only names another address, `http://127.0.0.1:8080`.** This is a
+  meshi without Kubernetes and without an `auth.yaml`, and you have opened it
+  under another name or address: over `http` people sign in on the machine
+  itself only. Open a tunnel, `ssh -L 8080:127.0.0.1:8080 <machine>`, and the
+  same address on your own machine, or put [HTTPS](install.md#sign-in-for-people)
+  in front.
+- **"Nobody can sign in here yet: neither users nor a shared token is set
+  up for this page."** The same without a shared token, so that there is no
+  field for one either. Set `api.auth.publicURL` and local users or a
+  provider (without Kubernetes with `--sign-in=two-factor` or in
+  `auth.yaml`), or a shared token (`api.auth.tokens.enabled`, or `meshi token rotate admin`). When they are
+  set already, `auth.yaml` was refused: look at `meshi_auth_config_valid`
+  and at meshi's log.
 - **The redirect fails at the provider** (`redirect_uri_mismatch` or
   similar): the registered URI must be exactly
   `<publicURL>/auth/callback/<id>`, with the port of `publicURL` if it

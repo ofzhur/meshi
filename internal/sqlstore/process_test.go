@@ -118,7 +118,7 @@ func TestKill(t *testing.T) {
 
 		s := openTest(t, opts)
 		var ok string
-		must(t, s.writer.QueryRowContext(t.Context(), `PRAGMA integrity_check`).Scan(&ok))
+		must(t, writerOf(s).QueryRowContext(t.Context(), `PRAGMA integrity_check`).Scan(&ok))
 		if ok != "ok" {
 			t.Fatalf("the database is damaged: %s", ok)
 		}

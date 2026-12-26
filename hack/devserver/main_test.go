@@ -37,6 +37,7 @@ import (
 	"github.com/ofzhur/meshi/internal/apiserver"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	authconfig "github.com/ofzhur/meshi/internal/auth/config"
+	"github.com/ofzhur/meshi/internal/auth/httpauth"
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/auth/local/totp"
 	"github.com/ofzhur/meshi/internal/hostdisks"
@@ -165,6 +166,10 @@ func TestRunFlags(t *testing.T) {
 	// The token is not checked in auth mode none.
 	if cfg, code := parseFlags([]string{"--auth=none", "--token="}, &errOut); code != -1 || cfg.auth != authNone {
 		t.Errorf("--auth=none without a token: %d %s", code, errOut.String())
+	}
+	// People sign in without one.
+	if _, code := parseFlags([]string{"--auth=all", "--token="}, &errOut); code != -1 {
+		t.Errorf("--auth=all without a token: %d %s", code, errOut.String())
 	}
 }
 
@@ -409,7 +414,7 @@ func TestPrintBanner(t *testing.T) {
 	kube, db := &store{kubeconfig: "/k"}, &store{database: "/d/meshi.db"}
 	cfg, _ := parseFlags(nil, &b)
 	sshd := startTestSSH(t)
-	printBanner(&b, "http://127.0.0.1:8080", cfg, kube, "http://r", "http://c", "http://s", "/tmp/x", "/tmp/x/audit.log", sshd, nil)
+	printBanner(&b, "http://127.0.0.1:8080", cfg, kube, "http://r", "http://c", "http://q", "http://n", "http://s", "/tmp/x", "/tmp/x/audit.log", sshd, nil)
 	if s := b.String(); !strings.Contains(s, "admin token   "+cfg.token) || !strings.Contains(s, "audit log     /tmp/x/audit.log") ||
 		!strings.Contains(s, "OS profiles   http://s ") || !strings.Contains(s, "kubectl --kubeconfig /k get macct,mhost,mdisks,mosp\n") ||
 		strings.Contains(s, "Sign-in sessions") || !strings.HasSuffix(s, "Ctrl-C stops the dev server and removes /tmp/x.\n") {
@@ -422,6 +427,11 @@ func TestPrintBanner(t *testing.T) {
 		"port 22 is its Git service, with a host key of its own: " + sshd.at["192.0.2.42:22"].HostKeyFingerprint() + "\n",
 		"private key   " + sshd.keyFile + "\n",
 		"shop-web-01   has the account's key: Inspect gets in\n",
+		"The server rack-spare-01 of rescue-demo restarts when meshi tells its ISP to",
+		"The server rack-spare-02 of rescue-demo does the same, but does not shut down",
+		"The UI asks what Available is to mean in rescue-demo",
+		"  curl -u dev-robot-login:dev-robot-password -d type=hw http://q/reset/2345721\n",
+		"  curl -H 'Authorization: Bearer dev-new-servers-token' -d '{\"name\":\"app-01\"}' http://n/servers\n",
 		"shop-db-01    refuses the account's key; root, port 22, password Cobalt-orchard-2026\n                host key " + sshd.at["192.0.2.52:22"].HostKeyFingerprint() + "\n",
 	} {
 		if !strings.Contains(b.String(), want) {
@@ -429,14 +439,14 @@ func TestPrintBanner(t *testing.T) {
 		}
 	}
 	b.Reset()
-	printBanner(&b, "http://127.0.0.1:8080", cfg, db, "http://r", "http://c", "http://s", "/tmp/x", "/tmp/x/audit.log", sshd, nil)
+	printBanner(&b, "http://127.0.0.1:8080", cfg, db, "http://r", "http://c", "http://q", "http://n", "http://s", "/tmp/x", "/tmp/x/audit.log", sshd, nil)
 	if s := b.String(); !strings.Contains(s, "database      /d/meshi.db ") || strings.Contains(s, "kubeconfig") ||
 		!strings.Contains(s, "curl -s -H 'Authorization: Bearer "+cfg.token+"' http://127.0.0.1:8080/api/v1/hosts ") {
 		t.Errorf("token mode on a database:\n%s", s)
 	}
 	b.Reset()
 	cfg, _ = parseFlags([]string{"--auth=none", "--proxy-user-header=X-Forwarded-User"}, &b)
-	printBanner(&b, "http://127.0.0.1:8080", cfg, db, "http://r", "http://c", "http://s", "/tmp/x", "stderr", sshd, func(w io.Writer) { fmt.Fprintln(w, "EXTRA") })
+	printBanner(&b, "http://127.0.0.1:8080", cfg, db, "http://r", "http://c", "http://q", "http://n", "http://s", "/tmp/x", "stderr", sshd, func(w io.Writer) { fmt.Fprintln(w, "EXTRA") })
 	if s := b.String(); strings.Contains(s, "admin token") || !strings.Contains(s, "curl -s http://127.0.0.1:8080/api/v1/hosts ") || !strings.Contains(s, "auth mode     none") ||
 		!strings.Contains(s, "the header X-Forwarded-User of a request from 127.0.0.1/32,::1/128") || !strings.Contains(s, "EXTRA\n\nCtrl-C") {
 		t.Errorf("auth mode none:\n%s", s)
@@ -462,7 +472,7 @@ func TestSeed(t *testing.T) {
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
 	ctx := context.Background()
-	if err := seed(ctx, c, "http://127.0.0.1:1", "http://127.0.0.1:2", "http://127.0.0.1:3"); err != nil {
+	if err := seed(ctx, c, "http://127.0.0.1:1", "http://127.0.0.1:2", "http://127.0.0.1:3", "http://127.0.0.1:4"); err != nil {
 		t.Fatal(err)
 	}
 	var robot v1alpha1.MeshiAccount
@@ -504,6 +514,39 @@ func TestSeed(t *testing.T) {
 	}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "existing-demo-credentials"}, &sec); err != nil || sec.StringData["url"] != "http://127.0.0.1:3" {
 		t.Errorf("the secret of existing-demo: %v %v", sec.StringData, err)
+	}
+	// The server of this one takes the account's key, and its host waits for nobody.
+	var spare v1alpha1.MeshiAccount
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: rescueAccount}, &spare); err != nil {
+		t.Fatal(err)
+	}
+	if in := spare.Spec.Inspection; in == nil || !in.RegisterKey || in.Auto || v1alpha1.AcquisitionEnabled(&spare) {
+		t.Errorf("rescue-demo: acquisition %+v, inspection %+v", spare.Spec.Acquisition, in)
+	}
+	// Whoever tries its moves is not held up by the queue of its Robot soon.
+	spare.Status.Hosts = 2
+	if moves, _ := v1alpha1.MovesAnHour(&spare, spare.Spec.SyncInterval.Duration); moves < 7 {
+		t.Errorf("rescue-demo: %d moves an hour", moves)
+	}
+	// It is the one account that the UI asks about.
+	var all v1alpha1.MeshiAccountList
+	if err := c.List(ctx, &all); err != nil || len(all.Items) != 4 {
+		t.Fatalf("%d accounts, %v", len(all.Items), err)
+	}
+	for _, a := range all.Items {
+		if open := a.Spec.Acquisition == nil || a.Spec.Acquisition.Rescue == nil; open != (a.Name == rescueAccount) || v1alpha1.RescueRequired(&a) {
+			t.Errorf("%s: acquisition %+v", a.Name, a.Spec.Acquisition)
+		}
+	}
+	signer, info, err := sshkey.Load(ctx, c, &spare)
+	if err != nil || !info.Generated {
+		t.Fatalf("the key of rescue-demo: %+v, %v", info, err)
+	}
+	if pub, err := accountKey(ctx, c, rescueAccount); err != nil || !bytes.Equal(pub.Marshal(), signer.PublicKey().Marshal()) {
+		t.Errorf("accountKey answers another key, %v", err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "rescue-demo-credentials"}, &sec); err != nil || sec.StringData["url"] != "http://127.0.0.1:4" {
+		t.Errorf("the secret of rescue-demo: %v %v", sec.StringData, err)
 	}
 }
 
@@ -717,6 +760,8 @@ type browser struct {
 	c    *http.Client
 	// token is a shared token that every request carries; "": none.
 	token string
+	// page is the page value of the last answer that gave one.
+	page string
 }
 
 func newBrowser(t *testing.T, base string) *browser {
@@ -761,11 +806,17 @@ func (b *browser) do(method, target string, body any) (int, string, string) {
 	if b.token != "" {
 		req.Header.Set("Authorization", "Bearer "+b.token)
 	}
+	if b.page != "" && strings.HasPrefix(target, b.base) {
+		req.Header.Set(httpauth.PageHeader, b.page)
+	}
 	resp, err := b.c.Do(req)
 	if err != nil {
 		b.t.Fatalf("%s %s: %v", method, req.URL.Path, err)
 	}
 	defer resp.Body.Close()
+	if page := resp.Header.Get(httpauth.PageHeader); page != "" {
+		b.page = page
+	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		b.t.Fatal(err)
@@ -863,7 +914,7 @@ func TestServeNoMeshi(t *testing.T) {
 		return nil
 	})
 	opts := manager.DefaultOptions()
-	opts.Database = database
+	opts.Database, opts.APIBindAddress = database, "127.0.0.1:0"
 	db, err := manager.OpenDatabase(ctx, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -877,7 +928,7 @@ func TestServeNoMeshi(t *testing.T) {
 		t.Fatal(err)
 	}
 	var accounts v1alpha1.MeshiAccountList
-	if err := c.List(ctx, &accounts); err != nil || len(accounts.Items) != 4 {
+	if err := c.List(ctx, &accounts); err != nil || len(accounts.Items) != 6 {
 		t.Errorf("%d demo accounts (%v)", len(accounts.Items), err)
 	}
 	if err := db.Close(); err != nil {
@@ -909,6 +960,9 @@ func startDevserver(t *testing.T, flags ...string) *devserver {
 	selected, err := testenv.Selected()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if selected == testenv.Postgres {
+		t.Skip("the dev server runs on SQLite and on Kubernetes only")
 	}
 	on := storeSQLite
 	if selected == testenv.Kubernetes {
@@ -1119,7 +1173,8 @@ func TestServeAuthAll(t *testing.T) {
 		_ = resp.Body.Close()
 	}
 
-	// Nothing secret in meshi's log or audit log.
+	// Nothing secret in meshi's log or audit log, the page values neither.
+	secretValues = append(secretValues, alice.page, nb.page, ob.page)
 	auditLog, err := os.ReadFile(r.auditLog)
 	if err != nil || !strings.Contains(string(auditLog), "auth.login.success") {
 		t.Errorf("the audit log %s: %v", r.auditLog, err)

@@ -33,6 +33,7 @@ import (
 	"github.com/ofzhur/meshi/internal/manager"
 	"github.com/ofzhur/meshi/internal/secrets"
 	"github.com/ofzhur/meshi/internal/sqlstore"
+	"github.com/ofzhur/meshi/internal/testport"
 )
 
 type buffer struct {
@@ -58,6 +59,9 @@ func (b *buffer) take() string {
 type site struct {
 	t   *testing.T
 	dir string
+	// signIn is --sign-in of the meshi that has made the database. Where people
+	// have accounts, two-factor, there is no auth.yaml.
+	signIn string
 	// audit is the audit log of a running meshi: nil while it is stopped.
 	audit *buffer
 	// said is everything that the commands said on the standard error, and
@@ -75,7 +79,9 @@ roleBindings:
   - {name: ops, role: admin, namespaces: ["*"], subjects: [{kind: User, name: alice}]}
 `
 
-func newSite(t *testing.T) *site {
+func newSite(t *testing.T) *site { return newSiteWith(t, manager.SignInToken) }
+
+func newSiteWith(t *testing.T, signIn string) *site {
 	t.Helper()
 	// A short name: there has to be room for that of a socket.
 	dir, err := os.MkdirTemp("", "m")
@@ -86,7 +92,7 @@ func newSite(t *testing.T) *site {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	s := &site{t: t, dir: dir}
+	s := &site{t: t, dir: dir, signIn: signIn}
 	if err := os.WriteFile(s.file("auth.yaml"), []byte(authYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -102,10 +108,11 @@ func (s *site) database() string { return "sqlite:" + s.file("meshi.db") }
 func (s *site) store(do func(c client.Client)) {
 	s.t.Helper()
 	opts := manager.DefaultOptions()
-	opts.Logger = logr.Discard()
+	opts.Logger, opts.SignIn = logr.Discard(), s.signIn
 	if err := opts.CompleteFlags(flag.NewFlagSet("", flag.ContinueOnError), func(string) string { return s.database() }); err != nil {
 		s.t.Fatal(err)
 	}
+	opts.APIBindAddress = testport.Addr(s.t)
 	db, err := manager.OpenDatabase(s.t.Context(), opts)
 	if err != nil {
 		s.t.Fatal(err)
@@ -147,7 +154,10 @@ func (s *site) main(in io.Reader, out, errs io.Writer, env string) *command.Main
 func (s *site) run(in string, args ...string) (code int, out, errs string) {
 	s.t.Helper()
 	var o, e bytes.Buffer
-	code = s.main(strings.NewReader(in), &o, &e, s.database()).Run(s.t.Context(), append(args, "--auth-config="+s.file("auth.yaml")))
+	if s.signIn == manager.SignInToken {
+		args = append(args, "--auth-config="+s.file("auth.yaml"))
+	}
+	code = s.main(strings.NewReader(in), &o, &e, s.database()).Run(s.t.Context(), args)
 	errs = e.String()
 	if s.audit != nil {
 		errs += s.audit.take()
@@ -178,7 +188,10 @@ func (s *site) start() (stop func()) {
 	s.t.Helper()
 	s.audit = &buffer{}
 	opts := manager.DefaultOptions()
-	opts.AuditLog, opts.Logger, opts.AuthConfig = s.audit, logr.Discard(), s.file("auth.yaml")
+	opts.AuditLog, opts.Logger = s.audit, logr.Discard()
+	if s.signIn == manager.SignInToken {
+		opts.AuthConfig = s.file("auth.yaml")
+	}
 	if err := opts.CompleteFlags(flag.NewFlagSet("", flag.ContinueOnError), func(string) string { return s.database() }); err != nil {
 		s.t.Fatal(err)
 	}
@@ -195,6 +208,7 @@ func (s *site) start() (stop func()) {
 	if err != nil {
 		s.t.Fatal(err)
 	}
+	env.NoAuthConfig = false // and whether it has an auth.yaml
 	ctx, cancel := context.WithCancel(s.t.Context())
 	done := make(chan error, 1)
 	go func() { done <- (&command.Server{Env: env, Version: "v1", Log: logr.Discard()}).Start(ctx) }()
@@ -267,12 +281,12 @@ func TestToken(t *testing.T) {
 			t.Fatal(err)
 		}
 		if s.audit != nil {
-			s.want(1, "", `^meshi token show: the role viewer has no token: there is no file \S+/tokens/viewer\n$`, "", "token", "show", "viewer")
+			s.want(1, "", `^meshi token show: the role viewer has no token: there is no file \S+/tokens/viewer\. 'meshi token rotate viewer' makes one\n$`, "", "token", "show", "viewer")
 			s.want(0, `.*The role had none, and was off\. It is on within 5 seconds\..*`, `^\{.*auth.token.rotated`, "", "token", "rotate", "viewer")
 		} else {
 			// A stopped meshi may have its tokens elsewhere, and nobody has
 			// said so: the one that should go might go on working.
-			s.want(1, "", `there is no file \S+/tokens/viewer\. If meshi is started with --tokens-dir, name that directory here too\n$`, "", "token", "show", "viewer")
+			s.want(1, "", `there is no file \S+/tokens/viewer\. meshi makes none where people sign in with accounts of their own.*'meshi user initial-password'.*'meshi token rotate viewer' makes a token\. If meshi is started with --tokens-dir, name that directory here too\n$`, "", "token", "show", "viewer")
 			s.want(1, "", `nothing has changed\. With --yes, a new viewer token goes into the directory \S+/tokens, where the role has none\. If meshi is started with --tokens-dir, its tokens are elsewhere and go on working`,
 				"", "token", "rotate", "viewer")
 			if _, err := os.Stat(s.file("tokens/viewer")); err == nil {
@@ -294,6 +308,60 @@ func TestToken(t *testing.T) {
 				t.Error("a token is beside the output or in the audit log")
 			}
 		}
+	})
+}
+
+// TestAccounts: where the database notes that people sign in with accounts of
+// their own, the commands go by the settings that meshi has built in, and say
+// where there is no token why that is so and both ways on.
+func TestAccounts(t *testing.T) {
+	each(t, func(t *testing.T, s *site) {
+		s.signIn = manager.SignInTwoFactor
+		for _, name := range []string{"meshi.db", "meshi.db.key", "tokens"} {
+			if err := os.RemoveAll(s.file(name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.store(func(c client.Client) { user(t, c, "alice", func(*authv1alpha1.MeshiUser) {}) })
+		if _, err := os.Lstat(s.file("tokens")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the first start has made tokens (%v)", err)
+		}
+		stop := s.as(t)
+		const ways = `For a person, 'meshi user initial-password' prints the first administrator's one-time password\. For a script, 'meshi token rotate admin' makes a token`
+		why, list, reset, backup := `People sign in with accounts of their own here, so meshi has made none\. `+ways+`\n$`, `^$`, `one-time password of alice`, ``
+		if s.audit == nil {
+			why = `meshi makes none where people sign in with accounts of their own, as they do with a new database\. ` + ways + `\. If meshi is started with --tokens-dir, name that directory here too\n$`
+			// It may have an auth.yaml since.
+			const file = `If meshi is started with --auth-config, name the file here too: `
+			list, reset = `^`+file+`the roles that it gives are missing here\.\n$`, reset+`.*`+file+`its rules for passwords may be others\.`
+			backup = `The shared tokens, where there are any, are not in it: .*`
+		}
+		s.want(1, "", `^meshi token show: the role admin has no token: there is no file \S+/tokens/admin\. `+why, "", "token", "show", "admin")
+		s.want(0, `.*alice +NoCredentials +none +a password +never\n`, list, "", "user", "list")
+		s.want(0, `\S{20,}\n`, reset, "", "user", "reset-password", "alice", "--yes", "--reason=ticket 123")
+		// The note is no thing that somebody has put into the database.
+		s.want(0, `.*\nContents:  1 user, 1 secret\n.*It is in order\.\n`, `^$`, "", "database", "check")
+		out := s.want(0, `Wrote the backup .*`, `^$`, "", "database", "backup", s.file("before.db"))
+		if !regexp.MustCompile(`(?s)`+backup).MatchString(out) || s.audit != nil && strings.Contains(out, "token") {
+			t.Errorf("the backup without a token says\n%s", out)
+		}
+
+		const open = `Whoever has it can do what the role admin can, over the API and on the sign-in page, without a password and a second factor\. To end it, empty the file\.`
+		rotate := []string{"token", "rotate", "admin", "--yes"}
+		if s.audit != nil {
+			s.want(0, `The role admin has a new token, in the file \S+/tokens/admin\.\nThe role had none, and was off\. .*`, `auth.token.rotated && `+open, "", rotate...)
+		} else {
+			s.want(0, `The role admin has a new token, in the file \S+/tokens/admin\.\n.*`, `auth.token.rotated`, "", rotate...)
+		}
+		token := strings.TrimSpace(s.want(0, `[0-9a-f]{64}\n`, `^$`, "", "token", "show", "admin"))
+		if strings.Contains(s.said.String(), token) {
+			t.Error("the token is beside the output or in the audit log")
+		}
+		if _, err := os.Lstat(s.file("tokens/viewer")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("there is a token that nobody has asked for (%v)", err)
+		}
+		s.want(0, `Wrote the backup .*\nThe shared tokens.* are not in it: .*/tokens.*`, `^$`, "", "database", "backup", s.file("after.db"))
+		stop()
 	})
 }
 
@@ -325,6 +393,9 @@ func TestUser(t *testing.T) {
 				u.Status.MFA = &authv1alpha1.MFAStatus{TOTP: true}
 			})
 			user(t, c, "dave", func(u *authv1alpha1.MeshiUser) { u.Spec.Disabled, u.Status.State = true, authv1alpha1.UserInactive })
+			user(t, c, "erin", func(u *authv1alpha1.MeshiUser) {
+				u.Status.LastSignIn, u.Status.State = &authv1alpha1.SignInRecord{Time: long, Method: "local"}, authv1alpha1.UserInactive
+			})
 			user(t, c, "corp-4711", func(u *authv1alpha1.MeshiUser) {
 				u.Spec.Type = authv1alpha1.UserExternal
 				u.Spec.External = &authv1alpha1.ExternalIdentity{Provider: "corp", Subject: "4711"}
@@ -335,8 +406,9 @@ func TestUser(t *testing.T) {
 			`alice +NoCredentials +admin\(\*\) +a password +never\n`+
 			`bob +Disabled +none +a password +20[^\n]+\n`+
 			`corp-4711 +Active +none +corp +never\n`+
-			`dave +Disabled +none +a password +never\n`, `^$`, "", "user", "list")
-		s.want(1, "", `^meshi user initial-password: there is no one-time password of a first administrator[^\n]*\n$`, "", "user", "initial-password")
+			`dave +Disabled +none +a password +never\n`+
+			`erin +(\S+) +none +a password +20[^\n]+\n`, `^$`, "", "user", "list")
+		s.want(1, "", `^meshi user initial-password: there is no one-time password: [^\n]*meshi user reset-password NAME --reason WHY\n$`, "", "user", "initial-password")
 
 		s.want(1, "", `^meshi user reset-password: nothing has changed\. With --yes, the password of alice stops working, and every session of alice ends\n$`, "", "user", "reset-password", "alice", "--reason=lost phone")
 		s.want(2, "", `^meshi user reset-password: say why with --reason, for the audit log, such as --reason "lost phone, ticket 123"\n$`, "", "user", "reset-password", "alice", "--yes")
@@ -349,6 +421,10 @@ func TestUser(t *testing.T) {
 		s.want(0, `.*alice +PendingPasswordChange +.*`, `^$`, "", "user", "list")
 		s.want(0, `\S{20,}\n`, `one-time password of bob, valid until .*The second factor stays.*bob is disabled.*meshi user enable bob && "reason":"ticket 124"`, "", "user", "reset-password", "bob", "--yes", "--reason=ticket 124")
 		s.want(0, `\S{20,}\n`, `The second factor and the recovery codes are gone\. && auth.mfa.reset`, "", "user", "reset-password", "bob", "--yes", "--reset-mfa", "--reason=ticket 124")
+		if out := s.want(0, `\S{20,}\n`, `erin was inactive after a long time without a sign-in, and can sign in again\. && "event":"user.reactivated","outcome":"success",`+byWhom,
+			"", "user", "reset-password", "erin", "--yes", "--reason=ticket 124"); strings.Contains(out, "inactive") {
+			t.Error("the output has more than the password")
+		}
 		s.want(1, "", `^meshi user reset-password: no user carol\n$`, "", "user", "reset-password", "carol", "--yes", "--reason=ticket 124")
 		s.want(1, "", `^meshi user reset-password: corp-4711 is a provider user`, "", "user", "reset-password", "corp-4711", "--yes", "--reason=ticket 124")
 		s.want(1, "", `^meshi user reset-password: a reason of 3 to 500 characters is required\n$`, "", "user", "reset-password", "alice", "--yes", "--reason=x")
@@ -357,6 +433,55 @@ func TestUser(t *testing.T) {
 		s.want(0, `dave was disabled and inactive and can sign in again\.\n`, `"event":"user.enabled" && "event":"user.reactivated","outcome":"success",`+byWhom+` && dave has no password yet: meshi user reset-password dave --reason WHY\n && "reason":"meshi user enable"`, "", "user", "enable", "dave")
 		s.want(0, `bob is neither disabled nor inactive: nothing has changed\.\n`, `^$`, "", "user", "enable", "bob")
 		s.want(1, "", `^meshi user enable: no user carol\n$`, "", "user", "enable", "carol")
+	})
+}
+
+// TestInitialPasswordIsOver: the command says why the first administrator's
+// one-time password works no more, and names the one that makes another.
+func TestInitialPasswordIsOver(t *testing.T) {
+	for _, c := range []struct {
+		name, why string
+		password  authv1alpha1.PasswordStatus
+	}{
+		{"used", `admin has used it, and has a password of their own`, authv1alpha1.PasswordStatus{}},
+		{"ran out", `that of admin ran out at 20\S+Z, unused`, authv1alpha1.PasswordStatus{MustChange: true, ExpiresAt: &metav1.Time{Time: time.Now().Add(-time.Minute)}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			each(t, func(t *testing.T, s *site) {
+				s.store(func(cl client.Client) {
+					user(t, cl, "admin", func(u *authv1alpha1.MeshiUser) {
+						c.password.ChangedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+						u.Status.CreatedBy, u.Status.Password = "meshi", &c.password
+					})
+				})
+				defer s.as(t)()
+				s.want(1, "", `^meshi user initial-password: there is no one-time password: `+c.why+`\. This makes a new one: meshi user reset-password admin --reason WHY\n$`,
+					"", "user", "initial-password")
+				s.want(0, `\S{20,}\n`, `one-time password of admin`, "", "user", "reset-password", "admin", "--yes", "--reason=ticket 125")
+			})
+		})
+	}
+}
+
+// TestInitialPasswordOfLostAccess: the auth.yaml that gave the first
+// administrator of an older meshi the role is gone. A new password alone does
+// not help then, and the command says what does, where it knows that there is
+// no such file.
+func TestInitialPasswordOfLostAccess(t *testing.T) {
+	each(t, func(t *testing.T, s *site) {
+		s.signIn = manager.SignInTwoFactor
+		s.store(func(c client.Client) {
+			user(t, c, "alice", func(u *authv1alpha1.MeshiUser) {
+				u.Status.CreatedBy, u.Status.Password = "meshi", &authv1alpha1.PasswordStatus{ChangedAt: &metav1.Time{Time: time.Now().Add(-time.Hour)}}
+			})
+		})
+		defer s.as(t)()
+		lost := ""
+		if s.audit != nil {
+			lost = `No user here can manage access\. [^\n]*start this version once with it \(--auth-config, and no --sign-in\)[^\n]*\n`
+		}
+		s.want(1, "", `^`+lost+`meshi user initial-password: there is no one-time password: alice has used it, and has a password of their own\. This makes a new one: meshi user reset-password alice --reason WHY\n$`,
+			"", "user", "initial-password")
 	})
 }
 
@@ -558,12 +683,12 @@ func TestDatabase(t *testing.T) {
 		backup := s.file("backup.db")
 		// Relative names are the command's, whoever carries it out.
 		t.Chdir(s.dir)
-		tokens := `in \S+/tokens`
+		tokens := `The shared tokens are not in it: they are in \S+/tokens`
 		if s.audit == nil {
-			tokens += `, or in the directory that meshi's flag --tokens-dir names`
+			tokens = `The shared tokens, where there are any, are not in it: they are in \S+/tokens, or in the directory that meshi's flag --tokens-dir names`
 		}
 		s.want(0, `Wrote the backup `+backup+` \(\d+ KiB\)\.\nThe secrets in it are encrypted, and their key `+s.keyID()+` is not in it\. It is in \S+/meshi\.db\.key, and belongs to the backup.*\n`+
-			`The shared tokens are not in it: they are `+tokens+`\.\nauth\.yaml is not in it: it is \S+/auth\.yaml\.\n`, `^$`,
+			tokens+`\.\nauth\.yaml is not in it: it is \S+/auth\.yaml\.\n`, `^$`,
 			"", "database", "backup", "backup.db")
 		s.want(1, "", `there is a file `+backup+` already`, "", "database", "backup", backup)
 		s.want(1, "", s.dir+` is a directory: name a file in it`, "", "database", "backup", s.dir)
@@ -614,6 +739,27 @@ func TestRestoreBesideLog(t *testing.T) {
 	if b, err := os.ReadFile(kept[0]); err != nil || string(b) != newest {
 		t.Errorf("%s has %q (%v)", kept[0], b, err)
 	}
+}
+
+// TestRestoreWithServersThatWaited: the command says what a restore changes for the
+// servers that waited in the ISP's rescue system, where the backup has any.
+func TestRestoreWithServersThatWaited(t *testing.T) {
+	s := newSite(t)
+	s.store(func(c client.Client) {
+		h := &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "node-1"}, Spec: v1alpha1.MeshiHostSpec{AccountRef: v1alpha1.LocalReference{Name: "main"}, ServerID: "4711"}}
+		if err := c.Create(t.Context(), h); err != nil {
+			t.Fatal(err)
+		}
+		at := metav1.Now()
+		h.Status.Waiting = &v1alpha1.HostWaiting{State: v1alpha1.WaitingReady, Since: at, ReadyAt: &at}
+		if err := c.Status().Update(t.Context(), h); err != nil {
+			t.Fatal(err)
+		}
+	})
+	s.want(0, `Wrote the backup .*`, `^$`, "", "database", "backup", s.file("backup.db"))
+	const said = `such as a reboot that went through since\.\n`
+	s.want(0, `The database \S+/meshi\.db is now .*`+said+`Servers that waited in the rescue system at the time of the backup may be in use since: meshi moves none of them back there by itself until it has found it there again\.\n`,
+		`"event":"database.restored"`, "", "database", "restore", s.file("backup.db"), "--yes")
 }
 
 // TestStoppedFlags: what a running meshi knows, a stopped one has to be
@@ -693,7 +839,7 @@ func TestStoppedKey(t *testing.T) {
 	refused := func() {
 		t.Helper()
 		for _, args := range [][]string{{"user", "list"}, {"secret", "set", "meshi-idp-corp", "other"}, {"database", "rotate-key", "--yes"}} {
-			s.want(1, "", `^meshi `+args[0]+` `+args[1]+`: there is no key file `+regexp.QuoteMeta(beside)+`: name the one that meshi is started with \(--database-key-file\), or put it back from its backup\n$`, value, args...)
+			s.want(1, "", `^meshi `+args[0]+` `+args[1]+`: there is no key file `+regexp.QuoteMeta(beside)+`: name the one that meshi is started with \(--database-key-file\), or put it back from its backup\. Only when no copy of the key is left: see 'meshi help database forget-key'\n$`, value, args...)
 		}
 		if made, err := filepath.Glob(s.file("*.key*")); err != nil || len(made) != 0 {
 			t.Errorf("beside the database is %v (%v)", made, err)

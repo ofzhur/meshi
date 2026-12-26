@@ -52,7 +52,7 @@ test('a write without X-Meshi-CSRF, or from another origin, is refused', async (
 
   // Signing out is a write too.
   expect(await pagePost(adminPage, '/api/v1/auth/logout', false)).toEqual({ status: 403, code: 'csrf_header_missing' });
-  expect(await currentSession(adminPage.request, AUTH_URL)).not.toBeNull();
+  expect(await currentSession(adminPage, AUTH_URL)).not.toBeNull();
 
   await expect
     .poll(() => auditSince(since).filter((e) => e.event === 'access.denied' && e.reason === 'csrf_header_missing').length)

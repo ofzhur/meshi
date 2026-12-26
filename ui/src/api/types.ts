@@ -185,6 +185,8 @@ export interface Operation {
   state: OperationState;
   message: string;
   requestedBy: string;
+  /** Why meshi asked for it by itself: "restarted" or "new server"; '' for what somebody asked for, absent in an older meshi's answer. */
+  reason?: string;
   requestedAt: string | null;
   startedAt: string | null;
   finishedAt: string | null;
@@ -233,10 +235,69 @@ export interface HostArchive {
   sinceSource: SinceSource;
 }
 
+/**
+ * Where a server is, seen from the ISP's rescue system: Ready (it waits there,
+ * and let meshi in when it was last asked), Moving (a move that leaves it there
+ * runs, or waits for its turn), NoAnswer (it was there, and nothing answers
+ * now), NotThere (anything else). They are the filter rescue, the counts and
+ * the reasons of the condition InRescue too. Only Ready and NoAnswer wait there;
+ * a later meshi may write another word.
+ */
+export const RESCUE_STATES = ['Ready', 'Moving', 'NoAnswer', 'NotThere'] as const;
+export type RescueState = (typeof RESCUE_STATES)[number];
+
+/**
+ * Whether a server that is NotThere may run a rescue system all the same:
+ * Rescue (one runs there, as far as meshi knows, and is not ready), Unknown
+ * (nobody knows which system runs, and nobody asked for the server's own one),
+ * Leaving (nobody has seen which system runs, but the server is in use: somebody
+ * asked that it start from its disks, or an operation on it failed); "" for any
+ * other. A later meshi may write another word.
+ */
+export type RescueRuns = 'Rescue' | 'Unknown' | 'Leaving' | '';
+
+/**
+ * Where a host's server is, seen from the ISP's rescue system: of a host that
+ * somebody moved there once, or asked to move, and of every host of an account
+ * that requires it. The host keys of the rescue system and of the server's own
+ * system are in no answer.
+ */
+export interface HostRescue {
+  state: RescueState | (string & {});
+  /** What holds, in words: "ready in the rescue system", "it restarted: its own system runs again". */
+  message: string;
+  runs: RescueRuns | (string & {});
+  /** Since when the state holds; of Moving since when the move runs, or was asked for. */
+  since: string | null;
+  /** When the rescue system last let meshi in, to about half an hour; null for one that nobody made ready. */
+  readyAt: string | null;
+  /** Who moved the server there, or took it out; "" where nobody asked for it. */
+  by: string;
+  /**
+   * How its own system went as the server was moved there. true: the ISP said that the server was off after that system was asked to
+   * shut down; false: it was reset, or its power cut, while it ran; null: nobody knows, or that system may have run since.
+   */
+  clean: boolean | null;
+  /**
+   * How many moves of the account that wait start before this host's; null while
+   * none of this host waits for its turn, absent in an older meshi's answer.
+   */
+  before?: number | null;
+  /**
+   * When meshi began to move the server back by itself after a restart, the
+   * oldest first: the last three. Absent in an older meshi's answer.
+   */
+  returns?: string[];
+  /** Whether it restarted while it waited, and meshi has yet to say if it moves it back. Absent in an older meshi's answer. */
+  undecided?: boolean;
+  /** Whether meshi knows a host key of the server's own system: it moves back no other. Absent in an older meshi's answer. */
+  ownSystemKnown?: boolean;
+}
+
 /** One event in a host's life; later releases add types. */
 export interface HistoryEntry {
   time: string | null;
-  /** Discovered, Phase, Missing, Listed, Operation, Archived, Restored, or a later type. */
+  /** Discovered, Phase, Missing, Listed, Operation, Archived, Restored, Installed, InRescue, LeftRescue, NewServer, or a later type. */
   type: string;
   /** The phase after it (Phase, Listed and Restored entries). */
   phase: string;
@@ -271,9 +332,13 @@ export interface HostAcquisition {
   message: string;
   /**
    * Before: the server was there when the account's acquisition was turned
-   * on, and meshi logs in to it only when somebody asks; "" for every other.
+   * on, or is somebody's, and meshi logs in to it only when somebody asks.
+   * New: it came since to an account whose new servers meshi moves into the
+   * rescue system by itself, and nobody used it. "" for every other.
    */
-  arrival: 'Before' | '';
+  arrival: 'Before' | 'New' | '';
+  /** Why meshi left a server to a person that came to such an account; "" for every other, absent in an older meshi's answer. */
+  arrivalMessage?: string;
 }
 
 /** One check of an acquisition; a host is ruled out only by one that failed. */
@@ -351,6 +416,14 @@ export interface Host {
   acquisition: HostAcquisition;
   /** What meshi saw last on the server's disks, in a line; null when nobody looked. */
   disks: DisksSummary | null;
+  /** Whether the server waits in the ISP's rescue system, or how it left that; null while nobody ever left it there. */
+  rescue: HostRescue | null;
+  /**
+   * Why the host's last move to the rescue system did not go through, while its
+   * server waits in none and nobody asked again; "" for any other, and where
+   * somebody cancelled it. An older meshi does not say.
+   */
+  moveFailed?: string;
   /** Why the host is held; null when it is not. */
   hold: HostHold | null;
   /** The archive; null when the host is not archived. */
@@ -429,7 +502,7 @@ export type DecisionState = 'None' | 'Decided' | 'Free' | 'Changed' | 'RunOut';
 /** The host's condition DisksFree: whether its disks may be written, and given to somebody else. */
 export interface DisksFree {
   status: 'True' | 'False' | 'Unknown';
-  /** Blank, Freed, Undecided, Decided, KeepsData, Changed, RunOut or NotLooked. */
+  /** Blank, Freed, Policy (the account's rule for new servers), Undecided, Decided, KeepsData, Changed, RunOut or NotLooked. */
   reason: string;
   message: string;
 }
@@ -554,6 +627,11 @@ export interface HostDisks {
   lastCheck: DiskCheck | null;
   /** The condition DisksFree as it is now. */
   condition: DisksFree | null;
+  /**
+   * The decision lets everything on the disks go: acquire-rescue then resets
+   * a server that does not shut down, without its parameter hard.
+   */
+  nothingToLose: boolean;
   /**
    * What an installation may write to with the decision: from the step
    * take-decision until it looked at the new system, or ended with
@@ -715,6 +793,8 @@ export interface DiskPlan {
   expires: string | null;
   /** Saving it needs the host's name typed. */
   needsName: boolean;
+  /** Everything on the disks may go once it is saved, as nothingToLose of HostDisks says it of the decision that is kept. */
+  nothingToLose: boolean;
 }
 
 /** The decision about a server's disks. */
@@ -725,6 +805,7 @@ export interface DiskDecision {
   /** Person, Same, Policy or Release. */
   source: string;
   like: string;
+  /** The rule that made it, with the source Policy: newServers. */
   policy: string;
   by: string;
   at: string | null;
@@ -915,12 +996,41 @@ export interface KeyAtISP {
   registeredAt: string | null;
 }
 
+/**
+ * What the ISP's rescue system is to an account's hosts: the setting
+ * spec.acquisition.rescue, and where the servers are.
+ */
+export interface AccountRescue {
+  /** A host is Available only while its server waits in the rescue system; null while nobody answered that, which is as false. */
+  required: boolean | null;
+  answered: boolean;
+  /** meshi moves a new server into the rescue system by itself, once that proves that it is new and has only a fresh system. */
+  newServers: boolean;
+  /** Since when a server that comes is a new one; null while that is off, and until meshi has listed the same servers twice. */
+  newSince: string | null;
+  /** Why none is, although newSince is there; "" when nothing keeps one from it. */
+  newProblem: string;
+  /** Trust the first host key of a rescue system that meshi started; inspection.passwordToNewHostKey allows the same without it. */
+  trustFirstHostKey: boolean;
+  /** What keeps the account's servers from waiting there, whether that is required or not; "" for nothing known. */
+  problem: string;
+  /** Hosts neither archived nor Missing by where their servers are: every one where it is required, else those somebody moved or asked to move. */
+  counts: Record<RescueState, number>;
+  /** The names of the hosts, archived ones too, whose servers may still let another key in than the account has now. */
+  openToOldKey: string[];
+  /** How many moves of the account start in an hour at most, 0 where the syncs leave too little for one, and how many requests they take in that time; null without a limit (Hetzner Cloud). */
+  movesAnHour: number | null;
+  syncRequestsAnHour: number | null;
+}
+
 export interface AccountAcquisition {
   enabled: boolean;
   /** When a sync first found it on and went through; null before that, and while it is off. */
   enabledSince: string | null;
   /** The account's hosts, neither archived nor Missing, that their acquisition keeps from being Available. */
   notAcquired: number;
+  /** Absent in an older meshi's answer (rescueOf in lib/rescueSetting.ts). */
+  rescue?: AccountRescue;
 }
 
 export interface Account {
@@ -982,7 +1092,10 @@ export interface Info {
 }
 
 export interface InfoAuth {
-  /** Sign-in sessions are on for this host: publicURL is set, and this is its host. */
+  /**
+   * Sign-in sessions are on for this host: publicURL is set, and this is its
+   * host, or another name of this machine for an http publicURL.
+   */
   sessions: boolean;
   /** The sign-in methods that are on: token, local, oidc, github, none. */
   methods: string[];
@@ -1073,11 +1186,20 @@ export interface AuthMethods {
   sessions: boolean;
   /** Where sessions are served, when publicURL is set (also on another host). */
   publicURL?: string;
-  /** The token field is shown. */
+  /** The token field is shown: a shared token is set, and the page takes it. */
   tokens: boolean;
+  /**
+   * A token typed in becomes a session here; else this tab keeps it. Absent in an older meshi's
+   * answer: there sessions says it.
+   */
+  tokenSessions?: boolean;
+  /** A local user's session needs the value of its page here (http); absent in an older meshi's answer. */
+  pageValue?: boolean;
   /** Local users are on, with their password policy. */
   local?: LocalMethod;
   identityProviders: ProviderButton[];
+  /** Where a sign-in with these providers starts, when that is not this page's host (http, another name of this machine). */
+  identityProvidersAt?: string;
 }
 
 export interface LocalMethod {
@@ -1111,6 +1233,12 @@ export interface SignInStep {
    * Absent otherwise, and from servers that do not say.
    */
   recoveryCodesLeft?: number;
+  /**
+   * With done after a sign-in with a recovery code: sets up a new
+   * authenticator app in this session, for ten minutes. Absent otherwise,
+   * and from an older meshi.
+   */
+  newAppTicket?: string;
 }
 
 /** A code from the authenticator app, or a recovery code. */
@@ -1185,6 +1313,10 @@ export interface Summary {
     byAcquisition: Record<NotAcquired, number>;
     /** Hosts neither archived nor Missing that wait for a decision about their disks (the filter disks=decide). */
     waitDecision: number;
+    /** Hosts neither archived nor Missing by where their servers are, seen from the ISP's rescue system (the filter rescue); absent in an older meshi's answer. */
+    byRescue?: Record<RescueState, number>;
+    /** Available hosts whose servers wait in the rescue system, ready for an install; absent in an older meshi's answer. */
+    availableReady?: number;
   };
   capacity: { cores: number; threads: number; memoryBytes: number; diskBytes: number };
   monthlyCost: { currency: string; amount: number }[];
@@ -1317,6 +1449,17 @@ export interface InspectionInput {
 /** The acquisition setting of a request. */
 export interface AcquisitionInput {
   enabled: boolean;
+  /** Left out, it stays; null takes all of its settings away. */
+  rescue?: RescueInput | null;
+}
+
+/** spec.acquisition.rescue of a request; what is left out stays. */
+export interface RescueInput {
+  /** null takes the answer back. */
+  required?: boolean | null;
+  /** It needs required, and hosts.install to turn it on. Left out, it goes off with required. */
+  newServers?: boolean;
+  trustFirstHostKey?: boolean;
 }
 
 export interface AccountCreate {
@@ -1347,6 +1490,8 @@ export interface AccountPatch {
   inspection?: InspectionInput | null;
   /** null removes the setting (off). */
   acquisition?: AcquisitionInput | null;
+  /** Change the account's key although servers wait in the rescue system, which go on letting the old one in. */
+  force?: boolean;
 }
 
 /** A price set by hand: all three fields; the amount at most 6 decimals. */
@@ -1375,10 +1520,24 @@ export interface ActionRequest {
   /**
    * The action's parameters: set-rdns takes ip and name (empty removes the
    * entry), accept a note, hold one that may be left out, release disks
-   * (ask or free), inspect folders, install those of InstallParams; the
-   * others none.
+   * (ask or free), inspect folders, install those of InstallParams,
+   * acquire-rescue those of AcquireRescueParams; the others none.
    */
   params?: Record<string, string>;
+}
+
+/** The parameters of acquire-rescue. */
+export interface AcquireRescueParams {
+  /** What becomes of the server then: it stays in the rescue system, or starts from its disks. Left out: back. */
+  then?: 'wait' | 'back';
+  /**
+   * Allows the reset of a server that does not shut down within 5 minutes,
+   * and of one of which the ISP does not say whether it is on (power
+   * 'unknown'): what it has not written yet is lost. Left out, such a server
+   * runs on and the operation fails, unless HostDisks.nothingToLose. A server
+   * that is off, or that waits in the rescue system, needs none of it.
+   */
+  hard?: 'true';
 }
 
 /** The parameters of install. */
@@ -1408,6 +1567,7 @@ export type ErrorCode =
   | 'invalid_token'
   | 'invalid_session'
   | 'session_ended'
+  | 'page_value_required'
   | 'invalid_credentials'
   | 'user_disabled'
   | 'user_inactive'
@@ -1440,7 +1600,8 @@ export type SessionEndedReason =
   | 'user_deleted'
   | 'credentials_changed'
   | 'token_rotated'
-  | 'key_retired';
+  | 'key_retired'
+  | 'mfa_required';
 
 export interface ErrorBody {
   /** code is one of ErrorCode (others may come). */
@@ -1474,6 +1635,7 @@ export interface HostFilters {
   power?: string[];
   acquisition?: string[];
   disks?: string[];
+  rescue?: string[];
   q?: string;
   selector?: string;
 }
