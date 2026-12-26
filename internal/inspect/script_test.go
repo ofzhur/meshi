@@ -398,6 +398,9 @@ func TestInspectModeRunsNoChecks(t *testing.T) {
 			if _, ok := sections["end"]; !ok {
 				t.Fatalf("the script did not end:\n%s", out)
 			}
+			if _, ok := sections["root"]; !ok {
+				t.Errorf("the script has no section root:\n%s", out)
+			}
 			_, hasBMC := sections["bmc"]
 			_, hasHealth := sections["health"]
 			calls, _ := b.calls()

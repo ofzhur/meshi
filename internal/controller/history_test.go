@@ -376,7 +376,7 @@ func TestMarkMissingConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	acct := &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "inventory", Name: "robot-main"}}
-	became, err := r.markMissing(ctx, acct, &got)
+	became, err := r.markMissing(ctx, acct, &got, nil)
 	if err != nil || !became {
 		t.Fatalf("markMissing: %v, %v", became, err)
 	}

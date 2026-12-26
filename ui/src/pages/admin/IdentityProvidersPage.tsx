@@ -71,7 +71,7 @@ export function ProviderFacts({ provider: p, compact = false }: { provider: Prov
       value: p.restrictions.length ? (
         <ul className="flex flex-wrap gap-1" aria-label="Restrictions">
           {p.restrictions.map((r) => (
-            <li key={r} className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-muted">
+            <li key={r} className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] wrap-anywhere text-muted">
               {r}
             </li>
           ))}
@@ -126,7 +126,7 @@ export function IdentityProvidersPage() {
           />
         </Card>
       ) : (
-        <div className="grid gap-4 xl:grid-cols-2" data-testid="providers-list">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2" data-testid="providers-list">
           {items.map((p) => (
             <ProviderCard key={p.id} provider={p} />
           ))}

@@ -11,6 +11,7 @@ import { Switch, Textarea } from '../../components/ui/form';
 import { Panel } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { hostTitle } from '../../lib/host';
+import { endsNewServer } from '../../lib/newServers';
 
 /** Maintenance and the operators' description of a host. */
 export function SettingsPanel({ host, readOnly }: { host: HostDetail; readOnly: boolean }) {
@@ -38,7 +39,7 @@ export function SettingsPanel({ host, readOnly }: { host: HostDetail; readOnly: 
           <p id={`${id}-maint-help`} className="text-xs text-muted">
             {archived
               ? 'Does not apply to an archived host.'
-              : 'A host in maintenance is not given to clusters.'}
+              : ['A host in maintenance is not given to clusters.', readOnly || host.maintenance ? '' : endsNewServer(host, 'maintenance')].filter(Boolean).join(' ')}
           </p>
         </div>
         <Switch

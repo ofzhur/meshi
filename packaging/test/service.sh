@@ -27,6 +27,8 @@ at_once() { sudo systemctl enable --now meshi && token=$(sudo meshi token show a
 ok "the first start, and the admin token right after it" at_once
 token=$(sudo meshi token show admin)
 ok "/readyz" ready
+ok "/readyz on the port of the UI" ready_for_all
+ok "a start may take five minutes" [ "$(state TimeoutStartUSec)" = 5min ]
 ok "the UI" the_ui
 ok "a request with the token" says '"role":"admin"' api GET info
 ok "an account" add_account

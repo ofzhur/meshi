@@ -13,8 +13,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/ofzhur/meshi/internal/inprocess"
 )
@@ -28,11 +26,22 @@ import (
 // its request.
 func (s *Store) status(a access, err error) metav1.Status {
 	var known apierrors.APIStatus
+	var unknown *unknownEndError
 	var damaged *damagedError
+	var missing *missingKeyError
+	var lead *leadLostError
 	var out apierrors.APIStatus
 	switch {
 	case errors.As(err, &known):
 		out = known
+	case errors.As(err, &unknown):
+		// Before the two below: what is said there of a request that ended is
+		// not true for a write that may be stored.
+		if !errors.Is(err, context.Canceled) {
+			s.metrics.failed(a)
+			s.log.Error(err, "the database did not say whether a write was stored")
+		}
+		out = inprocess.Unknown("the database did not say whether the change was stored: look before you make it again")
 	case errors.Is(err, context.Canceled):
 		// The client is gone, or the store closes.
 		out = inprocess.Failure(http.StatusServiceUnavailable, "the request ended before the database answered")
@@ -42,37 +51,25 @@ func (s *Store) status(a access, err error) metav1.Status {
 		s.metrics.failed(a)
 		s.log.Error(err, "the database did not answer in time")
 		out = inprocess.Failure(http.StatusServiceUnavailable, "the database did not answer in time")
+	case errors.As(err, &lead):
+		// No failure of the database, and who does not lead ends (Leader.Lost).
+		out = inprocess.Failure(http.StatusServiceUnavailable, "another meshi has taken the lead, and this one ends")
 	case errors.As(err, &damaged):
 		s.metrics.failed(a)
 		s.log.Error(damaged.cause, "an object in the database cannot be read", "object", damaged.object)
-		out = inprocess.Failure(http.StatusInternalServerError, damaged.object+" in the database cannot be read")
+		out = inprocess.Unreadable(http.StatusInternalServerError, damaged.object+" in the database cannot be read")
+	case errors.As(err, &missing):
+		// The log has it already, once for all requests (keyring.miss).
+		s.metrics.failed(a)
+		out = s.db.failure(err)
 	default:
 		s.metrics.failed(a)
 		s.log.Error(err, "the database failed")
-		out = failureOf(err)
+		out = s.db.failure(err)
 	}
 	st := out.Status()
 	st.TypeMeta = metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}
 	return st
-}
-
-// failureOf is the status of an error of SQLite: 503 for what may pass,
-// so that clients try again, and 500 for the rest.
-func failureOf(err error) *apierrors.StatusError {
-	var e *sqlite.Error
-	if errors.As(err, &e) {
-		switch e.Code() & 0xff { // the rest of the code is the detail
-		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
-			return inprocess.Failure(http.StatusServiceUnavailable, "another program has locked the database")
-		case sqlite3.SQLITE_FULL:
-			return inprocess.Failure(http.StatusServiceUnavailable, "the disk of the database is full")
-		case sqlite3.SQLITE_IOERR, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_NOMEM:
-			return inprocess.Failure(http.StatusServiceUnavailable, "the file of the database cannot be read or written")
-		case sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB:
-			return inprocess.Failure(http.StatusInternalServerError, "the file of the database is damaged")
-		}
-	}
-	return inprocess.Failure(http.StatusInternalServerError, "the database failed")
 }
 
 // newConflict is the API server's answer to a write that is based on an

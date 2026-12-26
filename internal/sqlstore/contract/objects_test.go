@@ -175,7 +175,7 @@ func testListOptions(h *harness) {
 		}
 	}
 	// The database has the newest state only, and gives all of it.
-	if h.sqlite() {
+	if h.database() {
 		created(h, h.host("robot-main-2"))
 		if r := h.raw(http.MethodGet, h.hostsPath()+"?limit=1", "", ""); strings.Count(string(r.body), `"serverID"`) < 2 || strings.Contains(string(r.body), `"continue"`) {
 			h.Errorf("a list with a limit: %s", r.body)
@@ -361,7 +361,7 @@ func testPatchRefuses(h *harness) {
 	h.wantError("another name", patch(types.MergePatchType, `{"metadata":{"name":"robot-main-2"}}`), apierrors.IsBadRequest, "robot-main-2")
 	h.wantFields("another uid", patch(types.MergePatchType, `{"metadata":{"uid":"another"}}`), "metadata.uid")
 	h.wantFields("a value of the wrong type", patch(types.MergePatchType, `{"spec":{"maintenance":"yes"}}`), "spec.maintenance")
-	if h.sqlite() {
+	if h.database() {
 		// An API server has it. meshi does not use it, and a store that took
 		// it as another kind of patch would do harm.
 		err := h.c.Patch(h.ctx, o.DeepCopy(), client.RawPatch(types.ApplyPatchType, []byte(`{}`)), client.FieldOwner("contract"))
@@ -487,7 +487,7 @@ func testDelete(h *harness) {
 	if again.UID == o.UID {
 		h.Error("the new object has the uid of the old one")
 	}
-	if h.sqlite() {
+	if h.database() {
 		// The database deletes dependents at once. Who asks for another order
 		// must hear that there is none.
 		for _, p := range []metav1.DeletionPropagation{metav1.DeletePropagationForeground, metav1.DeletePropagationOrphan} {
@@ -601,7 +601,7 @@ func testOwners(h *harness) {
 	created(h, both)
 	created(h, held)
 	h.must(h.c.Delete(h.ctx, first))
-	if !h.sqlite() {
+	if !h.database() {
 		get(h, one)
 		return
 	}
@@ -761,7 +761,7 @@ func testLargeObjects(h *harness) {
 	h.must(h.c.Status().Update(h.ctx, filled(1<<20)))
 	o = get(h, o)
 	err := h.c.Status().Update(h.ctx, filled(1800<<10))
-	if h.sqlite() {
+	if h.database() {
 		h.wantError("an object of 1.8 MiB", err, apierrors.IsRequestEntityTooLargeError, "1572864")
 	} else {
 		// The API server passes the error of etcd on, as a 500.

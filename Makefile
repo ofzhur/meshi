@@ -75,29 +75,57 @@ vet: ## go vet.
 	go vet ./...
 
 .PHONY: envtest
-envtest: ## Download the envtest binaries (kube-apiserver, etcd) into bin/k8s.
-	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || $(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(BIN)/k8s -p path >/dev/null
+envtest: ## Download the envtest binaries (kube-apiserver, etcd) into bin/k8s; three tries, as GitHub refuses one now and then.
+	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || for pause in 10 30 0; do \
+		$(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(BIN)/k8s -p path >/dev/null && break; \
+		test $$pause -gt 0 || exit 1; \
+		echo "envtest: trying again in $$pause s" >&2; sleep $$pause; \
+	done
 	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || { d=$$(ls -d $(BIN)/k8s/k8s/$(ENVTEST_K8S_VERSION)-* 2>/dev/null | head -1); mkdir -p $(BIN)/k8s/$(ENVTEST_K8S_VERSION) && cp $$d/* $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/; }
 
-# How long the tests of one package may take: internal/controller needs eleven
-# minutes in CI with the race detector, more on a slow runner, and go test
-# ends one at ten.
-TEST_TIMEOUT ?= 30m
+# PART=2/5 runs the second of five parts of the tests, as CI's jobs do
+# (hack/test-part.sh); without it all of them run.
+PART =
+
+# How long the tests of one package may take, before go test ends them and
+# says which one hangs. On CI's machines internal/controller, the longest,
+# needs about an hour as a whole, and about ten minutes for one of eight parts.
+TEST_TIMEOUT ?= $(if $(PART),25m,120m)
+
+GO_TEST = go test -race -count=1 -timeout=$(TEST_TIMEOUT) $(if $(PART),-exec '$(CURDIR)/hack/test-part.sh $(PART)')
 
 # The packages whose tests need a store: they use internal/testenv.
 STORE_PACKAGES = $$(go list -f '{{.ImportPath}} {{join .TestImports " "}} {{join .XTestImports " "}}' ./... | grep ' github.com/ofzhur/meshi/internal/testenv' | cut -d ' ' -f 1)
 
 .PHONY: test
-test: test-envtest test-sqlite ## Run the Go tests, those that need a store on both: envtest and SQLite.
+test: test-envtest test-sqlite $(if $(MESHI_TEST_POSTGRES),test-postgres) ## Run the Go tests, those that need a store on each: envtest, SQLite, and PostgreSQL if MESHI_TEST_POSTGRES names a server (PART=2/5: the second of five parts).
 
 .PHONY: test-envtest
 test-envtest: envtest ## Run the Go tests, with envtest's kube-apiserver and etcd as the store.
-	MESHI_TEST_STORE=envtest KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) go test ./... -race -count=1 -timeout=$(TEST_TIMEOUT)
+	MESHI_TEST_STORE=envtest KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) $(GO_TEST) ./...
 
 .PHONY: test-sqlite
 test-sqlite: ## Run the Go tests that need a store, with SQLite as the store (no envtest).
 	@test -n "$(STORE_PACKAGES)" || { echo "STORE_PACKAGES in the Makefile finds no package whose tests use internal/testenv" >&2; exit 1; }
-	MESHI_TEST_STORE=sqlite go test $(STORE_PACKAGES) ./internal/inprocess ./internal/sqlstore -race -count=1 -timeout=$(TEST_TIMEOUT)
+	MESHI_TEST_STORE=sqlite $(GO_TEST) $(STORE_PACKAGES) ./internal/inprocess ./internal/sqlstore
+
+# The tests on PostgreSQL need a server, and a superuser of it:
+#   docker run --rm -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=meshi-test postgres:19
+#   export MESHI_TEST_POSTGRES=postgres://postgres:meshi-test@127.0.0.1:5432/postgres
+.PHONY: test-postgres
+test-postgres: test-postgres-server ## Run the Go tests that need a store, with PostgreSQL as the store (MESHI_TEST_POSTGRES names the server).
+	@test -n "$(STORE_PACKAGES)" || { echo "STORE_PACKAGES in the Makefile finds no package whose tests use internal/testenv" >&2; exit 1; }
+	MESHI_TEST_STORE=postgres $(GO_TEST) $(STORE_PACKAGES) ./internal/sqlstore
+
+# One test lets the server crash, so nothing else may use it meanwhile: -p 1 is
+# one package after the other.
+.PHONY: test-postgres-store
+test-postgres-store: test-postgres-server ## Run the tests of the store alone, with PostgreSQL as the store, on a server that nobody else uses: one of them lets it crash.
+	MESHI_TEST_STORE=postgres MESHI_TEST_POSTGRES_ALONE=true $(GO_TEST) -p 1 ./internal/sqlstore ./internal/sqlstore/contract
+
+.PHONY: test-postgres-server
+test-postgres-server:
+	@test -n "$$MESHI_TEST_POSTGRES" || { echo "MESHI_TEST_POSTGRES has to name a PostgreSQL server for the tests, with a superuser: postgres://user:password@host:port/database" >&2; exit 1; }
 
 .PHONY: test-short
 test-short: ## Run the Go unit tests only (no envtest).

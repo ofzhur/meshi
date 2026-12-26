@@ -456,3 +456,126 @@ func TestStaleLook(t *testing.T) {
 		t.Error("a look that is not there is stale")
 	}
 }
+
+// TestFreeWaiting: what the disks' condition says of a decision that keeps the
+// data, while the server waits in the rescue system: whether the install can start
+// there, and what a person does where it cannot.
+func TestFreeWaiting(t *testing.T) {
+	s, now := lvmServer(t), time.Date(2026, 12, 17, 19, 12, 0, 0, time.UTC)
+	encoded, err := Encode(s, now, "op-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const cannot = "its data is to be kept, and an install cannot start in the rescue system: "
+	const running = "its data is to be kept: it can be installed, not claimed"
+	for _, tc := range []struct {
+		name  string
+		w     *v1alpha1.HostWaiting
+		wrote v1alpha1.InstallState
+		says  string
+	}{
+		{"it runs", nil, "", running},
+		{"it left", &v1alpha1.HostWaiting{State: v1alpha1.WaitingNotThere, Clean: new(true)}, "", running},
+		{"shut down", &v1alpha1.HostWaiting{State: v1alpha1.WaitingReady, Clean: new(true)}, "", "its data is to be kept: it can be installed from the rescue system that it waits in, not claimed"},
+		{"reset", &v1alpha1.HostWaiting{State: v1alpha1.WaitingReady, Clean: new(false)}, "",
+			cannot + "its old system was not shut down cleanly, as it was reset, or its power cut, while it ran: " + v1alpha1.ThenInstall},
+		{"nobody knows", &v1alpha1.HostWaiting{State: v1alpha1.WaitingReady}, "", cannot + "nobody knows whether its old system was shut down cleanly: " + v1alpha1.ThenInstall},
+		{"an install wrote", &v1alpha1.HostWaiting{State: v1alpha1.WaitingReady, Clean: new(true)}, v1alpha1.InstallFailed,
+			cannot + "an earlier install may have left its disks half-written, and what the installer saved of its old system is not in the rescue system that it is in: switch it off, then install again"},
+	} {
+		k := kept(t, s, disks.Wish{Way: disks.WayKeep}, now, false)
+		h := installedHost(tc.wrote, "another", now.Add(-time.Hour))
+		h.Status.Waiting = tc.w
+		d := &v1alpha1.MeshiHostDisks{Spec: v1alpha1.MeshiHostDisksSpec{Decision: k}}
+		if d.Status.Survey = encoded; tc.wrote != "" {
+			d.Status.Written = &v1alpha1.DisksWritten{OperationID: "op-1"}
+		}
+		if v := Free(h, d, now); v.Reason != v1alpha1.DisksFreeKeepsData || v.Status != metav1.ConditionFalse || v.State != v1alpha1.DecisionDecided || v.Message != tc.says {
+			t.Errorf("%s: %+v", tc.name, v)
+		}
+	}
+}
+
+// TestHalfWritten: whose disks an install may have left half-written: those that
+// it wrote and did not finish, also where the host does not know it any more, or
+// where nothing but the host does.
+func TestHalfWritten(t *testing.T) {
+	now := time.Date(2026, 12, 17, 19, 12, 0, 0, time.UTC)
+	wrote := &v1alpha1.MeshiHostDisks{}
+	wrote.Status.Written = &v1alpha1.DisksWritten{OperationID: "op-1"}
+	forgotten := installedHost(v1alpha1.InstallSucceeded, "x", now)
+	forgotten.Status.Installs = nil
+	held := func(state v1alpha1.InstallState, id string) *v1alpha1.MeshiHost {
+		h := installedHost(state, "x", now)
+		h.Spec.Hold = &v1alpha1.HostHold{Reason: v1alpha1.HoldInstall, OperationID: id}
+		return h
+	}
+	for name, tc := range map[string]struct {
+		h    *v1alpha1.MeshiHost
+		d    *v1alpha1.MeshiHostDisks
+		want bool
+	}{
+		"held, nothing is kept":    {held(v1alpha1.InstallFailed, "op-1"), nil, true},
+		"held, nothing is written": {held(v1alpha1.InstallFailed, "op-1"), &v1alpha1.MeshiHostDisks{}, true},
+		"held, went through":       {held(v1alpha1.InstallSucceeded, "op-1"), &v1alpha1.MeshiHostDisks{}, false},
+		"held for one that began":  {held(v1alpha1.InstallFailed, "op-2"), &v1alpha1.MeshiHostDisks{}, false},
+		"nobody looked":            {installedHost(v1alpha1.InstallFailed, "x", now), nil, false},
+		"wrote nothing":            {installedHost(v1alpha1.InstallFailed, "x", now), &v1alpha1.MeshiHostDisks{}, false},
+		"failed":                   {installedHost(v1alpha1.InstallFailed, "x", now), wrote, true},
+		"runs":                     {installedHost(v1alpha1.InstallRunning, "x", now), wrote, true},
+		"went through":             {installedHost(v1alpha1.InstallSucceeded, "x", now), wrote, false},
+		"not known more":           {forgotten, wrote, true},
+	} {
+		if got := HalfWritten(tc.h, tc.d); got != tc.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// TestNotUnmounted: of the file systems that a look found not unmounted cleanly,
+// those are told apart that the old system had mounted: its root, and what the new
+// one mounts again.
+func TestNotUnmounted(t *testing.T) {
+	s := lvmServer(t)
+	d := decided(t, s, disks.Wish{Way: disks.WayKeep})
+	uuid := func(name string) string {
+		t.Helper()
+		for _, it := range append(slices.Clone(d.Stays), d.Keep.Root) {
+			if it.Name != name {
+				continue
+			}
+			for _, id := range it.Contents {
+				if id.Kind == disks.IDFS {
+					return id.Value
+				}
+			}
+		}
+		t.Fatalf("nothing is named %s in %+v", name, d.Stays)
+		return ""
+	}
+	var root, mounted string
+	root = d.Keep.Root.Name
+	for _, it := range d.Stays {
+		if len(d.Keep.Mounts) > 0 && knownBy(it, d.Keep.Mounts[0].ID) {
+			mounted = it.Name
+		}
+	}
+	if mounted == "" {
+		t.Fatalf("the old system mounts nothing of %+v", d.Stays)
+	}
+	found := map[string]string{uuid(root): "/dev/mapper/a", strings.ToUpper(uuid(mounted)): "/dev/mapper/b", "0d9e8f7a-6b5c-4d3e-8f1a-2b3c4d5e6f70": "/dev/sdz1"}
+	lower := map[string]string{}
+	for id, device := range found {
+		lower[strings.ToLower(id)] = device
+	}
+	old, others := NotUnmounted(d, lower)
+	if want := []string{root + " (/)", mounted + " (" + d.Keep.Mounts[0].At + ")"}; !slices.Equal(old, want) || !slices.Equal(others, []string{"/dev/sdz1"}) {
+		t.Errorf("mounted %q, want %q; others %q", old, want, others)
+	}
+	if old, others := NotUnmounted(d, nil); len(old) != 0 || len(others) != 0 {
+		t.Errorf("of none: %q, %q", old, others)
+	}
+	if old, others := NotUnmounted(decided(t, s, disks.Wish{Way: disks.WayErase}), lower); len(old) != 0 || len(others) != 3 {
+		t.Errorf("another way: %q, %q", old, others)
+	}
+}

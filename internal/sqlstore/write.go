@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -56,7 +55,7 @@ func (s *Store) create(ctx context.Context, k *kind, o *unstructured.Unstructure
 		return nil, apierrors.NewInvalid(k.gvk.GroupKind(), o.GetName(), errs)
 	}
 	r := &record{kind: k, namespace: o.GetNamespace(), name: o.GetName(), uid: string(o.GetUID()), object: o}
-	err := s.write(ctx, opts.dryRun, func(tx *writeTx) error { return tx.insert(ctx, r) })
+	err := s.writeWhole(ctx, opts.dryRun, func(tx *writeTx) error { return tx.insert(ctx, r) })
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +102,15 @@ type change struct {
 // update changes an object. When another write comes between reading and
 // writing, it starts again with the new state; a resourceVersion in the
 // wanted object then no longer matches, and the client gets the conflict.
-func (s *Store) update(ctx context.Context, k *kind, namespace, name string, c change) (*record, error) {
+func (s *Store) update(ctx context.Context, k *kind, namespace, name string, c change) (r *record, err error) {
+	err = s.whole(ctx, func() error {
+		r, err = s.tryUpdate(ctx, k, namespace, name, c)
+		return err
+	})
+	return r, err
+}
+
+func (s *Store) tryUpdate(ctx context.Context, k *kind, namespace, name string, c change) (*record, error) {
 	for range maxAttempts {
 		stored, err := s.get(ctx, s.readers, k, namespace, name)
 		if err != nil {
@@ -234,7 +241,15 @@ func unchanged(next, old *unstructured.Unstructured) bool {
 
 // remove deletes an object, or marks it as deleted while it has
 // finalizers.
-func (s *Store) remove(ctx context.Context, k *kind, namespace, name string, p metav1.Preconditions, dryRun bool) (*record, error) {
+func (s *Store) remove(ctx context.Context, k *kind, namespace, name string, p metav1.Preconditions, dryRun bool) (r *record, err error) {
+	err = s.whole(ctx, func() error {
+		r, err = s.tryRemove(ctx, k, namespace, name, p, dryRun)
+		return err
+	})
+	return r, err
+}
+
+func (s *Store) tryRemove(ctx context.Context, k *kind, namespace, name string, p metav1.Preconditions, dryRun bool) (*record, error) {
 	for range maxAttempts {
 		r, err := s.get(ctx, s.readers, k, namespace, name)
 		if err != nil {
@@ -271,7 +286,7 @@ func (tx *writeTx) insert(ctx context.Context, r *record) error {
 	if err := tx.requireOwners(ctx, r, r.object.GetOwnerReferences()); err != nil {
 		return err
 	}
-	data, sealed, err := tx.store.encode(r)
+	data, sealed, err := tx.encode(r)
 	if err != nil {
 		return err
 	}
@@ -284,7 +299,7 @@ func (tx *writeTx) insert(ctx context.Context, r *record) error {
 	}
 	n, err := tx.exec(ctx, `INSERT INTO objects (kind, namespace, name, uid, created, rev, written, data, sealed)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (kind, namespace, name) DO NOTHING`,
-		r.kind.id(), r.namespace, r.name, r.uid, rev, rev, time.Now().Unix(), data, sealed)
+		r.kind.id(), r.namespace, r.name, r.uid, rev, rev, tx.clock().Unix(), data, sealed)
 	if err != nil {
 		return err
 	}
@@ -309,7 +324,7 @@ func checkSize(data string, sealed []byte, limit int) error {
 // fails with errLost when that is no longer the stored one. limit is the
 // most the object may take. The owners in the table owners stay.
 func (tx *writeTx) update(ctx context.Context, r *record, limit int) error {
-	data, sealed, err := tx.store.encode(r)
+	data, sealed, err := tx.encode(r)
 	if err != nil {
 		return err
 	}
@@ -320,13 +335,9 @@ func (tx *writeTx) update(ctx context.Context, r *record, limit int) error {
 	if err != nil {
 		return err
 	}
-	n, err := tx.exec(ctx, `UPDATE objects SET rev = ?, written = ?, data = ?, sealed = ? WHERE kind = ? AND namespace = ? AND name = ? AND rev = ?`,
-		rev, time.Now().Unix(), data, sealed, r.kind.id(), r.namespace, r.name, r.rev)
-	if err != nil {
+	if err := tx.change(ctx, errLost, `UPDATE objects SET rev = ?, written = ?, data = ?, sealed = ? WHERE kind = ? AND namespace = ? AND name = ? AND rev = ?`,
+		rev, tx.clock().Unix(), data, sealed, r.kind.id(), r.namespace, r.name, r.rev); err != nil {
 		return err
-	}
-	if n == 0 {
-		return errLost
 	}
 	r.setRevision(rev)
 	tx.changed[r.kind.id()] = true
@@ -354,24 +365,20 @@ func (tx *writeTx) delete(ctx context.Context, r *record) error {
 // remove takes the object with the state r out of the database, leaves
 // its tombstone, and deletes what it owned.
 func (tx *writeTx) remove(ctx context.Context, r *record) error {
-	n, err := tx.exec(ctx, `DELETE FROM objects WHERE kind = ? AND namespace = ? AND name = ? AND rev = ?`, r.kind.id(), r.namespace, r.name, r.rev)
-	if err != nil {
+	if err := tx.change(ctx, errLost, `DELETE FROM objects WHERE kind = ? AND namespace = ? AND name = ? AND rev = ?`, r.kind.id(), r.namespace, r.name, r.rev); err != nil {
 		return err
-	}
-	if n == 0 {
-		return errLost
 	}
 	rev, err := tx.next(ctx)
 	if err != nil {
 		return err
 	}
 	// The data of a Secret goes with its row: the tombstone has none.
-	data, _, err := tx.store.encode(r)
+	data, _, err := tx.encode(r)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.exec(ctx, `INSERT INTO tombstones (rev, kind, namespace, name, created, deleted, data) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		rev, r.kind.id(), r.namespace, r.name, r.created, time.Now().Unix(), data); err != nil {
+	if err := tx.change(ctx, nil, `INSERT INTO tombstones (rev, kind, namespace, name, created, deleted, data) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		rev, r.kind.id(), r.namespace, r.name, r.created, tx.clock().Unix(), data); err != nil {
 		return err
 	}
 	r.setRevision(rev)

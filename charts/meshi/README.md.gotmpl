@@ -97,18 +97,34 @@ exposing the UI and clusterctl.
   (`inspection.existingSecret`), a password Secret
   (`inspection.existingPasswordSecret`) or both; a password goes to a
   server whose host key meshi has not recorded only with
-  `inspection.passwordToNewHostKey: true`, which a Hetzner Cloud account
-  also needs to acquire hosts through the rescue system.
+  `inspection.passwordToNewHostKey: true`. To acquire hosts through the
+  rescue system, to leave them there or to install them, a Hetzner Cloud
+  account needs `acquisition.rescue.trustFirstHostKey: true`, by which no
+  password goes anywhere, or that setting.
   `inspection.registerKey: true` has each sync register the public half
   of the key at the ISP when it is not there, so that you can choose it
   when you order a server; without the value the chart leaves the
   setting alone, which is off until somebody turns it on in the UI.
+  The same holds for `inspection.passwordToNewHostKey`; a `false` goes
+  into the account like a `true`. `paused: true` pauses the account; a
+  `false` does not resume one that somebody paused in the UI.
   `acquisition.enabled: true`
   has each server of the account looked at before its host is
   `Available`: those that are there already when somebody asks for it,
   those that come later by meshi itself. Without it an account from
   values has none looked at, `acquisition.enabledForNewAccounts` being
-  for accounts added in the UI or through the API. Helm cannot create objects of a CRD it installs in
+  for accounts added in the UI or through the API.
+  `acquisition.rescue.required: true` has a host of the account be
+  `Available` only while its server waits in the ISP's rescue system, ready
+  for an install. Setting it restarts no server: the hosts whose servers do
+  not wait there become `Pending`, and say why, until somebody moves them.
+  A server that restarts while it waits there is moved back by meshi, at most 3
+  times in 24 hours. It needs `acquisition.enabled: true` and a key; without the value the
+  chart leaves the setting alone. With it,
+  `acquisition.rescue.newServers: true` has meshi move a new server there by
+  itself: one that takes the account's key and holds nothing but a fresh
+  system, which it restarts. It is off without the value, unless somebody
+  turned it on in the UI. Helm cannot create objects of a CRD it installs in
   the same release, so they are rendered once the cluster serves the
   CRDs: on a first install that also installs the CRDs, run `helm
   upgrade` once more (NOTES says so). Deleting an account deletes its

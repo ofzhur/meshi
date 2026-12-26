@@ -15,6 +15,8 @@ import { useToast } from '../../components/ui/toast-context';
 import { cancelledAtISP, MAX_ARCHIVE_REASON, stillListed } from '../../lib/archive';
 import { formatPrice } from '../../lib/format';
 import { hostTitle } from '../../lib/host';
+import { endsNewServer } from '../../lib/newServers';
+import { keysThatLetIn, mayBeInRescue, rescueUnknown } from '../../lib/waiting';
 
 /** Asks for an optional reason and archives a host; onArchived runs once it is archived. */
 export function ArchiveDialog({ host, onClose, onArchived }: { host: HostDetail; onClose: () => void; onArchived?: () => void }) {
@@ -58,7 +60,7 @@ export function ArchiveDialog({ host, onClose, onArchived }: { host: HostDetail;
       title={`Archive ${hostTitle(host)}?`}
       description={`An archived host keeps its record and history, counts in neither the hosts, the capacity nor the monthly cost, and meshi runs no operations on it. You can restore it.${
         host.login ? ' Its own login (user, password or key) is deleted, but not a Secret that somebody made by hand; a restored host needs it again.' : ''
-      }`}
+      } ${endsNewServer(host, 'archive')}`.trim()}
       onSubmit={submit}
       footer={
         <>
@@ -88,6 +90,18 @@ export function ArchiveDialog({ host, onClose, onArchived }: { host: HostDetail;
               The ISP still lists this server and does not say it is cancelled: it may still bill it
               {host.price ? ` (${formatPrice(host.price)})` : ''}. Archiving only takes it out of meshi&apos;s
               counts and cost; cancel the server at the ISP as well.
+            </span>
+          </p>
+        )}
+        {mayBeInRescue(host) && (
+          <p
+            data-testid="archive-waits"
+            className="flex items-start gap-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-200"
+          >
+            <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            <span>
+              {rescueUnknown(host) ? 'It may be' : 'It stays'} in the rescue system, where {keysThatLetIn([host])} lets in as root, and meshi
+              does not look at it any more. Start it from its disks first if its old system is to run.
             </span>
           </p>
         )}
