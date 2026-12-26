@@ -56,7 +56,9 @@ start](#quick-start) begins with the choice.
   on its disks waits until somebody decides: keep the data and replace
   the system, choose disk by disk, erase everything, or leave it alone,
   seeing what is gone and what stays.
-  The decision is stored and can be taken back; it starts nothing.
+  The decision is stored and can be taken back; it starts nothing. Only
+  for a new server that nobody has used may an account decide this ahead
+  (below).
 - **Installs an operating system** on a server outside any cluster,
   when a person asks for it on the host's page: it erases only what the
   decision about the disks lists, checks once more in the rescue system
@@ -73,6 +75,12 @@ start](#quick-start) begins with the choice.
   can want more, and one that you add in the UI does unless you untick it:
   its hosts are `Available` only while their servers wait in that rescue
   system, ready for an install. meshi moves a server back there that restarts.
+  Unless you untick that too, meshi also restarts new servers into it by
+  itself: those that you order with the account's key, with a fresh system
+  that nobody has used and nothing else on their disks. That system may be
+  erased then. With this last part all of it is built. It was tried on a
+  server of Hetzner Cloud; one ordered at Hetzner Robot [is still to
+  come](docs/roadmap.md#acquisition-before-available).
 - **Leaves servers alone.** Mark a server that is in use, with a note
   that says why: its host is `Held`, and no cluster can claim it, until
   somebody with the permission releases it.
@@ -390,8 +398,10 @@ robot-main-2345678   worker-07   robot-main   192.0.2.17     AX41-NVMe   fsn1-dc
 
 The hosts of an account added in the UI stay `Pending` until somebody made their
 servers ready for an install: each one then waits in the ISP's rescue system, and its old
-system is stopped. Leave the servers alone that are in use. An account can also do
-without that ([from a new account to Available
+system is stopped. Leave the servers alone that are in use. meshi [does it by
+itself](docs/accounts.md#new-servers-by-themselves) with the servers that you order later
+with the account's key, unless you untick that. An account can also do
+without all of it ([from a new account to Available
 hosts](docs/accounts.md#from-a-new-account-to-available-hosts)).
 
 [Getting started](docs/getting-started.md) walks through this step by

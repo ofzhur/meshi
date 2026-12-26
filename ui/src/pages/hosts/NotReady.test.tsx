@@ -9,6 +9,7 @@ import type { HostDetail, Permission, Session } from '../../api/types';
 import { hold, rescue } from '../../test/fixtures';
 import { fleetHost, requiredFleet } from '../../test/fleet';
 import { mutations, oneNamespaceState, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
+import { cameNew } from '../../test/mockNewServers';
 import { restartedAt } from '../../test/mockReturns';
 import { renderApp } from '../../test/render';
 
@@ -54,6 +55,17 @@ describe('the way to the dialog from the hosts page', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(bar().getByText('3 hosts selected')).toBeInTheDocument();
+  });
+
+  it('does not count a new server that meshi moves there by itself, and leaves it out of the dialog', async () => {
+    const state = mixed();
+    cameNew(hostIn(state, 1));
+    const { user } = renderApp({ state });
+    const notice = await screen.findByTestId('not-ready');
+    expect(notice).toHaveTextContent(/^2 hosts of default\/robot-main are Pending/);
+    await user.click(within(notice).getByRole('link', { name: LINK }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Make 2 servers ready for an install?' }));
+    expect(dialog.getByTestId('make-ready-others')).toHaveTextContent('It is a new server, and meshi moves it there by itself.');
   });
 
   it('puts the focus on the page once the hosts have left the list with their moves', async () => {

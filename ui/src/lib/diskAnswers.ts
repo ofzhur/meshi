@@ -90,11 +90,15 @@ function noLonger(by: string, at: string | null, way: string, why: string): stri
 /**
  * What to say of a decision that is there and does not hold any more, as the
  * disks changed since for one: an answer replaces it, so whoever gives one reads
- * it first. '' where there is none, or one that holds.
+ * it first. '' where there is none, or one that holds. holdsOn says whether the
+ * decision of the account's rule outlasts a move there (ruleHoldsOn).
  */
-export function pastDecision({ decision: d, condition }: Pick<HostDisks, 'decision' | 'condition'>): string {
+export function pastDecision({ decision: d, condition }: Pick<HostDisks, 'decision' | 'condition'>, holdsOn = false): string {
   if (d?.problem) return `There is a decision about its disks that cannot be read (${d.problem})`;
   if (!d || HOLDS.includes(condition?.reason ?? '')) return '';
+  if (condition?.reason === 'Policy') {
+    return `The account's rule for new servers says that they may be erased. That ${holdsOn ? 'holds as long as the server waits in the rescue system' : 'ends as soon as somebody moves the server'}`;
+  }
   return noLonger(d.by, d.at, decisionWay(d), condition?.message ?? '');
 }
 

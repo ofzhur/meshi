@@ -553,8 +553,9 @@ type OperationStatus struct {
 	Force bool `json:"force,omitempty"`
 	// Reason is why meshi asked for the operation by itself: restarted (the
 	// server waited in the ISP's rescue system, restarted, and its old system
-	// ran again). Absent for whatever a person asked for, and for the
-	// operations of meshi's own that need no word.
+	// ran again) or new server (it came new, and the account has meshi take new
+	// servers). Absent for whatever a person asked for, and for the operations
+	// of meshi's own that need no word.
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	Reason string `json:"reason,omitempty"`
@@ -688,6 +689,10 @@ const (
 	// HistoryLeftRescue: the server waits in the rescue system no more; By is
 	// who took it out, Message what is known of it.
 	HistoryLeftRescue = "LeftRescue"
+	// HistoryNewServer: the server came new to an account that has meshi take its
+	// new servers, or meshi leaves such a server to a person; Message says which,
+	// and why.
+	HistoryNewServer = "NewServer"
 )
 
 // MaxHistory is how many entries status.history keeps; the oldest go

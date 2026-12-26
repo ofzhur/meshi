@@ -33,8 +33,8 @@
 //
 // Nothing reaches a real ISP, identity provider, storage or server: accounts
 // added in the UI talk to the fakes, and meshi's logins go to the servers of the
-// accounts existing-demo, takeover-demo and rescue-demo, which the banner tells
-// of, or nowhere.
+// accounts existing-demo, takeover-demo, rescue-demo and new-servers-demo, which
+// the banner tells of, or nowhere.
 package main
 
 import (
@@ -76,7 +76,7 @@ import (
 // The credentials the fakes take. The seeded accounts use them; an
 // account added in the UI with them lists the fakes' servers too, but for
 // those of existingAccount, takeoverAccount and rescueAccount, which have a
-// fake Robot each.
+// fake Robot each, and of arrivalAccount, which has a project of its own.
 const (
 	RobotLogin    = "dev-robot-login"
 	RobotPassword = "dev-robot-password"
@@ -84,7 +84,7 @@ const (
 )
 
 // The seeded accounts, in the namespace "default", besides existingAccount,
-// takeoverAccount and rescueAccount.
+// takeoverAccount, rescueAccount and arrivalAccount.
 const (
 	namespace    = "default"
 	robotAccount = "robot-demo"
@@ -252,7 +252,8 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		return fmt.Errorf("starting the fake Robot API: %w", err)
 	}
 	defer stopRobot()
-	cloudURL, stopCloud, err := serveFake(cloud)
+	project := newArrivals()
+	cloudURL, stopCloud, err := serveFake(project.beside(cloud))
 	if err != nil {
 		return fmt.Errorf("starting the fake Cloud API: %w", err)
 	}
@@ -273,6 +274,11 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		return fmt.Errorf("starting the fake Robot API of %s: %w", rescueAccount, err)
 	}
 	defer stopRescue()
+	arrivalURL, stopArrivals, err := serveFake(project)
+	if err != nil {
+		return fmt.Errorf("starting the fake Cloud API of %s: %w", arrivalAccount, err)
+	}
+	defer stopArrivals()
 	// The storage of the published OS profiles.
 	storageURL, stopStorage, err := serveFake(osprofiletest.New())
 	if err != nil {
@@ -299,6 +305,9 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 	}
 	takeoverKey, err := seedTakeover(ctx, c, takeoverURL)
 	if err != nil {
+		return err
+	}
+	if err := seedArrivals(ctx, c, arrivalURL); err != nil {
 		return err
 	}
 
@@ -351,13 +360,18 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 	if err := sshd.startTakeover(takeoverKey); err != nil {
 		return err
 	}
-	accountKey, err := rescueKey(ctx, c)
+	rescueKey, err := accountKey(ctx, c, rescueAccount)
 	if err != nil {
 		return err
 	}
-	if err := sshd.startRescue(rescueRobot, accountKey); err != nil {
+	if err := sshd.startRescue(rescueRobot, rescueKey); err != nil {
 		return err
 	}
+	arrivalKey, err := accountKey(ctx, c, arrivalAccount)
+	if err != nil {
+		return err
+	}
+	project.answersAt(sshd, arrivalKey)
 
 	// meshi.
 	mopts := manager.DefaultOptions().WithTesting(manager.Testing{Dial: sshd.dial, SkipNameValidation: cfg.again})
@@ -423,7 +437,7 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		r.publicURL, r.idps, r.boot = cfg.publicURL, idps, boot
 		authBanner = func(w io.Writer) { printAuthBanner(w, cfg, boot, idps, authFile, st) }
 	}
-	printBanner(stdout, base, cfg, st, robotURL, cloudURL, rescueURL, storageURL, tmp, auditPath, sshd, authBanner)
+	printBanner(stdout, base, cfg, st, robotURL, cloudURL, rescueURL, arrivalURL, storageURL, tmp, auditPath, sshd, authBanner)
 	if cfg.ready != nil {
 		cfg.ready(r)
 	}
@@ -747,7 +761,7 @@ func waitHealthy(ctx context.Context, url string, done <-chan error) error {
 	}
 }
 
-func printBanner(w io.Writer, base string, cfg config, st *store, robotURL, cloudURL, rescueURL, storageURL, tmp, auditLog string, logins *sshServers, auth func(io.Writer)) {
+func printBanner(w io.Writer, base string, cfg config, st *store, robotURL, cloudURL, rescueURL, arrivalURL, storageURL, tmp, auditLog string, logins *sshServers, auth func(io.Writer)) {
 	fmt.Fprintf(w, `
 meshi (version %s) is running, with %s and fake Hetzner APIs.
 
@@ -776,14 +790,13 @@ meshi (version %s) is running, with %s and fake Hetzner APIs.
   OS profiles   %s  (a small copy of ump's storage)
   audit log     %s
 
-Accounts robot-demo, cloud-demo, existing-demo and takeover-demo sync every
-%s, rescue-demo every %s. The keys of cloud-demo and rescue-demo are registered
-at their fakes. Two hosts of robot-demo are Held: somebody left nbg-backup-01 alone, and
-meshi installed a system on fsn-arm-01 (recorded: its servers and those of
-cloud-demo answer no SSH). What is on the disks was seen on four hosts:
-fsn-worker-02 has data that only a decision disk by disk keeps, nbg-app-01 data
-that stays when its system is replaced, hel-ci-01 an old system only, and those
-of auction-01 look empty.
+The accounts sync every %s, rescue-demo every %s. The keys of cloud-demo,
+rescue-demo and new-servers-demo are registered at their fakes. Two hosts of
+robot-demo are Held: somebody left nbg-backup-01 alone, and meshi installed a
+system on fsn-arm-01 (recorded: its servers and those of cloud-demo answer no
+SSH). What is on the disks was seen on four hosts: fsn-worker-02 has data that
+only a decision disk by disk keeps, nbg-app-01 data that stays when its system is
+replaced, hel-ci-01 an old system only, and those of auction-01 look empty.
 Accounts you add talk to the fakes: a Hetzner Cloud account with the token
 above lists the fake project's servers, a Robot account with the login and
 password above the fake dedicated servers. Nothing reaches a real ISP or a
@@ -792,6 +805,7 @@ real server.
 	logins.printLogins(w)
 	logins.printTakeover(w)
 	printRescue(w, rescueURL)
+	printArrivals(w, arrivalURL)
 	if auth != nil {
 		auth(w)
 	}
@@ -815,8 +829,8 @@ Run meshi against it, for instance:
 
   go run ./cmd/meshi %s --auth-mode none --ump-storage %s
 
-Accounts robot-demo, cloud-demo, existing-demo, takeover-demo and rescue-demo
-name the fakes in their Secrets. No server answers SSH there.
+Accounts robot-demo, cloud-demo, existing-demo, takeover-demo, rescue-demo and
+new-servers-demo name the fakes in their Secrets. No server answers SSH there.
 Ctrl-C stops the stack and removes %s.
 `, what, where, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, st.meshiFlags(), storageURL, tmp)
 }

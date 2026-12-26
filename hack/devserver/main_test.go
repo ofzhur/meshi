@@ -409,7 +409,7 @@ func TestPrintBanner(t *testing.T) {
 	kube, db := &store{kubeconfig: "/k"}, &store{database: "/d/meshi.db"}
 	cfg, _ := parseFlags(nil, &b)
 	sshd := startTestSSH(t)
-	printBanner(&b, "http://127.0.0.1:8080", cfg, kube, "http://r", "http://c", "http://q", "http://s", "/tmp/x", "/tmp/x/audit.log", sshd, nil)
+	printBanner(&b, "http://127.0.0.1:8080", cfg, kube, "http://r", "http://c", "http://q", "http://n", "http://s", "/tmp/x", "/tmp/x/audit.log", sshd, nil)
 	if s := b.String(); !strings.Contains(s, "admin token   "+cfg.token) || !strings.Contains(s, "audit log     /tmp/x/audit.log") ||
 		!strings.Contains(s, "OS profiles   http://s ") || !strings.Contains(s, "kubectl --kubeconfig /k get macct,mhost,mdisks,mosp\n") ||
 		strings.Contains(s, "Sign-in sessions") || !strings.HasSuffix(s, "Ctrl-C stops the dev server and removes /tmp/x.\n") {
@@ -426,6 +426,7 @@ func TestPrintBanner(t *testing.T) {
 		"The server rack-spare-02 of rescue-demo does the same, but does not shut down",
 		"The UI asks what Available is to mean in rescue-demo",
 		"  curl -u dev-robot-login:dev-robot-password -d type=hw http://q/reset/2345721\n",
+		"  curl -H 'Authorization: Bearer dev-new-servers-token' -d '{\"name\":\"app-01\"}' http://n/servers\n",
 		"shop-db-01    refuses the account's key; root, port 22, password Cobalt-orchard-2026\n                host key " + sshd.at["192.0.2.52:22"].HostKeyFingerprint() + "\n",
 	} {
 		if !strings.Contains(b.String(), want) {
@@ -433,14 +434,14 @@ func TestPrintBanner(t *testing.T) {
 		}
 	}
 	b.Reset()
-	printBanner(&b, "http://127.0.0.1:8080", cfg, db, "http://r", "http://c", "http://q", "http://s", "/tmp/x", "/tmp/x/audit.log", sshd, nil)
+	printBanner(&b, "http://127.0.0.1:8080", cfg, db, "http://r", "http://c", "http://q", "http://n", "http://s", "/tmp/x", "/tmp/x/audit.log", sshd, nil)
 	if s := b.String(); !strings.Contains(s, "database      /d/meshi.db ") || strings.Contains(s, "kubeconfig") ||
 		!strings.Contains(s, "curl -s -H 'Authorization: Bearer "+cfg.token+"' http://127.0.0.1:8080/api/v1/hosts ") {
 		t.Errorf("token mode on a database:\n%s", s)
 	}
 	b.Reset()
 	cfg, _ = parseFlags([]string{"--auth=none", "--proxy-user-header=X-Forwarded-User"}, &b)
-	printBanner(&b, "http://127.0.0.1:8080", cfg, db, "http://r", "http://c", "http://q", "http://s", "/tmp/x", "stderr", sshd, func(w io.Writer) { fmt.Fprintln(w, "EXTRA") })
+	printBanner(&b, "http://127.0.0.1:8080", cfg, db, "http://r", "http://c", "http://q", "http://n", "http://s", "/tmp/x", "stderr", sshd, func(w io.Writer) { fmt.Fprintln(w, "EXTRA") })
 	if s := b.String(); strings.Contains(s, "admin token") || !strings.Contains(s, "curl -s http://127.0.0.1:8080/api/v1/hosts ") || !strings.Contains(s, "auth mode     none") ||
 		!strings.Contains(s, "the header X-Forwarded-User of a request from 127.0.0.1/32,::1/128") || !strings.Contains(s, "EXTRA\n\nCtrl-C") {
 		t.Errorf("auth mode none:\n%s", s)
@@ -536,8 +537,8 @@ func TestSeed(t *testing.T) {
 	if err != nil || !info.Generated {
 		t.Fatalf("the key of rescue-demo: %+v, %v", info, err)
 	}
-	if pub, err := rescueKey(ctx, c); err != nil || !bytes.Equal(pub.Marshal(), signer.PublicKey().Marshal()) {
-		t.Errorf("rescueKey answers another key, %v", err)
+	if pub, err := accountKey(ctx, c, rescueAccount); err != nil || !bytes.Equal(pub.Marshal(), signer.PublicKey().Marshal()) {
+		t.Errorf("accountKey answers another key, %v", err)
 	}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "rescue-demo-credentials"}, &sec); err != nil || sec.StringData["url"] != "http://127.0.0.1:4" {
 		t.Errorf("the secret of rescue-demo: %v %v", sec.StringData, err)
@@ -914,7 +915,7 @@ func TestServeNoMeshi(t *testing.T) {
 		t.Fatal(err)
 	}
 	var accounts v1alpha1.MeshiAccountList
-	if err := c.List(ctx, &accounts); err != nil || len(accounts.Items) != 5 {
+	if err := c.List(ctx, &accounts); err != nil || len(accounts.Items) != 6 {
 		t.Errorf("%d demo accounts (%v)", len(accounts.Items), err)
 	}
 	if err := db.Close(); err != nil {

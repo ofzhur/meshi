@@ -66,6 +66,9 @@ type returning struct {
 	// starts of those since a person's move brought the server there.
 	own   bool
 	began []time.Time
+	// used says that somebody used the old system of a new server since somebody
+	// restarted it.
+	used string
 }
 
 const ruleReturns = "what meshi does by itself"
@@ -221,7 +224,7 @@ func (w *walk) movesBack() {
 	}
 	w.apart(func() {
 		const what = "meshi moves it back"
-		asked := v1alpha1.ReturnAsked(w.host())
+		asked := v1alpha1.OwnMoveAsked(w.host())
 		if w.back.keepsWhen == keepsMeanwhile {
 			w.moveBack(what+", and somebody decides meanwhile that its data is to be kept", func() {
 				w.afterLooks(1+w.back.keeping.IntN(12), func() { w.keepsNow(keepsMeanwhile) })
@@ -277,7 +280,7 @@ func (w *walk) meshiAway(what string) {
 	away := oneOf(w.back.later, 20*time.Minute, 24*time.Hour)
 	w.moveBack(fmt.Sprintf("%s, and stops for %s, while somebody starts the old system, and nothing answers there from then on", what, away), func() {
 		w.afterLooks(2+w.back.later.IntN(20), func() {
-			if op := w.host().Status.LastOperation; !v1alpha1.Moving(w.host()) || !v1alpha1.IsReturn(op.Action, op.RequestedBy) {
+			if op := w.host().Status.LastOperation; !v1alpha1.Moving(w.host()) || !v1alpha1.IsReturn(op.Action, op.RequestedBy, op.Reason) {
 				return
 			}
 			w.tells.Store(true) // (it may start into the rescue system that meshi armed)
@@ -358,11 +361,20 @@ func (w *walk) moveBack(what string, do func()) {
 	if w.kept() {
 		b.awayAt = before
 	}
+	usedAt := before
+	if b.used == "" && w.uses != nil {
+		w.afterLooks(1+b.later.IntN(10), func() {
+			if on := v1alpha1.Moving(w.host()) || v1alpha1.OwnMoveAsked(w.host()); on && w.srv.System() == installtest.SystemRunning {
+				b.used, usedAt = w.uses(), len(w.asked())
+			}
+		})
+	}
 	w.operation(what, do)
 	b.own = false
 	h := w.host()
+	w.expectUnused(before, usedAt)
 	op := h.Status.LastOperation
-	if !v1alpha1.IsReturn(op.Action, op.RequestedBy) {
+	if !v1alpha1.IsReturn(op.Action, op.RequestedBy, op.Reason) {
 		w.bad(ruleReturns, "the last operation is %s of %s", op.Action, op.RequestedBy)
 		return
 	}
@@ -384,6 +396,27 @@ func (w *walk) moveBack(what string, do func()) {
 	if got := len(h.Status.Waiting.Returns); got != min(len(b.began), 3) {
 		w.bad(ruleReturns, "the host says that meshi moved it back at %v, and it did at %v", h.Status.Waiting.Returns, b.began)
 	}
+}
+
+// expectUnused checks that meshi asked for nothing that ends the old system of a new
+// server since somebody used it, unless it was asked to shut down before that. asked is
+// how much the ISP was asked for before the move back, and usedAt before that use.
+func (w *walk) expectUnused(asked, usedAt int) {
+	w.t.Helper()
+	b := &w.back
+	if b.used == "" {
+		return
+	}
+	ends := func(did string) bool {
+		how, ran, _ := strings.Cut(did, ": ")
+		return !strings.HasSuffix(how, bySomebody) && onDisks(ran) && how != started
+	}
+	if since := w.asked()[usedAt:]; !slices.ContainsFunc(w.asked()[asked:usedAt], ends) && slices.ContainsFunc(since, ends) {
+		w.bad(ruleReturns, "it moves a new server back although %s: %q", b.used, since)
+	}
+	w.events = append(w.events, b.used)
+	w.away(b.used)
+	b.used = ""
 }
 
 // restartsAgain has somebody restart a server that waits, in the walks that do that
@@ -438,10 +471,16 @@ func (w *walk) restartsWaiting() {
 		}
 		w.keepsNow(keepsBefore)
 		w.atProvider()
+		if w.started != nil {
+			w.started()
+		}
 		later := oneOf(w, 0, time.Minute, 10*time.Minute, time.Hour, 3*time.Hour)
 		w.clock.Add(later)
 		w.events = append(w.events, later.String()+" later")
 		w.keepsNow(keepsRestarted)
+		if w.uses != nil && w.runs() == installtest.SystemRunning {
+			w.back.used = w.uses()
+		}
 		if w.rng.IntN(6) == 0 {
 			gives := w.takesAway()
 			w.settles()
@@ -454,6 +493,7 @@ func (w *walk) restartsWaiting() {
 		w.looks()
 		w.keepsNow(keepsAsked)
 		w.movesBack()
+		w.back.used = ""
 		w.once()
 		if w.back.keepsWhen == keepsThen {
 			w.keepsNow(keepsThen)

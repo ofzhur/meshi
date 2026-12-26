@@ -432,7 +432,8 @@ func (s *Server) disksAnswer(r *http.Request, h *v1alpha1.MeshiHost, kept *v1alp
 		} else if kept.Status.Survey != nil && out.Reason == "" {
 			out.Reason = notReadable
 		}
-		if kept.Spec.Decision != nil {
+		// (one of the account's rule that is void is about to go: nobody decided)
+		if kept.Spec.Decision != nil && !hostdisks.Void(h, kept.Spec.Decision) {
 			out.Decision = newDiskDecision(h, kept.Spec.Decision, now)
 		}
 		out.LastCheck = newDiskCheck(kept.Status.LastCheck, mayInstall(r, h.Namespace))

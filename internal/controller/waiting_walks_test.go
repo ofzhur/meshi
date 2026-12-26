@@ -146,6 +146,11 @@ type walk struct {
 	// uncleanAt is how often the server's own system had ended when a look found
 	// that it had not unmounted its file systems cleanly; 0 for never.
 	uncleanAt int
+	// started and uses are there for a server that came new
+	// (new_servers_walks_test.go): its own system was started by somebody, and somebody
+	// may use that, as uses says: "" where nobody does.
+	started func()
+	uses    func() string
 }
 
 // TestWaitingWalks: whatever happens to a server that waited, in whatever order,
@@ -154,21 +159,11 @@ func TestWaitingWalks(t *testing.T) {
 	walks(t, usualWalks, func(s *testSuite, t *testing.T, seed uint64) *walk { return s.walk(t, seed, false) })
 }
 
-// walks walks with these seeds, or with as many as MESHI_TEST_WALKS says.
-func walks(t *testing.T, seeds []uint64, start func(s *testSuite, t *testing.T, seed uint64) *walk) {
+// walks walks with these seeds (walkSeeds).
+func walks(t *testing.T, usual []uint64, start func(s *testSuite, t *testing.T, seed uint64) *walk) {
 	t.Helper()
 	s, name := needSuite(t), t.Name()
-	if v := os.Getenv("MESHI_TEST_WALKS"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			t.Fatalf("MESHI_TEST_WALKS=%q is no number of walks", v)
-		}
-		seeds = nil
-		for i := range n {
-			seeds = append(seeds, uint64(i+1))
-		}
-	}
-	for _, seed := range seeds {
+	for _, seed := range walkSeeds(t, usual) {
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
 			t.Parallel()
 			w := start(s, t, seed)
@@ -188,6 +183,24 @@ func walks(t *testing.T, seeds []uint64, start func(s *testSuite, t *testing.T, 
 			w.installs()
 		})
 	}
+}
+
+// walkSeeds are the seeds of a run of the walks.
+func walkSeeds(t *testing.T, usual []uint64) []uint64 {
+	t.Helper()
+	v := os.Getenv("MESHI_TEST_WALKS")
+	if v == "" {
+		return usual
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		t.Fatalf("MESHI_TEST_WALKS=%q is no number of walks", v)
+	}
+	var seeds []uint64
+	for i := range n {
+		seeds = append(seeds, uint64(i+1))
+	}
+	return seeds
 }
 
 // walk makes the server of the walk with this seed, which waits in the rescue
@@ -542,7 +555,7 @@ func (w *walk) expectPhase() {
 	switch {
 	case h.Spec.Hold != nil:
 		want = v1alpha1.HostHeld
-	case ready && !v1alpha1.AwaitsAcquisition(h) && free != nil && (slices.Contains([]string{v1alpha1.DisksFreeBlank, v1alpha1.DisksFreeFreed, v1alpha1.DisksFreeDecided}, free.Reason) ||
+	case ready && !v1alpha1.AwaitsAcquisition(h) && free != nil && (slices.Contains([]string{v1alpha1.DisksFreeBlank, v1alpha1.DisksFreeFreed, v1alpha1.DisksFreePolicy, v1alpha1.DisksFreeDecided}, free.Reason) ||
 		free.Reason == v1alpha1.DisksFreeKeepsData && said.Clean != nil && *said.Clean):
 		want = v1alpha1.HostAvailable
 	}

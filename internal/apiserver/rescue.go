@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/authz"
 )
 
 // This file holds what the API knows of the ISP's rescue system as the place
@@ -47,6 +48,18 @@ func requiredByDefault(on bool, a *v1alpha1.MeshiAccount) *v1alpha1.RescueSpec {
 	return &v1alpha1.RescueSpec{Required: &on}
 }
 
+// answersRequired gives a new account whose request does not say whether its servers
+// are to wait in the rescue system what requiredByDefault says, beside what the
+// request does say.
+func answersRequired(a *v1alpha1.MeshiAccount) {
+	if asked := requiredByDefault(rescueForNewAccounts, a); asked != nil {
+		if said := rescueSpec(a); said != nil {
+			asked.TrustFirstHostKey, asked.NewServers = said.TrustFirstHostKey, said.NewServers
+		}
+		a.Spec.Acquisition.Rescue = asked
+	}
+}
+
 // AccountRescue is what the ISP's rescue system is to an account's hosts: the
 // setting, and where the servers are.
 type AccountRescue struct {
@@ -55,6 +68,15 @@ type AccountRescue struct {
 	Required *bool `json:"required"`
 	// Answered is false while Required is null.
 	Answered bool `json:"answered"`
+	// NewServers says whether meshi moves a new server of the account into the
+	// rescue system by itself. NewSince is since when a server that comes is a new
+	// one: the servers that were there before that never are; null while that is off,
+	// and until meshi has listed the account's servers twice, ten minutes apart.
+	// NewProblem says why no server is a new one although NewSince is there; ""
+	// when nothing keeps one from it.
+	NewServers bool       `json:"newServers"`
+	NewSince   *time.Time `json:"newSince"`
+	NewProblem string     `json:"newProblem"`
 	// TrustFirstHostKey says whether meshi trusts the first host key that a
 	// rescue system shows which it started, for that alone. An account with
 	// inspection.passwordToNewHostKey does so without it.
@@ -83,6 +105,8 @@ type AccountRescue struct {
 type rescueInput struct {
 	// Required null takes the answer back.
 	Required Optional[bool] `json:"required"`
+	// NewServers null is false. Left out, it goes off with Required.
+	NewServers Optional[bool] `json:"newServers"`
 	// TrustFirstHostKey null is false.
 	TrustFirstHostKey Optional[bool] `json:"trustFirstHostKey"`
 }
@@ -99,6 +123,12 @@ func (in *rescueInput) apply(old *v1alpha1.RescueSpec) *v1alpha1.RescueSpec {
 		out.Required = nil
 	case in.Required.Set:
 		out.Required = &in.Required.Value
+	}
+	switch {
+	case in.NewServers.Set:
+		out.NewServers = in.NewServers.Value
+	case out.Required == nil || !*out.Required:
+		out.NewServers = false
 	}
 	if in.TrustFirstHostKey.Set {
 		out.TrustFirstHostKey = in.TrustFirstHostKey.Value
@@ -147,6 +177,35 @@ func checkRequired(before, after *v1alpha1.MeshiAccount, asks bool) error {
 	return errInvalid("acquisition.rescue.required: %s", lacks)
 }
 
+// newServersLack says what keeps meshi from moving the new servers of an account by
+// itself that has it do so; "" where nothing is known to, and of any other account.
+func newServersLack(a *v1alpha1.MeshiAccount) string {
+	switch r := rescueSpec(a); {
+	case r == nil || !r.NewServers:
+		return ""
+	case r.Required == nil || !*r.Required:
+		return "needs acquisition.rescue.required: a new server is moved to wait in the rescue system"
+	}
+	return requiredLacks(a)
+}
+
+// checkNewServers refuses a request after which meshi would move the new servers of
+// an account by itself, where they cannot wait in the rescue system, and one that
+// turns that on by a principal who may not install: it says of servers that nobody
+// has seen yet that what is on their disks may be erased. before is the account
+// before the request, nil for a new one.
+func (s *Server) checkNewServers(r *http.Request, before, after *v1alpha1.MeshiAccount) error {
+	if v1alpha1.AsksForNewServers(after) && (before == nil || !v1alpha1.AsksForNewServers(before)) {
+		if err := s.require(r, authz.HostsInstall, after.Namespace); err != nil {
+			return err
+		}
+	}
+	if lack := newServersLack(after); lack != "" && (before == nil || newServersLack(before) != lack) {
+		return errInvalid("acquisition.rescue.newServers: %s", lack)
+	}
+	return nil
+}
+
 func rescueSpec(a *v1alpha1.MeshiAccount) *v1alpha1.RescueSpec {
 	if a.Spec.Acquisition == nil {
 		return nil
@@ -163,15 +222,16 @@ func requiredWord(r *v1alpha1.RescueSpec) string {
 }
 
 // rescueAudit are the details of an account's change for the audit log: what
-// the setting was and is, for each of the two that changed. before is nil for
+// the setting was and is, for each of the three that changed. before is nil for
 // a new account, of which only what is set is told.
 func rescueAudit(before, after *v1alpha1.MeshiAccount) map[string]string {
 	is := rescueSpec(after)
 	trusts := func(r *v1alpha1.RescueSpec) string { return onOff(r != nil && r.TrustFirstHostKey) }
+	takes := func(r *v1alpha1.RescueSpec) string { return onOff(r != nil && r.NewServers) }
 	out := map[string]string{}
 	if before == nil {
 		if is != nil {
-			out["rescueRequired"], out["trustFirstHostKey"] = requiredWord(is), trusts(is)
+			out["rescueRequired"], out["trustFirstHostKey"], out["newServers"] = requiredWord(is), trusts(is), takes(is)
 		}
 		return out
 	}
@@ -182,16 +242,25 @@ func rescueAudit(before, after *v1alpha1.MeshiAccount) map[string]string {
 	if a, b := trusts(was), trusts(is); a != b {
 		out["trustFirstHostKey"], out["trustFirstHostKeyBefore"] = b, a
 	}
+	if a, b := takes(was), takes(is); a != b {
+		out["newServers"], out["newServersBefore"] = b, a
+	}
 	return out
 }
 
 // errNoRescueSetting is the answer to a request that sets
 // spec.acquisition.rescue where the CRD in the cluster does not have it, and to
-// one for a new account that would have it by default (requiredByDefault).
-func errNoRescueSetting() error {
+// one for a new account that would have it by default (requiredByDefault). err is
+// what the API server said (unknownRescueSetting): a CRD may know the setting, and
+// no newServers in it.
+func errNoRescueSetting(err error) error {
+	field, or := "spec.acquisition.rescue", "acquisition.rescue: null"
+	if strings.Contains(err.Error(), "acquisition.rescue.newServers") {
+		field, or = "spec.acquisition.rescue.newServers", "acquisition.rescue.newServers: false"
+	}
 	return newError(http.StatusInternalServerError, CodeInternal,
-		"the MeshiAccount CRD in the cluster (meshiaccounts.%s) is older than meshi and does not know spec.acquisition.rescue; "+
-			"upgrade meshi's CRDs (docs/install.md), then try again, or send acquisition.rescue: null", v1alpha1.GroupVersion.Group)
+		"the MeshiAccount CRD in the cluster (meshiaccounts.%s) is older than meshi and does not know %s; "+
+			"upgrade meshi's CRDs (docs/install.md), then try again, or send %s", v1alpha1.GroupVersion.Group, field, or)
 }
 
 // unknownRescueSetting says whether err is of a strict write whose
@@ -213,7 +282,7 @@ func (s *Server) checkRescueSetting(ctx context.Context, acct *v1alpha1.MeshiAcc
 	probe := &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: acct.Namespace, Name: acct.Name}}
 	err = s.opts.Client.Patch(ctx, probe, client.RawPatch(types.MergePatchType, patch), client.DryRunAll, client.FieldValidation(metav1.FieldValidationStrict))
 	if unknownRescueSetting(err) {
-		return errNoRescueSetting()
+		return errNoRescueSetting(err)
 	}
 	return nil
 }
@@ -227,7 +296,10 @@ func newAccountRescue(a *v1alpha1.MeshiAccount, defaultSyncInterval time.Duratio
 			required := *r.Required
 			out.Required, out.Answered = &required, true
 		}
-		out.TrustFirstHostKey = r.TrustFirstHostKey
+		out.TrustFirstHostKey, out.NewServers = r.TrustFirstHostKey, r.NewServers
+	}
+	if known := v1alpha1.KnownOf(a); known != nil && v1alpha1.AsksForNewServers(a) {
+		out.NewSince, out.NewProblem = timePtr(known.ClosedAt), known.Message
 	}
 	if moves, syncs := v1alpha1.MovesAnHour(a, effectiveSyncInterval(a, defaultSyncInterval)); syncs > 0 {
 		out.MovesAnHour, out.SyncRequestsAnHour = &moves, &syncs
@@ -380,12 +452,13 @@ func (s *Server) checkOldKeyOpens(ctx context.Context, w http.ResponseWriter, ac
 }
 
 // checkNewRequired refuses a new account that asks for servers that wait in the
-// rescue system and lacks what they need, before a Secret is written.
-func checkNewRequired(in *accountCreate) error {
+// rescue system, or for new ones that meshi moves there by itself, and lacks what
+// they need, before a Secret is written.
+func (s *Server) checkNewRequired(r *http.Request, in *accountCreate) error {
 	if !in.Acquisition.HasValue() {
 		return nil
 	}
-	a := &v1alpha1.MeshiAccount{Spec: v1alpha1.MeshiAccountSpec{
+	a := &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: in.Namespace}, Spec: v1alpha1.MeshiAccountSpec{
 		Type: v1alpha1.ProviderType(in.Type), Acquisition: in.Acquisition.Value.apply(nil),
 	}}
 	if i := in.Inspection; i != nil {
@@ -395,5 +468,11 @@ func checkNewRequired(in *accountCreate) error {
 		}
 		a.Spec.Inspection = inspectionSpec(i, nil, keyName, "")
 	}
-	return checkRequired(nil, a, true)
+	if err := checkRequired(nil, a, true); err != nil {
+		return err
+	}
+	if !in.Acquisition.Value.answers() {
+		answersRequired(a)
+	}
+	return s.checkNewServers(r, nil, a)
 }

@@ -101,7 +101,7 @@ func acquisitionRecord(h *v1alpha1.MeshiHost) *v1alpha1.HostAcquisition {
 // whatever the setting: the operation's end writes what it is then
 // (endAcquisition).
 func syncAcquired(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opts Options, now time.Time) {
-	noteArrival(h, acct)
+	noteArrival(h, acct, now)
 	if v1alpha1.StepsActive(h) && acquiredReason(h) == v1alpha1.AcquiredInProgress {
 		return
 	}
@@ -161,6 +161,8 @@ func waitsFor(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 		return waitsForDetails
 	case h.Status.Addresses.IPv4 == "":
 		return waitsForAddress
+	case h.Status.Power == v1alpha1.PowerOff && v1alpha1.CameNew(h):
+		return "the server is off: meshi looks whether it is a new one once it is switched on at the ISP"
 	case h.Status.Power == v1alpha1.PowerOff:
 		return "the server is off: meshi acquires it once it is on"
 	case h.Status.Power != v1alpha1.PowerOn && !triesUnknownPower(h, acct):
@@ -169,6 +171,8 @@ func waitsFor(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 		return waitsForHostKey
 	case !switchedOn(acct):
 		return waitsForSync
+	case v1alpha1.AsksForNewServers(acct) && !v1alpha1.CameNew(h):
+		return waitsForNews
 	}
 	return ""
 }
@@ -386,7 +390,7 @@ func (r *HostReconciler) skipAcquire(acct *v1alpha1.MeshiAccount, why string) ou
 func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
 	in, look, err := r.readServer(ctx, h, acct, inspect.ModeAcquire, opReq)
 	if err != nil {
-		return look.with(r, r.loginFailed(err))
+		return look.with(r, r.acquiredNew(ctx, h, acct, opReq, nil, r.loginFailed(err)))
 	}
 	facts := acquisitionFacts{hw: in.hw, readings: in.readings}
 	if rec := h.Status.Acquisition; rec != nil {
@@ -412,7 +416,7 @@ func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, 
 		msg = fmt.Sprintf("ruled out%s: %s (%s)", in.where(), why, in.summary)
 	}
 	msg += in.note
-	return look.with(r, outcome{
+	return look.with(r, r.acquiredNew(ctx, h, acct, opReq, in, outcome{
 		message: msg,
 		arch:    in.hw.Arch,
 		checks:  checks,
@@ -422,7 +426,7 @@ func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, 
 				rec.Expected = asked.DeepCopy()
 			}
 		},
-	})
+	}))
 }
 
 // askExpected asks the provider what hardware the server has, for a host

@@ -707,7 +707,7 @@ func (d *rescueHost) listed() *v1alpha1.MeshiHost {
 	}
 	r := &AccountReconciler{Client: d.s.c, APIReader: d.s.c, Scheme: d.s.c.Scheme(), Recorder: d.events, Options: d.r.Options}
 	m := provider.Machine{ID: h.Spec.ServerID, Name: h.Status.Provider.ServerName, IPv4: d.address, Status: map[bool]string{true: "off", false: "running"}[d.srv.System() == installtest.SystemOff]}
-	if err := r.updateHost(ctx, &acct, h, m, d.clock.Now()); err != nil {
+	if err := r.updateHost(ctx, &acct, h, m, d.clock.Now(), nil); err != nil {
 		d.t.Fatal(err)
 	}
 	return d.host()

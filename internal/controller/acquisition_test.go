@@ -610,6 +610,9 @@ func TestWaitingMessages(t *testing.T) {
 		{name: "no details", host: func(h *v1alpha1.MeshiHost) { h.Status.DetailsUpdated = nil }, want: "details are not read yet"},
 		{name: "no address", host: func(h *v1alpha1.MeshiHost) { h.Status.Addresses.IPv4 = "" }, want: "no IPv4 address: accept the host"},
 		{name: "off", host: func(h *v1alpha1.MeshiHost) { h.Status.Power = v1alpha1.PowerOff }, want: "the server is off: meshi acquires it once it is on"},
+		{name: "off, and a new server", host: func(h *v1alpha1.MeshiHost) {
+			h.Status.Power, h.Status.Acquisition = v1alpha1.PowerOff, &v1alpha1.HostAcquisition{Arrival: v1alpha1.ArrivalNew}
+		}, want: "the server is off: meshi looks whether it is a new one once it is switched on at the ISP"},
 		{name: "power unknown", host: func(h *v1alpha1.MeshiHost) { h.Status.Power = v1alpha1.PowerUnknown }, want: "the power is unknown: ask for acquire"},
 		{name: "power unknown, handed over", host: powerless("ready")},
 		{name: "power unknown, being made", host: powerless("in process"), want: "the power is unknown: ask for acquire"},

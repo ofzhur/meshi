@@ -10,7 +10,7 @@ import { RESCUE_QUESTION, RescueAnswers } from '../../components/RescueQuestion'
 import { TONE_DOT } from '../../components/ui/tones';
 import { plural } from '../../lib/format';
 import { useMultiNamespace, useNamespace } from '../../lib/namespace';
-import { asksAboutRescue, countText, movesText, rescueOf, rescueQuery } from '../../lib/rescueSetting';
+import { asksAboutRescue, countText, movesText, newServersText, rescueOf, rescueQuery, takesNewServers } from '../../lib/rescueSetting';
 import { cn } from '../../lib/util';
 import { RESCUE_TONE } from '../../lib/waiting';
 import { MakeReadyLink } from '../hosts/NotReadyNotice';
@@ -25,17 +25,19 @@ function seesRestart(account: Account): string {
  * What the ISP's rescue system is to an account's servers, on its card: how
  * many of them are where, the way to the dialog that moves those there that are
  * to wait there, what keeps them from it although the account requires it, how
- * fast they get there, which of them let an older key in, and the question what
- * Available is to mean, for whoever may answer it. Nothing where nothing of that
- * holds. onAnswered puts the focus somewhere as the question goes away.
+ * fast they get there, since when meshi moves a new one there by itself, which of
+ * them let an older key in, and the question what Available is to mean, for
+ * whoever may answer it. Nothing where nothing of that holds. onAnswered puts the
+ * focus somewhere as the question goes away.
  */
 export function AccountRescueInfo({ account, canWrite, onAnswered }: { account: Account; canWrite: boolean; onAnswered: () => void }) {
   const multi = useMultiNamespace();
   const [ns] = useNamespace();
   const [notReady] = useNotReady(ns, [account]);
-  const { required, counts, problem, openToOldKey } = rescueOf(account);
+  const { required, counts, problem, newProblem, openToOldKey } = rescueOf(account);
   const states = RESCUE_STATES.filter((s) => counts[s] > 0);
   const moves = required || counts.Moving > 0 ? movesText(account) : '';
+  const news = takesNewServers(account) ? newServersText(account) : '';
   const asks = canWrite && asksAboutRescue(account);
   if (!required && states.length === 0 && openToOldKey.length === 0 && !asks) return null;
   return (
@@ -80,6 +82,14 @@ export function AccountRescueInfo({ account, canWrite, onAnswered }: { account: 
       {moves && (
         <p className="text-muted" data-testid="rescue-moves">
           {moves}
+        </p>
+      )}
+      {news && (
+        <p
+          className={newProblem ? 'rounded-md bg-amber-50 px-2 py-1.5 break-words text-amber-900 dark:bg-amber-500/10 dark:text-amber-200' : 'break-words text-muted'}
+          data-testid="new-servers-since"
+        >
+          {news}
         </p>
       )}
       {openToOldKey.length > 0 && (

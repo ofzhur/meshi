@@ -312,6 +312,8 @@ export function mockFree(kept: HostDisks | undefined, now: number = Date.now(), 
     return { status: 'False', reason: 'Changed', message: `${h.serverName || h.name} was installed with this decision already: look at it and decide again` };
   }
   const check = kept?.lastCheck;
+  // (as hostdisks.Void: the account's rule decides about a new server alone)
+  if (d.source === 'Policy' && h?.acquisition.arrival !== 'New') return mockFree({ ...kept!, decision: null }, now, h);
   if (check && check.result !== 'Same' && check.decision === d.hash) {
     const what = (check.differences[0] ?? 'a look found what the decision does not cover').split('. ')[0];
     return { status: 'False', reason: 'Changed', message: `the disks changed since ${who} decided: ${what}` };
@@ -324,6 +326,7 @@ export function mockFree(kept: HostDisks | undefined, now: number = Date.now(), 
       : `its data is to be kept: it can be installed${h && stillInRescue(h) ? ' from the rescue system that it waits in' : ''}, not claimed`;
     return { status: 'False', reason: 'KeepsData', message };
   }
+  if (d.free && d.source === 'Policy') return { status: 'True', reason: 'Policy', message: "free by the account's rule for new servers: what the last look found may be erased" };
   if (d.free) return { status: 'True', reason: 'Freed', message: `${who} said on ${new Date(d.at ?? '').toUTCString().slice(5, 11)} that its disks may be erased` };
   return { status: 'False', reason: 'Decided', message: `decided by ${who}: ready to install` };
 }
@@ -339,6 +342,7 @@ const STATE_OF: Record<string, 'None' | 'Decided' | 'Free' | 'Changed' | 'RunOut
   Changed: 'Changed',
   RunOut: 'RunOut',
   Freed: 'Free',
+  Policy: 'Free',
   Decided: 'Decided',
   KeepsData: 'Decided',
 };

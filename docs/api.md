@@ -229,7 +229,7 @@ session routes); unknown JSON fields are `400`.
     "progress": "",
     "cleanup": false
   },
-  "acquisition": {"state": "acquired", "message": "every check passed", "arrival": ""},
+  "acquisition": {"state": "acquired", "message": "every check passed", "arrival": "", "arrivalMessage": ""},
   "disks": {"word": "has-data", "sentence": "Debian 13, and a volume group \"data\" with 5 volumes, at least 772 GB used",
             "count": 3, "size": 5025007411200, "at": "2026-12-12T10:00:00Z", "from": "running",
             "shape": "297e05db314372d9", "reason": "",
@@ -310,7 +310,7 @@ session routes); unknown JSON fields are `400`.
   does, and `readyAt` when the rescue system last let meshi in, to about
   half an hour (`null` for one that nobody made ready). `by` is who moved the
   server there, or
-  took it out: `meshi` where that moves the server back after a restart, and `""`
+  took it out: `meshi` where that moves the server there by itself, and `""`
   where nobody asked for it, as after a power cut. `returns` are the times at which
   meshi began to move the server [back by
   itself](hosts.md#when-a-server-that-waits-restarts) since somebody moved it there,
@@ -322,8 +322,8 @@ session routes); unknown JSON fields are `400`.
   servers wait there; `conditions` has `InRescue` then, with `state` as its
   reason. `clean` says how the server's own system
   ended before the move there: `true` when it shut down, `false` when meshi cut it
-  off while it ran, `null` where nobody knows, or once the server left the rescue
-  system or was off since
+  off while it ran, `null` where nobody knows, as of a server that the ISP handed over
+  there, or once the server left the rescue system or was off since
   ([hosts](hosts.md#what-the-host-says)). The host keys and the rest of
   [`status.waiting`](reference.md#hostwaiting) are not in the answer.
 - `moveFailed` is why the host's last `acquire-rescue` did not go through,
@@ -374,10 +374,14 @@ session routes); unknown JSON fields are `400`.
   `notRequired` (the account's acquisition is off) or `""` (no sync has
   seen the host since meshi has acquisitions) it does not. `arrival` is
   `Before` for a server that was there when the account's acquisition was
-  turned on, `""` for every other: meshi logs in to such a server only
+  turned on: meshi logs in to such a server only
   when somebody asks for it ([servers that were there
   before](concepts.md#servers-that-were-there-before)). `message` then
-  says what to do next with a host that is `waiting`.
+  says what to do next with a host that is `waiting`. It is `New` for a [new
+  server](hosts.md#a-new-server-that-meshi-moves-there-by-itself), which meshi moves into
+  the rescue system by itself where its account says so. Of a server that came as one and
+  that meshi left to a person it is `Before`, and `arrivalMessage` says why. Both are `""`
+  for every other server.
 - `disks` says in short [what is on the server's
   disks](hosts.md#what-is-on-the-disks), as the last look found it that
   went through: `word` (`has-data`, `cannot-tell`, `old-system`, `blank`
@@ -549,7 +553,8 @@ two apart.
   "hosts": 12,
   "capabilities": ["inventory", "describe", "rename", "rdns", "power", "rescue", "hardware"],
   "acquisition": {"enabled": true, "enabledSince": "2026-12-01T09:00:02Z", "notAcquired": 3,
-    "rescue": {"required": true, "answered": true, "trustFirstHostKey": false, "problem": "",
+    "rescue": {"required": true, "answered": true, "newServers": true, "newSince": "2026-12-01T09:15:02Z", "newProblem": "",
+               "trustFirstHostKey": false, "problem": "",
                "counts": {"Ready": 9, "Moving": 1, "NoAnswer": 0, "NotThere": 2},
                "openToOldKey": [], "movesAnHour": 5, "syncRequestsAnHour": 52}},
   "keysAtISP": [
@@ -601,6 +606,13 @@ two apart.
   - `required` says whether a host is `Available` only while its server
     waits there. `null` is as `false`, and says that nobody has answered
     yet; `answered` is `false` then.
+  - `newServers` says whether meshi moves [new servers there by
+    itself](accounts.md#new-servers-by-themselves). `newSince` is since when a server that
+    comes is a new one: `null` while the setting is off, and until meshi has listed the
+    same servers twice, at least 10 minutes apart. `newProblem` says why no server of the
+    account is a new one any more: the account had more than 2000 servers. Else it is `""`,
+    also while the account is paused or `problem` says something; meshi moves no new server
+    then either.
   - `trustFirstHostKey` says whether meshi trusts [a rescue system's first
     host key](accounts.md#a-rescue-systems-first-host-key). It says nothing
     of `inspection.passwordToNewHostKey`, which allows the same.
@@ -835,7 +847,7 @@ AccountCreate:
   "credentials": {"login": "#ws+example", "password": "..."},
   "existingSecret": "",
   "inspection": {"sshPrivateKey": "-----BEGIN OPENSSH PRIVATE KEY-----...", "existingSecret": "", "password": "...", "passwordToNewHostKey": false, "user": "root", "port": 22, "auto": false, "registerKey": true},
-  "acquisition": {"enabled": true, "rescue": {"required": false, "trustFirstHostKey": false}}
+  "acquisition": {"enabled": true, "rescue": {"required": false, "newServers": false, "trustFirstHostKey": false}}
 }
 ```
 
@@ -903,6 +915,12 @@ AccountCreate:
   account has an SSH key: send `false` for hosts that are `Available` whatever their
   servers run. Without acquisition or a key the question stays open, and the UI asks
   it; so it does with `null`.
+  `newServers` `true` has meshi [restart new servers](accounts.md#new-servers-by-themselves)
+  of the account into the rescue system by itself, where their fresh system may be erased
+  then. It needs `hosts.install` in the account's namespace besides `accounts.write`
+  (`403`), and `required` `true` (`422`, `acquisition.rescue.newServers: needs
+  acquisition.rescue.required: a new server is moved to wait in the rescue system`). Left
+  out, or `null`, it is off: no account gets it from the API that does not ask for it.
   `trustFirstHostKey` `true` has meshi trust [a rescue system's first host
   key](accounts.md#a-rescue-systems-first-host-key). It is `false` where the request does not
   have it: a new Hetzner Cloud account that is to have `required` by itself gets it all
@@ -952,8 +970,9 @@ it off), `force` (below). An `inspection` for an account that has none yet
 takes the key as in create: left out, meshi makes one.
 
 In a patch's `acquisition`, `rescue` left out stays as it is, and so does
-each of its two fields. `"rescue": null` removes both, which takes the
-answer back: the UI asks again. A patch after which the account would
+each of its three fields, with one exception: `required` `false` or `null` turns
+`newServers` off where the request does not name it. `"rescue": null` removes all of them,
+which takes the answer back: the UI asks again. A patch after which the account would
 require the rescue system and lack what that needs is `422`, as in create:
 one that turns acquisition off and leaves `required` `true`, that removes
 the key, or that turns `trustFirstHostKey` off on Hetzner Cloud. Turning
@@ -963,9 +982,10 @@ already is moved back from then on when it restarts.
 
 A create, and a patch that names `acquisition`, record `acquisition:
 on` or `acquisition: off` in the `api.write` audit event, and what the
-request made of the two settings: `rescueRequired` (`on`, `off` or `not
-answered`) and `trustFirstHostKey` (`on` or `off`), a patch only those
-that it changed, with `rescueRequiredBefore` and `trustFirstHostKeyBefore`.
+request made of the three settings: `rescueRequired` (`on`, `off` or `not
+answered`), `newServers` and `trustFirstHostKey` (`on` or `off`), a patch only those
+that it changed, with `rescueRequiredBefore`, `newServersBefore` and
+`trustFirstHostKeyBefore`.
 A create with
 `inspection`, and a patch that changes `registerKey`, record
 `registerKey: on` or `registerKey: off`.
@@ -1216,7 +1236,9 @@ not know `spec.price` and `spec.since`; there a patch with them is
 
 Deleting a host removes it from the inventory only; if its account
 still lists the server, the next sync brings it back (`Pending`),
-without its `arrival`: with acquisition on, meshi logs in to it by itself.
+without its `arrival`: with acquisition on, meshi logs in to it by itself. (Where the
+account has meshi take its [new servers](accounts.md#new-servers-by-themselves), it comes
+back with `Before`, and meshi does not.)
 To keep a record of a server you gave up, archive it instead.
 
 An archived host takes the PATCH of `price`, `since`, `description` and
@@ -1402,8 +1424,11 @@ the same wish after a newer look renews a decision. The answer is the HostDisks,
  "condition": {"status": "True", "reason": "Freed", "message": "anna said on 20 Dec that its disks may be erased"}}
 ```
 
-- `decision` is `null` while nobody decided. `source` is `Person`, or
-  `Release` for one a release wrote; `Same` and `Policy` come later.
+- `decision` is `null` while nobody decided. `source` is `Person`,
+  `Release` for one a release wrote, or `Policy` for one of the account's rule for [new
+  servers](hosts.md#a-new-server-that-meshi-moves-there-by-itself): `policy` is
+  `newServers` then, and `by` `meshi`. `Same` comes later. You can take back or replace the
+  rule's like any other.
   `problem` says why meshi cannot read a stored decision; the lists are
   empty then, and the host counts as undecided.
 - `lastCheck` is the last look compared with the decision (`decision`
@@ -1820,7 +1845,9 @@ Operation:
 
 `requestedBy` is `meshi` for what meshi asked for by itself. `reason` says why it
 did: `restarted` for a server that waited in the rescue system, restarted, and is
-[moved back](hosts.md#when-a-server-that-waits-restarts); `""` for everything else.
+[moved back](hosts.md#when-a-server-that-waits-restarts), `new server` for [one of
+those](hosts.md#a-new-server-that-meshi-moves-there-by-itself) that meshi moves there;
+`""` for everything else.
 Later releases may add values.
 
 `step`, `stepIndex`, `stepCount`, `progress` and `cleanup` are for an

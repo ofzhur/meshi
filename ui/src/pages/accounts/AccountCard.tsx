@@ -18,7 +18,7 @@ import { notAcquiredQuery } from '../../lib/acquisition';
 import { formatGoDuration, plural } from '../../lib/format';
 import { useMultiNamespace, withNamespace } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
-import { requiresRescue } from '../../lib/rescueSetting';
+import { requiresRescue, takesNewServers } from '../../lib/rescueSetting';
 import { ACCOUNT_STATE, accountState } from '../../lib/status';
 import { cn } from '../../lib/util';
 import { AccountRescueInfo } from './AccountRescueInfo';
@@ -174,6 +174,11 @@ export function AccountCard({
           {requiresRescue(account) && (
             <span data-testid="account-rescue-required" title="A host is Available only while its server waits in the ISP's rescue system">
               Rescue system: required
+            </span>
+          )}
+          {takesNewServers(account) && (
+            <span data-testid="account-new-servers" title="meshi moves a new server into the rescue system by itself when it has the account's key and nothing but a fresh system on its disks">
+              New servers: made ready by meshi
             </span>
           )}
         </p>

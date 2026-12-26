@@ -27,7 +27,7 @@ import { beforeStep } from '../../lib/phaseWords';
 import { accountSettingsPath } from '../../lib/rescueSetting';
 import { resetAsk, resetForMany, restartWords, type ResetAsk } from '../../lib/shutdown';
 import { objectKey } from '../../lib/util';
-import { decidesThen, rescueRequired, waitsInRescue } from '../../lib/waiting';
+import { decidesAfterMove, rescueRequired, ruleHoldsOn, waitsInRescue } from '../../lib/waiting';
 import { MovesAsked } from './MovesAsked';
 
 /** A selected host as it is now; gone says that the list does not have it any more. */
@@ -169,7 +169,7 @@ function Ask({
   }
 
   const deciding = asked.some((h) => can('hosts.install', h.host.namespace));
-  const undecided = loading ? [] : going.filter((r) => !r.wish && rescueRequired(r.host)).map((r) => decidesThen(r.host));
+  const undecided = loading ? [] : going.filter((r) => !r.wish && rescueRequired(r.host)).map((r) => decidesAfterMove(r.host));
   const pending = pendingThenText(undecided.filter((d) => d === 'yes').length, undecided.filter((d) => d === 'perhaps').length);
   const unknown = rows.filter((r) => beforeStep(r.host) === 'look').length;
   const cloud = going.some((r) => r.host.provider === 'hetzner-cloud');
@@ -334,7 +334,7 @@ function useRows(heard: Heard[], picked: DiskAnswer, mayDecide: (h: Host) => boo
     const made = !loading && plan?.data && plan.data.hash !== '' && plan.data.problems.length === 0 ? plan.data : null;
     const nothingToLose = (known === 'decided' ? answer?.nothingToLose : made?.nothingToLose) ?? false;
     const noPlan = w.wish && !made && !loading ? (plan?.error?.message ?? plan?.data?.problems[0]?.text ?? 'no plan') : '';
-    const past = answer ? pastDecision(answer) : '';
+    const past = answer ? pastDecision(answer, ruleHoldsOn(host)) : '';
     return {
       host,
       known,

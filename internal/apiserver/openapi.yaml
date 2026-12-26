@@ -239,10 +239,14 @@ paths:
         same: the answer's `acquisition.rescue.problem` says then what a
         Hetzner Cloud account lacks. With `required` false, and for any other
         account, hosts are `Available` as soon as nothing is in the way of an
-        install; null leaves the question open, which is as false. The audit
-        event records `rescueRequired` (`on`, `off` or `not answered`) and
-        `trustFirstHostKey` (`on` or `off`) for an account that has one of
-        them. When the MeshiAccount CRD in the cluster
+        install; null leaves the question open, which is as false.
+        `newServers` true has meshi move a new server of the account into the
+        rescue system by itself. It needs `hosts.install` too, and what
+        `required` needs (422 'acquisition.rescue.newServers: ...'). Left out
+        it is false: no account has it unless somebody says so. The audit
+        event records `rescueRequired` (`on`, `off` or `not answered`),
+        `newServers` and `trustFirstHostKey` (`on` or `off`) for an account
+        that has one of them. When the MeshiAccount CRD in the cluster
         does not know the field, such a request is 500 and leaves nothing
         behind.
 
@@ -349,10 +353,10 @@ paths:
         the others wait. meshi logs in to none of the servers that are
         there then by itself (`acquisition.arrival` of a host): somebody
         asks for `inspect` or `acquire`, or leaves the server alone
-        (`hold`). To the servers that come later it logs in by itself.
-        `enabled` false or `null` turns it off, and no host waits any more.
-        The audit event `api.write` records `acquisition: on` or
-        `acquisition: off`.
+        (`hold`). To the servers that come later it logs in by itself (with
+        `rescue.newServers` only to those that may be new). `enabled` false
+        or `null` turns it off, and no host waits any more. The audit event
+        `api.write` records `acquisition: on` or `acquisition: off`.
 
         `acquisition.rescue` with `required` true has a host be `Available`
         only while its server waits in the ISP's rescue system, ready for an
@@ -363,15 +367,28 @@ paths:
         `Available` means what it meant before; the servers stay where they
         are. What a request leaves out of `rescue` stays as it is, and so does
         all of it when `rescue` is left out; `required` null takes the answer
-        back, and `rescue` null both settings. A request after which the
+        back, and `rescue` null all settings. A request after which the
         account would require what its servers cannot do is refused with 422
         ('acquisition.rescue.required: ...'): one with `required` true, or
         one that takes away the acquisition, the SSH key or, on Hetzner Cloud,
         the trust in a rescue system's first host key. The causes are those of
         `acquisition.rescue.problem`, and an ISP without a rescue system or
-        power control. The audit event records what the settings are and were
+        power control.
+
+        `newServers` true has meshi restart a new server of the account into
+        the rescue system by itself, where it waits, ready for an install: one
+        that comes from now on, takes the account's key and has nothing but a
+        fresh system on its disks, which may be erased then. It needs
+        `hosts.install` beside `accounts.write` (403), and `required` (422
+        'acquisition.rescue.newServers: ...'). None of the servers that are
+        there now is a new one, and turning it on or off restarts none.
+        `required` false or null turns it off where the request does not name
+        it.
+
+        The audit event records what the settings are and were
         when a request changes them: `rescueRequired` and
         `rescueRequiredBefore` (`on`, `off` or `not answered`),
+        `newServers` and `newServersBefore`,
         `trustFirstHostKey` and `trustFirstHostKeyBefore` (`on` or `off`).
         When the MeshiAccount CRD in the cluster does not know the field, a
         request that sets it is 500 and changes nothing.
@@ -1223,7 +1240,12 @@ paths:
         one of the 3 at a time is such a move, and a server is moved back at
         most 3 times within 24 hours. While it waits for its turn, an
         `acquire-rescue`, a power action, an `install` and a `hold` take its
-        place.
+        place. Where the account has its new servers moved
+        (`acquisition.rescue.newServers`), meshi asks for the same for a new
+        server that proved to be one: `reason` is `new server` then. It goes
+        behind the moves back, never resets the server, and is not tried again
+        on that server when it fails; the account's next one starts an hour
+        later at the earliest.
 
         `install` installs an operating system on the server: it writes
         the disks that the decision about them names (`decision`, its
@@ -1242,7 +1264,9 @@ paths:
         decided what happens to it'), when the decision has changed or run
         out (the message of the condition `DisksFree`), when it is another
         than `decision` ('anna decided something else about ax41-05 2
-        minutes ago'), when an installation that runs took it, and, where the
+        minutes ago'), when an installation that runs took it, where only the
+        account's rule for new servers decided and the server does not wait
+        in the rescue system, and, where the
         decision keeps the data, while the server is in the rescue system,
         unless it waits there and its old system shut down before
         (`rescue.clean` is true): 'ax41-05 waits in the rescue system, and an
@@ -1265,7 +1289,8 @@ paths:
         turn and has not started: withdraw it, then ask again'; of one that
         meshi asked for by itself: '<host> restarted while it waited in the
         rescue system, and meshi moves it back there: cancel that, or wait for
-        it'), while it
+        it', or '<host> is a new server, and meshi moves it to the rescue system
+        by itself: cancel that, or wait for it'), while it
         cleans up after an operation
         of several steps ('<host> is cleaning up after <action>; wait for
         it'), for a power action on a claimed host without `force`, on an
@@ -4136,8 +4161,10 @@ components:
           description: |
             Why meshi asked for it by itself (`requestedBy` is `meshi` then).
             `restarted`: the server waited in the rescue system and restarted,
-            and meshi moves it back. "" for what somebody asked for, and for an
-            `acquire`. Later releases may add values.
+            and meshi moves it back. `new server`: it is one, and meshi moves
+            it there (`acquisition.rescue.newServers` of the account). "" for
+            what somebody asked for, and for an `acquire`. Later releases may
+            add values.
           example: ""
         requestedAt:
           $ref: "#/components/schemas/NullableTime"
@@ -4667,7 +4694,11 @@ components:
           enum: ["True", "False", "Unknown"]
         reason:
           type: string
-          enum: [Blank, Freed, Undecided, Decided, KeepsData, Changed, RunOut, NotLooked]
+          enum: [Blank, Freed, Policy, Undecided, Decided, KeepsData, Changed, RunOut, NotLooked]
+          description: |
+            `Policy`: the account's rule for new servers
+            (`acquisition.rescue.newServers`) freed them, not a person. That
+            holds as long as the host's `acquisition.arrival` is `New`.
         message:
           type: string
           example: "there is something on its disks: decide what happens to it"
@@ -5061,10 +5092,15 @@ components:
         source:
           type: string
           enum: [Person, Same, Policy, Release]
+          description: |
+            `Policy`: the account's rule for new servers made it (`policy` is
+            `newServers`, `by` is `meshi`). It ends with the first thing that
+            somebody does with the server.
         like:
           type: string
         policy:
           type: string
+          example: ""
         by:
           type: string
         at:
@@ -5408,11 +5444,11 @@ components:
           description: The thing or the disk that it is about; "" when it is the whole look.
     HostAcquisition:
       type: object
-      required: [state, message, arrival]
+      required: [state, message, arrival, arrivalMessage]
       description: |
         Whether the account's acquisition keeps the host from being
         `Available` (its `Acquired` condition), and whether the server was
-        there before it was turned on.
+        there before it was turned on, or is a new one.
       properties:
         state:
           type: string
@@ -5430,15 +5466,30 @@ components:
           example: "the account has no SSH settings: give it a key or a password, enter this server's own login, or accept the host"
         arrival:
           type: string
-          enum: [Before, ""]
+          enum: [Before, New, ""]
           description: |
             `Before`: the server was there when a sync first found the
-            account's acquisition on (`status.acquisition.arrival`). meshi
+            account's acquisition on (`status.acquisition.arrival`), or the
+            account has its new servers moved into the rescue system
+            (`acquisition.rescue.newServers`) and this is none of them. meshi
             logs in to such a server only when somebody asks for it: it
             neither acquires it by itself, nor inspects it by itself until
             somebody has looked at it (its `hardware.source` is `ssh`
-            then). It stays for as long as the host does. "" for every
-            other host.
+            then). It stays for as long as the host does.
+            `New`: the server came since to such an account, and nobody has
+            used it. meshi moves it into the rescue system by itself once its
+            system proves that it is new. It becomes `Before` as soon as
+            somebody asks for anything on the server that uses it, holds or
+            archives it, decides about its disks or takes it out of the rescue
+            system, when somebody has it moved there again after its old system
+            may have run once more, when an install begins to write, and when
+            meshi leaves it to a person. "" for every other host.
+        arrivalMessage:
+          type: string
+          description: |
+            Why meshi left a server to a person that came to an account whose
+            new servers it moves by itself; "" for every other host.
+          example: "there is more on its disks than a fresh system"
     AcquisitionRecord:
       type: object
       required: [expected, result, message, operationID, via, by, at, checks, acquiredAt, failedAt, grandfatheredAt, override]
@@ -5666,10 +5717,11 @@ components:
             rescue system. true: the provider said that the server was off
             after that system was asked to shut down. false: the server was
             reset, or its power cut, while it ran. null: nobody knows, as of a
-            server that was off before, or the server left that rescue system
-            or was off since. A move from there into a fresh one leaves it as
-            it is. An install that keeps the data starts in the rescue system
-            only where it is true.
+            server that was off before, or that the provider handed over
+            there, or the server left that rescue system or was off since. A
+            move from there into a fresh one leaves it as it is. An install
+            that keeps the data starts in the rescue system only where it is
+            true.
           example: true
         before:
           description: |
@@ -5734,7 +5786,9 @@ components:
             What happened: Discovered, Phase, Missing, Listed, Operation,
             Archived, Restored, Installed (an install went through), InRescue
             (the server waits in the rescue system, or whether it answers
-            there changed) or LeftRescue (it waits there no more). Later
+            there changed), LeftRescue (it waits there no more) or NewServer
+            (the server is a new one that meshi moves by itself, or why it was
+            left to a person). Later
             releases add types (Claimed and Released with clusters).
           example: Archived
         phase:
@@ -6272,7 +6326,8 @@ components:
           description: |
             The account's hosts are acquired before they are `Available`:
             the servers that were there when it was turned on when somebody
-            asks for it, those that come later by meshi itself.
+            asks for it, those that come later by meshi itself (with
+            `rescue.newServers` only those that may be new).
         enabledSince:
           description: When a sync first found it on and brought every host in line; null before that, and while it is off.
           oneOf:
@@ -6288,7 +6343,7 @@ components:
     AccountRescue:
       type: object
       description: What the ISP's rescue system is to the account's hosts, the setting and what the hosts say.
-      required: [required, answered, trustFirstHostKey, problem, counts, openToOldKey, movesAnHour, syncRequestsAnHour]
+      required: [required, answered, newServers, newSince, newProblem, trustFirstHostKey, problem, counts, openToOldKey, movesAnHour, syncRequestsAnHour]
       properties:
         required:
           type: [boolean, "null"]
@@ -6301,6 +6356,30 @@ components:
         answered:
           type: boolean
           description: Whether somebody answered it (`required` is not null).
+        newServers:
+          type: boolean
+          description: |
+            Whether meshi moves a new server of the account into the rescue
+            system by itself, where it proves that it is new and has nothing
+            but a fresh system on its disks.
+        newSince:
+          description: |
+            Since when a server that comes to the account is a new one: the
+            servers that were there before that never are. null while
+            `newServers` is false, and until meshi has listed the same servers
+            twice, at least ten minutes apart, since that was turned on or the
+            account's credentials changed.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        newProblem:
+          type: string
+          description: |
+            Why no server that comes is ever a new one again although `newSince`
+            is there: the account had more than 2000 servers. "" for every
+            other account, also for one that is paused or has a `problem`,
+            where none is new either.
+          example: ""
         trustFirstHostKey:
           type: boolean
           description: |
@@ -6363,11 +6442,12 @@ components:
           description: |
             Have the account's hosts acquired before they are `Available`:
             the servers that are there now when somebody asks for it, those
-            that come later by meshi itself.
+            that come later by meshi itself (with `rescue.newServers` only
+            those that may be new).
         rescue:
           description: |
             Left out, it stays as it is (a new account: `required` is true where
-            acquisition is on and the account has an SSH key); null removes both
+            acquisition is on and the account has an SSH key); null removes all
             of its settings.
           oneOf:
             - $ref: "#/components/schemas/RescueInput"
@@ -6386,6 +6466,14 @@ components:
             ISP with a rescue system and power control, on Hetzner Cloud also
             the trust in a rescue system's first host key (422 otherwise). null
             takes the answer back.
+        newServers:
+          type: [boolean, "null"]
+          description: |
+            Have meshi move a new server of the account into the rescue system
+            by itself, when it takes the account's key and has nothing but a
+            fresh system on its disks. That system may be erased then. It needs
+            `required`, and the permission `hosts.install` to turn it on. null
+            is false; left out, it goes off with `required`.
         trustFirstHostKey:
           type: [boolean, "null"]
           description: |

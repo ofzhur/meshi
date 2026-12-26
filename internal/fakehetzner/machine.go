@@ -323,6 +323,19 @@ func (c *Cloud) Keys() map[string]string {
 	return out
 }
 
+// PublicKeys returns the project's SSH keys.
+func (c *Cloud) PublicKeys() []ssh.PublicKey {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []ssh.PublicKey
+	for _, k := range c.keys {
+		if key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k.PublicKey)); err == nil {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
 // bootsOf is what the project keeps of a server's boots.
 func (c *Cloud) bootsOf(s *CloudServer) *boots {
 	b := c.boots[s.ID]

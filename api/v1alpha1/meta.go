@@ -149,7 +149,8 @@ type OperationRequest struct {
 	// ignores it.
 	Params map[string]string `json:"params,omitempty"`
 	// Reason is why meshi asked for it by itself, where that needs a word:
-	// ReasonRestarted. A meshi older than the field ignores it.
+	// ReasonRestarted or ReasonNewServer. A meshi older than the field ignores
+	// it.
 	Reason string `json:"reason,omitempty"`
 }
 

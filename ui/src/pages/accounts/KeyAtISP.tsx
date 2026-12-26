@@ -12,7 +12,7 @@ import { Button } from '../../components/ui/Button';
 import { useToast } from '../../components/ui/toast-context';
 import { ispKeyName, presentKeyAtISP } from '../../lib/ispKey';
 import { providerLabel } from '../../lib/providers';
-import { requiresRescue } from '../../lib/rescueSetting';
+import { requiresRescue, rescueOf, takesNewServers } from '../../lib/rescueSetting';
 import { accountState } from '../../lib/status';
 import { registerKeyPatch } from './accountForm';
 
@@ -161,9 +161,24 @@ function WhatItIsFor({
       </>
     );
   }
+  if (takesNewServers(account)) return <ForNewServers account={account} />;
   return `Choose it when you order a server: meshi then logs in and acquires it by itself.${
     requiresRescue(account) ? ' The host is Pending after that until someone makes the server ready in the rescue system.' : ''
   }`;
+}
+
+/** The same where meshi restarts new servers with the key by itself, and what it does until it can tell a new one. */
+function ForNewServers({ account }: { account: Account }) {
+  const { newSince, newProblem, problem } = rescueOf(account);
+  const restarts = 'a new one with a fresh system is restarted into the rescue system by itself, and that system may be erased then';
+  return (
+    <>
+      {newSince && !newProblem && !problem
+        ? `Choose it when you order a server for meshi: ${restarts}.`
+        : `Choose it when you order a server for meshi. For now a server that comes waits for you; once meshi takes new servers, ${restarts}.`}{' '}
+      Do not order servers with this key that meshi is not to have.
+    </>
+  );
 }
 
 /** While no sync has looked for the key: when one does. */

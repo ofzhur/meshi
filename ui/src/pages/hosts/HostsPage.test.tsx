@@ -8,9 +8,10 @@ import { describe, expect, it } from 'vitest';
 import { applyHostEvent } from '../../api/live';
 import { toHost } from '../../api/queries';
 import type { PermissionMap, Session } from '../../api/types';
-import { ONE_STEP, rescue } from '../../test/fixtures';
+import { acquisitionSetting, ONE_STEP, rescue } from '../../test/fixtures';
 import { createMockState, mutations, oneNamespaceState, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { TOTP_CODE } from '../../test/mockAuth';
+import { cameNew, takesNewSince } from '../../test/mockNewServers';
 import { renderApp } from '../../test/render';
 
 /** The host link of a row: its text is the title, its data attributes say which host it is. */
@@ -352,6 +353,27 @@ describe('hosts page', () => {
     await waitFor(() =>
       expect(within(screen.getAllByTestId('host-row')[0] as HTMLElement).getByTestId('phase-badge')).toHaveTextContent('Maintenance'),
     );
+  });
+
+  it('asks before maintenance where that has meshi leave a new server to a person', async () => {
+    const state = createMockState();
+    const worker = state.hosts.find((h) => h.name === 'robot-main-2345678')!;
+    state.accounts.find((a) => a.name === 'robot-main')!.acquisition = acquisitionSetting({ enabled: true, enabledSince: '2026-12-10T10:00:00Z' }, takesNewSince('2026-12-10T10:20:00Z'));
+    cameNew(worker);
+    const { user } = renderApp({ state });
+    await waitForRows(5);
+    await user.click(screen.getByRole('checkbox', { name: 'Select worker-07 (robot-main-2345678)' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select api-1 (cloud-main-41000001)' }));
+    const bar = screen.getByRole('toolbar', { name: 'Bulk actions' });
+    await user.click(within(bar).getByRole('button', { name: 'Maintenance on' }));
+    const dialog = screen.getByRole('dialog', { name: 'Maintenance on for 2 hosts?' });
+    expect(within(dialog).getByTestId('ends-new-servers')).toHaveTextContent('1 of them is a new server: meshi does not move it to the rescue system by itself then, and you decide.');
+    expect(mutations(state)).toEqual([]);
+    await user.click(within(dialog).getByRole('button', { name: 'Maintenance on' }));
+    expect(await screen.findByText('Maintenance on: 2 hosts')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(mutations(state)).toHaveLength(2);
+    expect(worker.acquisition).toMatchObject({ arrival: 'Before', arrivalMessage: 'its host was in maintenance' });
   });
 
   it('selects the whole page and adds a label to every host', async () => {

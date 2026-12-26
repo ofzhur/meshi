@@ -17,7 +17,8 @@ import { beforeStep } from './phaseWords';
 import { busyProblem } from './power';
 import { rescueProblem } from './rescue';
 import { movesText, movesWithOneSync, neverMoves, noMovesText, readyForOldKey, rescueOf } from './rescueSetting';
-import { returnWaits } from './returns';
+import { newServerComes, newServerOff } from './newServers';
+import { ownMoveWaits, returnWaits } from './returns';
 import { resetAsk } from './shutdown';
 import { isOperationActive } from './status';
 import { settleAll } from './util';
@@ -47,8 +48,10 @@ export function notMoved(host: Host, account: Account | undefined, may: MayMove,
   if (host.hold?.reason === 'Install') return `${heldText(host, now)}. Release it, or make it ready on its own page`;
   const problem = rescueProblem(host, account, may.writeAccount);
   if (problem) return problem;
+  // Nobody has to ask for that, unless it is off. Whoever wants it there sooner does so on its own page, where its disks are.
+  if (newServerComes(host) && !newServerOff(host)) return 'It is a new server, and meshi moves it there by itself';
   // One that meshi asked for by itself is no person's: this one takes its place.
-  if (movesToRescue(host) && !returnWaits(host)) {
+  if (movesToRescue(host) && !ownMoveWaits(host)) {
     const place = placeInLine(host);
     return place ? `It waits for its turn to move there already: ${place}` : 'It is on its way there already';
   }
@@ -147,7 +150,7 @@ export function movesNow(hosts: Host[], account: Pick<Account, 'namespace' | 'na
       h.account === account.name &&
       h.lastOperation?.action === 'acquire-rescue' &&
       isOperationActive(h.lastOperation.state) &&
-      !returnWaits(h),
+      !ownMoveWaits(h),
   ).length;
 }
 

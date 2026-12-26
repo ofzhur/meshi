@@ -15,6 +15,7 @@ import { useToast } from '../../components/ui/toast-context';
 import { cancelledAtISP, MAX_ARCHIVE_REASON, stillListed } from '../../lib/archive';
 import { formatPrice } from '../../lib/format';
 import { hostTitle } from '../../lib/host';
+import { endsNewServer } from '../../lib/newServers';
 import { keysThatLetIn, mayBeInRescue, rescueUnknown } from '../../lib/waiting';
 
 /** Asks for an optional reason and archives a host; onArchived runs once it is archived. */
@@ -59,7 +60,7 @@ export function ArchiveDialog({ host, onClose, onArchived }: { host: HostDetail;
       title={`Archive ${hostTitle(host)}?`}
       description={`An archived host keeps its record and history, counts in neither the hosts, the capacity nor the monthly cost, and meshi runs no operations on it. You can restore it.${
         host.login ? ' Its own login (user, password or key) is deleted, but not a Secret that somebody made by hand; a restored host needs it again.' : ''
-      }`}
+      } ${endsNewServer(host, 'archive')}`.trim()}
       onSubmit={submit}
       footer={
         <>

@@ -68,9 +68,11 @@ func (n *diskNews) apply(h *v1alpha1.MeshiHost, now time.Time) {
 // status.disks, and in the history a decision that was made or taken
 // back, that ran out, or that a look found changed (changed, from
 // checkLook; without it, the differences of the check that d keeps). d is
-// nil without a MeshiHostDisks. It may run more than once, on fresh
-// copies: what it records it records once.
+// nil without a MeshiHostDisks. A new server is left to a person where the decision
+// of the account's rule does not hold any more (leaveDecided). It may run more than
+// once, on fresh copies: what it records it records once.
 func noteDisks(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time, changed []string) {
+	leaveDecided(h, d, now)
 	v := hostdisks.Free(h, d, now)
 	setCondition(&h.Status.Conditions, v1alpha1.ConditionDisksFree, v.Status, v.Reason, v.Message, h.Generation, now)
 	prev := h.Status.Disks

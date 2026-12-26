@@ -20,7 +20,7 @@ sign-in; this page has what protects it. To report a vulnerability, see
 |---|---|
 | ISP credentials (Robot web service users, Cloud API tokens) in Secrets | meshi's ServiceAccount reads them; anyone who can read Secrets in the account's namespace; anyone who may create or update `meshiaccounts` there could name a Secret with a `password` key as an account's SSH password, which meshi sends in clear to the servers it inspects: meshi refuses a Secret that an account of the namespace names as its credentials ([rights on meshi's objects](#what-rights-on-meshis-objects-mean)) |
 | Power operations on every server of every account | whoever holds `hosts.operate` in the host's namespace (`hosts.force` for claimed hosts); the shared `admin` token; anyone who may patch `MeshiHost` objects |
-| A server's boot into the ISP's rescue system and back (`acquire-rescue`), which stops what runs on it | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects; meshi itself, for a server that waited there and restarted, where [the account wants its servers there](#a-server-that-meshi-moves-back) |
+| A server's boot into the ISP's rescue system and back (`acquire-rescue`), which stops what runs on it | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects; meshi itself, for a server that waited there and restarted, where [the account wants its servers there](#a-server-that-meshi-moves-back), and for a [new server](#new-servers-that-meshi-restarts), where the account says so |
 | Installing an operating system on a server (`install`): it restarts the server twice, or once where it waits in the rescue system, and writes over what the decision about its disks lets go | whoever holds `hosts.operate` and `hosts.install` in the host's namespace; the shared `admin` token; every request in auth mode `none`; anyone who may patch `MeshiHost` objects, without the typed name. What may be lost is what a decision allows: whoever holds `hosts.install`, or may write `MeshiHostDisks` objects, decides that |
 | The reverse DNS entries of every server's addresses at the ISP | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects |
 | SSH keys and passwords for inspection, which log in to the servers | meshi's ServiceAccount; anyone who can read Secrets in the account's namespace; for a password, also whoever runs the server an inspection reaches: anyone who may patch `meshihosts/status` and request an inspection can set a host's IPv4 address and recorded host key to a server of their own and receive the password ([SSH inspection](#ssh-inspection)) |
@@ -595,10 +595,10 @@ administrators cannot change them.
 | `database.key.rotated`, `database.key.forgotten`, `database.restored` | a new key for [meshi's database](#meshis-database), with key IDs only; the secrets of a lost key deleted, with how many and where the database until then is kept; a backup put in its place, with the same |
 | `bootstrap.created`, `bootstrap.used`, `bootstrap.expired` | the first administrator's password |
 | `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
-| `disks.decided`, `disks.decision-removed` | a decision about a server's disks saved or taken back through the API, with the person as the actor, or by a release (`disks=free`, `disks=ask`), recorded by the host controller with the actor `meshi:host-controller`, `operationID` and `requestedBy` ([deciding about the disks](#deciding-about-the-disks)) |
-| `api.write` | every change to accounts, hosts and OS profiles, done or not (an allowed check of a profile, `?dryRun=true`, changes nothing and leaves none, and a profile's event does not hold its YAML); for a host action, its `action`, `force` and `params` in `details`; for a cancel, the operation's `id` and `action`; for a host's own login, what it does to it (`login`: `set`, `replaced`, `removed`) and the new one's kind, user, port and host key (`loginAuth`, `loginUser`, `loginPort`, `hostKey`; never the password or the key); for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value), whether it turned its acquisition `on` or `off` (`acquisition`) and the registration of its key at the ISP (`registerKey`), what [the two settings of the rescue system](#servers-that-wait-in-the-rescue-system) are and were (`rescueRequired` and `rescueRequiredBefore`: `on`, `off` or `not answered`; `trustFirstHostKey` and `trustFirstHostKeyBefore`: `on` or `off`), `force` for another key while servers still let the old one in, and `account` when it is created with inspection settings |
+| `disks.decided`, `disks.decision-removed` | a decision about a server's disks saved or taken back through the API, with the person as the actor, or by a release (`disks=free`, `disks=ask`), recorded by the host controller with the actor `meshi:host-controller`, `operationID` and `requestedBy` ([deciding about the disks](#deciding-about-the-disks)); or by the account's rule for [new servers](#new-servers-that-meshi-restarts), with that actor, `source` `Policy`, `requestedBy` `meshi` and the `reason` `new server` |
+| `api.write` | every change to accounts, hosts and OS profiles, done or not (an allowed check of a profile, `?dryRun=true`, changes nothing and leaves none, and a profile's event does not hold its YAML); for a host action, its `action`, `force` and `params` in `details`; for a cancel, the operation's `id` and `action`; for a host's own login, what it does to it (`login`: `set`, `replaced`, `removed`) and the new one's kind, user, port and host key (`loginAuth`, `loginUser`, `loginPort`, `hostKey`; never the password or the key); for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value), whether it turned its acquisition `on` or `off` (`acquisition`) and the registration of its key at the ISP (`registerKey`), what [the three settings of the rescue system](#servers-that-wait-in-the-rescue-system) are and were (`rescueRequired` and `rescueRequiredBefore`: `on`, `off` or `not answered`; `trustFirstHostKey` and `trustFirstHostKeyBefore`, `newServers` and `newServersBefore`: `on` or `off`), `force` for another key while servers still let the old one in, and `account` when it is created with inspection settings |
 | `api.read` | every read, with `api.auth.audit.reads: true` only |
-| `operation.succeeded`, `operation.failed`, `operation.cancelled` | an operation on a host ended (`cancelled`: it was cancelled, or a waiting request was withdrawn), recorded by the host controller with the actor `meshi:host-controller` (kind `System`), never the requester, as a kubectl request's `requestedBy` is not checked. `details` has `action`, `operationID`, `requestedBy`, `force`, `params` as JSON, the `reason` of a move that meshi asked for by itself (`restarted`), the `message` cut to 256 characters and, for an operation of several steps, the `step` it ended at and the `cleanup`'s result, for an `acquire-rescue` where it was to leave the server (`then`: `back` or `wait`), whether it was allowed to reset a server that did not shut down (`hard`) and, once the server was started into the rescue system, how its own system ended (`clean`: `true` where it shut down and the ISP said that the server was off, `false` where meshi cut it off while it ran; absent where nobody knows, as of a server that was off before), and `login` (`removed`) where the host's own login was removed as it ended. Recorded exactly when the host's history gets the entry: not for meshi's own `refresh` and `inspect` that went through, nor for its own `acquire` that was no longer due, and once for automatic failures that repeat. |
+| `operation.succeeded`, `operation.failed`, `operation.cancelled` | an operation on a host ended (`cancelled`: it was cancelled, or a waiting request was withdrawn), recorded by the host controller with the actor `meshi:host-controller` (kind `System`), never the requester, as a kubectl request's `requestedBy` is not checked. `details` has `action`, `operationID`, `requestedBy`, `force`, `params` as JSON, the `reason` of a move that meshi asked for by itself (`restarted` or `new server`), the `message` cut to 256 characters and, for an operation of several steps, the `step` it ended at and the `cleanup`'s result, for an `acquire-rescue` where it was to leave the server (`then`: `back` or `wait`), whether it was allowed to reset a server that did not shut down (`hard`) and, once the server was started into the rescue system, how its own system ended (`clean`: `true` where it shut down and the ISP said that the server was off, `false` where meshi cut it off while it ran; absent where nobody knows, as of a server that was off before), and `login` (`removed`) where the host's own login was removed as it ended. Recorded exactly when the host's history gets the entry: not for meshi's own `refresh` and `inspect` that went through, nor for its own `acquire` that was no longer due, and once for automatic failures that repeat. |
 
 [meshi's commands](reference.md#commands) record what they change with
 the actor `os:<user>` (kind `OSUser`), the operating system's user who ran
@@ -822,7 +822,7 @@ such:
 | `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`), `set-rdns`, `acquire-rescue` and `install` (not on a claimed host, nor on a server left alone while its hold is there), past meshi's own permissions and without the host's name to confirm, an install too within what the decision about the disks allows; hold and release a host, whoever held it, by annotation or, without a trace in meshi's audit log, in its `spec.hold`; archive a host, which takes it out of the counts and out of its account's ownership; remove a [host's own login](#a-login-of-the-servers-own), or break it by changing it, but not redirect its password or key: the login's Secret names the user, the port and the host key it is for; have meshi log in to a host with the account's key as another user and on another port |
 | `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key: the next inspection or acquisition goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey` (a password of the [host's own login](#a-login-of-the-servers-own) still goes only to the host key that somebody confirmed in its `spec`); set the condition `Acquired`, and so make a host `Available` that meshi ruled out, or `InRescue`, until meshi writes the host again; set `status.disks`: clear its `gate`, or set its `word` to `Blank` until the next look, and so make a host that waits for a decision about its disks `Available`, its disks counted as free to be erased (`DisksFree` `True`); write or change `status.waiting`, and so have meshi log in as `root`, with the account's key, to the address and the host key they choose, there and in every `inspect`, `acquire` and look before an install, and have the host say that a server waits in the rescue system that does not; and so send an [install that erases](hosts.md#an-install-on-a-server-that-waits), which somebody asks for, to that address: meshi loads ump's rescue system on the machine there, gives it the installer's specification (the OS profile resolved, with the hostname and the public key of the account), and has it write that machine's disks where they pass the comparison with the decision; the host then says that the system is installed, and its own server was not touched; write an operation under way (`status.lastOperation`), whose cleanup meshi then runs: so they can have meshi reset a server or switch it off, a claimed one too, without a request and past meshi's own permissions |
 | `patch` `meshiaccounts/status` | set an account's `status.ssh` to a public key of their own: the card and the API show it as the account's key until the account controller reads the key again (at the account's next reconcile; a paused account's only when it is changed or resumed). The API works the fingerprints out of that key itself, shows only a single key, and never marks one made by meshi that the account's annotation does not name, so the fingerprint shown is that of their key. Whoever puts that key into `authorized_keys` lets them in; [check a key against its Secret](accounts.md#2-authorize-it-on-the-servers) before you do. |
-| `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials, and one that it made for a [host's own login](#a-login-of-the-servers-own)); let the password go to servers whose host key meshi has not recorded, and trust the first host key of a Hetzner Cloud rescue system (`passwordToNewHostKey`), or only the latter (`acquisition.rescue.trustFirstHostKey`); turn acquisition on, which has meshi log in to every new host by itself, or off, which makes every host that waits or is ruled out `Available`; have the hosts be `Available` only while their servers wait in the rescue system (`acquisition.rescue.required`), or no longer, which makes hosts `Available` whose servers run something; have the public half of the key registered at the ISP (`registerKey`). None of it is in meshi's audit log, which has the changes in the UI and with the API |
+| `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials, and one that it made for a [host's own login](#a-login-of-the-servers-own)); let the password go to servers whose host key meshi has not recorded, and trust the first host key of a Hetzner Cloud rescue system (`passwordToNewHostKey`), or only the latter (`acquisition.rescue.trustFirstHostKey`); turn acquisition on, which has meshi log in to every new host by itself, or off, which makes every host that waits or is ruled out `Available`; have the hosts be `Available` only while their servers wait in the rescue system (`acquisition.rescue.required`), or no longer, which makes hosts `Available` whose servers run something; have meshi restart [new servers](#new-servers-that-meshi-restarts) of the account into the rescue system, whose fresh systems may be erased then (`acquisition.rescue.newServers`), for which the API wants `hosts.install`; have the public half of the key registered at the ISP (`registerKey`). None of it is in meshi's audit log, which has the changes in the UI and with the API |
 | `create`, `update` `secrets` in an account's namespace | change where meshi sends that account's requests ([the `url` setting](#the-url-setting-and-outbound-requests)), and what meshi logs in to a host with that has a login of its own |
 | `delete` `meshiaccounts` | remove an account and all its hosts from the inventory |
 | `create`, `update` `meshiosprofiles` | write OS profiles for the hosts of the namespace: users with sudo, their keys, and scripts that run as root before the first boot of every server installed with them; give this right only to people who may log in to the namespace's servers as root |
@@ -1168,7 +1168,9 @@ kubectl or the API deletes comes back without it, as a server that is
 new: with acquisition on, meshi then logs in to it by itself. It does so
 too with the servers that only new credentials of the account list, for
 example those of another project, however old they are: [add another
-account](accounts.md#rotating-credentials) for them. A cluster
+account](accounts.md#rotating-credentials) for them. In an account that has meshi take its
+[new servers](#new-servers-that-meshi-restarts) it is stricter: there meshi logs in by
+itself only to a server that it saw come, and to none of these. A cluster
 whose CRDs are older than meshi does not take the mark; the account's
 sync then fails with a message that says so, and meshi logs in to none of
 its servers. An account that turned acquisition on under an earlier meshi
@@ -1542,8 +1544,12 @@ removed. The UI shows every name as text, apart from its own words.
 What may happen to a server's disks is a person's decision
 ([hosts](hosts.md#what-happens-to-a-servers-disks)). A decision starts
 nothing; an install that a person asks for writes only what it allows.
-meshi writes a decision by itself only for such an install on a server
-whose disks look empty, and that decision allows blank disks only.
+meshi writes a decision by itself in two cases. For such an install on a server
+whose disks look empty: that decision allows blank disks only. And for a [new
+server](#new-servers-that-meshi-restarts), where the account's rule says so: that one
+allows what the last look found, which has to be a system and nothing else. It is void with
+the first look that finds more, and as soon as the server is no new one any more; what the
+object says does not matter then (`DisksFree`).
 
 **Who may decide.** Saving a decision needs `hosts.install`, taking one
 back `hosts.update`, and asking what a choice would do (the plan)
@@ -1631,9 +1637,11 @@ meshi's safety rails:
   before the account's acquisition was turned on meshi does not even log
   in before somebody asked for it. meshi boots no server into a rescue
   system, and installs no system, unless somebody asked for that
-  operation on that host. The one exception is a server that somebody had
-  moved to the rescue system, in an account that wants its servers there:
-  meshi [moves it back](#a-server-that-meshi-moves-back) after a restart.
+  operation on that host. There are two exceptions, both for the rescue system only and
+  in an account that wants its servers there. A server that somebody had
+  moved there meshi [moves back](#a-server-that-meshi-moves-back) after a restart. And
+  where somebody turned that on for the account, it moves a [new
+  server](#new-servers-that-meshi-restarts) there that nobody has used.
 - **Claimed hosts need `force`.** A power operation on a host that a
   cluster machine holds is refused unless the request says `force`: the
   API answers `409`, and a request by annotation fails without
@@ -1871,7 +1879,8 @@ server's public address, all the time:
   [`acquisition.rescue.required`](accounts.md#servers-that-wait-in-the-rescue-system)
   a host is `Available` only while its server waits, so more servers wait,
   and for longer. Setting it starts nothing: a person moves each server
-  there the first time. After a restart meshi [moves it
+  there the first time, but for new ones where the account has meshi [take
+  those](#new-servers-that-meshi-restarts). After a restart meshi [moves it
   back](#a-server-that-meshi-moves-back).
 - **A new key of the account does not lock the old one out.** The rescue
   system was given the key that the account had, and keeps it until the
@@ -1957,6 +1966,68 @@ restart a server before, and can so now: with a `status.waiting` of their making
 server that this meshi saw wait. Each move is in the audit log as `operation.succeeded`,
 `operation.failed` or `operation.cancelled`, with `requestedBy` `meshi` and `reason`
 `restarted`.
+
+<a id="new-servers-that-meshi-restarts"></a>
+**New servers that meshi restarts.** With
+[`acquisition.rescue.newServers`](accounts.md#new-servers-by-themselves) meshi has the
+fresh system of a new server shut down and starts the server into the rescue system. Nobody
+asked for that restart, and nobody has seen the server. So one mistake would take down a
+server that somebody uses, and meshi says no wherever anything is open:
+
+- **Somebody turned it on**, for this account, with `accounts.write` and `hosts.install`.
+  Only the UI's dialog for a new account has it ticked, for whoever may install. No update
+  turns it on anywhere.
+- **Only a server that this meshi saw come.** It was not in one complete listing of the
+  account and was in the next, both by this process and with the same credentials. The list
+  of all servers that the account ever had is in the account's status, and is written before
+  the hosts are. It keeps a server from being new; it makes none new. So a database that you
+  put back, a cluster that is set back, another token, an account that is removed and added
+  again, or a mark that somebody writes into a host's status restarts nothing.
+- **Only a system that was made since.** The host keys of the system, its `machine-id` and
+  its last start have to be younger than the last listing without the server, by the
+  server's clock, which has to agree with meshi's to within 10 minutes. The key that it
+  showed at the login has to be one of them. A system that ump installed, one that shows any
+  sign of use, and one that says nothing of these is not new.
+- **Only a system that nobody has logged in to.** meshi reads the system's own log of the
+  logins over SSH and at the console, back to before the host keys were made, or, where an
+  installer made these first, back to the system's [very first
+  start](hosts.md#a-system-that-an-installer-made). A login that
+  meshi does not know as one of its own makes the server somebody's, also one with the
+  account's key. meshi reads the times, addresses and ports there, and keeps only their
+  number and a hash. A log that does not go back that far, or does not have meshi's own
+  login, proves nothing. A TCP port that answers beside SSH's may be another way in, so such
+  a server is somebody's too. In a rescue system that the server is handed over in, a second
+  port of the SSH service itself is none: its logins are in the same log.
+- **Only the account's key**, as root. meshi sends no password to such a server, and a
+  server with a login of its own is somebody's.
+- **Only a system, and nothing else, on the disks**, as ump's look says it. The rule's
+  decision covers what that look found.
+- **It is asked again.** meshi logs in and looks at all of this once more right before the
+  move, and again right before it asks for the shutdown, also where the ISP had it wait
+  between the two. Every write of the move until then asks whether somebody has taken the
+  server.
+- **It is asked again after a restart**, when the server had waited in the rescue system: its
+  old system runs then. meshi moves it back only where that system proves again that nobody
+  has logged in. Where a person moves it back, nobody asks, and the server is that person's to
+  decide about. An install by the rule's decision starts only on a server that waits, and
+  ends where it finds the old system running.
+- **It resets none**, whatever the decision says, starts none that is off, and tries no
+  server twice.
+
+What it cannot see: that you ordered a server with this key for something else, and have
+not begun yet, or that you installed its system by hand from the rescue system, and have not
+logged in to that yet. The rule for people is: do not order servers with this key that meshi is not
+to have. It does not know of a second meshi, or another program, that uses the same ISP
+account either. And it logs in to a new server for the first time, so it believes the
+first host key that it sees, as in [every first login](#ssh-inspection): somebody who stands
+between meshi and the server at that moment can answer in its place, and have meshi restart
+a server that came within the last day. A server can say that it is new when it is not, and
+harms itself. Whoever is root on the server can also change its log: that hides a login from
+meshi, and costs that person their own system.
+
+The host's history, an event and the audit log have the decision (`disks.decided`) and the
+move (`operation.succeeded`, `operation.failed` or `operation.cancelled`, `requestedBy`
+`meshi`, `reason` `new server`).
 
 ### What meshi leaves at the ISP
 

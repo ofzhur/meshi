@@ -152,10 +152,12 @@ type installRecord struct {
 	// Decision is the hash of the decision about the disks the install
 	// writes by; Made says that check made it (a server that looks empty),
 	// Half that an earlier install with it may have written
-	// (status.written).
+	// (status.written), and Rule that it is the account's rule for new servers
+	// that decided (hostdisks.Elsewhere).
 	Decision string `json:"decision,omitempty"`
 	Made     bool   `json:"made,omitempty"`
 	Half     bool   `json:"half,omitempty"`
+	Rule     bool   `json:"rule,omitempty"`
 	// Way, LostCount and LostUsed are the decision's way, and how many
 	// things it loses and how much they hold, for the audit event.
 	Way       string `json:"way,omitempty"`
@@ -750,7 +752,7 @@ func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 		return stepFailed(err)
 	}
 	rec.Decision, rec.Made, rec.Half, rec.Way = use.decision.Hash(), use.made, use.half != nil, use.decision.Way
-	rec.Earlier = use.earlier || use.half != nil
+	rec.Earlier, rec.Rule = use.earlier || use.half != nil, v1alpha1.DecidedByRule(use.kept)
 	loss := hostdisks.LossOf(use.decision)
 	rec.LostCount, rec.LostUsed = loss.Count, loss.Used
 	if rec.keeps() {
@@ -786,6 +788,10 @@ func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 		out, ok := stepOutcome{}, false
 		if progress, out, ok = run.askProvider(ctx, p, in, cp, there); !ok {
 			return out
+		}
+		if rec.Rule && !v1alpha1.StillInRescue(s.host) {
+			// (the host said that the server waits there, and this look found its own system)
+			return stepFailed(errors.New(v1alpha1.RuleElsewhereText(s.host)))
 		}
 	}
 	if err := in.CheckStorage(ctx); err != nil {

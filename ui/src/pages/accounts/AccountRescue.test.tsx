@@ -152,7 +152,7 @@ describe("what Available means, in the account's dialog", () => {
     await user.click(box(dialog));
     expect(trust).toBeChecked();
     expect(trust).toBeDisabled();
-    expect(trust).toHaveAccessibleDescription(/It goes with the box above\..*someone in between at that connection can pass for the server/);
+    expect(trust).toHaveAccessibleDescription(/It goes with the first box\..*someone in between at that connection can pass for the server/);
     await save(user, dialog);
     await screen.findByText('Account saved');
     expect(sent(state)).toEqual([{ acquisition: { enabled: true, rescue: { required: true, trustFirstHostKey: true } } }]);
@@ -225,7 +225,7 @@ describe('a new account', () => {
     expect(box(dialog)).toBeChecked();
     await user.click(dialog.getByRole('button', { name: 'Add account' }));
     await waitFor(() => expect(mutations(state)).toHaveLength(1));
-    expect(acquisitionSent(state)).toEqual({ enabled: true, rescue: { required: true } });
+    expect(acquisitionSent(state)).toEqual({ enabled: true, rescue: { required: true, newServers: true } });
   });
 
   it('has the first host key of the rescue system trusted with it on Hetzner Cloud', async () => {
@@ -234,10 +234,10 @@ describe('a new account', () => {
     const dialog = await add(user, 'Hetzner Cloud');
     expect(box(dialog)).toBeChecked();
     expect(dialog.getByRole('checkbox', { name: FIRST_HOST_KEY_LABEL })).toBeChecked();
-    expect(dialog.getByText(/^It goes with the box above\./)).toBeInTheDocument();
+    expect(dialog.getByText(/^It goes with the first box\./)).toBeInTheDocument();
     await user.click(dialog.getByRole('button', { name: 'Add account' }));
     await waitFor(() => expect(mutations(state)).toHaveLength(1));
-    expect(acquisitionSent(state)).toEqual({ enabled: true, rescue: { required: true, trustFirstHostKey: true } });
+    expect(acquisitionSent(state)).toEqual({ enabled: true, rescue: { required: true, newServers: true, trustFirstHostKey: true } });
   });
 
   it('is asked nothing later where somebody takes the box away', async () => {

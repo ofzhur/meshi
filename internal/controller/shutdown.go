@@ -110,9 +110,12 @@ type shutRecord struct {
 	// server was in one, or may have been, and nothing told what runs there. Other
 	// says that it showed another host key than the one that a login of meshi's saw,
 	// and nothing told what it runs from: somebody may have started a rescue system.
-	OwnKeys  []string `json:"ownKeys,omitempty"`
-	Unplaced bool     `json:"unplaced,omitempty"`
-	Other    bool     `json:"other,omitempty"`
+	// OwnLogins stands for the logins that the log of a new server's system had then,
+	// all of them meshi's own (inspect.Age.Others).
+	OwnKeys   []string `json:"ownKeys,omitempty"`
+	Unplaced  bool     `json:"unplaced,omitempty"`
+	Other     bool     `json:"other,omitempty"`
+	OwnLogins string   `json:"ownLogins,omitempty"`
 	// PressedAt is when the request to shut down was recorded, right before it
 	// went out; nil while none may have, and after the provider refused it.
 	// Accepted says that the provider took it: without it, it may have gone out,
@@ -329,8 +332,12 @@ func hardOf(op *v1alpha1.OperationStatus) bool { return op.Params[v1alpha1.Param
 
 // mayReset is why the server may be reset although a system runs there; "" when
 // it may not. What a person decided about the disks is read each time: they may
-// have changed their mind since the operation began.
+// have changed their mind since the operation began. A new server that meshi moves by
+// itself never may be: nobody said so (new_servers.go).
 func (t *rescueTrip) mayReset(ctx context.Context) (string, error) {
+	if t.takesNew() {
+		return "", nil
+	}
 	if hardOf(t.s.op()) {
 		return resetHard, nil
 	}
@@ -430,8 +437,12 @@ func (t *rescueTrip) lookRunning(ctx context.Context) (keys []string, runs runni
 	}
 	if port := t.ownPort(); port != rescuePort {
 		own, _ := t.hostKeysAt(ctx, port, nil)
+		// (no rescue system answers there, but one that has its SSH at that port as well,
+		// as Hetzner Cloud's at port 222: that one shows the same key at both)
+		placed = placed || slices.ContainsFunc(own, func(key ssh.PublicKey) bool {
+			return !slices.ContainsFunc(shown, func(at ssh.PublicKey) bool { return sameKey(at, key) })
+		})
 		shown = append(shown, own...)
-		placed = placed || len(own) > 0 // (no rescue system answers there)
 	}
 	if len(shown) == 0 && t.at == sightSilent && emptyDisks(t.s.host) {
 		return nil, runsNothing
@@ -645,7 +656,7 @@ func (t *rescueTrip) press(ctx context.Context, p *rescueProvider, key accountKe
 	switch {
 	case err != nil:
 		return stepFailed(err)
-	case state == provider.PowerOff && t.returns():
+	case state == provider.PowerOff && t.own():
 		return stepFailed(t.isOffText())
 	case state == provider.PowerOff:
 		// one that somebody switched off since the check stays off in a cleanup, and
@@ -665,9 +676,12 @@ func (t *rescueTrip) press(ctx context.Context, p *rescueProvider, key accountKe
 		if err := t.restarted(ctx); err != nil {
 			return stepFailed(err)
 		}
+		if t.own() && v1alpha1.CameNew(t.s.host) {
+			return stepFailed(&endMessage{text: "somebody restarted " + v1alpha1.Title(t.s.host) + " after it had proved that it is new, and may have used it: meshi leaves it to a person"})
+		}
 		return t.toStart("the server restarted into the rescue system by itself")
-	case t.returnsTo(keys, runs) != nil:
-		return stepFailed(t.returnsTo(keys, runs))
+	case t.runsTheSame(keys, runs) != nil:
+		return stepFailed(t.runsTheSame(keys, runs))
 	case runs == runsNothing:
 		sh.Reset = resetNothing
 		return t.toStart("there is no system to shut down; restarting the server into the rescue system next")
@@ -713,17 +727,25 @@ func (t *rescueTrip) restarted(ctx context.Context) error {
 
 // askDown presses the server's button at the provider. The record says so
 // before. A provider that refuses it did nothing; one that answers with an error
-// of its own may have pressed it, and the server shows whether it did.
+// of its own may have pressed it, and the server shows whether it did. A new server
+// that meshi moves by itself proves first that it still is one (provesStill), and once
+// more where the press had to wait for its turn since (provenNow).
 func (t *rescueTrip) askDown(ctx context.Context, p *rescueProvider) stepOutcome {
+	if out, ok := t.provesStill(ctx); !ok {
+		return out
+	}
 	sh := t.rec.Shut
-	before := sh.PressedAt
+	was, before := *sh, sh.PressedAt
 	sh.Again = before != nil
 	sh.PressedAt, sh.Accepted, sh.PowerAt, sh.Looks = ptrTime(t.s.r.now()), false, nil, 0
 	if err := t.save(ctx, "asking the server's system to shut down"); err != nil {
 		return stepFailed(err)
 	}
-	err := p.PowerOff(ctx, ispclient.Machine(t.s.host), false)
+	err := p.AskOff(ctx, ispclient.Machine(t.s.host), t.provenNow)
 	switch {
+	case errors.Is(err, errNotNow):
+		*sh = was
+		return stepAgain(slowLook).with(t.checkpoint(), "other requests of the account were before the one to shut down, and somebody may have begun to use the server meanwhile: it has to prove again that nobody does")
 	case err == nil || errors.Is(err, provider.ErrActionAccepted):
 		sh.Accepted, sh.Answer = true, ""
 		return t.lookAgain("the server's system was asked to shut down; waiting until the provider says that the server is off")
@@ -1142,8 +1164,8 @@ func (t *rescueTrip) powerOn(ctx context.Context, p *rescueProvider) stepOutcome
 // to its start got lost: a reset does nothing to it at some providers, so that it
 // is switched on. One that is on is reset only where that may cut off what runs
 // there (mayCut). Else that is asked to shut down once more, and watch starts the
-// server once it is off. A move back, which nobody asked for, does neither: somebody
-// may have started the server since, and use it.
+// server once it is off. A move that nobody asked for does neither: somebody may have
+// started the server since, and use it.
 func (t *rescueTrip) wake(ctx context.Context, p *rescueProvider, reset func() stepOutcome) stepOutcome {
 	sh, now := t.rec.Shut, t.s.r.now()
 	if sh == nil {
@@ -1162,7 +1184,7 @@ func (t *rescueTrip) wake(ctx context.Context, p *rescueProvider, reset func() s
 	}
 	var may bool
 	var merr error
-	if !t.returns() {
+	if !t.own() {
 		may, merr = t.mayCut(ctx)
 	}
 	switch {
@@ -1170,7 +1192,7 @@ func (t *rescueTrip) wake(ctx context.Context, p *rescueProvider, reset func() s
 		return reset()
 	case err != nil || merr != nil:
 		return stepFailed(errors.Join(err, merr))
-	case state == provider.PowerOn && t.returns():
+	case state == provider.PowerOn && t.own():
 		return t.leaves(leftSilent, state)
 	case state == provider.PowerOn:
 		sh.PressedAt, sh.Answer, sh.Down, sh.Silent = nil, "", false, true

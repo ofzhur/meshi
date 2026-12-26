@@ -185,7 +185,7 @@ export interface Operation {
   state: OperationState;
   message: string;
   requestedBy: string;
-  /** Why meshi asked for it by itself: "restarted"; '' for what somebody asked for, absent in an older meshi's answer. */
+  /** Why meshi asked for it by itself: "restarted" or "new server"; '' for what somebody asked for, absent in an older meshi's answer. */
   reason?: string;
   requestedAt: string | null;
   startedAt: string | null;
@@ -297,7 +297,7 @@ export interface HostRescue {
 /** One event in a host's life; later releases add types. */
 export interface HistoryEntry {
   time: string | null;
-  /** Discovered, Phase, Missing, Listed, Operation, Archived, Restored, Installed, InRescue, LeftRescue, or a later type. */
+  /** Discovered, Phase, Missing, Listed, Operation, Archived, Restored, Installed, InRescue, LeftRescue, NewServer, or a later type. */
   type: string;
   /** The phase after it (Phase, Listed and Restored entries). */
   phase: string;
@@ -332,9 +332,13 @@ export interface HostAcquisition {
   message: string;
   /**
    * Before: the server was there when the account's acquisition was turned
-   * on, and meshi logs in to it only when somebody asks; "" for every other.
+   * on, or is somebody's, and meshi logs in to it only when somebody asks.
+   * New: it came since to an account whose new servers meshi moves into the
+   * rescue system by itself, and nobody used it. "" for every other.
    */
-  arrival: 'Before' | '';
+  arrival: 'Before' | 'New' | '';
+  /** Why meshi left a server to a person that came to such an account; "" for every other, absent in an older meshi's answer. */
+  arrivalMessage?: string;
 }
 
 /** One check of an acquisition; a host is ruled out only by one that failed. */
@@ -498,7 +502,7 @@ export type DecisionState = 'None' | 'Decided' | 'Free' | 'Changed' | 'RunOut';
 /** The host's condition DisksFree: whether its disks may be written, and given to somebody else. */
 export interface DisksFree {
   status: 'True' | 'False' | 'Unknown';
-  /** Blank, Freed, Undecided, Decided, KeepsData, Changed, RunOut or NotLooked. */
+  /** Blank, Freed, Policy (the account's rule for new servers), Undecided, Decided, KeepsData, Changed, RunOut or NotLooked. */
   reason: string;
   message: string;
 }
@@ -801,6 +805,7 @@ export interface DiskDecision {
   /** Person, Same, Policy or Release. */
   source: string;
   like: string;
+  /** The rule that made it, with the source Policy: newServers. */
   policy: string;
   by: string;
   at: string | null;
@@ -999,6 +1004,12 @@ export interface AccountRescue {
   /** A host is Available only while its server waits in the rescue system; null while nobody answered that, which is as false. */
   required: boolean | null;
   answered: boolean;
+  /** meshi moves a new server into the rescue system by itself, once that proves that it is new and has only a fresh system. */
+  newServers: boolean;
+  /** Since when a server that comes is a new one; null while that is off, and until meshi has listed the same servers twice. */
+  newSince: string | null;
+  /** Why none is, although newSince is there; "" when nothing keeps one from it. */
+  newProblem: string;
   /** Trust the first host key of a rescue system that meshi started; inspection.passwordToNewHostKey allows the same without it. */
   trustFirstHostKey: boolean;
   /** What keeps the account's servers from waiting there, whether that is required or not; "" for nothing known. */
@@ -1420,7 +1431,7 @@ export interface InspectionInput {
 /** The acquisition setting of a request. */
 export interface AcquisitionInput {
   enabled: boolean;
-  /** Left out, it stays; null takes both settings away. */
+  /** Left out, it stays; null takes all of its settings away. */
   rescue?: RescueInput | null;
 }
 
@@ -1428,6 +1439,8 @@ export interface AcquisitionInput {
 export interface RescueInput {
   /** null takes the answer back. */
   required?: boolean | null;
+  /** It needs required, and hosts.install to turn it on. Left out, it goes off with required. */
+  newServers?: boolean;
   trustFirstHostKey?: boolean;
 }
 

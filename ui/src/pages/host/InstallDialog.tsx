@@ -16,14 +16,14 @@ import { fieldAria } from '../../components/ui/field';
 import { Field, Input } from '../../components/ui/form';
 import { Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
-import { decisionLine, isUsed, USED_DECISION, whatChanged } from '../../lib/decision';
+import { decidedByRule, decisionLine, isUsed, ruleElsewhere, USED_DECISION, whatChanged } from '../../lib/decision';
 import { disksVersion } from '../../lib/disks';
 import { holderText } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
 import { changedMeanwhile, checkHostname, defaultHostname, goneSummary, installLabel, staysNames, systemTitle, writtenBefore } from '../../lib/install';
 import { showsStaying } from '../../lib/keep';
 import { mayLetOldKeyIn } from '../../lib/rescueSetting';
-import { takesReturn } from '../../lib/returns';
+import { takesOwnMove } from '../../lib/newServers';
 import { keepsThere, rescueUnknown, stillInRescue, waitsInRescue, whyNotKept, whyNotThere } from '../../lib/waiting';
 import { DecideForInstall, DecisionColumns, type InstallStep } from './DisksDecision';
 
@@ -211,11 +211,11 @@ function Footer({ children }: { children: ReactNode }) {
   return <div className="-mx-5 -mb-4 flex flex-wrap items-center justify-end gap-2 border-t border-border bg-surface-2/60 px-5 py-3">{children}</div>;
 }
 
-/** Whether a decision can be installed with as it is: it can be read, and nothing changed since, nor did it run out. */
-function holds(answer: HostDisks | null): answer is HostDisks & { decision: DiskDecision } {
+/** Whether a decision can be installed with as it is: it can be read, nothing changed since, it did not run out, and it is no rule's for a server elsewhere. */
+function holds(answer: HostDisks | null, host: HostDetail): answer is HostDisks & { decision: DiskDecision } {
   const d = answer?.decision;
   const reason = answer?.condition?.reason ?? '';
-  return !!d && !d.problem && reason !== 'Changed' && reason !== 'RunOut';
+  return !!d && !d.problem && reason !== 'Changed' && reason !== 'RunOut' && !ruleElsewhere(d, host);
 }
 
 /**
@@ -252,7 +252,7 @@ function DisksPage({
 }) {
   const decision = answer?.decision ?? null;
   const blank = answer?.survey?.word === 'blank' && decision === null;
-  const kept = holds(answer);
+  const kept = holds(answer, host);
   if (loading) {
     return (
       <>
@@ -323,7 +323,7 @@ function DisksPage({
   }
   return (
     <>
-      {decision && !editing && <NoLongerHolds answer={answer as HostDisks} decision={decision} />}
+      {decision && !editing && <NoLongerHolds host={host} answer={answer as HostDisks} decision={decision} />}
       <DecideForInstall host={host} answer={answer} step={step} editing onRefused={onRefused} />
       <Footer>
         {(kept || blank) && (
@@ -342,8 +342,8 @@ function DisksPage({
   );
 }
 
-/** Why a decision cannot be installed with: what changed since, that it ran out, or that it cannot be read. */
-function NoLongerHolds({ answer, decision: d }: { answer: HostDisks; decision: DiskDecision }) {
+/** Why a decision cannot be installed with: what changed since, that it ran out, that it cannot be read, or that it is the rule's. */
+function NoLongerHolds({ host, answer, decision: d }: { host: HostDetail; answer: HostDisks; decision: DiskDecision }) {
   const reason = answer.condition?.reason ?? '';
   const difference = answer.lastCheck?.differences[0];
   return (
@@ -355,6 +355,8 @@ function NoLongerHolds({ answer, decision: d }: { answer: HostDisks; decision: D
             <>The decision cannot be read: {d.problem}. Look at it and decide again.</>
           ) : reason === 'RunOut' ? (
             'The decision is older than 30 days: look at the disks again, and decide again.'
+          ) : reason !== 'Changed' && ruleElsewhere(d, host) ? (
+            "The account's rule for new servers decided. That holds for an install only while the server waits in the rescue system: look at its disks and decide yourself."
           ) : isUsed(answer.condition) ? (
             <>{USED_DECISION} Look at it and decide again.</>
           ) : (
@@ -491,7 +493,7 @@ function ConfirmPage({
   // after an install that wrote, a check that stops this one brings no old system back;
   // nor does it on a server that is in the rescue system, or may be
   const before = writtenBefore(host, '', answer?.written);
-  const taken = takesReturn(host, 'install');
+  const taken = takesOwnMove(host, 'install');
   return (
     <form
       noValidate
@@ -550,7 +552,9 @@ function ConfirmPage({
             <p className="text-muted" data-testid="install-from-there">
               {keeps
                 ? "If the server's own system runs again, meshi shuts it down first, as on any server that runs, and what runs on it stops. If something uses the disks in the rescue system, if nothing answers there for 2 minutes, or if anything else is not as it was, the install ends, and restarts nothing."
-                : "If nothing answers there for 2 minutes, or the server's own system runs again, or the rescue system does not let meshi in, the server restarts into a fresh one. If a system runs there that nobody knows, the install ends and restarts nothing."}
+                : chosen && decidedByRule(chosen)
+                  ? "If nothing answers there for 2 minutes, or the rescue system does not let meshi in, the server restarts into a fresh one. If the server's own system runs again, or one that nobody knows, the install ends and restarts nothing: the account's rule for new servers decided for the server as it waits there."
+                  : "If nothing answers there for 2 minutes, or the server's own system runs again, or the rescue system does not let meshi in, the server restarts into a fresh one. If a system runs there that nobody knows, the install ends and restarts nothing."}
             </p>
           )}
           <p className="text-muted">

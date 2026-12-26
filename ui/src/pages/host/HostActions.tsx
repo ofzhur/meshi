@@ -18,7 +18,7 @@ import { hostTitle, showsObjectName } from '../../lib/host';
 import { installProblem } from '../../lib/install';
 import { busyProblem, claimedBy, POWER, powerProblem } from '../../lib/power';
 import { newHostKeyPath, newHostKeyProblem, rescueProblem } from '../../lib/rescue';
-import { endsReturn } from '../../lib/returns';
+import { endsOwnMove } from '../../lib/newServers';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { keepsFromDisksText, leavesRescue, rescueUnknown } from '../../lib/waiting';
 import { HoldDialog } from './HoldPanels';
@@ -130,9 +130,9 @@ export function HostActions({
   const request = (action: HostAction) => {
     // A claimed host needs force for power actions, and whoever switches
     // a held one reads first who left it alone, or one that leaves the
-    // rescue system what starts then, or that meshi may move back there that
-    // it does not: always ask then.
-    if (CONFIRM[action] === 'none' && !((claimed || host.hold || leavesRescue(host, action) || endsReturn(host, action)) && POWER.includes(action)))
+    // rescue system what starts then, or that meshi may move there by itself
+    // that it does not: always ask then.
+    if (CONFIRM[action] === 'none' && !((claimed || host.hold || leavesRescue(host, action) || endsOwnMove(host, action)) && POWER.includes(action)))
       run(action);
     else ask(action);
   };
@@ -308,7 +308,7 @@ export function ActionConfirm({
   const [force, setForce] = useState(false);
   const claimed = canForce && host.phase === 'Claimed' && POWER.includes(action);
   const hard = CONFIRM[action] === 'type';
-  const leaves = [fromDisks ? '' : leavesRescue(host, action, keepsFromDisksText(host)), endsReturn(host, action)].filter(Boolean).join(' ');
+  const leaves = [fromDisks ? '' : leavesRescue(host, action, keepsFromDisksText(host)), endsOwnMove(host, action)].filter(Boolean).join(' ');
   return (
     <ConfirmDialog
       open

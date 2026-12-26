@@ -97,12 +97,16 @@ func installSucceeded(h *v1alpha1.MeshiHost, id string) bool {
 }
 
 // decisionFound is decisionForInstall's decision, of the MeshiHostDisks
-// it read.
+// it read. That of the account's rule for new servers holds only where the
+// server waits in the rescue system as the install begins.
 func (r *HostReconciler) decisionFound(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, s *stepRun, now time.Time) (*diskUse, error) {
 	want, by := s.params()[v1alpha1.ParamDecision], s.op().RequestedBy
 	var kept *v1alpha1.DiskDecision
 	if d != nil {
 		kept = d.Spec.Decision
+	}
+	if hostdisks.Elsewhere(h, kept) && !hostdisks.Void(h, kept) && (want == "" || want == kept.Hash) {
+		return nil, errors.New(v1alpha1.RuleElsewhereText(h))
 	}
 	if want == "" {
 		v := hostdisks.Free(h, d, now)
@@ -173,6 +177,9 @@ func (r *HostReconciler) makeDecision(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHo
 // (hostdisks.Free).
 func useDecision(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, id string, now time.Time) (*diskUse, error) {
 	kept := d.Spec.Decision
+	if hostdisks.Void(h, kept) {
+		return nil, errors.New(v1alpha1.UndecidedText(h))
+	}
 	dec, err := hostdisks.ReadDecision(kept)
 	if err != nil {
 		return nil, fmt.Errorf("the decision about the disks of %s cannot be read: %w", v1alpha1.Title(h), err)
@@ -530,7 +537,7 @@ func takeDecision(ctx context.Context, s *stepRun) stepOutcome {
 	if err := r.writeWritten(ctx, d, s.id, rec); err != nil {
 		return stepFailed(err)
 	}
-	return stepNext(v1alpha1.StepRunInstaller).with(rec.String(), "the decision about the disks is the install's now")
+	return s.taken(rec)
 }
 
 // decisionTaken says whether take-decision went through: the decision is
@@ -549,7 +556,15 @@ func decisionTaken(ctx context.Context, s *stepRun) (stepOutcome, checkVerdict) 
 			return stepFailed(err), checkDone
 		}
 	}
-	return stepNext(v1alpha1.StepRunInstaller).with(rec.String(), "the decision about the disks is the install's now"), checkDone
+	return s.taken(rec), checkDone
+}
+
+// taken goes on to the installer with a decision that is this install's: what is on
+// the disks is that of no new server any more.
+func (s *stepRun) taken(rec *installRecord) stepOutcome {
+	out := stepNext(v1alpha1.StepRunInstaller).with(rec.String(), "the decision about the disks is the install's now")
+	out.mutate = func(h *v1alpha1.MeshiHost) { newNoMore(h, s.r.now()) }
+	return out
 }
 
 // writeWritten writes what the installer writes to, from ump's checkpoint,

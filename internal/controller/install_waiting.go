@@ -274,13 +274,22 @@ func (run *installRun) cameUp(ctx context.Context, look *waitingLook) (out stepO
 
 // beforeArm looks once more at a server that is still in a rescue system as far
 // as the host says, right before the provider is asked to arm a fresh one, and
-// again before the reset where meshi stopped in between.
+// again before the reset where meshi stopped in between. Where the server's own system
+// runs by then, the decision of the account's rule for new servers does not hold any
+// more (hostdisks.Elsewhere).
 func (run *installRun) beforeArm(ctx context.Context) (out stepOutcome, ends bool) {
 	if run.rec.Waited == nil || run.rec.ResetAt != nil || !v1alpha1.StillInRescue(run.s.host) {
 		return stepOutcome{}, false
 	}
 	look := run.s.r.lookWaiting(ctx, run.s.host, run.s.account)
 	look.close()
+	if run.rec.Rule && look.found == foundOther && !look.stranger() {
+		now := run.s.r.now()
+		if err := run.s.recordWith(ctx, run.rec.String(), "", func(h *v1alpha1.MeshiHost) { look.apply(h, now) }); err != nil {
+			return stepFailed(err), true
+		}
+		return stepFailed(errors.New(v1alpha1.RuleElsewhereText(run.s.host))), true
+	}
 	return run.cameUp(ctx, look)
 }
 

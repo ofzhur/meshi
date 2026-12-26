@@ -218,6 +218,9 @@ type Options struct {
 	// by itself; nil: a new one. The account's and the host's reconciler must
 	// share it.
 	returns *returnNotes
+	// newcomers is what this meshi has seen of the servers that came to its accounts;
+	// nil: a new one. The account's and the host's reconciler must share it.
+	newcomers *newcomers
 }
 
 // withDefaults fills in what is unset; the Cache from mgr when nil.
@@ -251,6 +254,9 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 	}
 	if o.returns == nil {
 		o.returns = &returnNotes{}
+	}
+	if o.newcomers == nil {
+		o.newcomers = &newcomers{}
 	}
 	if o.RescueVersion == "" {
 		o.RescueVersion = DefaultRescueVersion

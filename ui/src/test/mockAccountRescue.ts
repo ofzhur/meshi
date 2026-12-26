@@ -45,11 +45,13 @@ export function nextAcquisition(old: AccountAcquisition | null, input: Acquisiti
   const { rescue } = input;
   const required = rescue === null ? null : rescue?.required === undefined ? was.required : rescue.required;
   const trust = rescue === null ? false : (rescue?.trustFirstHostKey ?? was.trustFirstHostKey);
+  // As the API: it goes off with required, where the request does not name it.
+  const newServers = rescue?.newServers ?? (required === true && was.newServers);
   return {
     enabled: input.enabled,
     enabledSince: input.enabled && old?.enabled ? old.enabledSince : null,
     notAcquired: 0,
-    rescue: { ...was, required, answered: required !== null, trustFirstHostKey: trust },
+    rescue: { ...was, required, answered: required !== null, trustFirstHostKey: trust, newServers, newSince: newServers && was.newServers ? was.newSince : null, newProblem: newServers ? was.newProblem : '' },
   };
 }
 
@@ -81,6 +83,16 @@ export function requiredRefusal(before: Settings | null, after: Settings, asks: 
   const missing = lacks(after);
   if (!missing || (!asks && before && lacks(before) === missing)) return null;
   return apiError(422, 'invalid', `acquisition.rescue.required: ${missing}`);
+}
+
+/** As the API's checkNewServers: refuses an account whose new servers meshi would move by itself, and that has them wait nowhere, or by one who may not install. */
+export function newServersRefusal(before: Settings | null, after: Settings, mayInstall: () => Response | null): Response | null {
+  const takes = (a: Settings | null) => a?.acquisition?.rescue?.newServers === true;
+  if (!takes(after)) return null;
+  const denied = takes(before) ? null : mayInstall();
+  if (denied) return denied;
+  if (after.acquisition?.rescue?.required === true) return null;
+  return apiError(422, 'invalid', 'acquisition.rescue.newServers: needs acquisition.rescue.required: a new server is moved to wait in the rescue system');
 }
 
 /** As the API's checkOldKeyOpens: another key while servers wait in the rescue system needs force. */

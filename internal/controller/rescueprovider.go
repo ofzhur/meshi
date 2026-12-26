@@ -166,6 +166,21 @@ func (p *rescueProvider) PowerOff(ctx context.Context, m provider.Machine, hard 
 	return p.account.Do(ctx, func(ctx context.Context) error { return p.power.PowerOff(ctx, m, hard) })
 }
 
+// errNotNow is the error of AskOff for a request that did not go out.
+var errNotNow = errors.New("the request to shut down waited too long for its turn, and did not go out")
+
+// AskOff asks the server's system to shut down where may says that it still can as the
+// request has its turn: one that waits for a free slot of the account may wait for
+// minutes.
+func (p *rescueProvider) AskOff(ctx context.Context, m provider.Machine, may func() bool) error {
+	return p.account.Do(ctx, func(ctx context.Context) error {
+		if !may() {
+			return errNotNow
+		}
+		return p.power.PowerOff(ctx, m, false)
+	})
+}
+
 // Preflight says what of the provider's settings stands in the way of an
 // install (install.Warnings); nothing for a provider that does not say.
 func (p *rescueProvider) Preflight(ctx context.Context, m provider.Machine) ([]string, error) {

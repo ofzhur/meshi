@@ -68,7 +68,8 @@ test.describe('servers that really restart', () => {
     await signIn(page);
     const notice = page.getByTestId('not-ready');
     await expect(notice).toContainText(`2 hosts of ${RESCUE_ACCOUNT} are Pending: their servers do not wait in the rescue system.`);
-    await notice.getByRole('link').click();
+    // (other accounts have such hosts too)
+    await notice.getByRole('link', { name: `the hosts of ${RESCUE_ACCOUNT}` }).click();
     const both = page.getByRole('dialog', { name: 'Make 2 servers ready for an install?' });
     await expect(both.getByTestId('make-ready-server')).toHaveCount(2);
     await expect(both.getByTestId('make-ready-queue')).toContainText(/At most \d+ moves? an hour: /);

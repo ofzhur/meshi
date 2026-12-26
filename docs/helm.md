@@ -372,6 +372,13 @@ Things to know:
   the UI or the API does. Without the value the UI asks once what the account
   is to do; write `false` to answer it. The chart writes a `false` like a `true`, as
   for `registerKey` below.
+- **`acquisition.rescue.newServers: true`** has meshi restart the account's [new
+  servers](accounts.md#new-servers-by-themselves) into the rescue system by itself: those
+  that come later, take the account's key and hold nothing but a fresh system, which may be
+  erased then. It needs `required: true`, without which Kubernetes refuses the account; a
+  `required: false` in the values turns it off with it.
+  An account from values never has it unless it says so. The servers that the account has
+  as an upgrade sets it are not new, and none of them restarts.
 - **`acquisition.rescue.trustFirstHostKey: true`** is what an account of
   type `hetzner-cloud` needs to use the rescue system: for [acquiring a host
   through it](hosts.md#acquiring-through-the-rescue-system), leaving one

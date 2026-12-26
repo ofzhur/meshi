@@ -161,7 +161,7 @@ condition's reason says which case it is:
 | `RateLimited` | The ISP refused the listing for its rate limit. | [rate limits](#rate-limits) |
 | `ListFailed` | Any other failure of the listing: the network, the ISP's API. | [network](#network) |
 | `ProviderNotReady` | `Ready` is `False`; no listing was tried. | [Ready is False](#ready-is-false) |
-| `HostUpdateFailed` | The listing went through, but meshi could not create or update some hosts in Kubernetes. (A host deleted during the sync is not such a failure; the next sync creates it again.) | meshi's log; its RBAC ([security](security.md#kubernetes-rbac)). `meshihost ... still belongs to the account ... that was deleted`: you added an account again right after you deleted it, and Kubernetes has not removed its old hosts yet. Wait: the sync is tried again by itself |
+| `HostUpdateFailed` | The listing went through, but meshi could not create or update some hosts in Kubernetes. (A host deleted during the sync is not such a failure; the next sync creates it again.) | meshi's log; its RBAC ([security](security.md#kubernetes-rbac)). `meshihost ... still belongs to the account ... that was deleted`: you added an account again right after you deleted it, and Kubernetes has not removed its old hosts yet. Wait: the sync is tried again by itself. `the MeshiAccount CRD in the cluster ... is older than meshi and does not know status.acquisition.known`: the account has [`newServers`](accounts.md#new-servers-by-themselves), and meshi cannot keep the list of its servers. [Upgrade the CRDs](install.md#crds-and-new-fields), or turn that setting off. Until then no host of the account changes with a listing |
 
 #### The account is paused
 
@@ -368,6 +368,9 @@ message say what it waits for, or what went wrong
 | `Waiting`, `meshi logs in to it by itself, at most 2 hosts of the account at a time` | Nothing is in the way: the host is in the queue. Every sync asks for the next ones, and so does the end of each acquisition. | Wait. Ask for `acquire` to have the host at once. If no host of the account is `InProgress` for longer than a `syncInterval`: the account is paused, meshi's leader is not running, or the hosts of many accounts wait (the accounts take turns, and one fewer than `--max-concurrent-operations` run over all of them). |
 | `Waiting`, `this server was there before: look at it, then take it or leave it alone` | The server was there when the account's acquisition was turned on, which is when the account was added unless somebody turned it off. meshi logs in to such a server only when somebody asks for it ([servers that were there before](concepts.md#servers-that-were-there-before)). What stands behind a semicolon keeps the login from working. | Ask for `inspect`, look at what it found, then ask for `acquire`, or leave the server alone (`hold`). |
 | `Waiting`, `this server was there before, and has been looked at: take it or leave it alone` | Somebody has looked at it, and nobody has decided yet. | Ask for `acquire`, or leave the server alone (`hold`). |
+| `Waiting`, `a new server that meshi leaves to a person: ...; look at it, then take it or leave it alone` | The account has meshi take its [new servers](accounts.md#new-servers-by-themselves), this one came since, and it did not prove that it is new, or somebody has it. | See [below](#meshi-leaves-a-new-server-to-a-person). |
+| `Waiting`, `the server is off: meshi looks whether it is a new one once it is switched on at the ISP` | Such an account, and a server that came since and is off. meshi switches no new server on by itself. | Switch it on at the ISP. Switched on with meshi, it is yours, and meshi leaves it to you. |
+| `Waiting`, `no sync has said yet whether it is a new server` | Such an account, and a host that no sync has marked yet. | Wait for the next sync. |
 | `Waiting`, `no sync has gone through since the account's acquisition was turned on` | meshi does not know yet which servers were there before. | Wait for the sync. If it does not come: the account is paused, or its condition `Synced` says what failed. |
 | `Waiting`, `the account has no SSH settings: give it a key or a password, enter this server's own login, or accept the host` | meshi has nothing to log in with. | [Set up SSH inspection](accounts.md#ssh-inspection); or give the server [a login of its own](hosts.md#a-server-with-a-login-of-its-own); or [accept](hosts.md#accepting-a-host) the hosts, or turn the account's acquisition off. |
 | `Waiting`, `the host's login uses the account's key, and the account has none` | The server has a login of its own that takes the account's key, and somebody removed that key. | Give the account a key, or [set the login](hosts.md#a-server-with-a-login-of-its-own) again with a password or a private key. |
@@ -449,8 +452,10 @@ False NotThere: it restarted: its own system runs again
 | `InRescue` says | Cause | Fix |
 |---|---|---|
 | `NotThere`, `the last move to the rescue system did not go through: the host's history says why` | The last `acquire-rescue` failed, or somebody cancelled it: the server's old system did not shut down, for one. meshi did not leave the server in the rescue system. | Read the operation's message in `status.history`, or under **History** on the host's page. Put it right, as with a server that [does not shut down](hosts.md#when-the-server-does-not-shut-down), and make it ready again. On the hosts page the filter **Rescue system: the move there failed** finds all such hosts. |
-| `NotThere`, `nobody moved it to the rescue system yet` | The account got the setting after the host, or the server is new. meshi moves no server there by itself that nobody moved there before. | **Make ready for an install…** on the host's page, or for [many servers at once](hosts.md#many-servers-at-once). It restarts the server: what runs on it stops ([making servers ready](accounts.md#servers-that-wait-in-the-rescue-system)). |
+| `NotThere`, `nobody moved it to the rescue system yet` | The account got the setting after the host, or the server came later. meshi moves no server there by itself that nobody moved there before, but [new ones](accounts.md#new-servers-by-themselves) where the account says so. | **Make ready for an install…** on the host's page, or for [many servers at once](hosts.md#many-servers-at-once). It restarts the server: what runs on it stops ([making servers ready](accounts.md#servers-that-wait-in-the-rescue-system)). |
 | `Moving`, `it restarted, and its own system runs again: meshi moves it back, and the move waits for its turn`; later `... ran again: meshi moves it back to the rescue system` | A power cut, a reset at the ISP, or somebody restarted it. The rescue system is gone with that, and meshi [moves the server back](hosts.md#when-a-server-that-waits-restarts). | Nothing. If its old system is to run, **Leave alone…** while the move waits, or **Cancel…**. |
+| `NotThere`, `a new server: meshi moves it there by itself`; later `Moving`, `a new server: ...` | The account has meshi take its [new servers](accounts.md#new-servers-by-themselves), and this may be one. meshi logs in to it first. | Nothing. If you want the server yourself, **Leave alone…**, or **Cancel…** once the move is asked for. |
+| `NotThere`, `a new server that meshi left to a person: ...` | It did not prove that it is new, has more on its disks than a fresh system, or somebody has it: the message says which. | See [below](#meshi-leaves-a-new-server-to-a-person). |
 | `NotThere`, `it restarted: its own system runs again; meshi does not move it back: ...` | The same, and one of the [conditions](hosts.md#when-a-server-that-waits-restarts) does not hold: the message says which. | See [below](#meshi-does-not-move-a-server-back). |
 | `NotThere`, `it restarted: its own system runs again; meshi did not get it back into the rescue system: ...` | meshi tried once, and the move failed: the old system did not shut down, for one. It runs, and meshi does not try again. | Read the operation's message under **History**, put it right, and make the server ready again. |
 | `NotThere`, `it restarted: its own system runs again; somebody cancelled the move back that meshi had asked for` | Its old system runs, as somebody wanted. | **Make ready for an install…** once it is free again. |
@@ -508,6 +513,41 @@ back:` and one of these:
 
 To have meshi move no server back at all, [turn the setting
 off](accounts.md#servers-that-wait-in-the-rescue-system) for the account.
+
+<a id="meshi-leaves-a-new-server-to-a-person"></a>
+**meshi leaves a new server to a person.** The account has meshi [take its new servers by
+itself](accounts.md#new-servers-by-themselves), and this one waits for you all the same. meshi
+restarts a server by itself only where it is certain that nobody uses it, and does not come
+back to this one, also when the reason is over. Look at it, then take it with **Make ready
+for an install…** or leave it alone. The host's page, its history and the event
+`NewServerLeft` have the reason:
+
+| The reason | What it means |
+|---|---|
+| `it came before meshi had seen the same list of the account's servers for 10 minutes` | The setting was turned on, or the credentials changed, a short time before, or the account had no server until then. The card says from when on a server is a new one. |
+| `meshi had not listed the account since it started, or since the account was changed or paused, as it came`, or `meshi started anew, or the account was changed, since it came` | meshi was started again, or the account was paused or got other credentials, between the listing without the server and its move. What meshi saw itself is gone then. |
+| `the ISP's list of the servers was not complete as it came`, `30 servers came at once that meshi did not know, more than 25`, `meshi had not listed the account for more than 7 days as it came`, `the clock was set back since ...` | The listing does not say for certain that the server is new. Many servers at once may be another account's. |
+| `the account had more than 2000 servers, ...` | meshi keeps no longer list. No server of this account is a new one any more. |
+| `another account of this meshi has the same server` | It may be in use in the other one. |
+| `it had a host already as it came` | Somebody wrote its host before the sync, or the server was gone from the listing for a while. |
+| `it does not take the account's key`, `it did not let meshi in with the account's key alone`, `the account's key does not let meshi in as root`, `it has a login of its own` | It was not ordered with this key, or not for `root`. |
+| `its system was there before meshi listed the account without the server` | The files that a system makes at its first start are older than the server is in this account, or the server has run for longer: it was moved from another project, was rebuilt, or its image has the host keys baked in. At Hetzner Robot also a server that was installed before Robot listed it. |
+| `its clock is more than 10 minutes off`, `a file that its system made at its first start is from the future, by its own clock`, `its system has no SSH host keys in /etc/ssh`, `its system has no /etc/machine-id of its own`, `its system did not say how old it is`, and the like | meshi reads the age of the system from its files and its clock, and could not. An image of your own may be made otherwise. |
+| `its log has a login that meshi does not know as one of its own` | Somebody, or a program such as Ansible, has logged in over SSH. It may have been meshi itself: a login that broke off, one of another meshi, or one before you moved the server yourself. The system's journal has it: `journalctl -t sshd -t sshd-session | grep Accepted`. |
+| `its log does not say who has logged in to it since it was made`, `its log does not say who has logged in to it since it started` | The system keeps no journal, keeps it in memory and restarted since, or the journal does not have the logins over SSH. So it is with a system that keeps its journal in memory and that [an installer made](hosts.md#a-system-that-an-installer-made), as at Hetzner Robot, also at its first start. meshi cannot know then whether somebody uses the server. |
+| `a service answers on its TCP port 9090` | Cockpit, for one, which some images have: one can log in there, and meshi looks for logins over SSH and at the console only. Any other port but 22, 111 and 5355 counts as well, also a second one of the SSH service. Only in the rescue system that a server is handed over in does that one not count. |
+| `somebody has logged in to it`, `somebody has worked on it`, `it was ordered with a script of its own (cloud-init user data)`, `a service answers on its TCP port 443`, `ump installed its system` | Somebody uses the server, or is about to. |
+| `there is more on its disks than a fresh system`, `meshi cannot tell what is on its disks`, `a look found what a fresh system does not have: ...`, `its disks look empty although a system runs on it`, `it waits in the ISP's rescue system, and its disks are not empty` | Look at **Disks** on the host's page, and [decide](hosts.md#what-happens-to-a-servers-disks). |
+| `its hardware is not what the ISP names, or a disk fails` | See **Acquisition** on the host's page. |
+| `anna had left it alone`, `anna asked for reboot`, `anna decided about its disks`, `its host was in maintenance`, `somebody cancelled the move that meshi had asked for`, or another word for a person's doing | The server is that person's from then on. |
+| `its old system may have run again before anna moved it` | The server waited in the rescue system, restarted or went off, and a person moved it back before meshi did. meshi has not seen whether anybody used its old system meanwhile: decide about its disks. |
+| `the account did not have meshi take its new servers any more` | The setting was turned off meanwhile. |
+| `its move to the rescue system did not go through` | The fresh system did not shut down, or the ISP refused something: see the operation under **History**, and [an operation failed](#an-operation-failed). The account's next new server waits an hour. |
+| `it answered nothing for 2 hours after it had proved that it is new`, `meshi did not get it into the rescue system within a day` | The server is off or out of reach, many moves were before it, or its acquisition fails each time: **Acquisition** on the host's page has the server's own words. With `Your password has expired` it was ordered without a key: the ISP sent a password then that somebody has to change at the first login. |
+
+If every new server is left to you, look at the account's card: it says since when a server
+is a new one, or that the list of its servers is not closed yet. `status.acquisition.known`
+of the account [has that list](reference.md#knownservers).
 
 ### A host left in the rescue system
 
@@ -670,7 +710,9 @@ To keep a server that is in use away from provisioning, leave it alone
 instead ([held hosts](hosts.md#held-hosts-and-release)). That goes for a
 server that [was there
 before](concepts.md#servers-that-were-there-before) too: the new host has
-no mark, and meshi logs in to it by itself.
+no mark, and meshi logs in to it by itself. Only in an account that has meshi take its [new
+servers](accounts.md#new-servers-by-themselves) the new host says again that the server was
+there before.
 
 ### A price or date is not kept
 
@@ -784,6 +826,7 @@ are on.
 |---|---|---|
 | `409` `conflict`, `has an acquire-rescue request (...) that waits for its turn and has not started: withdraw it, then ask again` | A [move waits for its turn](hosts.md#one-move-after-another), and the host takes no other request meanwhile. | [Withdraw it](hosts.md#cancelling-an-operation), which leaves the server as it is, and ask again. |
 | `409` `conflict`, `... restarted while it waited in the rescue system, and meshi moves it back there: cancel that, or wait for it` | meshi asked for a [move back](hosts.md#when-a-server-that-waits-restarts), and the request is one that does not take its place, as an `inspect`. | Wait some minutes, or [cancel the move](hosts.md#cancelling-an-operation): the server runs its old system then. |
+| `409` `conflict`, `... is a new server, and meshi moves it to the rescue system by itself: cancel that, or wait for it` | The same with the move of a [new server](hosts.md#a-new-server-that-meshi-moves-there-by-itself). | The same. Once you cancel it, the server is yours to decide about. |
 | `409` `conflict`, an operation is not done yet | The host has an operation request that is not done (its `meshi.zhurko.de/operation` annotation is there), running or waiting. | Wait until the annotation is gone; `status.lastOperation` then shows the outcome. |
 | `409` `conflict`, the host is claimed | A power operation on a host a cluster machine holds. | Make sure you mean it, then send `"force": true`. |
 | `409` `conflict` for `hold` or `release`, `an operation is under way on ...: cancel it or wait for it` | Another operation of the host is asked for, waits or runs; the message names it and who asked for it. | Wait for it, or cancel it. |
@@ -795,7 +838,9 @@ are on.
 | `409` `conflict` on a change of an account's SSH key, `has acquire-rescue under way on <host>; wait for it or cancel it`, or `has install under way` | The rescue system of that host is armed with the key, or an install is to do that; an install also gives its public half to the new system. A move that waits for its turn does not cause this. | Wait for the operation, or cancel it and wait for its cleanup; then change the key. |
 | `409` `conflict` on a change of an account's SSH key, `... wait in the rescue system (...), and they go on letting the old key in as root until they restart: send force: true to change the key all the same` | Servers of the account are in a rescue system that was started with the key that is to go. | Change it all the same (the UI sends `force` when you confirm), then restart or move the servers that the account's card names: only that ends the old key's way in ([another key while servers wait](accounts.md#another-key-while-servers-wait)). |
 | `422` `invalid`, `acquisition.rescue.required: ...` | An account is to want its servers in the rescue system, or does, and lacks what that needs, or would after the change: acquisition, the SSH key, on Hetzner Cloud the trust in the first host key. The message says what. | Send what is missing in the same request, or turn the setting off first ([what it needs](accounts.md#servers-that-wait-in-the-rescue-system)). |
-| `500` `internal`, `the MeshiAccount CRD in the cluster (...) is older than meshi and does not know spec.acquisition.rescue; ...` | Helm does not upgrade CRDs. The cluster would drop the setting without a word, so meshi refuses it. | [Upgrade meshi's CRDs](install.md#crds-and-new-fields), then try again; or leave `acquisition.rescue` out. |
+| `403` `forbidden` on a change of an account, with `hosts.install` | `acquisition.rescue.newServers` is to be turned on, and that says of disks that nobody has seen that they may be erased. | Ask somebody who may install in the namespace, or leave it out. |
+| `422` `invalid`, `acquisition.rescue.newServers: needs acquisition.rescue.required: ...` | [New servers](accounts.md#new-servers-by-themselves) are moved to wait in the rescue system, and the account does not want its servers there. | Send `required: true` too. |
+| `500` `internal`, `the MeshiAccount CRD in the cluster (...) is older than meshi and does not know spec.acquisition.rescue; ...`, or `... spec.acquisition.rescue.newServers; ...` | Helm does not upgrade CRDs. The cluster would drop the setting without a word, so meshi refuses it. | [Upgrade meshi's CRDs](install.md#crds-and-new-fields), then try again; or leave `acquisition.rescue` out. |
 | `409` `conflict`, the account is paused | Paused accounts start no operations but `hold` and `release`. | Resume the account. |
 | `409` `conflict`, the host is archived | Archived hosts start no operations. | Restore the host first. |
 | `409` `conflict`, `is cleaning up after <action>; wait for it` | The host runs the cleanup of an operation of several steps that was cancelled (its request is gone). It takes no other request, and is not archived, until the cleanup ended. While one that failed or ran out of time cleans up, its request is still there, and the refusal is the one for a request that is not done yet. | Wait; `lastOperation` shows the cleanup's step and progress. |
@@ -858,7 +903,10 @@ $ kubectl -n default get mhost robot-main-2345678 \
   ([how many](accounts.md#how-many-moves-an-hour)): the moves that wait
   go by it within a minute. Where they leave room for none, no move starts
   before that: `no move starts, as Robot allows 200 requests an hour and
-  listing 48 servers takes 196 of them; set a longer syncInterval`.
+  listing 48 servers takes 196 of them; set a longer syncInterval`. A move of a [new
+  server](hosts.md#a-new-server-that-meshi-moves-there-by-itself) that meshi asked for waits
+  behind all others, and for an hour after one that failed: `the last move of a new server
+  did not go through, and meshi moves the next one at 14:05 UTC at the earliest`.
 - **A cleanup runs:** after an operation of several steps that was
   cancelled or failed, a request written with kubectl waits in the
   annotation until the cleanup ended; `lastOperation` shows the cleanup
@@ -871,7 +919,7 @@ To withdraw a request that has not run yet, see
 [hosts](hosts.md#cancelling-an-operation). For moves that wait for their turn,
 select the hosts on the hosts page and press **Withdraw moves…**. A server that
 meshi was to [move back after a restart](hosts.md#when-a-server-that-waits-restarts)
-runs its old system then.
+runs its old system then, and a new one its fresh system.
 
 ### An operation failed
 
@@ -1036,6 +1084,7 @@ starts none there.
 |---|---|---|
 | `Nothing was written and ax41-05 was not restarted. Since anna decided: ...` | The look before the restart found something the decision does not cover. | Look at the server, [decide again](hosts.md#what-happens-to-a-servers-disks) (**Look at it and decide again** in the UI), and ask again. |
 | `Nothing was written. ax41-05 starts its old system again. Since anna decided: ...` | The look in ump's rescue system found something the decision does not cover: something new, a disk replaced, another machine, or a disk layout of the profile that does not fit the disks. Of a server that was off the message says that it is switched off again; where the data is to stay, `... was off before, and is switched off again unless its system runs by then`, and its end says so [where it stays on](#the-server-did-not-shut-down). | As above. A layout that does not fit needs another profile. |
+| `only the account's rule for new servers decided about ..., and that holds for an install only while the server waits in the rescue system: decide about its disks` | The server is not in the rescue system yet, or not any more: somebody may use its own system. The rule says nothing of that. | Look at the disks and [decide](hosts.md#what-happens-to-a-servers-disks) yourself, then ask again; or wait until meshi has moved it there. |
 | `Nothing was written and ax41-05 was not restarted. It is not in the rescue system any more: it runs a system that meshi did not see before. Look at it, then install again` | The server waited in the rescue system, and answers with a host key that meshi does not know: somebody started another system, or another machine has the address. meshi restarts nothing that somebody may use. | Look at its console at the ISP. When you ask again, the install restarts the server into the rescue system, as on any other server. |
 | `Nothing was written and ax41-05 was not restarted. The rescue system does not answer: a system runs there that takes no SSH connection, and nobody knows which. Look at it, then install again` | For 2 minutes the server refused the connections to its SSH port, or took them and showed no host key. So it is on, and what runs there is very likely not the rescue system: somebody may have started another one, whose SSH is off or on another port. | The same. |
 | `meshi could not look at the server in the rescue system that it waits in: ...; the server was not restarted` | For 2 minutes meshi had no network, or could not read the account's key. The server waits on. | Mend what the message says, then ask again. |

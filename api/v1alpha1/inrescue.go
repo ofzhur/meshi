@@ -12,6 +12,8 @@ import (
 )
 
 // RescueSpec says what the ISP's rescue system is to an account's hosts.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.newServers) || !self.newServers || (has(self.required) && self.required)",message="rescue.newServers needs rescue.required: a new server is moved to wait in the rescue system"
 type RescueSpec struct {
 	// Required has a host of the account be Available only while its server
 	// waits in the ISP's rescue system, ready for an install: its InRescue
@@ -22,6 +24,16 @@ type RescueSpec struct {
 	// it means without it. Absent: nobody answered yet, which is as false.
 	// +optional
 	Required *bool `json:"required,omitempty"`
+
+	// NewServers has meshi move a new server into the ISP's rescue system by
+	// itself, where it waits, ready for an install: it restarts one that takes
+	// the account's key and has nothing but a fresh system on its disks. That
+	// system may be erased then. A server counts as new only where meshi saw the
+	// account without it and it proves its age itself; any other waits for a
+	// person, and so does one with data. Turning it on or off restarts nothing:
+	// the servers that are there as it is turned on are none of the new ones.
+	// +optional
+	NewServers bool `json:"newServers,omitempty"`
 
 	// TrustFirstHostKey lets meshi trust the first host key that a rescue
 	// system shows which meshi started itself, where the ISP does not report
@@ -64,6 +76,10 @@ const (
 	rescueAsked     = "a move to the rescue system is asked for, and waits for its turn"
 	rescueReturns   = "it restarted, and its own system ran again: meshi moves it back to the rescue system"
 	rescueBack      = "it restarted, and its own system runs again: meshi moves it back, and the move waits for its turn"
+	rescueNew       = "a new server: meshi moves it there by itself"
+	rescueNewAsked  = "a new server: meshi moves it there by itself, and the move waits for its turn"
+	rescueNewMoves  = "a new server: meshi restarts it into the rescue system"
+	rescueNewLeft   = "a new server that meshi left to a person: "
 	rescueNobody    = "nobody moved it to the rescue system yet"
 	rescueFailed    = "the last move to the rescue system did not go through: the host's history says why"
 	rescueNoAddress = "it has no IPv4 address, so it cannot wait in the rescue system: leave it alone, or do not require the rescue system of the account's servers (acquisition.rescue.required)"
@@ -130,12 +146,16 @@ func RescueState(h *MeshiHost) (state, why string) {
 	switch {
 	case MovesToRescue(h) && Returns(h):
 		return InRescueMoving, rescueReturns
+	case MovesToRescue(h) && TakesNew(h):
+		return InRescueMoving, rescueNewMoves
 	case MovesToRescue(h):
 		return InRescueMoving, rescueMoves
 	case waits:
 		return InRescueReady, w.Message
-	case ReturnAsked(h):
+	case Returns(h):
 		return InRescueMoving, rescueBack
+	case TakesNew(h):
+		return InRescueMoving, rescueNewAsked
 	case asksForRescue(h):
 		return InRescueMoving, rescueAsked
 	case w != nil && string(w.State) == InRescueNoAnswer:
@@ -146,6 +166,10 @@ func RescueState(h *MeshiHost) (state, why string) {
 		return InRescueNotThere, w.Message
 	case lastMoveFailed(h):
 		return InRescueNotThere, rescueFailed
+	case CameNew(h):
+		return InRescueNotThere, rescueNew
+	case ArrivalLeft(h) != "":
+		return InRescueNotThere, rescueNewLeft + ArrivalLeft(h)
 	}
 	return InRescueNotThere, rescueNobody
 }
@@ -209,7 +233,7 @@ func installableFrom(h *MeshiHost, c *metav1.Condition) bool {
 		return false
 	}
 	switch d.Reason {
-	case DisksFreeBlank, DisksFreeFreed, DisksFreeDecided:
+	case DisksFreeBlank, DisksFreeFreed, DisksFreePolicy, DisksFreeDecided:
 		return true
 	case DisksFreeKeepsData:
 		return h.Status.Disks == nil || h.Status.Disks.Way != DisksWayKeep || KeepsThere(h)

@@ -36,9 +36,10 @@ import (
 // (writeWaiting), on the copy of the host that the request is written to
 // (askReturn), on the copy that the move's start is written to (startSteps),
 // and with each record of the move until the server was asked to shut down
-// (returnGuard). Right before that, and before a reset, the server has to show
+// (ownGuard). Right before that, and before a reset, the server has to show
 // a host key of the very system that was shut down for the rescue system
-// (returnsTo).
+// (runsTheSame). The moves of new servers, which nobody asks for either, go the
+// same way (ownMoveStays, new_servers.go).
 
 const (
 	returnWithin = v1alpha1.ReturnSeen
@@ -81,6 +82,9 @@ type returnNote struct {
 	goneAt  time.Time
 	// asked is the ID of the move back that this meshi asked for since.
 	asked string
+	// logins is status.waiting.ownLogins with those of meshi's since, of a new server
+	// that restarted.
+	logins string
 	// began are the moves back that this meshi began, which status.waiting.returns
 	// has too: these go by the time that passed, whatever the clock is set to.
 	began []time.Time
@@ -178,6 +182,26 @@ func (c *returnNotes) asks(key types.NamespacedName, id string) {
 	}
 }
 
+// ownLogins stands for the logins that the log of a new server's old system has, as far
+// as meshi knows them as its own; "" where it knows none.
+func (c *returnNotes) ownLogins(h *v1alpha1.MeshiHost) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if n := c.of[client.ObjectKeyFromObject(h)]; n != nil && n.logins != "" {
+		return n.logins
+	}
+	return h.Status.Waiting.OwnLogins
+}
+
+// loggedIn notes them after another login of meshi's.
+func (c *returnNotes) loggedIn(key types.NamespacedName, logins string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if n := c.of[key]; n != nil {
+		n.logins = logins
+	}
+}
+
 // begins notes that a move back began.
 func (c *returnNotes) begins(key types.NamespacedName, now time.Time) {
 	c.mu.Lock()
@@ -233,6 +257,24 @@ func notMeshis(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 		return why
 	}
 	return hostForbids(h)
+}
+
+// ownMoveStays says why meshi does not make a move that nobody asked for, or not any
+// more: the one that is for reason (v1alpha1.ReasonRestarted, ReasonNewServer) of a
+// host as it is now, with its account; "" where it does. id is that of the move that
+// is asked for, or runs, and "" before there is one. All that starts such a move, or
+// goes on with one, asks here.
+func (r *HostReconciler) ownMoveStays(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, reason, id string, now time.Time) string {
+	if why := notMeshis(h, acct); why != "" {
+		return why
+	}
+	if why := v1alpha1.RescueProblem(h, acct); why != "" {
+		return why
+	}
+	if reason == v1alpha1.ReasonNewServer {
+		return r.newStays(h, acct, id, now)
+	}
+	return r.returnStays(h, id, now)
 }
 
 func accountForbids(acct *v1alpha1.MeshiAccount) string {
@@ -307,15 +349,15 @@ func (r *HostReconciler) longAgo(h *v1alpha1.MeshiHost, id string, now time.Time
 }
 
 // notBack says why meshi does not move a server back whose old system runs again;
-// "" where it does. id is that of the move that is asked for, and "" before there
-// is one. That the old system runs is the look's to say (waitingLook.old).
+// "" where it does (ownMoveStays). That the old system runs is the look's to say
+// (waitingLook.old).
 func (r *HostReconciler) notBack(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, id string, now time.Time) string {
-	if why := notMeshis(h, acct); why != "" {
-		return why
-	}
-	if why := v1alpha1.RescueProblem(h, acct); why != "" {
-		return why
-	}
+	return r.ownMoveStays(h, acct, v1alpha1.ReasonRestarted, id, now)
+}
+
+// returnStays is what ownMoveStays says of a move back, besides what holds for each
+// move of meshi's own.
+func (r *HostReconciler) returnStays(h *v1alpha1.MeshiHost, id string, now time.Time) string {
 	if why := r.longAgo(h, id, now); why != "" {
 		return why
 	}
@@ -411,7 +453,7 @@ func staysOut(h *v1alpha1.MeshiHost, what string) {
 // that the server runs its old system still, and nothing else. nil: it does. Any
 // other ends the move, before anything was touched; one that answers nothing now
 // is looked at again, for as long as it may be moved at all (longAgo).
-func (r *HostReconciler) beginReturn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) *outcome {
+func (r *HostReconciler) beginReturn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) *outcome {
 	switch twin, err := r.twin(ctx, h, acct); {
 	case err != nil:
 		return &outcome{message: "whether another account has the server too could not be read: " + oneLine(err.Error()), wait: returnLook}
@@ -423,6 +465,9 @@ func (r *HostReconciler) beginReturn(ctx context.Context, h *v1alpha1.MeshiHost,
 	now := r.now()
 	switch look.found {
 	case foundOther:
+		if look.old && v1alpha1.CameNew(h) {
+			return r.beginNewAgain(ctx, h, acct, opReq)
+		}
 		if look.old {
 			return nil
 		}
@@ -437,12 +482,56 @@ func (r *HostReconciler) beginReturn(ctx context.Context, h *v1alpha1.MeshiHost,
 	return &outcome{err: errors.New("it does not run its own system any more"), mutate: func(h *v1alpha1.MeshiHost) { look.apply(h, now) }}
 }
 
-// putsOff ends a move back that does not begin now, as out says (beginReturn), or has
-// it look at its server again, without a turn until that answers.
+// beginNewAgain is beginReturn for a new server, whose disks the account's rule still
+// lets be erased: that holds only as long as nobody uses its old system, which has to
+// prove that as it did before the first move (proves). One that does not is a person's.
+func (r *HostReconciler) beginNewAgain(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) *outcome {
+	out, in := r.proves(ctx, h, acct, opReq.ID, h.Status.Waiting.OwnKeys)
+	if out == nil {
+		out = r.keepProof(ctx, h, in)
+	}
+	if out == nil {
+		return nil
+	}
+	if out.err == nil {
+		out.mutate = nil
+		return out
+	}
+	found, why, now := out.mutate, out.err.Error(), r.now()
+	out.mutate = func(h *v1alpha1.MeshiHost) {
+		if found != nil {
+			found(h)
+		}
+		leaveNew(h, why, now)
+	}
+	return out
+}
+
+// begin makes sure, right before a move of meshi's own that has its turn starts, that
+// the server is still as it was as meshi asked for the move: beginReturn, or
+// beginNew.
+func (r *HostReconciler) begin(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) *outcome {
+	if opReq.Reason == v1alpha1.ReasonNewServer {
+		return r.beginNew(ctx, h, acct, opReq)
+	}
+	return r.beginReturn(ctx, h, acct, opReq)
+}
+
+// ownDecision says why the decision about a server's disks keeps meshi from a move of
+// its own, by that decision itself: kept, or ruleHolds.
+func (r *HostReconciler) ownDecision(ctx context.Context, h *v1alpha1.MeshiHost, reason string) (string, error) {
+	if reason == v1alpha1.ReasonNewServer {
+		return r.ruleHolds(ctx, h)
+	}
+	return r.kept(ctx, h)
+}
+
+// putsOff ends a move of meshi's own that does not begin now, as out says (begin), or
+// has it look at its server again, without a turn until that answers.
 func (r *HostReconciler) putsOff(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest, out outcome) (ctrl.Result, error) {
 	if out.err != nil {
 		r.Options.moves.answers(opReq.ID)
-		return r.endReturn(ctx, h, value, opReq, out)
+		return r.endOwn(ctx, h, value, opReq, out)
 	}
 	r.Options.moves.putOff(opReq.ID, r.now())
 	return r.wait(ctx, h, opReq, out)
@@ -475,10 +564,20 @@ func (r *HostReconciler) twin(ctx context.Context, h *v1alpha1.MeshiHost, acct *
 	return nil, nil
 }
 
-// endReturn ends a move back that did not begin: out says why. Nothing was sent to
-// the ISP.
-func (r *HostReconciler) endReturn(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest, out outcome) (ctrl.Result, error) {
+// endOwn ends a move of meshi's own that did not begin: out says why. Nothing was sent
+// to the ISP.
+func (r *HostReconciler) endOwn(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest, out outcome) (ctrl.Result, error) {
 	why, before := out.err.Error(), out.mutate
+	if opReq.Reason == v1alpha1.ReasonNewServer {
+		out.err = errors.New("meshi does not move " + v1alpha1.Title(h) + " by itself: " + why)
+		out.mutate = func(h *v1alpha1.MeshiHost) {
+			if before != nil {
+				before(h)
+			}
+			leaveNew(h, why, r.now())
+		}
+		return r.finish(ctx, h, value, opReq, nil, out)
+	}
 	r.Options.returns.forget(client.ObjectKeyFromObject(h), "its last move back did not begin", r.now())
 	out.err = errors.New("meshi does not move " + v1alpha1.Title(h) + " back: " + why)
 	out.mutate = func(h *v1alpha1.MeshiHost) {
@@ -492,30 +591,38 @@ func (r *HostReconciler) endReturn(ctx context.Context, h *v1alpha1.MeshiHost, v
 	return r.finish(ctx, h, value, opReq, nil, out)
 }
 
-// returnGuard refuses the records of a move back, on the copy of the host that
+// ownGuard refuses the records of a move of meshi's own, on the copy of the host that
 // they are written to, once it is not meshi's to make any more: until the server
-// was asked to shut down that is whatever keeps meshi from such a move; from then
-// on, until the server starts into the rescue system, that somebody took it out of
-// meshi's hands. The operation ends then, and its cleanup starts the server's own
-// system again where that went down.
-func (r *HostReconciler) returnGuard(ctx context.Context, id string) func(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) error {
+// was asked to shut down that is whatever keeps meshi from such a move
+// (ownMoveStays); from then on, until the server starts into the rescue system, that
+// somebody took it out of meshi's hands. The operation ends then, and its cleanup
+// starts the server's own system again where that went down.
+func (r *HostReconciler) ownGuard(ctx context.Context, reason, id string) func(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) error {
 	return func(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) error {
 		cp, err := readRescueAcquisition(h.Status.LastOperation.Checkpoint)
 		if err != nil || cp.ResetAt != nil {
 			return err
 		}
-		now := r.now()
+		now, what := r.now(), "the move back of "+v1alpha1.Title(h)
 		why := notMeshis(h, acct)
-		if why == "" && !cp.pressed() {
+		if reason == v1alpha1.ReasonNewServer {
+			what = "moving " + v1alpha1.Title(h) + " by itself"
+			if why == "" && !v1alpha1.AsksForNewServers(acct) {
+				why = leftOffAgain
+			}
+			if why == "" && !cp.pressed() {
+				why = r.newStays(h, acct, id, now)
+			}
+		} else if why == "" && !cp.pressed() {
 			why = r.longAgo(h, id, now)
 		}
 		if why == "" {
-			if why, err = r.kept(ctx, h); err != nil {
+			if why, err = r.ownDecision(ctx, h, reason); err != nil {
 				return err
 			}
 		}
 		if why != "" {
-			return &endMessage{text: "meshi stopped the move back of " + v1alpha1.Title(h) + ": " + why}
+			return &endMessage{text: "meshi stopped " + what + ": " + why}
 		}
 		return nil
 	}
@@ -524,21 +631,24 @@ func (r *HostReconciler) returnGuard(ctx context.Context, id string) func(h *v1a
 // returns says whether the operation is a move back, which nobody asked for.
 func (t *rescueTrip) returns() bool {
 	op := t.s.op()
-	return op != nil && v1alpha1.IsReturn(op.Action, op.RequestedBy)
+	return op != nil && v1alpha1.IsReturn(op.Action, op.RequestedBy, op.Reason)
 }
 
-// isOffText is why a move back does not start a server that is off.
+// isOffText is why a move of meshi's own does not start a server that is off.
 func (t *rescueTrip) isOffText() error {
 	return &endMessage{text: v1alpha1.Title(t.s.host) + " is off, and meshi starts no server by itself that somebody may have switched off"}
 }
 
-// returnsTo makes sure, right before a move back asks the server's system to shut
-// down, or resets the server, that this is the very system that was shut down for
-// the rescue system: keys and runs are what lookRunning found. nil for any other
-// operation.
-func (t *rescueTrip) returnsTo(keys []string, runs runningSystem) error {
-	if !t.returns() {
+// runsTheSame makes sure, right before a move of meshi's own asks the server's system
+// to shut down, or a move back resets the server, that this is the very system that
+// was shut down for the rescue system, or that proved that the server is new
+// (stillNew): keys and runs are what lookRunning found. nil for any other operation.
+func (t *rescueTrip) runsTheSame(keys []string, runs runningSystem) error {
+	switch {
+	case !t.own():
 		return nil
+	case t.takesNew():
+		return t.stillNew(keys, runs)
 	}
 	if old := t.rec.before(); old != nil && runs == runsSystem && slices.ContainsFunc(keys, func(fp string) bool { return slices.Contains(old.OwnKeys, fp) }) {
 		return nil
@@ -550,14 +660,14 @@ func (t *rescueTrip) returnsTo(keys []string, runs runningSystem) error {
 	return &endMessage{text: v1alpha1.Title(t.s.host) + " " + what + ", and meshi moves back no other: it runs on"}
 }
 
-// mayCutOld says whether a move back may ask the server once more to shut down, or
-// reset it: it still shows its old system, and this meshi saw it wait (longAgo).
-// Always for any other operation.
+// mayCutOld says whether a move of meshi's own may ask the server once more to shut
+// down, or a move back reset it: it still shows its old system (runsTheSame), and this
+// meshi saw it wait (longAgo). Always for any other operation.
 func (t *rescueTrip) mayCutOld(ctx context.Context) error {
-	if !t.returns() {
+	if !t.own() {
 		return nil
 	}
-	if err := t.returnsTo(t.lookRunning(ctx)); err != nil {
+	if err := t.runsTheSame(t.lookRunning(ctx)); err != nil || t.takesNew() {
 		return err
 	}
 	if why := t.s.r.longAgo(t.s.host, t.s.id, t.s.r.now()); why != "" {
@@ -566,19 +676,19 @@ func (t *rescueTrip) mayCutOld(ctx context.Context) error {
 	return nil
 }
 
-// somebodysRescue says of a move back whose server runs a rescue system that shows
+// somebodysRescue says of a move of meshi's own whose server runs a rescue system that shows
 // this key whether that may be another one than the one that the move armed, or
 // started, at at: the provider reported another host key, or none, and it is long
 // ago. Whoever started that one uses it.
 func (t *rescueTrip) somebodysRescue(key ssh.PublicKey, at *metav1.Time) bool {
-	return t.returns() && !t.reported(key) && passed(at, returnWithin, t.s.r.now())
+	return t.own() && !t.reported(key) && passed(at, returnWithin, t.s.r.now())
 }
 
 // returnEnded writes what became of a server whose move back did not go through,
 // where its old system runs on, or again. NotThere is the end of it for meshi: a
 // person decides.
 func returnEnded(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus) {
-	if !v1alpha1.IsReturn(op.Action, op.RequestedBy) || op.State != v1alpha1.OperationFailed {
+	if !v1alpha1.IsReturn(op.Action, op.RequestedBy, op.Reason) || op.State != v1alpha1.OperationFailed {
 		return
 	}
 	what := backFailedText
@@ -594,7 +704,7 @@ func returnEnded(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus) {
 // promise until then that meshi may move it back.
 func (r *HostReconciler) returnTaken(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, op *v1alpha1.OperationStatus, now time.Time) {
 	info, _ := lookupAction(op.Action)
-	if v1alpha1.IsReturn(op.Action, op.RequestedBy) || !takesServer(info, op.Action) || acct == nil || !v1alpha1.RescueRequired(acct) || !ownRunsAgain(h.Status.Waiting) {
+	if v1alpha1.IsOwnMove(op.Action, op.RequestedBy) || !takesServer(info, op.Action) || acct == nil || !v1alpha1.RescueRequired(acct) || !ownRunsAgain(h.Status.Waiting) {
 		return
 	}
 	if why := r.notBack(h, acct, "", now); why != "" {

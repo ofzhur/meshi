@@ -302,6 +302,9 @@ type rescueTrip struct {
 	offDisk bool
 	noKey   bool
 	at      sight
+	// proven is when a new server that meshi moves by itself proved last, in this run
+	// of the step, that nobody uses it (provesStill); zero for any other server.
+	proven time.Time
 }
 
 // keptDisks is what the way back needs to know where data on the server's

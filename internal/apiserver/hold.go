@@ -35,7 +35,7 @@ func (s *Server) checkHostOnlyAction(h *v1alpha1.MeshiHost, action string) error
 
 // underWay names the operation that is requested of a host, waits, runs
 // or cleans up, and who asked for it: "hold, asked for by bob"; "" for
-// none, and for a move back that meshi asked for by itself and that has not
+// none, and for a move that meshi asked for by itself and that has not
 // started: that one stands in nobody's way.
 func underWay(h *v1alpha1.MeshiHost) string {
 	if v1alpha1.StepsActive(h) {
@@ -43,7 +43,7 @@ func underWay(h *v1alpha1.MeshiHost) string {
 		return op.Action + ", asked for by " + v1alpha1.PersonText(op.RequestedBy)
 	}
 	v, ok := openRequest(h)
-	if !ok || v1alpha1.ReturnAsked(h) {
+	if !ok || v1alpha1.OwnMoveAsked(h) {
 		return ""
 	}
 	req, err := v1alpha1.ParseOperationRequest(v)

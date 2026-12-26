@@ -619,7 +619,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	if err := p.err(); err != nil {
 		return err
 	}
-	if err := checkNewRequired(&in); err != nil {
+	if err := s.checkNewRequired(r, &in); err != nil {
 		return err
 	}
 	if in.ExistingSecret != "" {
@@ -729,10 +729,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 		},
 	}
 	if acquisition != nil && !in.Acquisition.Value.answers() {
-		if asked, trusts := requiredByDefault(rescueForNewAccounts, acct), acquisition.Rescue; asked != nil {
-			asked.TrustFirstHostKey = trusts != nil && trusts.TrustFirstHostKey
-			acquisition.Rescue = asked
-		}
+		answersRequired(acct)
 	}
 	setAuditDetails(w, map[string]string{"acquisition": onOff(acquisition != nil && acquisition.Enabled)})
 	setAuditDetails(w, rescueAudit(nil, acct))
@@ -749,7 +746,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 		case apierrors.IsAlreadyExists(err):
 			return errConflict("%s already exists", accountRef(in.Namespace, in.Name))
 		case unknownRescueSetting(err):
-			return errNoRescueSetting()
+			return errNoRescueSetting(err)
 		case registersKey(inspection) && unknownFields(err):
 			return errNoRegisterKey()
 		}
@@ -1057,6 +1054,9 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 	if err := checkRequired(acct, after, asks); err != nil {
 		return err
 	}
+	if err := s.checkNewServers(r, acct, after); err != nil {
+		return err
+	}
 	if in.Inspection.Set && (key != nil || newKey != oldKey) {
 		var next string
 		if inspectionKeyRef(after) != "" {
@@ -1151,6 +1151,9 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 		now := a.DeepCopy()
 		settings(now)
 		if lacks = checkRequired(a, now, asks); lacks != nil {
+			return
+		}
+		if lacks = s.checkNewServers(r, a, now); lacks != nil {
 			return
 		}
 		if in.Acquisition.Set {

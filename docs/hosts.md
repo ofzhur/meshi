@@ -733,8 +733,8 @@ To annotate hosts you need `patch` on `meshihosts` in their namespace;
 | `id`, `action` | the request's |
 | `state` | `Pending`, `Running`, `Succeeded` or `Failed` |
 | `message` | what happened; the error when it failed |
-| `requestedBy`, `requestedAt` | the request's; `requestedBy` is `meshi` for what meshi asked for by itself: an acquisition or an inspection, and a [move back](#when-a-server-that-waits-restarts) |
-| `reason` | why meshi asked for it by itself: `restarted`, for a move back; else absent |
+| `requestedBy`, `requestedAt` | the request's; `requestedBy` is `meshi` for what meshi asked for by itself: an acquisition or an inspection, a [move back](#when-a-server-that-waits-restarts) and the move of a [new server](#a-new-server-that-meshi-moves-there-by-itself) |
+| `reason` | why meshi asked for a move by itself: `restarted` for a move back, `new server` for that of a new one; else absent |
 | `startedAt`, `finishedAt` | when it ran |
 | `step` | for an operation of several steps: the step under way, forward or of its cleanup; the one it ended at afterwards |
 | `progress` | for an operation of several steps, while it runs: its last progress line, such as how far a copy got, or why a step waits |
@@ -797,7 +797,9 @@ out of its account's listing gets a `NotListed` warning, unless it is
 person archived or restored the host (the note says who and why, or
 the phase after). `InRescue` and `LeftRescue` say that a server [waits in
 the rescue system](#a-server-that-waits-in-the-rescue-system), or left
-it; a warning where nobody asked for that. The host controller reports as
+it; a warning where nobody asked for that. `NewServer` says that a server came that
+meshi [moves there by itself](#a-new-server-that-meshi-moves-there-by-itself), and
+`NewServerLeft` why it leaves one to a person. The host controller reports as
 `meshi.zhurko.de/host-controller`, the sync worker as
 `meshi.zhurko.de/sync-worker`.
 
@@ -1329,7 +1331,9 @@ does not, is in [security](security.md#a-login-of-the-servers-own).
 Each `inspect`, `acquire` and `acquire-rescue` also looks at what is on
 the server's disks. Looking writes nothing on them, and what it finds
 decides nothing by itself: a person [decides what happens to
-them](#what-happens-to-a-servers-disks). Until then a host that an
+them](#what-happens-to-a-servers-disks), or for a [new
+server](#a-new-server-that-meshi-moves-there-by-itself) the rule that a person set for its
+account. Until then a host that an
 acquisition made ready since meshi has decisions is `Pending`; the
 others keep their phase, unless somebody decides to [keep their
 data](#keeping-the-data).
@@ -1444,7 +1448,9 @@ that fails first leaves it as not looked at.
 
 ## What happens to a server's disks
 
-A server with anything on its disks waits for a person. The person sees
+A server with anything on its disks waits for a person. (Of a [new
+server](#a-new-server-that-meshi-moves-there-by-itself) with nothing but a fresh system
+meshi decides by its account's rule, where somebody turned that on.) The person sees
 what is there and chooses what may happen to it; the choice is stored as
 the server's **decision**, a list of what may be lost and what must
 stay. A decision starts nothing: it is what an
@@ -1556,6 +1562,11 @@ A decision is checked against every later look at the server
   is to stay before it writes, as always.
 - **Taken back.** *Take back*, or a `DELETE` of the API, removes it; the
   history gets `DisksDecisionRemoved`.
+- **The rule's own.** The decision that meshi makes for a [new
+  server](#a-new-server-that-meshi-moves-there-by-itself) holds only as long as the server
+  is one. It ends with the first look that finds more than it covers, for good, and as soon
+  as somebody takes the server; meshi removes it then. You can take it back or decide
+  otherwise like any other: the server is left to you from then on.
 - **Used.** An install that reached its step `take-decision` marks the
   decision as used (`usedBy`). From then on the API neither takes it
   back nor replaces it (`409`, `an installation is under way on
@@ -1595,6 +1606,7 @@ every look and every change of the decision:
 |---|---|---|
 | `True` | `Blank` | its disks look empty |
 | `True` | `Freed` | anna said on 17 Dec that its disks may be erased |
+| `True` | `Policy` | free by the account's rule for new servers: what the last look found may be erased |
 | `False` | `Undecided` | there is something on its disks: decide what happens to it |
 | `False` | `Decided` | decided by anna: ready to install |
 | `False` | `KeepsData` | its data is to be kept: it can be installed, not claimed; of a server that [waits in the rescue system](#keep-on-waiting), its data is to be kept: it can be installed from the rescue system that it waits in, not claimed; or, where that is not so, its data is to be kept, and an install cannot start in the rescue system: ..., with why, and what to do |
@@ -2543,7 +2555,8 @@ then the host is `Pending`, and the condition `Acquired` says why
 server, and nothing is switched.
 
 meshi does this by itself for the servers that come after acquisition was
-turned on. On [the servers that were there
+turned on; in an account that has meshi [take its new
+servers](accounts.md#new-servers-by-themselves) only for those that may be new. On [the servers that were there
 before](concepts.md#servers-that-were-there-before) something may run, so
 meshi logs in to one of them only when somebody asks for it:
 
@@ -2567,8 +2580,10 @@ robot-main-2345678 this server was there before: look at it, then take it or lea
 robot-main-2345679 this server was there before, and has been looked at: take it or leave it alone
 ```
 
-With the API, a host's `acquisition` has `arrival` (`Before`, or `""` for
-the others) and the same `message`.
+With the API, a host's `acquisition` has `arrival` (`Before`, `New` for a [new
+server](#a-new-server-that-meshi-moves-there-by-itself), or `""` for the others) and the
+same `message`. Of a server that came as a new one, and that meshi left to a person,
+`arrivalMessage` says why.
 
 The hosts of an account that are not acquired, and why:
 
@@ -2584,7 +2599,7 @@ $ curl -s -H "Authorization: Bearer $TOKEN" "$API/hosts?account=robot-main&acqui
 In the UI, such a host says so beside `Pending` (`waiting for
 acquisition`, `acquiring`, `acquisition failed`, `ruled out`; `look at it
 first` or `looked at: take it or leave it alone` for a server that was
-there before; [all of them](ui.md#the-words-beside-the-phase)), and its
+there before; `a new server: meshi makes it ready by itself` for one of those; [all of them](ui.md#the-words-beside-the-phase)), and its
 page has an **Acquisition** panel with the checks.
 
 ### What an acquisition reads and checks
@@ -2660,9 +2675,10 @@ server's system [shut down first](#the-old-system-shuts-down-first), and cuts it
 off only where you allow that. With
 `then=wait` it restarts the server once and [leaves it
 there](#a-server-that-waits-in-the-rescue-system). Somebody asks for it, for
-one host, with the host's name. The one exception is a server that waited
-there, in an account that wants its servers there: after a restart meshi [moves
-it back](#when-a-server-that-waits-restarts).
+one host, with the host's name. There are two exceptions, both in an account that wants
+its servers there. After a restart meshi [moves a server
+back](#when-a-server-that-waits-restarts) that waited there. And it moves [new
+servers](#a-new-server-that-meshi-moves-there-by-itself), where the account says so.
 
 A server that is in the ISP's rescue system already, for example because
 it was ordered without an operating system, does not need this. Where that
@@ -2971,9 +2987,10 @@ that the account has when it starts.
 
 Every `acquire-rescue` restarts a server, whatever comes after it. So
 those of an account do not all start at once. They start in the order in
-which people asked for them. A move that [meshi asked for
-itself](#when-a-server-that-waits-restarts) comes after all of these, and only
-one of those runs at a time. And:
+which people asked for them. The moves that meshi asked for itself come after all of
+these: first those [back after a restart](#when-a-server-that-waits-restarts), then those of
+[new servers](#a-new-server-that-meshi-moves-there-by-itself). Only one of all these runs at
+a time. And:
 
 - **at most three of an account's servers are moved at a time.** One that is
   slow to shut down, or that meshi brings back after a failure, is one of them.
@@ -3011,8 +3028,9 @@ meshi goes on looking at it there.
 A move that waits can be [withdrawn](#cancelling-an-operation), which
 leaves the server as it is; the UI does that [for many at
 once](#many-servers-at-once), too. Other actions on that host are refused
-meanwhile (`409`): withdraw the move first. A move that [meshi asked for by
-itself](#when-a-server-that-waits-restarts) is in nobody's way: a move, a power
+meanwhile (`409`): withdraw the move first. A move that meshi asked for by
+itself, [back](#when-a-server-that-waits-restarts) or of a [new
+server](#a-new-server-that-meshi-moves-there-by-itself), is in nobody's way: a move, a power
 action, an install or a hold takes its place. On a paused account no move
 starts. What meshi counts it reads from the
 hosts again when it restarts, so a restart of meshi does not start more.
@@ -3054,10 +3072,11 @@ and install on it, at any time.
 **Whatever runs on the server stops, and does not come back by itself.**
 Its system is [shut down first](#the-old-system-shuts-down-first), as for every
 `acquire-rescue`, and one that does not shut down runs on: the server does not
-wait then. meshi moves no server there that nobody moved there before. One that
-waited there and restarted it moves [back by
-itself](#when-a-server-that-waits-restarts), only where the server's account wants
-that.
+wait then. Where the server's account wants that, meshi moves two kinds of servers there by
+itself: one that waited there and restarted it moves
+[back](#when-a-server-that-waits-restarts), and a [new
+one](#a-new-server-that-meshi-moves-there-by-itself) it moves there for the first time. No
+other server gets there without a person who asks for it.
 
 An account can say that its hosts are [`Available` only while their
 servers wait there](accounts.md#servers-that-wait-in-the-rescue-system).
@@ -3169,7 +3188,10 @@ above the table. One dialog asks for all of them:
   install](#held-hosts-and-release) is among them: move that one from its own
   page. A server that restarted, and whose [move back by
   meshi](#when-a-server-that-waits-restarts) waits for its turn, is not among them:
-  your move takes its place.
+  your move takes its place. A [new
+  server](#a-new-server-that-meshi-moves-there-by-itself) that meshi moves by itself is:
+  `It is a new server, and meshi moves it there by itself`. Move it from its own page if you
+  do not want to wait for that.
 - **The box about the reset** is there once for all servers that run. A second
   one is for those of which the ISP does not say whether they are on: without
   it they are left out.
@@ -3197,7 +3219,8 @@ The moves then [wait for their turn](#one-move-after-another). **Withdraw**
 there, or **Withdraw moves…** for selected hosts later, takes back those that
 have not begun: these servers stay as they are, and what was decided about
 their disks stays too. That goes for moves that meshi asked for by itself [after a
-restart](#when-a-server-that-waits-restarts) as well: it does not ask for them
+restart](#when-a-server-that-waits-restarts), or for [new
+servers](#a-new-server-that-meshi-moves-there-by-itself), as well: it does not ask for them
 again, and the dialog says how many they are. A move that has begun goes on;
 **Cancel…** on the host's page [ends that one](#cancelling-an-operation).
 
@@ -3262,8 +3285,9 @@ meshi cannot tell that from a power cut at the ISP in those minutes.
 
 `ownKeys` are the fingerprints of the host keys that this system showed right
 before it was asked to shut down, read without a login: by them meshi knows it
-again. When [a server that waits is moved
-again](#when-a-server-that-waits-is-moved-again), or one that went off there,
+again. `ownLogins` stands for the logins that its log had then, of [a new server that meshi
+moved by itself](#a-new-server-that-meshi-moves-there-by-itself). When [a server that waits is
+moved again](#when-a-server-that-waits-is-moved-again), or one that went off there,
 `ownKeys` stay as the first move wrote them. `clean` stays only where the server
 still shows the host key of the rescue system that it waited in: each start of one
 makes another key, so nothing else ran in between. So it is where [an install that
@@ -3285,7 +3309,7 @@ The API's answers have the same as `rescue`, with `clean` (`null` where it is
 absent), and without the keys and `wentOff`. Its `state`
 has one value more: `Moving`, while the server is on its way there, or
 somebody asked for that and the move waits for its turn; `before` says how
-many moves of the account start first. So it is while meshi moves it back. A server that waits there ready is
+many moves of the account start first. So it is while meshi moves it there by itself. A server that waits there ready is
 `Ready` until its next move starts. `returns` is there too. `GET /hosts?rescue=Ready` lists the
 hosts in one of the four states, and `kubectl get mhost -o wide` shows the
 `state` of `status.waiting` in the column `RESCUE`. The metric
@@ -3578,8 +3602,9 @@ looks next, within about 10 minutes. Until then the host still says `Ready`.
 
 In an account that wants [its servers in the rescue
 system](accounts.md#servers-that-wait-in-the-rescue-system) (`required: true`)
-**meshi moves the server back by itself.** It is the only restart of a server that
-nobody asks meshi for. It happens only in such an account, and only while all of
+**meshi moves the server back by itself.** Nobody asks for this restart, as for that of a
+[new server](#a-new-server-that-meshi-moves-there-by-itself), and there is no other of that
+kind. It happens only in such an account, and only while all of
 this holds:
 
 | What has to hold | Else |
@@ -3636,7 +3661,7 @@ $ kubectl get mhost robot-main-2345678 -o jsonpath='{.status.lastOperation}' | j
   "requestedBy": "meshi",
   "reason": "restarted",
   "state": "Pending",
-  "message": "2 moves of the account are before it: meshi moves one server of an account at a time back by itself, now ax41-07"
+  "message": "2 moves of the account are before it: meshi moves one server of an account at a time by itself, now ax41-07"
 }
 ```
 
@@ -3656,6 +3681,137 @@ takes the server for one that restarted.
 The host's [history](#history), its [events](#events) and the [audit
 log](security.md#the-audit-log) have each of these moves, with `meshi` as who asked.
 
+### A new server that meshi moves there by itself
+
+An account can have meshi [take its new servers by
+itself](accounts.md#new-servers-by-themselves) (`rescue.newServers`). A server that you
+order with the account's key is ready for an install then, without anybody having touched
+it:
+
+1. The sync that lists the server first creates its host. The host says `a new server: meshi
+   moves it there by itself`, and its history `a new server: meshi moves it to the rescue
+   system by itself, once its system proves that it is new`.
+2. meshi [acquires](#acquisition) it in the system that the ISP installed, as soon as the
+   server is on and lets the key in. In the same login it asks the system how old it is and
+   who has logged in to it, and looks at the disks.
+3. Where all of it is as in the table below, meshi decides that the system on the disks may
+   be erased: `DisksFree` says `Policy`. The history and the audit log have that.
+4. It asks for the move, an `acquire-rescue` with `then=wait` and the `reason` `new server`.
+   Once the move has its turn, meshi logs in and looks at everything again, and once more
+   right before it asks the system to shut down. Then the server starts into the rescue
+   system.
+5. The host is `Available`. The look in the rescue system has to find what the decision
+   covers. An [install](#an-install-on-a-server-that-waits) erases it.
+
+Nobody asked for this restart, so all of this has to hold. Otherwise the server runs on, and
+is a person's to look at:
+
+| What has to hold | Else the host says `a new server that meshi left to a person: ...` |
+|---|---|
+| the server came to the account while meshi was watching ([which one that is](accounts.md#new-servers-by-themselves)) | for example `it came before meshi had seen the same list of the account's servers for 10 minutes`, or `meshi started anew, or the account was changed, since it came` |
+| no other account of this meshi has the same server | `another account of this meshi has the same server` |
+| the account's key alone lets meshi in, as root. The server has no [login of its own](#a-server-with-a-login-of-its-own) | `it does not take the account's key`, `it did not let meshi in with the account's key alone` |
+| its system was made after the last listing that did not have the server: its SSH host keys, its `machine-id` and its last start are younger, by its own clock, and that is right to within 10 minutes. The host key that it shows is one of its system's | `its system was there before meshi listed the account without the server`, `its clock is more than 10 minutes off` |
+| ump did not install its system | `ump installed its system` |
+| nobody has logged in to it but meshi. The system's own log (its journal) says so: it goes back to before the host keys were made, or to the system's [very first start](#a-system-that-an-installer-made), and has no login over SSH but meshi's own, and none at the console | `its log has a login that meshi does not know as one of its own`, `somebody has logged in to it`, `its log does not say who has logged in to it since it was made` |
+| nothing else shows that anybody used it: no shell history, no cloud-init user data, and no TCP port open to others but the one that meshi logs in at, 22 for SSH, 111 (rpcbind) and 5355 (systemd-resolved). A second port of the SSH service itself counts as well: a fresh system has none | `somebody has worked on it`, `it was ordered with a script of its own (cloud-init user data)`, `a service answers on its TCP port 443` |
+| its disks hold an old system and nothing else ([the words](#what-is-on-the-disks)) | `there is more on its disks than a fresh system`, `meshi cannot tell what is on its disks` |
+| its hardware is what the ISP names, and no disk fails | `its hardware is not what the ISP names, or a disk fails` |
+| nobody has asked for anything on it that uses it, held, claimed or archived it, put it in maintenance, or decided about its disks, and the account is not paused | who did what, such as `anna had left it alone`, `anna asked for reboot` |
+
+One of these that does not hold is enough, and it is for good: the server
+[was there before](concepts.md#servers-that-were-there-before) from then on, and meshi
+neither logs in to it nor restarts it by itself. The host's page, its history and an event
+say why. Look at it, then take it with **Make ready for an install…**, or leave it alone. The
+server that nobody has touched and that meshi leaves to you costs a click; the other way
+round somebody's server would go down.
+
+- **A server that does not let meshi in yet**, as it still starts, is tried again as every
+  acquisition is, after an hour. **Acquire** does it at once, and the server stays a new one.
+  After a day it is left to you.
+- **It waits for its turn** behind the moves of people and those [back after a
+  restart](#when-a-server-that-waits-restarts), one server of an account at a time. While
+  it waits nothing happens to the server.
+- <a id="a-system-that-an-installer-made"></a>**An installer that runs in the ISP's rescue
+  system**, as that of Hetzner Robot does (`installimage`), makes the host keys of a system
+  there, before the system starts for the first time. Its log begins later than its keys,
+  then. meshi takes such a system all the same where its log, on its disks, begins with its
+  very first start, at most an hour after the keys: before that nobody can have logged in to
+  it. A system that keeps its log in memory cannot show that its last start was its first, and
+  is left to you. **Whoever runs the installer by hand** leaves the same system behind as the
+  ISP does. As long as nobody has logged in to that one, it counts as a new server: take the
+  server out of meshi's hands first, as below, or order it without this key.
+- **meshi counts only its own logins as meshi's.** A script or another program that logs in
+  to a new server makes it yours, also with the account's key and without a terminal. So
+  does a login of meshi's own that broke off before it had proved anything, and one of
+  another meshi.
+- **A web console such as Cockpit makes it yours, too** (TCP port 9090): one can log in
+  there, and meshi asks the log for logins over SSH and at the console only.
+- **meshi never resets such a server.** One that does not shut down runs on, and so does one
+  whose power the ISP does not tell, or that is off. The decision says what may be erased,
+  and not that a system may be cut off that does not end when it is asked to.
+- **When the move fails, or somebody cancels it**, a server that meshi had shut down is
+  started from its disks again, and is left to you. After a failure the account's next new
+  server waits an hour.
+- **When meshi restarts**, a server that has not been asked to shut down yet is left to
+  you: what meshi saw of it is gone. A move that was past that goes on.
+
+**You want to use the server yourself?** Any of these takes it out of meshi's hands, before
+the move and while it waits for its turn, and for good: [leave the server
+alone](#held-hosts-and-release), a maintenance flag, a power action, an install, a move of
+your own, a decision about its disks, a [reverse DNS](#reverse-dns) entry, a login of its own,
+**Accept** or **Archive**. The UI says so before you do it. [Cancel](#cancelling-an-operation)
+does it while the move waits and while it runs. Until the server restarts into the rescue
+system, a maintenance flag, pausing the account and turning the setting off stop a move that
+runs, too. What you do on the server itself meshi sees when it logs in, the last time at most
+10 seconds before it asks the ISP to have the system shut down, however long the move waited
+for the ISP. What you do
+after that, and what the table above does not name, it does not see: so do not put anything on
+a server that was ordered with this key before you have told meshi.
+
+**A server that waits in the ISP's rescue system already**, as it was ordered without an
+operating system, meshi restarts at no time. Where its disks look empty, meshi turns password
+logins off there, as it does in the step [`stay`](#a-server-that-waits-in-the-rescue-system),
+notes its host key, and the host is `Available`. With anything on the disks, or with somebody
+logged in there since it started, it is left to a person: `its log does not say who has logged
+in to it since it started` where that system cannot tell. Two things
+that count on the disks are fine there, as Hetzner Cloud's rescue system has them for every
+server: a second port of the SSH service (222), as the log has who came in at either, and a
+shell history that is older than the system's start, as it comes with examples. The host says
+nothing of a clean shutdown then (`rescue.clean`): meshi has shut nothing down, and there is
+nothing to keep.
+
+**A server that waits there stays a new one** until somebody installs on it, holds or archives
+it, decides about its disks, or takes it out of there. A move of your own into a fresh rescue
+system changes nothing, where the server is on and its old system has not run since. So the rule's decision holds,
+whoever installs on it while it waits. It does not hold for an install on a server that is not there
+yet, or not any more: decide about its disks then. An install that began while the host still
+said that the server waits, and that finds its old system running, ends and restarts nothing.
+
+**You want to keep something that is on it?** [Decide that](#keeping-the-data): nothing moves
+the server by itself from then on, also when it restarts. Where the old system shut down
+before the move, as it does for every move of meshi's own, [an install that keeps the
+data](#keep-on-waiting) starts there.
+
+**When it restarts**, its old system runs again, and somebody may use that. So meshi [moves it
+back](#when-a-server-that-waits-restarts) only where the system proves once more, as in the
+table above, that nobody has. Only its age does not count any more. Otherwise the server runs
+on and is yours: its host says why, and the rule's decision is gone. A system that keeps its
+log in memory proves nothing after a restart, as the cloud images of AlmaLinux 8 and 9 do.
+Nor does any after you moved the server yourself while it waited: meshi does not know the
+logins of its old system any more. And where the old system has run again and you, not meshi,
+move the server back, nobody asks that log: the server is yours then, and you decide about its
+disks once it waits: `its old system may have run again before anna moved it`.
+
+These are the servers that meshi left to a person, and why:
+
+```console
+$ kubectl get mhost -A -o json | jq -r '.items[]
+    | select(.status.acquisition.arrivalMessage != null)
+    | "\(.metadata.name): \(.status.acquisition.arrivalMessage)"'
+cloud-main-43000007: there is more on its disks than a fresh system
+```
+
 ### What to know
 
 - The rescue system runs from memory. It ends with the next restart,
@@ -3663,7 +3819,7 @@ log](security.md#the-audit-log) have each of these moves, with `meshi` as who as
   starts from its disks, and meshi says so within about 10 minutes, also
   in the host's phase where that follows. Where the account wants its servers
   there, meshi [moves it back](#when-a-server-that-waits-restarts). Elsewhere
-  nobody does that by itself: ask for `acquire-rescue` with `then=wait` again.
+  it does not: ask for `acquire-rescue` with `then=wait` again.
 - As long as the server waits, whoever has the account's private key can
   log in to it as `root` ([security](security.md#servers-that-wait-in-the-rescue-system)).
 - The host key that such a server shows is the rescue system's. Give the
@@ -3811,7 +3967,8 @@ went through adds an entry `Installed`: the system, the hostname, the
 profile and the new host key. `InRescue` and `LeftRescue` say when the
 server came to [wait in the rescue
 system](#a-server-that-waits-in-the-rescue-system), when it stopped
-answering there, and when it left. It keeps the last
+answering there, and when it left. `NewServer` says that the server came as a [new
+one](#a-new-server-that-meshi-moves-there-by-itself), and why meshi left it to a person. It keeps the last
 100 entries, and only meshi's controllers write it. The host's page
 shows it, newest first:
 

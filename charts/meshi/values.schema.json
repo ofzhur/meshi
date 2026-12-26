@@ -593,6 +593,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "required": { "type": "boolean" },
+                  "newServers": { "type": "boolean" },
                   "trustFirstHostKey": { "type": "boolean" }
                 }
               }

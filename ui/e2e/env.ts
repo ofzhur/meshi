@@ -62,6 +62,13 @@ export const rescueISP = () => process.env.MESHI_E2E_RESCUE_ISP ?? '';
 export const ROBOT_LOGIN = 'dev-robot-login';
 export const ROBOT_PASSWORD = 'dev-robot-password';
 
+// The account new-servers-demo (hack/devserver/arrival.go): meshi moves its new
+// servers to the rescue system by itself. Its fake project, whose address comes
+// from the banner too, takes orders: whoever has its token gets a server.
+export const ARRIVAL_ACCOUNT = 'new-servers-demo';
+export const ARRIVAL_TOKEN = 'dev-new-servers-token';
+export const arrivalISP = () => process.env.MESHI_E2E_ARRIVAL_ISP ?? '';
+
 // The sign-in suites (E2E_SUITE=auth, the auth-*.spec.ts files) run
 // against dev servers of their own:
 //

@@ -89,8 +89,9 @@ spec:
                       disks as well. Hosts that are Available when it is turned on stay
                       Available; the others wait. To the servers that are there then meshi
                       logs in only when somebody asks for it (status.acquisition.arrival of
-                      the host), to those that come later by itself. Off: a host is
-                      Available once its details were read.
+                      the host), to those that come later by itself (with rescue.newServers
+                      only to those that may be new). Off: a host is Available once its
+                      details were read.
                     type: boolean
                   rescue:
                     description: |-
@@ -98,6 +99,16 @@ spec:
                       the ISP's rescue system, and which host key of that system meshi
                       trusts. Absent: nobody answered yet, and nothing of it holds.
                     properties:
+                      newServers:
+                        description: |-
+                          NewServers has meshi move a new server into the ISP's rescue system by
+                          itself, where it waits, ready for an install: it restarts one that takes
+                          the account's key and has nothing but a fresh system on its disks. That
+                          system may be erased then. A server counts as new only where meshi saw the
+                          account without it and it proves its age itself; any other waits for a
+                          person, and so does one with data. Turning it on or off restarts nothing:
+                          the servers that are there as it is turned on are none of the new ones.
+                        type: boolean
                       required:
                         description: |-
                           Required has a host of the account be Available only while its server
@@ -118,6 +129,11 @@ spec:
                           password go to a new host key as well.
                         type: boolean
                     type: object
+                    x-kubernetes-validations:
+                    - message: 'rescue.newServers needs rescue.required: a new server
+                        is moved to wait in the rescue system'
+                      rule: '!has(self.newServers) || !self.newServers || (has(self.required)
+                        && self.required)'
                 type: object
                 x-kubernetes-validations:
                 - message: 'rescue.required needs enabled: a host is acquired before
@@ -290,6 +306,51 @@ spec:
                       acquisition waits for one. Absent while acquisition is off.
                     format: date-time
                     type: string
+                  known:
+                    description: |-
+                      Known is the list of the servers that the account ever had since meshi
+                      was to take its new ones (rescue.newServers): it says which server is
+                      new. Absent while that setting is off.
+                    properties:
+                      closedAt:
+                        description: |-
+                          ClosedAt is when the list was closed: a server is new only where it was
+                          made since. Absent while it is open.
+                        format: date-time
+                        type: string
+                      ids:
+                        description: IDs are the ISP's numbers of the servers, sorted.
+                        items:
+                          maxLength: 32
+                          type: string
+                        maxItems: 2000
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      listing:
+                        description: |-
+                          Listing is a hash of the servers that the last listing had, while the
+                          list is open; empty after one that was not complete or had none.
+                        maxLength: 64
+                        type: string
+                      message:
+                        description: |-
+                          Message says why no server that comes to the account is new at the moment,
+                          though the list is closed.
+                        maxLength: 512
+                        type: string
+                      secret:
+                        description: |-
+                          Secret is the credentials' Secret that the list is of: its UID and its
+                          version.
+                        maxLength: 128
+                        type: string
+                      seenAt:
+                        description: |-
+                          SeenAt is when a listing had these servers first, while the list is
+                          open.
+                        format: date-time
+                        type: string
+                    type: object
                 type: object
               capabilities:
                 description: |-

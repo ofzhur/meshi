@@ -312,8 +312,9 @@ type Operation struct {
 	Message     string `json:"message"`
 	RequestedBy string `json:"requestedBy"`
 	// Reason is why meshi asked for it by itself: restarted (a server that
-	// waited in the rescue system restarted, and meshi moves it back); "" for
-	// what somebody asked for.
+	// waited in the rescue system restarted, and meshi moves it back), new
+	// server (it is one, and meshi moves it there); "" for what somebody asked
+	// for.
 	Reason      string     `json:"reason"`
 	RequestedAt *time.Time `json:"requestedAt"`
 	StartedAt   *time.Time `json:"startedAt"`

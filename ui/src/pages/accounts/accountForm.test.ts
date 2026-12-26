@@ -151,8 +151,8 @@ describe('what Available means in a new account', () => {
 
   it('is that its servers wait in the rescue system, unless this meshi does not have hosts examined', () => {
     expect(RESCUE_FOR_NEW_ACCOUNTS).toBe(true);
-    expect(newAddForm(type('hetzner-cloud'), 'default', true).acquisition).toEqual({ required: true, acquire: true, trust: false, preset: true });
-    expect(newAddForm(type('hetzner-cloud'), 'default', false).acquisition).toEqual({ required: false, acquire: false, trust: false, preset: false });
+    expect(newAddForm(type('hetzner-cloud'), 'default', true).acquisition).toEqual({ required: true, acquire: true, newServers: true, trust: false, preset: true });
+    expect(newAddForm(type('hetzner-cloud'), 'default', false).acquisition).toEqual({ required: false, acquire: false, newServers: true, trust: false, preset: false });
   });
 
   it('follows the key as long as nobody gave another answer', () => {
@@ -181,9 +181,9 @@ describe('what Available means in a new account', () => {
     expect(addFormBody(form('hetzner-cloud', false), type('hetzner-cloud')).acquisition).toEqual({ enabled: true, rescue: { required: false } });
     expect(addFormBody(form('hetzner-cloud', true), type('hetzner-cloud')).acquisition).toEqual({
       enabled: true,
-      rescue: { required: true, trustFirstHostKey: true },
+      rescue: { required: true, newServers: true, trustFirstHostKey: true },
     });
-    expect(addFormBody(form('hetzner-robot', true), type('hetzner-robot')).acquisition).toEqual({ enabled: true, rescue: { required: true } });
+    expect(addFormBody(form('hetzner-robot', true), type('hetzner-robot')).acquisition).toEqual({ enabled: true, rescue: { required: true, newServers: true } });
   });
 
   it('takes the acquisition along, which its own box does not show then', () => {
@@ -208,7 +208,7 @@ describe('what Available means in a new account', () => {
   it('names what the ISP cannot do before the key', () => {
     expect(rescueLacks('no rescue system', false)).toBe('no rescue system');
     expect(rescueLacks('', true)).toBe('');
-    expect(checkRescue({ required: false, acquire: true, trust: false }, NO_KEY)).toEqual({});
+    expect(checkRescue({ required: false, acquire: true, newServers: true, trust: false }, NO_KEY)).toEqual({});
   });
 });
 

@@ -120,7 +120,11 @@ exposing the UI and clusterctl.
   not wait there become `Pending`, and say why, until somebody moves them.
   A server that restarts while it waits there is moved back by meshi, at most 3
   times in 24 hours. It needs `acquisition.enabled: true` and a key; without the value the
-  chart leaves the setting alone. Helm cannot create objects of a CRD it installs in
+  chart leaves the setting alone. With it,
+  `acquisition.rescue.newServers: true` has meshi move a new server there by
+  itself: one that takes the account's key and holds nothing but a fresh
+  system, which it restarts. It is off without the value, unless somebody
+  turned it on in the UI. Helm cannot create objects of a CRD it installs in
   the same release, so they are rendered once the cluster serves the
   CRDs: on a first install that also installs the CRDs, run `helm
   upgrade` once more (NOTES says so). Deleting an account deletes its

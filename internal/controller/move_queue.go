@@ -28,9 +28,11 @@ import (
 // counts for the account, whatever its servers are to do afterwards, so every
 // account has the queue, and a move that goes back to the disks (then=back)
 // is in it too. No other action is: a power action or an inspection starts at
-// once. The moves that meshi asked for by itself (returns.go) are in the same
-// queue, behind everybody else's, and at most v1alpha1.MaxReturnsAtOnce of those
-// at a time is one of them.
+// once. The moves that meshi asked for by itself (returns.go, new_servers.go) are in
+// the same queue, behind everybody else's, and at most v1alpha1.MaxOwnMovesAtOnce of
+// those at a time is one of them. Once the move of a new server did not go through,
+// the account has no other of those for an hour (newPause): what kept that one may
+// keep the next.
 //
 // A move that waits is a request that waits (HostReconciler.wait): it holds no
 // worker, and it can be withdrawn. Who is next is worked out from the hosts
@@ -50,6 +52,9 @@ type moveQueue struct {
 	// waits for them: each looks at its server again without a turn, and asks for one
 	// once that answers.
 	silent map[string]time.Time
+	// failed is when the last move of a new server of an account ended that did not
+	// go through.
+	failed map[types.NamespacedName]time.Time
 }
 
 // startedMove is an acquire-rescue that got its turn.
@@ -73,6 +78,9 @@ const (
 	moveLater = time.Minute
 	// moveHour is what the moves an hour are counted over.
 	moveHour = time.Hour
+	// newPause is how long after the move of a new server that did not go through the
+	// account's next one waits.
+	newPause = time.Hour
 )
 
 // moveTurn is what the queue says to a move.
@@ -105,11 +113,12 @@ func (t moveTurn) again() time.Duration {
 }
 
 // turn says whether the acquire-rescue id of a host, which is asked for and
-// has not started, starts now. own says that meshi asked for it by itself.
+// has not started, starts now. rank says who asked for it.
 // reader is the cache.
-func (q *moveQueue) turn(ctx context.Context, reader client.Reader, opts Options, acct *v1alpha1.MeshiAccount, h *v1alpha1.MeshiHost, id string, own bool, now time.Time) (moveTurn, error) {
+func (q *moveQueue) turn(ctx context.Context, reader client.Reader, opts Options, acct *v1alpha1.MeshiAccount, h *v1alpha1.MeshiHost, id string, rank v1alpha1.MoveRank, now time.Time) (moveTurn, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	own := rank != v1alpha1.MoveOfPerson
 	key, host := client.ObjectKeyFromObject(acct), client.ObjectKeyFromObject(h)
 	var list v1alpha1.MeshiHostList
 	// read only
@@ -141,7 +150,7 @@ func (q *moveQueue) turn(ctx context.Context, reader client.Reader, opts Options
 		if v1alpha1.Moving(o) && client.ObjectKeyFromObject(o) != host && !onlyWatched(o.Status.LastOperation) {
 			underWay[client.ObjectKeyFromObject(o)] = v1alpha1.Title(o)
 			older[o.Status.LastOperation.ID] = v1alpha1.Title(o)
-			if v1alpha1.IsReturn(o.Status.LastOperation.Action, o.Status.LastOperation.RequestedBy) {
+			if v1alpha1.IsOwnMove(o.Status.LastOperation.Action, o.Status.LastOperation.RequestedBy) {
 				owns[client.ObjectKeyFromObject(o)] = v1alpha1.Title(o)
 			}
 		}
@@ -191,13 +200,16 @@ func (q *moveQueue) turn(ctx context.Context, reader client.Reader, opts Options
 		// (those before it in the line have their turn before it, or right after)
 		ownBefore := 0
 		for _, o := range waits[:min(t.before, len(waits))] {
-			if v1alpha1.ReturnAsked(o) {
+			if v1alpha1.OwnMoveAsked(o) {
 				ownBefore++
 			}
 		}
-		if ownBefore+len(owns) >= v1alpha1.MaxReturnsAtOnce {
+		if ownBefore+len(owns) >= v1alpha1.MaxOwnMovesAtOnce {
 			free, t.why = 0, ownAtATimeText(slices.Sorted(maps.Values(owns)))
 		}
+	}
+	if until := q.pausedUntil(key, list.Items, acct.Name, now); rank == v1alpha1.MoveOfNewServer && now.Before(until) {
+		free, t.why = 0, newPauseText(until)
 	}
 	if t.before < free {
 		t.now = true
@@ -208,6 +220,40 @@ func (q *moveQueue) turn(ctx context.Context, reader client.Reader, opts Options
 	}
 	q.started[key] = started
 	return t, nil
+}
+
+// newFailed notes that the move of a new server of an account did not go through.
+func (q *moveQueue) newFailed(acct types.NamespacedName, now time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.failed == nil {
+		q.failed = map[types.NamespacedName]time.Time{}
+	}
+	q.failed[acct] = now
+}
+
+// pausedUntil is until when no other new server of an account is moved, newPause
+// after the last such move that did not go through: this process saw it, or a host
+// still says so. One that never began asked nothing of the server.
+func (q *moveQueue) pausedUntil(key types.NamespacedName, hosts []v1alpha1.MeshiHost, acct string, now time.Time) time.Time {
+	last := q.failed[key]
+	for i := range hosts {
+		op := hosts[i].Status.LastOperation
+		if hosts[i].Spec.AccountRef.Name == acct && op != nil && v1alpha1.IsNewServerMove(op.Action, op.RequestedBy, op.Reason) &&
+			op.State == v1alpha1.OperationFailed && op.StartedAt != nil && op.FinishedAt != nil && op.FinishedAt.After(last) {
+			last = op.FinishedAt.Time
+		}
+	}
+	if last.After(now) {
+		last = now // (the clock was set back since)
+	}
+	return last.Add(newPause)
+}
+
+// newPauseText says why the next new server of an account waits.
+func newPauseText(until time.Time) string {
+	at := until.Add(time.Minute - time.Nanosecond).Truncate(time.Minute)
+	return "the last move of a new server did not go through, and meshi moves the next one at " + at.UTC().Format("15:04") + " UTC at the earliest"
 }
 
 // leave takes a move back that got its turn and did not start.
@@ -255,10 +301,10 @@ func atATimeText(now []string) string {
 	return text + ", now " + andText(now)
 }
 
-// ownAtATimeText says how many servers of an account meshi moves back by itself at
-// a time, and which one now.
+// ownAtATimeText says how many servers of an account meshi moves by itself at a time,
+// and which one now.
 func ownAtATimeText(now []string) string {
-	text := "meshi moves one server of an account at a time back by itself"
+	text := "meshi moves one server of an account at a time by itself"
 	if len(now) == 0 {
 		return text
 	}
@@ -353,7 +399,7 @@ func (r *HostReconciler) moveWaits(ctx context.Context, h *v1alpha1.MeshiHost, a
 	if v1alpha1.RescueProblem(h, acct) != "" {
 		return nil, nil
 	}
-	turn, err := r.Options.moves.turn(ctx, r.Client, r.Options, acct, h, opReq.ID, v1alpha1.IsReturn(opReq.Action, opReq.RequestedBy), r.now())
+	turn, err := r.Options.moves.turn(ctx, r.Client, r.Options, acct, h, opReq.ID, v1alpha1.RankOf(opReq), r.now())
 	if err != nil || turn.now {
 		return nil, err
 	}

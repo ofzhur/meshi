@@ -9,6 +9,7 @@
 
 import type { Account, HostDetail, HostDisks, InstallParams, Operation } from '../api/types';
 import { isNotAcquired } from '../lib/acquisition';
+import { ruleElsewhere } from '../lib/decision';
 import { heldRefusal, holdDay, holderText } from '../lib/hold';
 import { hostTitle } from '../lib/host';
 import { checkHostname, systemTitle } from '../lib/install';
@@ -112,6 +113,13 @@ export function installRefusal(
   // In the API's order: without params.decision only blank disks nobody
   // decided about are installed on.
   const d = kept?.decision ?? null;
+  if (d && ruleElsewhere(d, h) && (!params.decision || params.decision === d.hash)) {
+    return apiError(
+      409,
+      'conflict',
+      `only the account's rule for new servers decided about ${title}, and that holds for an install only while the server waits in the rescue system: decide about its disks`,
+    );
+  }
   if (!params.decision) {
     if (d) return apiError(409, 'conflict', `${holderText(d.by)} decided about ${title} ${ago(d.at, now)}: install with that decision`);
     if (kept?.survey?.word !== 'blank') return apiError(409, 'conflict', `${title} has data, and nobody decided what happens to it`);

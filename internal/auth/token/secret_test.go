@@ -473,8 +473,11 @@ func TestSecretUnasked(t *testing.T) {
 		time.Sleep(time.Hour)
 		e.want("without the database", map[string]string{newer: "admin", adminToken: authz.CodeAuthUnavailable, viewerToken: authz.CodeAuthUnavailable})
 		// Two reads each time, which nobody else has asked for.
-		if want := 2 * int(time.Hour/DefaultCheckInterval); e.reads < want || e.reads > 2*want+10 {
-			t.Errorf("%d reads in two hours, of which the database was there for one", e.reads)
+		e.mu.Lock()
+		reads := e.reads
+		e.mu.Unlock()
+		if want := 2 * int(time.Hour/DefaultCheckInterval); reads < want || reads > 2*want+10 {
+			t.Errorf("%d reads in two hours, of which the database was there for one", reads)
 		}
 		stop()
 		if err := <-ended; err != nil {

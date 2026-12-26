@@ -41,6 +41,7 @@ import { formatDiskSize } from '../../lib/format';
 import { holderText } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
 import { asksWhichSystem, KEEP_ALL, keepImpossible, keepPreselected } from '../../lib/keep';
+import { newServerComes } from '../../lib/newServers';
 import { providerInfo } from '../../lib/providers';
 import { cn } from '../../lib/util';
 import { whyNotKept, whyNotThere } from '../../lib/waiting';
@@ -165,6 +166,12 @@ export function DisksDecision({ host, canInstall, canUpdate, canHold }: { host: 
           )}
           {!leftAlone && (!decision || editing) && (host.disks !== null ? answer !== null : true) && (
             <Deciding host={host} answer={answer} canInstall={canInstall} canHold={canHold} onDone={() => setEditing(false)} editing={editing} />
+          )}
+          {(canInstall || canUpdate) && newServerComes(host) && (
+            <p className="text-muted" data-testid="decision-new-server">
+              It is a new server that meshi moves to the rescue system by itself. It does not do that any more once somebody decides about its
+              disks, or takes a decision back.
+            </p>
           )}
           {!canInstall && <p className="text-xs text-muted" data-testid="decision-read-only">{DECIDING_NEEDS}</p>}
         </div>

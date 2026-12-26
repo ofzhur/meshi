@@ -391,66 +391,94 @@ func TestUpdateKilled(t *testing.T) {
 	}
 }
 
-// TestUpdateRelease opens a database that v0.1.0-rc.4 has written. That
-// release knows neither a host's own login nor the servers that wait: it
-// would drop them, so from here on it has to refuse the database, and to
-// open the copy.
+// TestUpdateRelease opens the databases that releases have written. Each of them
+// would drop what it does not know, so from here on it has to refuse the
+// database, and to open the copy. v0.1.0-rc.4 knows neither a host's own login
+// nor the servers that wait, and v0.1.0-rc.5 no new servers that meshi takes by
+// itself.
 func TestUpdateRelease(t *testing.T) {
-	const release = "v0.1.0-rc.4"
-	opts := fileOptions(t)
-	statements, err := os.ReadFile(filepath.Join("testdata", release+".sql"))
-	must(t, err)
-	db, err := sql.Open("sqlite", dataSource(opts.File, nil))
-	must(t, err)
-	_, err = db.ExecContext(t.Context(), string(statements))
-	must(t, errors.Join(err, db.Close()))
-	before := rowsIn(t, opts.File)
+	for _, tc := range []struct {
+		release string
+		opens   versions // what the release has in its own tables and objects
+		objects func(t *testing.T, c client.Client, account *v1alpha1.MeshiAccount, host *v1alpha1.MeshiHost, disks *v1alpha1.MeshiHostDisks)
+	}{
+		{"v0.1.0-rc.4", versions{1, 1}, func(t *testing.T, c client.Client, _ *v1alpha1.MeshiAccount, host *v1alpha1.MeshiHost, disks *v1alpha1.MeshiHostDisks) {
+			if host.Spec.Hold == nil || host.Spec.Hold.Note != "until January" || host.Spec.Price == nil || host.Spec.Price.Amount != "39.90" ||
+				host.Labels["rack"] != "a" || host.Status.Phase != v1alpha1.HostHeld || len(host.Status.History) != 1 {
+				t.Errorf("the host is %+v", host)
+			}
+			if d := disks.Spec.Decision; d == nil || d.By != "user:alice" || disks.Status.LastCheck == nil {
+				t.Errorf("the disks are %+v", disks)
+			}
+			// A field that the release does not know, in an object that it wrote.
+			must(t, c.Patch(t.Context(), host, client.RawPatch(mergePatch, []byte(`{"spec":{"login":{"user":"admin","port":2222}}}`))))
+			must(t, c.Get(t.Context(), client.ObjectKeyFromObject(host), host))
+			if host.Spec.Login == nil || host.Spec.Login.Port != 2222 {
+				t.Errorf("the login is %+v", host.Spec.Login)
+			}
+		}},
+		{"v0.1.0-rc.5", versions{1, 2}, func(t *testing.T, c client.Client, account *v1alpha1.MeshiAccount, host *v1alpha1.MeshiHost, disks *v1alpha1.MeshiHostDisks) {
+			if !v1alpha1.RescueRequired(account) || v1alpha1.AsksForNewServers(account) || v1alpha1.KnownOf(account) != nil {
+				t.Errorf("the account's acquisition is %+v, %+v", account.Spec.Acquisition, account.Status.Acquisition)
+			}
+			w := host.Status.Waiting
+			if in := host.Spec.Login; in == nil || in.User != "admin" || in.Port != 2222 || host.Status.Phase != v1alpha1.HostAvailable || len(host.Status.History) != 1 ||
+				w == nil || w.State != v1alpha1.WaitingReady || w.Clean == nil || !*w.Clean || len(w.OwnKeys) != 1 || w.OwnLogins != "" || v1alpha1.CameNew(host) {
+				t.Errorf("the host is %+v, and its server waits as %+v", host, w)
+			}
+			if d := disks.Spec.Decision; d == nil || d.By != "user:alice" || d.Source != v1alpha1.DecisionByPerson || d.Policy != "" || disks.Status.LastCheck == nil {
+				t.Errorf("the disks are %+v", disks)
+			}
+			must(t, c.Patch(t.Context(), account, client.RawPatch(mergePatch, []byte(`{"spec":{"acquisition":{"rescue":{"newServers":true}}}}`))))
+			must(t, c.Get(t.Context(), client.ObjectKeyFromObject(account), account))
+			if !v1alpha1.AsksForNewServers(account) {
+				t.Errorf("the account's acquisition is %+v", account.Spec.Acquisition)
+			}
+		}},
+	} {
+		t.Run(tc.release, func(t *testing.T) {
+			opts := fileOptions(t)
+			statements, err := os.ReadFile(filepath.Join("testdata", tc.release+".sql"))
+			must(t, err)
+			db, err := sql.Open("sqlite", dataSource(opts.File, nil))
+			must(t, err)
+			_, err = db.ExecContext(t.Context(), string(statements))
+			must(t, errors.Join(err, db.Close()))
+			before := rowsIn(t, opts.File)
 
-	s := openTest(t, opts)
-	c := newClient(t, s)
-	host := newHost("robot-main-2345678")
-	host.Namespace = "default"
-	key := client.ObjectKeyFromObject(host)
-	must(t, c.Get(t.Context(), key, host))
-	if host.Spec.Hold == nil || host.Spec.Hold.Note != "until January" || host.Spec.Price == nil || host.Spec.Price.Amount != "39.90" ||
-		host.Labels["rack"] != "a" || host.Status.Phase != v1alpha1.HostHeld || len(host.Status.History) != 1 {
-		t.Errorf("the host is %+v", host)
-	}
-	var disks v1alpha1.MeshiHostDisks
-	must(t, c.Get(t.Context(), key, &disks))
-	if d := disks.Spec.Decision; d == nil || d.By != "user:alice" || disks.Status.LastCheck == nil {
-		t.Errorf("the disks are %+v", disks)
-	}
-	binding := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "auth.meshi.zhurko.de/v1alpha1", "kind": "MeshiRoleBinding"}}
-	must(t, c.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "team-a"}, binding))
-	if role, _, _ := unstructured.NestedString(binding.Object, "spec", "role"); role != "viewer" {
-		t.Errorf("the role binding is %v", binding.Object)
-	}
-	// A field that the release does not know, in an object that it wrote.
-	must(t, c.Patch(t.Context(), host, client.RawPatch(mergePatch, []byte(`{"spec":{"login":{"user":"admin","port":2222}}}`))))
-	must(t, c.Get(t.Context(), key, host))
-	if host.Spec.Login == nil || host.Spec.Login.Port != 2222 {
-		t.Errorf("the login is %+v", host.Spec.Login)
-	}
-	// The owner references work on.
-	account := newAccount("robot-main")
-	account.Namespace = "default"
-	must(t, c.Delete(t.Context(), account))
-	if err := c.Get(t.Context(), key, host); !apierrors.IsNotFound(err) {
-		t.Errorf("the host of the deleted account: %v", err)
-	}
-	closeTest(t, s)
+			s := openTest(t, opts)
+			c := newClient(t, s)
+			account, host, disks := newAccount("robot-main"), newHost("robot-main-2345678"), &v1alpha1.MeshiHostDisks{}
+			account.Namespace, host.Namespace = "default", "default"
+			key := client.ObjectKeyFromObject(host)
+			must(t, c.Get(t.Context(), client.ObjectKeyFromObject(account), account))
+			must(t, c.Get(t.Context(), key, host))
+			must(t, c.Get(t.Context(), key, disks))
+			tc.objects(t, c, account, host, disks)
+			binding := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "auth.meshi.zhurko.de/v1alpha1", "kind": "MeshiRoleBinding"}}
+			must(t, c.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "team-a"}, binding))
+			if role, _, _ := unstructured.NestedString(binding.Object, "spec", "role"); role != "viewer" {
+				t.Errorf("the role binding is %v", binding.Object)
+			}
+			// The owner references work on.
+			must(t, c.Delete(t.Context(), account))
+			if err := c.Get(t.Context(), key, host); !apierrors.IsNotFound(err) {
+				t.Errorf("the host of the deleted account: %v", err)
+			}
+			closeTest(t, s)
 
-	copies := copiesBeside(t, opts.File)
-	if len(copies) != 1 || !strings.HasPrefix(copies[0], opts.File+".for-"+release+"-") {
-		t.Fatalf("the copies are %q", copies)
+			copies := copiesBeside(t, opts.File)
+			if len(copies) != 1 || !strings.HasPrefix(copies[0], opts.File+".for-"+tc.release+"-") {
+				t.Fatalf("the copies are %q", copies)
+			}
+			if got := rowsIn(t, copies[0]); got != before {
+				t.Errorf("the copy has\n%s\nand the database had\n%s", got, before)
+			}
+			open := func(file string) error { return tooNew(versionsAt(t, file), tc.opens.tables, tc.opens.objects) } // as the release asks
+			if err := open(opts.File); err == nil {
+				t.Error("the release would open the updated database, and drop what it does not know")
+			}
+			must(t, open(copies[0]))
+		})
 	}
-	if got := rowsIn(t, copies[0]); got != before {
-		t.Errorf("the copy has\n%s\nand the database had\n%s", got, before)
-	}
-	open := func(file string) error { return tooNew(versionsAt(t, file), 1, 1) } // as the release asks
-	if err := open(opts.File); err == nil {
-		t.Error("the release would open the updated database, and drop what it does not know")
-	}
-	must(t, open(copies[0]))
 }

@@ -21,10 +21,11 @@ import { disksVersion, disksWordLabel, lookedFrom } from '../../lib/disks';
 import { heldText } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { refusalText, refusedFor } from '../../lib/makeReady';
-import { returnUndecided, returnWaits, takesReturn } from '../../lib/returns';
+import { newServerComes, takesOwnMove } from '../../lib/newServers';
+import { returnUndecided, returnWaits } from '../../lib/returns';
 import { resetAsk, shutdownSteps, type ResetAsk } from '../../lib/shutdown';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
-import { decidesThen, keepsDataText, mayBeInRescue, rescueRequired, rescueUnknown, stillInRescue, type RescueThen } from '../../lib/waiting';
+import { decidesAfterMove, keepsDataText, mayBeInRescue, rescueRequired, rescueUnknown, ruleHoldsOn, stillInRescue, type RescueThen } from '../../lib/waiting';
 
 /**
  * Asks before one server restarts into the rescue system: what becomes of it
@@ -65,7 +66,7 @@ export function RescueDialog({
   const answer = disks.data ?? null;
   const seen = withDisks(host, disks.data);
   const known = knownDisks(seen.disks);
-  const past = answer ? pastDecision(answer) : '';
+  const past = answer ? pastDecision(answer, ruleHoldsOn(host)) : '';
   const mayDecide = can('hosts.install', host.namespace);
   const asks = then === 'wait' && asksAboutDisks(known);
   // Without what is known of them there is nothing to decide from.
@@ -93,9 +94,9 @@ export function RescueDialog({
     disks.isPending ? 'reading' : wish ? (plan?.hash || 'asking') : known === 'decided' ? answer?.decision?.hash : [known, answer?.decision?.hash, past],
     [seen.disks?.word, seen.disks?.sentence, seen.disks?.at, answer?.survey?.hash],
     [host.power, stillInRescue(host), host.rescue?.state === 'NoAnswer', rescueUnknown(host), host.disks?.word === 'blank', nothingToLose, reset],
-    [returnWaits(host), returnUndecided(host), keepsDataText(seen)],
+    [returnWaits(host), returnUndecided(host), newServerComes(host), keepsDataText(seen)],
   ]);
-  const taken = takesReturn(host, then);
+  const taken = takesOwnMove(host, then);
   const busy = decide.isPending || move.isPending;
 
   const ask = async () => {
@@ -370,7 +371,7 @@ function DecidesThen({ host }: { host: HostDetail }) {
       </p>
     );
   }
-  const decides = rescueRequired(host) ? decidesThen(host) : 'no';
+  const decides = rescueRequired(host) ? decidesAfterMove(host) : 'no';
   if (decides === 'no' || decides === 'again') return null;
   return (
     <p data-testid="then-decide">

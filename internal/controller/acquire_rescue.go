@@ -24,7 +24,8 @@ import (
 
 // This file holds acquire-rescue (docs/design.md, "Acquisition through the
 // rescue system"): the acquisition of a host whose system does not let
-// meshi in, or that runs none. A person asks for it, never meshi. The way
+// meshi in, or that runs none. A person asks for it, and meshi itself for a server
+// that restarted and for a new one (returns.go, new_servers.go). The way
 // into the rescue system and back is rescue.go's, and how the server stays
 // there, where it is to, stay.go's.
 
@@ -36,7 +37,7 @@ var acquireRescueCode = actionCode{
 	steps: map[string]stepCode{
 		v1alpha1.StepCheck:       {resume: resumeRepeat, run: checkRescue},
 		v1alpha1.StepArmRescue:   {resume: resumeOwn, run: armRescue},
-		v1alpha1.StepShutDown:    {resume: resumeOwn, run: shutDown},
+		v1alpha1.StepShutDown:    {resume: resumeOwn, run: shutDown, limit: shutDownLimit},
 		v1alpha1.StepEnterRescue: {resume: resumeOwn, run: enterRescue},
 		v1alpha1.StepCollect:     {resume: resumeRepeat, run: collectInRescue},
 		v1alpha1.StepLeaveRescue: {resume: resumeRepeat, run: leaveRescue},
@@ -100,6 +101,17 @@ var acquireRescueCode = actionCode{
 			return details
 		},
 	},
+}
+
+// shutDownLimit leaves time for the login of a new server that meshi moves by itself
+// (provesStill).
+func shutDownLimit(op *v1alpha1.OperationStatus) time.Duration {
+	if !v1alpha1.IsOwnMove(op.Action, op.RequestedBy) {
+		return 0
+	}
+	info, _ := lookupAction(op.Action)
+	step, _ := info.Step(op.Step)
+	return step.Timeout() + proofLimit
 }
 
 // thenOf is where an acquire-rescue is to leave the server: wait or back.
@@ -217,7 +229,7 @@ func checkRescue(ctx context.Context, s *stepRun) stepOutcome {
 	if err := trip.begin(ctx, signer, info.Public); err != nil {
 		return stepFailed(err)
 	}
-	if trip.returns() && cp.Power == v1alpha1.PowerOff {
+	if trip.own() && cp.Power == v1alpha1.PowerOff {
 		return stepFailed(trip.isOffText())
 	}
 	waited, note := s.r.lookWaited(ctx, h, acct, cp.Power)

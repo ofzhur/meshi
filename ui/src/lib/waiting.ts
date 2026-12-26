@@ -23,8 +23,8 @@ export function rescueRequired(host: Pick<Host, 'conditions'>): boolean {
   return host.conditions.some((c) => c.type === 'InRescue');
 }
 
-/** Why a server that waits is ready for an install, of the condition DisksFree: empty disks, or somebody decided about them. */
-const INSTALLABLE = ['Blank', 'Freed', 'Decided'];
+/** Why a server that waits is ready for an install, of the condition DisksFree: empty disks, or somebody decided about them, or the account's rule for new servers. */
+const INSTALLABLE = ['Blank', 'Freed', 'Policy', 'Decided'];
 
 /** Whether somebody decided to keep the data and to replace the system alone, which needs an old system that shut down. */
 function keepsSystem({ disks }: Pick<Host, 'disks'>): boolean {
@@ -36,13 +36,30 @@ function keepsSystem({ disks }: Pick<Host, 'disks'>): boolean {
  * rescue system, for its host to be Available where the account requires that:
  * 'yes', 'no', or 'perhaps' where nobody has looked at them. 'again' where its
  * data is to be kept: that is decided, and the host is Available there once its
- * old system shut down for the move (keepsDataText).
+ * old system shut down for the move (keepsDataText). What the account's rule for new
+ * servers decided holds for a move as long as the server waits there: once its own
+ * system ran again, nobody has seen what became of that.
  */
-export function decidesThen(host: Pick<Host, 'disks'>): 'yes' | 'no' | 'perhaps' | 'again' {
+export function decidesThen(host: Pick<Host, 'disks'> & Partial<Pick<Host, 'rescue'>>): 'yes' | 'no' | 'perhaps' | 'again' {
   const reason = host.disks?.free?.reason ?? '';
   if (keepsSystem(host)) return 'again';
+  if (reason === 'Policy' && !waitsInRescue({ rescue: host.rescue ?? null })) return 'yes';
   if (INSTALLABLE.includes(reason) || reason === 'KeepsData') return 'no';
   return reason === '' || reason === 'NotLooked' ? 'perhaps' : 'yes';
+}
+
+/**
+ * Whether what the account's rule for new servers decided holds on where a person has
+ * the server moved there again, as ranInBetween in internal/controller/stay.go: of one
+ * that is off nobody knows whether its own system ran before that.
+ */
+export function ruleHoldsOn(host: Pick<Host, 'rescue' | 'power'>): boolean {
+  return waitsInRescue(host) && host.power !== 'off';
+}
+
+/** decidesThen for a server that a person has moved there, or moved again. */
+export function decidesAfterMove(host: Pick<Host, 'disks' | 'rescue' | 'power'>): ReturnType<typeof decidesThen> {
+  return host.disks?.free?.reason === 'Policy' && !ruleHoldsOn(host) ? 'yes' : decidesThen(host);
 }
 
 /** Whether an install that keeps the data starts in the rescue system that the server waits in: its old system shut down before, as v1alpha1.KeepsThere. */
