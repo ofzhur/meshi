@@ -27,14 +27,14 @@ server's fake identity providers.
 The sign-in page depends on how meshi is set up
 ([sign-in methods](authentication.md#sign-in-methods)):
 
-- With the chart's defaults it asks for an API token, as in the quick
-  start ([below](#with-an-api-token)).
-- A new meshi without Kubernetes asks for a user name, a password and the
-  code of an app ([the first sign-in](install.md#the-first-sign-in)), and
-  makes a sign-in session ([below](#with-sign-in-sessions)).
-- With `api.auth.publicURL` it offers the identity providers, local
-  users and the token, and makes a sign-in session
+- After a new install, with the chart or without Kubernetes, it asks for a
+  user name, a password and the code of an app ([the first
+  sign-in](install.md#the-first-sign-in)), and with `api.auth.publicURL` it
+  offers the identity providers, local users and the token that are set up;
+  it makes a sign-in session
   ([below](#with-sign-in-sessions)).
+- With shared tokens alone it asks for an API token
+  ([below](#with-an-api-token)).
 - With `--auth-mode none` there is no sign-in page
   ([below](#behind-an-authenticating-proxy)).
 
@@ -53,8 +53,8 @@ signing in fails.
 ![The sign-in page: Benihime at the console of the datacenter's mission control, and the API token form](images/ui-sign-in.png)
 
 Paste a token into **API token** and choose **Sign in**. The UI checks
-the token with the API and opens the hosts page. The chart creates one
-token per role in the Secret `meshi-api-tokens`:
+the token with the API and opens the hosts page. Where the chart sets shared
+tokens up, one per role is in the Secret `meshi-api-tokens`:
 
 ```console
 $ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
@@ -82,7 +82,7 @@ admin` prints it, where there is one.
 
 ![The sign-in page with sign-in sessions: a button per identity provider, the local user form, and Use an API token folded below](images/ui-sign-in-sessions.png)
 
-With `api.auth.publicURL` set, the page says **Sign in to meshi** and
+With sign-in sessions the page says **Sign in to meshi** and
 offers what is turned on, from the top:
 
 - A button per identity provider, such as **Sign in with Google**. It

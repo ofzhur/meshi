@@ -194,10 +194,11 @@ labels, the notes, the prices and the history of the hosts stay behind.
 > there, begin with a server that nobody needs. The packages, the files for
 > Docker Compose and the binaries are in the
 > [releases](https://github.com/ofzhur/meshi/releases) from v0.1.0-rc.2 on;
-> v0.1.0-rc.1 runs on Kubernetes only. Up to v0.1.0-rc.5 they begin with a
-> shared token: `meshi token show admin` in the place of
-> `meshi user initial-password`. Helm takes a pre-release only by its
-> version: add `--version 0.1.0-rc.5` to the command below. You can also
+> v0.1.0-rc.1 runs on Kubernetes only. Up to v0.1.0-rc.5 all of them begin
+> with a shared token and no people: without Kubernetes `meshi token show
+> admin` prints it, in the place of `meshi user initial-password`; after an
+> install with Helm the notes show how to read it. Helm takes a pre-release
+> only by its version: add `--version 0.1.0-rc.5` to the command below. You can also
 > [build all of it yourself](docs/install.md#build-them-yourself).
 
 ### With Helm
@@ -216,15 +217,17 @@ or from a checkout of this repository:
 $ helm install meshi charts/meshi --namespace meshi-system --create-namespace
 ```
 
-Get the admin token and open the UI:
+Read the one-time password of `admin` and open the UI:
 
 ```console
-$ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
+$ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
 $ kubectl -n meshi-system port-forward svc/meshi 8080:80
 ```
 
-Browse to <http://localhost:8080>, paste the token, and [add an
-account](#add-accounts). Cluster API can come into the cluster later
+Browse to <http://localhost:8080> and sign in as `admin`: meshi has you set
+up an authenticator app and choose a password of your own. Then [add an
+account](#add-accounts). A script takes [a token](docs/install.md#a-token-for-scripts),
+which you turn on first. Cluster API can come into the cluster later
 ([how](docs/cluster-api.md#helm-instead-of-clusterctl)).
 
 ### With clusterctl
@@ -242,14 +245,22 @@ providers:
 ```
 
 Then initialise the management cluster (Cluster API's core and kubeadm
-providers come with it if they are not there yet) and give meshi its
-API tokens, which a published release cannot carry:
+providers come with it if they are not there yet) and tell meshi how people
+sign in, which a published release cannot know:
 
 ```console
 $ clusterctl init --infrastructure meshi
-$ kubectl -n meshi-system create secret generic meshi-api-tokens \
-    --from-literal=admin="$(openssl rand -hex 32)" \
-    --from-literal=viewer="$(openssl rand -hex 32)"
+$ kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: meshi-auth, namespace: meshi-system}
+data:
+  auth.yaml: |
+    apiVersion: auth.meshi.zhurko.de/v1alpha1
+    kind: AuthConfig
+    publicURL: http://localhost:8080
+    local: {enabled: true, bootstrap: {username: admin}}
+EOF
 ```
 
 Sign in as [with Helm](#with-helm), with the same two commands.

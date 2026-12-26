@@ -7,9 +7,9 @@ meshi: the controllers (in the leader), the API and the UI (in every
 replica). Flags: docs/design.md#flags-meshi.
 */}}
 {{- include "meshi.validate" . }}
-{{- $auth := .Values.api.auth }}
+{{- $auth := include "meshi.auth" . | fromJson }}
 {{- $token := eq $auth.mode "token" }}
-{{- $tokens := and $token $auth.tokens.enabled }}
+{{- $tokens := $auth.tokens.enabled }}
 {{- $authConfig := include "meshi.authConfig" . }}
 apiVersion: apps/v1
 kind: Deployment
@@ -19,6 +19,12 @@ metadata:
   labels:
     {{- include "meshi.labels" . | nindent 4 }}
     app.kubernetes.io/component: manager
+  {{- with $auth.release.mark }}
+  annotations:
+    # How people sign in to this release: an upgrade with api.auth.signIn
+    # empty keeps it.
+    {{ include "meshi.signInAnnotation" $ }}: {{ . }}
+  {{- end }}
 spec:
   replicas: {{ .Values.replicaCount }}
   revisionHistoryLimit: 5
@@ -103,7 +109,7 @@ spec:
             {{- if $tokens }}
             - --tokens-dir=/etc/meshi/tokens
             {{- else if $token }}
-            # No shared tokens (api.auth.tokens.enabled false).
+            # No shared tokens (api.auth.tokens.enabled).
             - --tokens-dir=
             {{- end }}
             # The Host header check: the Service's names, the loopback names,

@@ -464,16 +464,22 @@ $ cd ui && npm run dev
   `MeshiAccount` against its CRD's schema made by `hack/crdschema`), what
   each set must render, values the chart must refuse, and the chart's CRDs
   equal to `config/crd/bases`. A new value gets a line in a `ci/` set and,
-  with `make chart-docs`, a row in the chart's README.
+  with `make chart-docs`, a row in the chart's README. What the chart asks
+  the cluster is not to be seen there: `go test ./hack/authconfig` installs,
+  upgrades, rolls back and removes it with Helm against envtest's API
+  server. `HELM` names another Helm, and `MESHI_CHART_BEFORE` the folder of
+  an earlier release's chart to upgrade from.
 - **kind** (`make kind-test`, `hack/kind-test.sh`): the image installed
   with the chart into a kind cluster (Kubernetes 1.34 by default,
   `KIND_NODE_IMAGE`), `helm test`, the API with and without the admin
   token, an OS profile checked while ump's storage does not answer, an
   upgrade that keeps the tokens and creates an account from values, an
-  uninstall that keeps the CRDs. `KEEP_CLUSTER=1` leaves the
-  cluster for a look around. It does not test sign-in sessions yet: the
-  chart's sign-in is checked by `make chart-check` and
-  `internal/authtest`.
+  uninstall that keeps the CRDs and the users. On the way `admin` signs in
+  through a port-forward, with the one-time password first and with an app
+  code after an upgrade. It installs again over the users, and over a role
+  binding without them. It ends with the chart of v0.1.0-rc.5, from the
+  registry: upgrades from it keep its tokens. `KEEP_CLUSTER=1` leaves the
+  cluster for a look around.
 
 - **The packages** (`make package-test`, `packaging/test.sh`): a
   pre-release and its release of this tree, in containers of Debian 12 and
@@ -675,7 +681,7 @@ by side:
 | Job | What |
 |---|---|
 | Check | gofmt, `go vet`, the generated files (`make generate` must change nothing: run it after you change the types or their markers, and commit what it writes), `TestChartValueSets`, which needs helm, the UI (`npm ci`, lint, type-check, tests, build), `make build`, and the chart with Helm 4 (`make chart-check`, the chart's README up to date, `make release-manifests` validated with kubeconform) |
-| Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for `TestChartValueSets`; in eight parts, "Go test part 1 of 8 (envtest)" and so on |
+| Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for those of the chart in `hack/authconfig`; in eight parts, "Go test part 1 of 8 (envtest)" and so on |
 | Go tests (sqlite) | `make test-sqlite`: those that need a store, on SQLite; in eight parts as well |
 | Go tests (postgres) | `make test-postgres`: the same on PostgreSQL 19, the newest version that the store is for; in eight parts as well |
 | Go tests of the store (PostgreSQL 15) | `make test-postgres-store` on the oldest version |

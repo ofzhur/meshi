@@ -3152,11 +3152,12 @@ right.
 
 Who may use the API and the UI, and what they may do. People's view of
 it: [authentication](authentication.md); what protects it:
-[security](security.md). On Kubernetes meshi takes the two shared tokens
-out of the box; with `publicURL` in `auth.yaml` people sign in as
-themselves. Without `--auth-config` (the chart's default), none of the
-machinery below runs: no cookie, no informer of the auth kinds, no object.
-On a database [the settings can be built in](#how-people-sign-in).
+[security](security.md). With `publicURL` in `auth.yaml` people sign in as
+themselves; the chart writes that file for a [new
+release](helm.md#how-people-sign-in). On Kubernetes without `--auth-config`,
+as in a release from before, there are only the two shared tokens, and none
+of the machinery below runs: no cookie, no informer of the auth kinds, no
+object. On a database [the settings can be built in](#how-people-sign-in).
 
 ### Packages
 

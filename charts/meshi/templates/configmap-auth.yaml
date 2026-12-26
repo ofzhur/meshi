@@ -6,11 +6,13 @@ SPDX-License-Identifier: Apache-2.0
 auth.yaml (kind AuthConfig) from api.auth, mounted at
 /etc/meshi/auth/auth.yaml: publicURL, the session and password policies,
 the identity providers and the role bindings of the values. Rendered when
+people sign in with passwords (api.auth.signIn, meshi.auth) or
 api.auth.publicURL is set; meshi reads the file every 10 seconds, and the
 pods roll on a change (checksum/auth). Client secrets are not here: each
 provider names a Secret.
 */}}
-{{- if .Values.api.auth.publicURL }}
+{{- $auth := include "meshi.auth" . | fromJson }}
+{{- if $auth.publicURL }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -18,6 +20,10 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "meshi.labels" . | nindent 4 }}
+  {{- with $auth.release.configMark }}
+  annotations:
+    {{ include "meshi.signInAnnotation" $ }}: {{ . }}
+  {{- end }}
 data:
   auth.yaml: |
     {{- include "meshi.authYAML" . | nindent 4 }}

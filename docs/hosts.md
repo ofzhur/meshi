@@ -22,7 +22,8 @@ The examples use the accounts `robot-main` (`hetzner-robot`) and
 <namespace>` for another namespace, `-A` for all of them.
 
 The API examples assume meshi installed as the Helm release `meshi` in
-`meshi-system`, a port-forward to its Service and the admin token in
+`meshi-system`, with [a token for scripts](install.md#a-token-for-scripts)
+turned on, a port-forward to its Service and the admin token in
 `$TOKEN`:
 
 ```sh
