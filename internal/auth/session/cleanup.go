@@ -26,6 +26,13 @@ import (
 // ended.
 const DefaultCleanupInterval = time.Minute
 
+// EndedKept is how long the record of a session stays after the clean-up
+// found that the user's credentials changed, or that a second factor is
+// required now. Nobody can use it meanwhile. But a page that is open asks
+// again only after a while, and with the record gone it could not read why
+// its session ended: somebody would type a password that a reset took away.
+const EndedKept = 5 * time.Minute
+
 var sessionsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "meshi_auth_sessions",
 	Help: "Sessions per sign-in method (token, local, oidc, github), as the leader counted them at its last clean-up.",
@@ -39,13 +46,24 @@ func init() {
 
 // Cleanup deletes the records of sessions that ended, on the leader: past
 // their absolute or idle limit, of a user who is gone, disabled or whose
-// credentials changed, of a token that changed, and signed with a key
-// that left the ring. Each is recorded as session.ended with its reason.
+// credentials changed, begun without the second factor that is required
+// now, of a token that changed, and signed with a key
+// that left the ring. Each is recorded as session.ended with its reason,
+// when its record goes (EndedKept).
 // It also clears test sign-in results older than LastTestTTL, and sets
 // meshi_auth_sessions.
 type Cleanup struct {
 	s        *Store
 	interval time.Duration
+	// ended are the sessions whose record stays for EndedKept, by name.
+	ended map[string]endedSession
+}
+
+// endedSession is when a clean-up first found that a session had ended, and
+// why.
+type endedSession struct {
+	at     time.Time
+	reason string
 }
 
 // Cleanup returns the leader's runnable that cleans up every interval
@@ -89,12 +107,22 @@ func (c *Cleanup) Run(ctx context.Context) (int, error) {
 	counts := map[string]int{}
 	ended := 0
 	var first error
+	kept := map[string]endedSession{}
 	for i := range l.Items {
 		rec := &l.Items[i]
 		if reason := s.endReason(ctx, rec, now); reason != "" {
-			if err := s.End(ctx, rec, reason, by, token.Origin{}); err != nil {
+			e, ok := c.ended[rec.Name]
+			if !ok {
+				e = endedSession{at: now, reason: reason}
+			}
+			if keepsEnded(e.reason) && now.Before(e.at.Add(EndedKept)) {
+				kept[rec.Name] = e
+				continue
+			}
+			if err := s.End(ctx, rec, e.reason, by, token.Origin{}); err != nil {
 				first = keepFirst(first, err)
 				counts[rec.Spec.Method]++
+				kept[rec.Name] = e
 				continue
 			}
 			ended++
@@ -107,10 +135,17 @@ func (c *Cleanup) Run(ctx context.Context) (int, error) {
 			}
 		}
 	}
+	c.ended = kept
 	for _, m := range sessionMethods {
 		sessionsGauge.WithLabelValues(m).Set(float64(counts[m]))
 	}
 	return ended, first
+}
+
+// keepsEnded says whether the record of a session that ended for reason stays
+// for EndedKept.
+func keepsEnded(reason string) bool {
+	return reason == authz.ReasonCredentialsChanged || reason == authz.ReasonMFARequired
 }
 
 func keepFirst(first, err error) error {
@@ -155,9 +190,9 @@ func (s *Store) endReason(ctx context.Context, rec *authv1alpha1.MeshiSession, n
 	u := &authv1alpha1.MeshiUser{}
 	key := client.ObjectKey{Namespace: s.ns, Name: rec.Spec.User.Name}
 	err := s.client.Get(ctx, key, u)
-	if apierrors.IsNotFound(err) && s.api != nil {
-		// The cache may not show a user made a moment ago: ask the API
-		// server before ending a session for it.
+	if (apierrors.IsNotFound(err) || err == nil && u.Status.State == authv1alpha1.UserInactive) && s.api != nil {
+		// The cache may not show a user made, or no more inactive, since a
+		// moment ago: ask the API server before ending a session for it.
 		u = &authv1alpha1.MeshiUser{}
 		err = s.api.Get(ctx, key, u)
 	}
@@ -170,5 +205,5 @@ func (s *Store) endReason(ctx context.Context, rec *authv1alpha1.MeshiSession, n
 	case err != nil:
 		return ""
 	}
-	return userReason(rec, u)
+	return s.userReason(rec, u)
 }

@@ -202,7 +202,7 @@ kind: AuthConfig
 publicURL: https://$host
 local:
   enabled: true
-  bootstrap: {username: alice}
+  bootstrap: {username: admin}
 YAML
 chmod 755 "$work/auth"
 chmod 644 "$work/auth/auth.yaml"
@@ -215,7 +215,7 @@ ok "the UI over HTTPS" soon the_ui "${https[@]}" "https://$host/"
 ok "/readyz through Caddy" soon ready "${https[@]}" "https://$host/readyz"
 signs_in() {
 	curl -fsS -m 20 "${https[@]}" -H 'Content-Type: application/json' -H 'X-Meshi-CSRF: 1' -H 'X-Forwarded-For: 203.0.113.50' -D "$work/headers" \
-		-d "{\"username\":\"alice\",\"password\":\"$password\"}" "https://$host/api/v1/auth/login/password" && grep -i '^set-cookie: __Host-' "$work/headers"
+		-d "{\"username\":\"admin\",\"password\":\"$password\"}" "https://$host/api/v1/auth/login/password" && grep -i '^set-cookie: __Host-' "$work/headers"
 }
 ok "the sign-in, with a cookie for HTTPS only" signs_in
 no_lie() { ! compose logs meshi | grep 203.0.113.50; }

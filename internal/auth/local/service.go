@@ -111,6 +111,9 @@ const (
 	reasonWrongCode     = "wrong_code"
 	reasonCodeUsed      = "code_used"
 	reasonWrongRecovery = "wrong_recovery_code"
+	// reasonTicket: the ticket for a new app does not fit the session, or its
+	// time is over (auth.mfa.enrollment.started).
+	reasonTicket = "ticket_invalid"
 )
 
 // maxWriteAttempts bounds the writes of a status or a secret that other
@@ -620,7 +623,7 @@ func (s *Service) writeStatus(ctx context.Context, u *authv1alpha1.MeshiUser, ch
 		if err := change(next); err != nil {
 			return cur, err
 		}
-		next.Status.State = s.stateOf(next, s.now())
+		next.Status.State = s.stateOf(ctx, next, s.now())
 		err := s.client.Status().Update(ctx, next)
 		if err == nil {
 			return next, nil
@@ -641,13 +644,19 @@ func (s *Service) writeStatus(ctx context.Context, u *authv1alpha1.MeshiUser, ch
 
 // stateOf is the state a user's status shows, from its fields: disabled,
 // inactive, locked, without credentials, with a temporary password, or
-// active.
-func (s *Service) stateOf(u *authv1alpha1.MeshiUser, now time.Time) authv1alpha1.UserState {
-	set := s.Settings()
-	switch {
-	case u.Spec.Disabled:
+// active. When nobody can tell whether the user is inactive, it stays what
+// it was.
+func (s *Service) stateOf(ctx context.Context, u *authv1alpha1.MeshiUser, now time.Time) authv1alpha1.UserState {
+	if u.Spec.Disabled {
 		return authv1alpha1.UserDisabled
-	case Inactive(u, set.InactiveAfter, now):
+	}
+	inactive, err := s.inactive(ctx, u, now)
+	if err != nil {
+		s.log.Error(err, "meshi cannot tell now whether a user is inactive", "user", u.Name)
+		inactive = u.Status.State == authv1alpha1.UserInactive
+	}
+	switch {
+	case inactive:
 		return authv1alpha1.UserInactive
 	case u.Spec.Type != authv1alpha1.UserLocal:
 		return authv1alpha1.UserActive
@@ -696,11 +705,16 @@ func mustChange(u *authv1alpha1.MeshiUser, maxAge time.Duration, now time.Time) 
 
 // refuseState refuses a disabled or inactive user, once every factor the
 // user has was right.
-func (s *Service) refuseState(u *authv1alpha1.MeshiUser, set Settings, now time.Time) error {
-	switch {
-	case u.Spec.Disabled:
+func (s *Service) refuseState(ctx context.Context, u *authv1alpha1.MeshiUser, now time.Time) error {
+	if u.Spec.Disabled {
 		return errDisabled
-	case Inactive(u, set.InactiveAfter, now):
+	}
+	inactive, err := s.inactive(ctx, u, now)
+	switch {
+	case err != nil:
+		s.log.Error(err, "meshi cannot tell now whether a user is inactive", "user", u.Name)
+		return errWriteFailed
+	case inactive:
 		return errInactive
 	}
 	return nil

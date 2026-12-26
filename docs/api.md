@@ -33,7 +33,15 @@ and the sign-in routes marked public below. A principal is one of:
   `viewer` of `--tokens-dir`. Scripts use it.
 - The session cookie of a sign-in session, `__Host-meshi-session`
   (`meshi-session` with an `http` publicURL). The UI uses it when
-  `auth.yaml` sets `publicURL`, on publicURL's host only.
+  `auth.yaml` sets `publicURL`, on publicURL's host only. With an `http`
+  publicURL that host is `localhost`, `127.0.0.1` and `[::1]`, each with
+  its port, and the session of a local user needs a second value: the
+  answer that sets the cookie has it in the header `X-Meshi-Page`, and
+  every request with the cookie sends it back in the same header, the
+  event stream included. The same holds between the steps of a local
+  sign-in: each answer has the value for the next step. Without it the
+  answer is `401 page_value_required`
+  ([why](security.md#over-http-the-value-of-the-page)).
 - Nothing, with `--auth-mode none`: every request is `admin`'s. For use
   behind an authenticating proxy only; `GET /api/v1/info` says so
   ([Auth mode none behind
@@ -63,7 +71,8 @@ Requests that change something (`POST`, `PUT`, `PATCH`, `DELETE`):
 Any request but `/healthz` and `/readyz` may also get:
 
 - `421 misdirected_host` for a host name meshi does not answer. It
-  answers the names of `--allowed-hosts` and the host of `publicURL`
+  answers the names of `--allowed-hosts` and the host of `publicURL`,
+  for an `http` one every name of the same machine
   ([The Host check](security.md#the-host-check)).
 - `429 too_many_failures` with `Retry-After` once the client address
   failed to authenticate too often (30 times in 10 minutes by default).
@@ -138,7 +147,7 @@ A `401` carries `WWW-Authenticate: Bearer realm="meshi"`; a `429` and a
 | HTTP | code |
 |---|---|
 | 400 | `bad_request` (malformed JSON, unknown field, bad query) |
-| 401 | `unauthorized`, `invalid_token`, `invalid_session`, `session_ended`, `invalid_credentials`, `user_disabled`, `user_inactive` |
+| 401 | `unauthorized`, `invalid_token`, `invalid_session`, `session_ended`, `page_value_required`, `invalid_credentials`, `user_disabled`, `user_inactive` |
 | 403 | `forbidden`, `escalation`, `self_grant`, `csrf_header_missing` |
 | 404 | `not_found` |
 | 405 | `method_not_allowed` (a known path, another method; `Allow` names the methods it takes) |
@@ -1984,13 +1993,21 @@ AuthMethods:
 
 ```json
 {"sessions": true, "publicURL": "https://meshi.example.com", "tokens": true,
+ "tokenSessions": true, "pageValue": false,
  "local": {"minLength": 12, "maxLength": 128, "composition": "letters-and-digits"},
  "identityProviders": [{"id": "corp", "displayName": "Corp SSO", "icon": "key",
                         "available": true, "loginURL": "/auth/login/corp"}]}
 ```
 
-Without sign-in sessions on this host it holds the token field only
-(`tokens: true`), and `publicURL` when it is set, for a link to it.
+Without sign-in sessions on this host it holds the token field only, and
+`publicURL` when it is set, for a link to it. `tokens` says that the page
+offers the token field: a shared token is set and, at `publicURL`,
+`tokens.uiSignIn` allows it. `tokenSessions` says that a token typed there
+becomes a session, which it does at `publicURL` only; anywhere else, also at
+another name of the same machine, the page sends it as a bearer token.
+`pageValue` says that a local user's session needs `X-Meshi-Page`
+here. `identityProvidersAt` is there when a sign-in with the providers
+starts elsewhere: `publicURL`, at another name of the same machine.
 `local` is there when local users are on. `available` is false while a
 provider is not ready. `icon` is one of `google`, `github`,
 `microsoft`, `gitlab`, `okta`, `keycloak`, `key`.
@@ -2013,7 +2030,8 @@ session.
 
 **Tokens.** `POST /api/v1/auth/login/token` turns a shared token into a
 session of its role; the UI then keeps only the cookie. `404` when
-`tokens.uiSignIn` is false. Bearer tokens work either way.
+`tokens.uiSignIn` is false, and at another name of the same machine than
+`publicURL`'s. Bearer tokens work either way.
 
 **Local users.** The answer of each step names the next one:
 
@@ -2026,6 +2044,9 @@ session of its role; the UI then keeps only the cookie. `404` when
 or expired password). Until `done`, a step cookie carries the sign-in
 from step to step. After a recovery code the answer has
 `recoveryCodesLeft`; after a TOTP set-up, `recoveryCodes`, shown once.
+With `done` after a recovery code it has a `newAppTicket` too, with which
+the new session can set up another app for ten minutes
+([Own session](#own-session)).
 
 - A wrong password, an unknown user name and a locked user give the
   same answers in the same steps: with MFA required, `next: mfa`, then
@@ -2057,6 +2078,7 @@ token.
 | `POST /api/v1/session/activity` | | `204`; counts as activity for the idle limit; `404` for a bearer token |
 | `POST /api/v1/session/password` | `{"currentPassword", "newPassword", "code"}` | `204`; the session cookie is set again |
 | `POST /api/v1/session/mfa/totp` | `{"password", "code"}` | `{"secret", "otpauthURI"}`; the step cookie is set |
+| `POST /api/v1/session/mfa/totp/recovered` | `{"ticket"}` | as `totp`, right after a sign-in with a recovery code |
 | `POST /api/v1/session/mfa/totp/confirm` | `{"code"}` | `{"recoveryCodes"}`, shown once; the session cookie is set again |
 | `POST /api/v1/session/mfa/recovery-codes` | `{"password", "code"}` | `{"recoveryCodes"}`, shown once |
 
@@ -2086,12 +2108,17 @@ Session:
 
 The password, TOTP and recovery code routes are for local users signed
 in to meshi; anyone else gets `403`. They need the current password,
-and a TOTP code when the user has TOTP: `401 invalid_credentials` when
-either is wrong, `422 password_policy` for a new password that breaks
+and a TOTP code or a recovery code when the user has TOTP: `401
+invalid_credentials` when either is wrong, `422 password_policy` for a new password that breaks
 a rule. A changed password or a new TOTP ends every session of the
 user; the caller gets a new session in place of the request's. `409
 conflict` at `totp/confirm` when the set-up expired or was used
 already; start it again.
+
+`totp/recovered` takes the `newAppTicket` of the sign-in in place of the
+password and a code. The ticket works for ten minutes, in the session of
+that sign-in only, and until the user's credentials change; after that it
+is `409 conflict`, and `totp` is the way. `totp/confirm` ends both.
 
 ## Access
 
@@ -2125,7 +2152,7 @@ has none. Each item is as `session` in Session above.
 | `PATCH /api/v1/users/{name}` | `access.manage` | `{"displayName", "email", "disabled", "reason"}` | User |
 | `DELETE /api/v1/users/{name}?reason=` | `access.manage` | | `204` |
 | `POST /api/v1/users/{name}/password-reset` | `access.manage` | `{"reason", "resetMFA"}` | `{"temporaryPassword", "expiresAt"}` |
-| `POST /api/v1/users/{name}/mfa-reset` | `access.manage` | `{"reason"}` | `204` |
+| `POST /api/v1/users/{name}/mfa-reset` | `access.manage` | `{"reason"}` | `{"temporaryPassword", "expiresAt"}` |
 | `POST /api/v1/users/{name}/unlock` | `access.manage` | `{"reason"}` | `204` |
 | `POST /api/v1/users/{name}/reactivate` | `access.manage` | `{"reason"}` | `204` |
 | `POST /api/v1/users/{name}/sign-out` | `access.manage` | `{"reason"}` | `204`; every session of the user ends (`revoked`) |
@@ -2163,7 +2190,10 @@ The rules:
   that sets `disabled` needs it (`422` without one). A disabled user's
   sessions end.
 - Resets are not for oneself (`403`). `resetMFA` removes the user's
-  TOTP and recovery codes too. Every session of the user ends.
+  TOTP and recovery codes too, and `mfa-reset` is the same as a
+  `password-reset` with it: whoever loses the second factor gets a new
+  password with it, so that the old one alone sets up no app. Every
+  session of the user ends.
 - `403 escalation` when the user holds a permission the caller lacks,
   and when creating a user whom role bindings already name with
   permissions the caller lacks.

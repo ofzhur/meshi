@@ -43,6 +43,9 @@ const (
 	MFASuccess       = "auth.mfa.success"
 	MFAFailure       = "auth.mfa.failure"
 	RecoveryCodeUsed = "auth.recovery_code.used"
+	// MFAEnrollmentStarted is a new authenticator app that a person begins to
+	// set up right after a sign-in with a recovery code, or may not.
+	MFAEnrollmentStarted = "auth.mfa.enrollment.started"
 	// Credentials, with the reason a person gave.
 	MFAEnrolled          = "auth.mfa.enrolled"
 	MFAReset             = "auth.mfa.reset"
@@ -171,7 +174,7 @@ const (
 var Events = []string{
 	AuditStarted, AuditStopping,
 	LoginSuccess, LoginFailure, MFASuccess, MFAFailure, RecoveryCodeUsed,
-	MFAEnrolled, MFAReset, RecoveryCodesRenewed, PasswordChanged, PasswordReset,
+	MFAEnrollmentStarted, MFAEnrolled, MFAReset, RecoveryCodesRenewed, PasswordChanged, PasswordReset,
 	Lockout, Unlock, TokenFailure, TokensChanged, TokenRotated, SessionFailure, Unavailable,
 	TokenSession, Throttled, ProviderTested, IdentityConflict,
 	ConfigLoaded, ConfigRejected, ExternalChange,

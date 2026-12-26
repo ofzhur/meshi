@@ -51,6 +51,23 @@ export const API_BASE = '/api/v1';
  */
 export const CSRF_HEADER = 'X-Meshi-CSRF';
 
+/**
+ * The header with the page value of a local user's session on an http
+ * address: meshi gives it with the answer that sets the cookie, and wants it
+ * with every request (docs/security.md).
+ */
+export const PAGE_HEADER = 'X-Meshi-Page';
+
+/** Keeps the page value of the tab (auth/page.ts). */
+export interface PageValueKeeper {
+  /** The value to send with a request for path; null for none. */
+  valueFor: (path: string) => string | null;
+  /** Keeps the value that came with the answer to a request for path. */
+  keep: (path: string, value: string, answer: unknown) => void;
+  /** meshi refused the value sent, or none was sent: one that another tab knows, null when there is none. */
+  another: (path: string, refused: string | null) => Promise<string | null>;
+}
+
 /** What an error answer says beyond its code and message. */
 export interface ApiErrorDetails {
   reason?: string;
@@ -200,6 +217,8 @@ export interface ApiClientOptions {
   onUnavailable?: (err: ApiError) => void;
   /** Called on every answer that is not an error. */
   onAnswer?: () => void;
+  /** Where the page value of the session cookie is; without it none is sent. */
+  page?: PageValueKeeper;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
 }
@@ -215,6 +234,7 @@ export class ApiClient {
   private readonly onUnauthorized: ((err: ApiError) => void) | undefined;
   private readonly onUnavailable: ((err: ApiError) => void) | undefined;
   private readonly onAnswer: (() => void) | undefined;
+  private readonly page: PageValueKeeper | undefined;
   private readonly fetchImpl: typeof fetch;
 
   constructor(opts: ApiClientOptions) {
@@ -223,14 +243,34 @@ export class ApiClient {
     this.onUnauthorized = opts.onUnauthorized;
     this.onUnavailable = opts.onUnavailable;
     this.onAnswer = opts.onAnswer;
+    this.page = opts.page;
     this.fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
-  /** The headers of every request, the event stream's included: the CSRF header, and the token when there is one. */
-  authHeaders(): Record<string, string> {
+  /**
+   * The headers of every request for path, the event stream's included: the
+   * CSRF header, and the token when there is one, else the page value when
+   * the session has one.
+   */
+  authHeaders(path: string): Record<string, string> {
     const h: Record<string, string> = { [CSRF_HEADER]: '1' };
-    if (this.token) h.Authorization = `Bearer ${this.token}`;
+    if (this.token) {
+      h.Authorization = `Bearer ${this.token}`;
+      return h;
+    }
+    const page = this.page?.valueFor(path);
+    if (page) h[PAGE_HEADER] = page;
     return h;
+  }
+
+  /**
+   * After err, the answer to a request for path with these headers: says
+   * whether the request can be sent again, now with the page value that
+   * another tab knows. meshi did nothing for a request without the right one.
+   */
+  async anotherPage(err: unknown, path: string, headers: Record<string, string>): Promise<boolean> {
+    if (!(err instanceof ApiError) || err.code !== 'page_value_required' || !this.page) return false;
+    return (await this.page.another(path, headers[PAGE_HEADER] ?? null)) !== null;
   }
 
   /**
@@ -244,7 +284,11 @@ export class ApiClient {
   }
 
   async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-    const headers: Record<string, string> = { Accept: 'application/json', ...this.authHeaders() };
+    return this.send(method, path, body, signal, true);
+  }
+
+  private async send<T>(method: string, path: string, body: unknown, signal: AbortSignal | undefined, again: boolean): Promise<T> {
+    const headers: Record<string, string> = { Accept: 'application/json', ...this.authHeaders(path) };
     const init: RequestInit = { method, headers, credentials: 'same-origin', cache: 'no-store' };
     if (signal) init.signal = signal;
     if (body !== undefined) {
@@ -258,23 +302,28 @@ export class ApiClient {
       if (err instanceof DOMException && err.name === 'AbortError') throw err;
       throw new ApiError(0, 'network', `cannot reach the meshi API: ${errorMessage(err)}`);
     }
+    const page = res.headers.get(PAGE_HEADER);
     if (res.status === 204) {
+      if (page) this.page?.keep(path, page, undefined);
       this.onAnswer?.();
       return undefined as T;
     }
     const text = await res.text();
     if (!res.ok) {
       const err = toApiError(res.status, res.statusText, text, res.headers);
+      if (again && (await this.anotherPage(err, path, headers))) return this.send<T>(method, path, body, signal, false);
       this.report(err);
       throw err;
     }
     this.onAnswer?.();
-    if (!text) return undefined as T;
+    let answer: T;
     try {
-      return JSON.parse(text) as T;
+      answer = (text ? JSON.parse(text) : undefined) as T;
     } catch {
       throw new ApiError(res.status, 'bad_response', `${method} ${path}: the answer is not JSON`);
     }
+    if (page) this.page?.keep(path, page, answer);
+    return answer;
   }
 
   /** request(), but a 404 (a server without the route) answers null. */
@@ -339,6 +388,10 @@ export class ApiClient {
   /** Starts (or replaces) the caller's TOTP; confirmTotp finishes it. */
   startTotp(password: string, code?: string) {
     return this.request<TotpEnrollment>('POST', '/session/mfa/totp', code ? { password, code } : { password });
+  }
+  /** startTotp right after a sign-in with a recovery code, with the ticket of that sign-in (newAppTicket). */
+  startRecoveredTotp(ticket: string) {
+    return this.request<TotpEnrollment>('POST', '/session/mfa/totp/recovered', { ticket });
   }
   confirmTotp(code: string) {
     return this.request<RecoveryCodes>('POST', '/session/mfa/totp/confirm', { code });

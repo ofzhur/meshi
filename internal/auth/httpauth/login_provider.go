@@ -522,22 +522,36 @@ func (s *Service) providerUser(ctx context.Context, r *http.Request, c *config.C
 			return nil, nil, err
 		}
 	}
+	inactive := false
+	if !u.Spec.Disabled {
+		if inactive, err = s.inactive(ctx, u, id.Groups, snap, now, s.liveUsers); err != nil {
+			return nil, nil, err
+		}
+	}
 	switch {
 	case u.Spec.Disabled:
 		return nil, &idp.Error{Code: authz.SignInUserDisabled, Check: "user", Message: "the user " + u.Name + " is disabled"}, nil
 	case !u.DeletionTimestamp.IsZero():
 		return nil, &idp.Error{Code: authz.SignInUserDisabled, Check: "user", Message: "the user " + u.Name + " is being deleted"}, nil
-	case local.Inactive(u, local.SettingsFrom(c).InactiveAfter, now):
+	case inactive:
 		return nil, &idp.Error{Code: authz.SignInUserInactive, Check: "user", Message: "the user " + u.Name + " has not signed in for too long; a user-admin can reactivate it"}, nil
 	case snap == nil || len(snap.Matching(userPrincipal(u, id), now)) == 0:
 		return nil, s.noAccess(id), nil
 	}
-	if dn := idp.Clip(id.DisplayName, maxDisplayName); dn != "" && dn != u.Spec.DisplayName {
-		base := u.DeepCopy()
+	base := u.DeepCopy()
+	if dn := idp.Clip(id.DisplayName, maxDisplayName); dn != "" {
 		u.Spec.DisplayName = dn
+	}
+	groups := local.SignInGroups(snap, id.Provider, id.Groups)
+	if u.Annotations == nil {
+		u.Annotations = map[string]string{}
+	}
+	u.Annotations[authv1alpha1.AnnotationSignInGroups] = groups
+	if u.Spec.DisplayName != base.Spec.DisplayName || base.Annotations[authv1alpha1.AnnotationSignInGroups] != groups {
 		if err := s.client.Patch(ctx, u, client.MergeFrom(base)); err != nil {
-			// The name is for display; the sign-in goes on.
-			s.log.Error(err, "the display name of a provider user could not be updated", "user", u.Name)
+			// The name is for display, and the groups for whoever looks for
+			// the last person who can manage access; the sign-in goes on.
+			s.log.Error(err, "the display name and the groups of a provider user could not be updated", "user", u.Name)
 			u = base
 		}
 	}
@@ -621,7 +635,9 @@ func (s *Service) createProviderUser(ctx context.Context, r *http.Request, snap 
 			continue
 		}
 		u := &authv1alpha1.MeshiUser{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.ns},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.ns, Annotations: map[string]string{
+				authv1alpha1.AnnotationSignInGroups: local.SignInGroups(snap, id.Provider, id.Groups),
+			}},
 			Spec: authv1alpha1.MeshiUserSpec{
 				Type:        authv1alpha1.UserExternal,
 				DisplayName: idp.Clip(id.DisplayName, maxDisplayName),
@@ -834,7 +850,15 @@ func (s *Service) testResult(ctx context.Context, c *config.Config, provider str
 		p = identityPrincipal(id)
 	}
 	var matches []authz.Binding
-	if snap := s.snapshot(); snap != nil {
+	snap := s.snapshot()
+	inactive := false
+	if u != nil && !u.Spec.Disabled {
+		var err error
+		if inactive, err = s.inactive(ctx, u, id.Groups, snap, now, s.liveUsers); err != nil {
+			s.log.Error(err, "meshi cannot tell now whether a user is inactive", "user", u.Name)
+		}
+	}
+	if snap != nil {
 		matches = snap.Matching(p, now)
 		perms := map[string][]string{}
 		for ns, ps := range snap.Grants(p, now).Permissions() {
@@ -857,7 +881,7 @@ func (s *Service) testResult(ctx context.Context, c *config.Config, provider str
 	case u != nil && u.Spec.Disabled:
 		res.Code = authz.SignInUserDisabled
 		res.Checks = append(res.Checks, authv1alpha1.TestCheck{Name: "user", Detail: "the user " + u.Name + " is disabled"})
-	case u != nil && local.Inactive(u, local.SettingsFrom(c).InactiveAfter, now):
+	case inactive:
 		res.Code = authz.SignInUserInactive
 		res.Checks = append(res.Checks, authv1alpha1.TestCheck{Name: "user", Detail: "the user " + u.Name + " is inactive"})
 	}

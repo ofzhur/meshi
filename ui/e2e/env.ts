@@ -75,7 +75,8 @@ export const arrivalISP = () => process.env.MESHI_E2E_ARRIVAL_ISP ?? '';
 //   AUTH_PORT   --auth=all: sign-in sessions, local users, fake identity
 //               providers, the shared tokens above
 //   IDLE_PORT   --auth=all with an idle limit of IDLE_MINUTES, for
-//               auth-idle.spec.ts only (it shortens every session there)
+//               auth-idle.spec.ts (it shortens every session there), and
+//               without shared tokens, for auth-factor.spec.ts
 //   NONE_PORT   --auth=none with a proxy user header, behind the test
 //               proxy on PROXY_PORT (e2e/auth-proxy.mjs), for
 //               auth-proxy.spec.ts

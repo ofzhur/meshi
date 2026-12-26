@@ -9,7 +9,7 @@
 // sign-in at a provider shows its result without signing anyone in.
 
 import { type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import { CSRF, apiSignIn, currentSession, errorCode, expect, firstSignIn, signOutFromMenu, test, uniqueName, type LocalUser } from './auth';
+import { CSRF, apiSignIn, currentSession, errorCode, expect, firstSignIn, pageHeader, signOutFromMenu, test, uniqueName, type LocalUser } from './auth';
 import { AUTH_URL, TEAM_HOST, TEAM_NAMESPACE } from './env';
 
 test.describe.configure({ mode: 'serial' });
@@ -85,7 +85,7 @@ test('a user-admin makes a user and binds a role in one namespace; the user sees
   // Bound in default alone, the user reads one namespace: the UI shows none.
   await expect(page.getByRole('combobox', { name: 'Namespace' })).toHaveCount(0);
 
-  const hosts = await page.request.get('/api/v1/hosts');
+  const hosts = await page.request.get('/api/v1/hosts', { headers: await pageHeader(page) });
   expect(hosts.status()).toBe(200);
   const items = ((await hosts.json()) as { items: { namespace: string }[] }).items;
   expect(items.length).toBeGreaterThan(0);
@@ -95,13 +95,13 @@ test('a user-admin makes a user and binds a role in one namespace; the user sees
   const teamHosts = await adminPage.request.get(`/api/v1/hosts?namespace=${TEAM_NAMESPACE}`);
   const teamHost = ((await teamHosts.json()) as { items: { name: string; serverName?: string }[] }).items.find((h) => h.serverName === TEAM_HOST);
   expect(teamHost, `${TEAM_HOST} in ${TEAM_NAMESPACE}`).toBeDefined();
-  const denied = await page.request.get(`/api/v1/hosts/${TEAM_NAMESPACE}/${teamHost!.name}`);
+  const denied = await page.request.get(`/api/v1/hosts/${TEAM_NAMESPACE}/${teamHost!.name}`, { headers: await pageHeader(page) });
   expect([403, 404]).toContain(denied.status());
   await page.goto('/hosts');
   await expect(page.getByText(TEAM_HOST)).toHaveCount(0);
 
   // Access administration is refused too.
-  const users = await page.request.get('/api/v1/users');
+  const users = await page.request.get('/api/v1/users', { headers: await pageHeader(page) });
   expect(users.status()).toBe(403);
   await signOutFromMenu(page);
   await page.context().close();
@@ -168,14 +168,14 @@ test('a user-admin without admin cannot give admin or reset an admin', async ({ 
   await page.context().close();
 
   // alice's password still works.
-  expect((await currentSession(adminPage.request, AUTH_URL))?.principal).toBe(`user:alice-${browserName}`);
+  expect((await currentSession(adminPage, AUTH_URL))?.principal).toBe(`user:alice-${browserName}`);
 });
 
 test('a user-admin ends the session of another user', async ({ adminPage, browser }) => {
   test.skip(operator === null, 'needs the user of the first test');
   const page = await personPage(browser);
-  await apiSignIn(page.request, AUTH_URL, operator!);
-  expect((await currentSession(page.request, AUTH_URL))?.principal).toBe(`user:${operator!.name}`);
+  await apiSignIn(page.context(), AUTH_URL, operator!);
+  expect((await currentSession(page, AUTH_URL))?.principal).toBe(`user:${operator!.name}`);
 
   await adminPage.goto(`/admin/sessions?user=${encodeURIComponent(operator!.name)}`);
   const row = adminPage.getByTestId('session-row').filter({ hasText: operator!.name });
@@ -186,12 +186,12 @@ test('a user-admin ends the session of another user', async ({ adminPage, browse
   await expect(adminPage.getByText('Session ended')).toBeVisible();
   await expect(row).toHaveCount(0);
 
-  expect(await currentSession(page.request, AUTH_URL)).toBeNull();
+  expect(await currentSession(page, AUTH_URL)).toBeNull();
   await page.context().close();
 });
 
 test('a test sign-in at a provider shows the result and signs nobody in', async ({ adminPage }) => {
-  const before = await currentSession(adminPage.request, AUTH_URL);
+  const before = await currentSession(adminPage, AUTH_URL);
   await adminPage.goto('/admin/identity-providers');
   const card = adminPage.getByTestId('provider-card').and(adminPage.getByLabel('Identity provider Google (fake)', { exact: true }));
   await card.getByRole('link', { name: 'Details and test sign-in of Google (fake)' }).click();
@@ -212,7 +212,7 @@ test('a test sign-in at a provider shows the result and signs nobody in', async 
   await expect(result).toContainText('No binding matches');
 
   // The admin's own session is the one it was.
-  expect((await currentSession(adminPage.request, AUTH_URL))?.name).toBe(before?.name);
+  expect((await currentSession(adminPage, AUTH_URL))?.name).toBe(before?.name);
   const users = (await (await adminPage.request.get('/api/v1/users')).json()) as { items: { name: string }[] };
   expect(users.items.filter((u) => u.name.startsWith('google-carol'))).toEqual([]);
 });

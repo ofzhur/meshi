@@ -266,6 +266,7 @@ export function otherSessions(): MockSession[] {
       : { name: 'token:viewer', kind: 'Token', method: 'token', mfa: false, authTime: iso(-ageMin * 60_000) },
     roles: [],
     ended: null,
+    page: '',
     info: {
       name: `s-01jother${String(n).padStart(16, '0')}`,
       user,
@@ -545,8 +546,10 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
         case 'mfa-reset':
           u.mfa = false;
           u.recoveryCodesLeft = 0;
+          u.state = 'PendingPasswordChange';
+          u.passwordMustChange = true;
           endSessionsOf(u.name);
-          break;
+          return HttpResponse.json({ temporaryPassword: TEMPORARY_PASSWORD, expiresAt: iso(DAY) });
         case 'unlock':
           if (u.state === 'Locked') u.state = 'Active';
           u.lockedUntil = null;

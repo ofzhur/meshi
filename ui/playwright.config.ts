@@ -124,10 +124,11 @@ const authServers: WebServer[] = [
     stdout: 'ignore',
   },
   {
-    // Every session there ends after IDLE_MINUTES without activity.
+    // Every session there ends after IDLE_MINUTES without activity, and no
+    // shared token is set.
     ...devserver(
       'idle',
-      `--auth=all --port ${IDLE_PORT} --token ${ADMIN_TOKEN} --viewer-token ${VIEWER_TOKEN} --auth-idle-timeout ${IDLE_MINUTES}m --audit-log ${auditLogPath(IDLE_PORT)}`,
+      `--auth=all --port ${IDLE_PORT} --token= --viewer-token= --auth-idle-timeout ${IDLE_MINUTES}m --audit-log ${auditLogPath(IDLE_PORT)}`,
     ),
     wait: { stdout: /Ctrl-C stops the dev server/ },
     stdout: 'ignore',

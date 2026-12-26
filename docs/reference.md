@@ -1369,7 +1369,7 @@ meshi writes the status; the credentials themselves are in the Secret
 | `credentialGeneration` | integer (int64) | Goes up when the user's credentials are reset or changed, or the user is disabled: every session of an older generation ends. |
 | `observedResetID` | string | The ID of the last [credential-reset](#authmeshizhurkodecredential-reset) annotation meshi handled. |
 | `reactivatedAt` | time | When a user-admin last reactivated the user. Inactivity counts from the newest of the last sign-in, this time and the user's creation. |
-| `createdBy` | string | Who made the user: `user:alice` through the API, `meshi` for provider users and the bootstrap user. |
+| `createdBy` | string | Who made the user: `user:alice` through the API, `meshi` for provider users and the first administrator. |
 | `conditions` | list of [Condition](#conditions) | `CredentialReset`, see [below](#meshiuser-conditions). |
 
 ### SignInRecord
@@ -1406,7 +1406,7 @@ meshi writes the status; the credentials themselves are in the Secret
 | `Active` | allowed |
 | `Locked` | `status.lockedUntil` is in the future; refused with the same answer as a wrong password |
 | `Disabled` | `spec.disabled`; refused, and the user's sessions end at once |
-| `Inactive` | no sign-in for `users.inactiveAfter`; refused until a user-admin reactivates the user |
+| `Inactive` | no sign-in for `users.inactiveAfter`; refused until a user-admin reactivates the user, or a reset with the annotation or with `meshi user reset-password`. The last person who can manage access never is ([authentication](authentication.md#user-states)) |
 | `PendingPasswordChange` | allowed; it ends with a password change |
 | `NoCredentials` | a local user without a password (made with kubectl, or lost with [the key of the database](install.md#when-the-key-is-lost)); refused until a reset |
 
@@ -2008,12 +2008,29 @@ no user-admin in meshi. Its value is a reset in JSON:
 Unknown fields are refused, so a misspelt `mfa` does not reset the
 password alone. meshi makes a temporary password, writes it into the
 Secret `meshi-auth-resets-<uid>` (key `password`), clears a lockout,
-ends the user's sessions, records the ID in `status.observedResetID`,
+lets an inactive user sign in again, ends the user's sessions, records the ID in `status.observedResetID`,
 sets the condition `CredentialReset` and removes the annotation. The
 reset is recorded as `auth.password.reset` (and `auth.mfa.reset`) with
 the field manager of the annotation as the actor
 ([authentication](authentication.md#resets)). Without Kubernetes, [`meshi
 user reset-password`](#commands) does the same and prints the password.
+
+### auth.meshi.zhurko.de/first-administrator
+
+On the `MeshiUser` that meshi made for `local.bootstrap.username`: meshi
+made this user's own role bindings, and the value has their UIDs. While it
+is there meshi makes them no second time, whatever became of them. The
+bindings have it too, with the UID of the user. Do not change it:
+without it on the user, the next start makes the bindings again, as long
+as `local.bootstrap.username` names the user.
+
+### auth.meshi.zhurko.de/sign-in-groups
+
+On a `MeshiUser` of an identity provider: those groups of the last
+sign-in that a role binding named then, as a JSON list, at most 100.
+meshi reads it only to find out who is the last person that can manage
+access. It gives nobody a role: the groups of a session are in the
+session's record.
 
 ### auth.meshi.zhurko.de/deleted-by
 
@@ -2216,7 +2233,7 @@ meshi reads them by name and never lists or watches Secrets.
 | Secret | Holds | Made | Goes |
 |---|---|---|---|
 | `meshi-auth-keyring` | the keys (key `keys`) that sign session records and seal sign-in cookies, with their IDs and times | by the first replica that needs it | never by itself; deleting it signs everyone out ([rotating the keyring](authentication.md#rotating-the-keyring)) |
-| `meshi-auth-bootstrap` | the bootstrap user's one-time password: keys `username`, `password`, `uid`, `expiresAt` | when `local.bootstrap.username` is set on an installation without local users | when the password is used or expires |
+| `meshi-auth-bootstrap` | the first administrator's one-time password: keys `username`, `password`, `uid`, `expiresAt` | when `local.bootstrap.username` is set on an installation without local users | when the password is used or expires |
 | `meshi-auth-users-<uid>` | a local user's password hash, earlier hashes, TOTP seed and recovery code hashes | with the user's first password | with the user |
 | `meshi-auth-resets-<uid>` | the temporary password of a [credential-reset](#authmeshizhurkodecredential-reset) annotation: keys `username`, `password`, `uid`, `expiresAt` | by the reset | once the user has chosen a new password |
 
@@ -2298,7 +2315,9 @@ it ([a user that cannot be deleted](authentication.md#a-user-that-cannot-be-dele
   `github-octocat-1a2b`.
 - **Role bindings** take any object name; names of bindings in
   `auth.yaml`, and `bootstrap`, are reserved and refused by the API
-  (`409`).
+  (`409`). Those of the first administrator are
+  `first-administrator-user-admin` and `first-administrator-admin`, with
+  8 hexadecimal digits behind them where such a name was taken.
 - **Sessions** are named `s-` and a lower-case ULID:
   `s-01jf2k8q3v6zq3m0c1n9w4t7xb`. The keyring's keys are `k-` and a
   ULID.
@@ -2383,8 +2402,8 @@ or not. Where meshi runs on Kubernetes, a command refuses and prints the
 | `meshi token show admin\|viewer` | prints the shared token of the role. Refused when the role is off, or when the file holds only the SHA-256 of a token | |
 | `meshi token rotate admin\|viewer` | makes a new random token of 64 hexadecimal digits. The old one ends within seconds, with the sessions that were made with it. It does not print the new one: `token show` does | when the role has a token, and when meshi is stopped and nobody named its `--tokens-dir` |
 | `meshi user list` | prints the users with their states, their roles with the namespaces, where they come from and the last sign-in. A role that a user has only through a group of a provider is not in it | |
-| `meshi user initial-password` | prints the first administrator's one-time password while it is valid ([the first administrator](authentication.md#the-first-administrator)) | |
-| `meshi user reset-password NAME --reason WHY` | gives a local user a new one-time password and prints it, ends the user's sessions, and a lockout too ([resets](authentication.md#resets)). With `--reset-mfa` it also removes TOTP and the recovery codes | always |
+| `meshi user initial-password` | prints the first administrator's one-time password while it is valid ([the first administrator](authentication.md#the-first-administrator)). Once it was used or has run out, it says so and names the command that makes a new one | |
+| `meshi user reset-password NAME --reason WHY` | gives a local user a new one-time password and prints it, ends the user's sessions, and a lockout too, and lets an inactive user sign in again ([resets](authentication.md#resets)). With `--reset-mfa` it also removes TOTP and the recovery codes | always |
 | `meshi user enable NAME` | lets a disabled or inactive user sign in again ([user states](authentication.md#user-states)) | |
 | `meshi secret set NAME KEY` | writes a value from the standard input, of at most 1 MiB, into a Secret of meshi's own namespace, for the `clientSecretRef` of an [identity provider](authentication.md#identity-providers). One line break at the end does not count. meshi uses it within 5 minutes. meshi's own Secrets and those of accounts are refused | when the key has another value |
 | `meshi host forget-key NAMESPACE/NAME` | removes a server's recorded SSH host key, after it has said which one it is, and the one that the server's own login saw; the next login records the key that it finds ([host keys](accounts.md#host-keys)). Refused while an operation on the host runs or waits, and while the [server's own login](#hostlogin) names a host key: set that login again | always |
@@ -2444,7 +2463,8 @@ commands have no address as `source` and no `requestID`.
 | `auth.mfa.success` | the code step of a local sign-in passed |
 | `auth.mfa.failure` | it failed; `reason` `wrong_code` or `code_used` |
 | `auth.recovery_code.used` | a recovery code was used |
-| `auth.mfa.enrolled` | a user set up TOTP |
+| `auth.mfa.enrollment.started` | a user began to set up a new app right after a sign-in with a recovery code (`after` `recovery_code` in `details`), or was refused |
+| `auth.mfa.enrolled` | a user set up TOTP; `after` `recovery_code` in `details` where it followed such a sign-in |
 | `auth.mfa.reset` | a user-admin, the credential-reset annotation or `meshi user reset-password` removed a user's TOTP |
 | `auth.recovery_codes.renewed` | a user made new recovery codes |
 | `auth.password.changed` | a user changed their password |
@@ -2454,7 +2474,7 @@ commands have no address as `source` and no `requestID`.
 | `auth.token.failure` | a failed bearer token: the first 10 per address and minute one by one, the rest with `count` |
 | `auth.tokens.changed` | a token file appeared, changed, went away or was refused (`too_short`, `invalid`), with the first 8 hex digits of the token's SHA-256 while the role is on |
 | `auth.token.rotated` | `meshi token rotate` made a new shared token; the role is the `target`. `auth.tokens.changed` follows when meshi has read it |
-| `auth.session.failure` | a session cookie that failed its check, counted as `auth.token.failure` |
+| `auth.session.failure` | a session cookie that failed its check, or came without [its page's value](security.md#over-http-the-value-of-the-page) (`reason` `page_value_required`), counted as `auth.token.failure` |
 | `auth.unavailable` | the keyring or a user's Secret could not be read; once a minute while it lasts |
 | `auth.token.session` | a shared token was exchanged for a UI session |
 | `auth.throttled` | an address refused with `429 too_many_failures`, for failed authentications or for too many provider sign-in starts (`kind` `address` or `provider_start`); the first refusals one by one, then a count |
@@ -2464,19 +2484,19 @@ commands have no address as `source` and no `requestID`.
 | `auth.config.rejected` | `auth.yaml` was refused, with the reason |
 | `auth.external-change` | a user or binding was created, changed or deleted outside meshi's API, with the field manager |
 | `session.created` | a session was made |
-| `session.ended` | a session ended, with the [reason](#session-end-reasons) |
+| `session.ended` | a session ended, with the [reason](#session-end-reasons). Of one that ended with `credentials_changed` or `mfa_required` it comes when the record goes, about five minutes later |
 | `session.mac_invalid` | a cookie named a session record that fails its MAC: written or copied outside meshi; one per request, while the log's WARNING comes at most once a minute with `skipped` |
-| `user.created` | a user was made: by a user-admin, at a provider sign-in, or the bootstrap user |
+| `user.created` | a user was made: by a user-admin, at a provider sign-in, or the first administrator |
 | `user.updated` | a user's name for display or email changed, or all its sessions were ended (`change` `signed-out`) |
 | `user.deleted` | a user was deleted |
 | `user.disabled`, `user.enabled` | a user was disabled or enabled, with the reason |
 | `user.deactivated` | a user was marked inactive after `users.inactiveAfter` |
-| `user.reactivated` | a user-admin, or `meshi user enable`, reactivated an inactive user |
-| `binding.created`, `binding.updated`, `binding.deleted` | a role binding changed through the API, with the binding before and after |
+| `user.reactivated` | a user-admin, a reset with the annotation or with `meshi user reset-password`, or `meshi user enable` reactivated an inactive user |
+| `binding.created`, `binding.updated`, `binding.deleted` | a role binding changed through the API, or meshi made or deleted one of the first administrator (actor `meshi:bootstrap`), with the binding before and after |
 | `keyring.created` | a replica made the keyring |
 | `keyring.rotated` | the leader added a key and removed retired ones; key IDs only |
 | `keyring.replaced` | `meshi keyring rotate` made a new key and removed all the others; key IDs only. One `session.ended` (`key_retired`) for each session follows |
-| `bootstrap.created` | the bootstrap user's one-time password was made |
+| `bootstrap.created` | the first administrator's one-time password was made |
 | `bootstrap.used` | it was used |
 | `bootstrap.expired` | it expired unused |
 | `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; CSRF refusals at most 10 per address and minute, then a count |
@@ -2620,6 +2640,7 @@ Every error of the API is `{"error": {"code", "message"}}`, with
 | `invalid_token` | 401 | a bearer token that is no shared token |
 | `invalid_session` | 401 | a session cookie that is malformed, has a wrong secret or names a record that fails its MAC; a sign-in step whose step cookie is missing, forged or expired |
 | `session_ended` | 401 | the session ended; `reason` says why |
+| `page_value_required` | 401 | with an `http` publicURL, the cookie of a local user's session or sign-in step without the value of its page in `X-Meshi-Page`, or with a wrong one |
 | `invalid_credentials` | 401 | a local sign-in or a change of one's own credentials failed: wrong password or code, unknown or locked user. The answer never says which |
 | `user_disabled` | 401 | a local sign-in of a disabled user |
 | `user_inactive` | 401 | a local sign-in of an inactive user |
@@ -2657,6 +2678,7 @@ The `reason` of a `401 session_ended`, and of the audit event
 | `user_disabled` | the user was disabled |
 | `user_deleted` | the user was deleted, or deleted and made again under the same name |
 | `credentials_changed` | the password or the second factor changed or was reset |
+| `mfa_required` | the session of a local user began without a second factor, and `local.mfa.required` asks for one now |
 | `token_rotated` | the shared token of a token session changed or was turned off |
 | `key_retired` | the session's signing key left the keyring |
 

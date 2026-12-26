@@ -165,6 +165,8 @@ type Service struct {
 	// auth.throttled for the throttle of provider sign-in starts.
 	sessionFailures *audit.Aggregator
 	starts          *startThrottle
+	// wrongPages lets each wrong page value count once a minute.
+	wrongPages *ratelimit.Window
 	// unopened limits the ERROR line of a login cookie that cannot be
 	// opened: a forged one with a key ID newer than the ring causes it on
 	// every request.
@@ -232,13 +234,15 @@ func New(opts Options) (*Service, error) {
 		rec.Record(ctx, e)
 	}), audit.AggregatorOptions{Limit: token.FailuresPerMinute, Window: time.Minute, Now: opts.Now})
 	s.starts = newStartThrottle(opts.Recorder, opts.Log, opts.Now)
+	s.wrongPages = ratelimit.NewWindow(1, time.Minute, 0, opts.Now)
 	s.authn = &Authenticator{s: s}
 	return s, nil
 }
 
 // SetConfig takes auth.yaml, at start and after every change: publicURL
 // (sessions, the cookies' names and attributes), tokens.uiSignIn, the
-// providers' settings, users.inactiveAfter and the sessions' limits.
+// providers' settings, users.inactiveAfter, the sessions' limits and whether
+// a local user's session needs a second factor.
 // Subscribe it to the configuration watcher.
 func (s *Service) SetConfig(c *config.Config) {
 	if c == nil {
@@ -250,6 +254,7 @@ func (s *Service) SetConfig(c *config.Config) {
 		IdleTimeout:     sc.IdleTimeout.Duration,
 		AbsoluteTimeout: sc.AbsoluteTimeout.Duration,
 		MaxPerUser:      int(sc.MaxPerUser),
+		MFARequired:     c.MFARequired(),
 	})
 }
 

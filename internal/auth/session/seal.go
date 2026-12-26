@@ -124,11 +124,8 @@ func (s *Sealer) Open(ctx context.Context, purpose keyring.Purpose, name, value 
 		return time.Time{}, fmt.Errorf("%w: the data is not base64url", ErrSealedInvalid)
 	}
 	sub, err := s.keys.Key(ctx, keyID, purpose)
-	switch {
-	case errors.Is(err, keyring.ErrUnavailable):
-		return time.Time{}, err
-	case err != nil:
-		return time.Time{}, fmt.Errorf("%w: its key is not in the ring", ErrSealedInvalid)
+	if err != nil {
+		return time.Time{}, sealKeyError(err)
 	}
 	aead, err := newAEAD(sub)
 	if err != nil {
@@ -150,6 +147,14 @@ func (s *Sealer) Open(ctx context.Context, purpose keyring.Purpose, name, value 
 		return time.Time{}, fmt.Errorf("%w: its content does not decode", ErrSealedInvalid)
 	}
 	return at, nil
+}
+
+// sealKeyError maps a keyring error to that of a sealed value.
+func sealKeyError(err error) error {
+	if errors.Is(err, keyring.ErrUnavailable) {
+		return err
+	}
+	return fmt.Errorf("%w: its key is not in the ring", ErrSealedInvalid)
 }
 
 func newAEAD(key []byte) (cipher.AEAD, error) {

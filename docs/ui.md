@@ -88,8 +88,10 @@ offers what is turned on, from the top:
   user](authentication.md#local-users), and **Sign in**.
 - **Use an API token**, folded: the token form. meshi makes a session
   of the token and the UI forgets the token. `api.auth.tokens.uiSignIn:
-  false` hides it; without providers and local users the form is shown
-  open.
+  false` hides it, and it is not there where no shared token is set;
+  without providers and local users the form is shown open. When nothing
+  is set up, the page says `Nobody can sign in here yet`
+  ([what to do](authentication.md#troubleshooting)).
 
 meshi keeps the session on the server and gives the browser an
 `HttpOnly` cookie; the UI never sees it. The session ends after
@@ -101,8 +103,11 @@ A local user's sign-in goes through its steps on the same card:
 1. **User name** and **Password**.
 2. **Two-factor authentication**: the 6-digit code from the
    authenticator app, and **Verify**. **Use a recovery code** asks for
-   one of the recovery codes instead; after signing in with one, a
-   message says how many are left.
+   one of the recovery codes instead. After signing in with one, **Phone
+   lost? Set up a new app now** says how many are left and offers to set
+   up a new app at once, without another code, and until when; **Not now**
+   closes it. The first code of the new app has to come within ten minutes.
+   When the time is over the dialog says so, and what is left to do.
 3. At the first sign-in, when two-factor authentication is required and
    not set up yet, **Set up two-factor authentication** comes instead:
    scan the QR code with the authenticator app, or type the secret
@@ -142,7 +147,18 @@ code and what to check.
 Sessions belong to the host of `publicURL`. Opened at another address,
 such as a port-forward to an installation whose `publicURL` is its
 Ingress, the page offers the token form and `Sign in with an account
-at https://meshi.example.com`.
+at https://meshi.example.com`. With an `http` publicURL, `localhost`,
+`127.0.0.1` and `[::1]` with its port offer the same sign-in with a
+password, and a person signs in at each they use. A token typed at another
+of them than `publicURL`'s stays in its tab. For identity providers the
+page has a link to `publicURL` there: `Sign in with GitHub at
+http://localhost:8080`.
+
+Over `http` a local user's sign-in belongs to its tab
+([why](authentication.md#sign-in-over-http)). A new tab takes it over from
+another open one of the same address. When there is none, it says `On an
+http address a sign-in belongs to the tab it was made in. Sign in again in
+this one.`
 
 ### When a session ends
 
@@ -154,6 +170,7 @@ with the reason, such as:
 - `Your session was ended. Sign in again.` (a user-admin ended it)
 - `Your password or two-factor authentication was changed. Sign in
   again.`
+- `Signing in now needs a second factor. Sign in again to set it up.`
 - `The API token was replaced. Sign in with the new one.`
 
 [Sessions](authentication.md#sessions) lists every reason.
@@ -263,7 +280,8 @@ Its items:
 - **Two-factor authentication** (local users): set it up when it is
   off; when it is on, **Make new recovery codes** (the old ones stop
   working) or **Move to a new authenticator app**. Both ask for the
-  password and a code first.
+  password and a code first. **Use a recovery code** takes one of those in
+  place of the app's code; it is used up at once.
 - **Sign out** ends this session on the server.
 
 ## The footer
@@ -1982,7 +2000,7 @@ state. `you` marks your own user.
 | `Active` | can sign in |
 | `Password change pending` | has a temporary password and chooses a new one at the next sign-in |
 | `Locked` | too many failed sign-ins; unlocks by itself after the lockout, or with **Unlock…** |
-| `Inactive` | no sign-in for `users.inactiveAfter`; a user-admin reactivates it |
+| `Inactive` | no sign-in for `users.inactiveAfter`; a user-admin reactivates it. The last person who can manage access never becomes inactive |
 | `Disabled` | cannot sign in; its sessions ended |
 | `No password` | made with kubectl, or its password went with [a lost key](install.md#when-the-key-is-lost) of the database; cannot sign in until its password is reset |
 
@@ -2002,7 +2020,7 @@ The menu **⋮** of a row:
 | **Grant a role…** | a new binding for this user ([below](#role-bindings)) |
 | **Show sessions** | the user's sessions ([below](#sessions)) |
 | **Reset password…** | a new temporary password, shown once; **Also reset two-factor authentication** for a lost authenticator. The user's sessions end. Local users only. |
-| **Reset two-factor authentication…** | the user sets it up again at the next sign-in; their sessions end. Local users only. |
+| **Reset two-factor authentication…** | for a user who lost the app and the recovery codes: a new temporary password, shown once, and the user sets the app up again at the next sign-in; their sessions end. The old password alone would let anybody who knows it set up an app. Local users only. |
 | **Unlock…**, **Reactivate…** | for a `Locked` or `Inactive` user |
 | **Disable…**, **Enable…** | a disabled user cannot sign in, and every session of theirs ends at once; the user and their bindings stay |
 | **Sign out everywhere…** | ends every session of the user; they can sign in again |

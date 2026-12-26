@@ -2594,7 +2594,11 @@ back to polling. Light and dark theme.
 
 Without sign-in sessions the UI keeps the shared token in
 sessionStorage and sends it as a bearer token. With sessions it holds
-no credential: the browser sends the session cookie. Either way it adds
+no credential: the browser sends the session cookie. Only over http it
+keeps a second value for a local user's session in sessionStorage
+(`src/auth/page.ts`), sends it in `X-Meshi-Page`, and gives it to new tabs
+of the same origin over a `BroadcastChannel`
+([why](security.md#over-http-the-value-of-the-page)). Either way it adds
 `X-Meshi-CSRF: 1` to every request. The sign-in page shows the methods
 `GET /api/v1/auth/methods` lists (provider buttons, the local user's
 steps with TOTP set-up, the token field); the user menu has the
@@ -3204,7 +3208,10 @@ memory but the throttles and the activity it wrote last.
 - Ending a session deletes its record; every replica's cache sees the
   delete within about a second. The leader's clean-up deletes sessions
   past their limits, of users gone, disabled or with changed
-  credentials, of a rotated token, or with a retired key.
+  credentials, of a rotated token, or with a retired key. One whose
+  user's credentials changed, or that lacks the second factor asked for,
+  keeps its record for `EndedKept` (5 minutes) after the clean-up found
+  it: it opens nothing, counts nowhere, and lets the page say why.
 - Activity goes into the record's status (`lastActivityAt` with its own
   MAC) at most every 30 seconds.
 - The keyring is one Secret; replicas reread it every 30 seconds when it
@@ -3218,6 +3225,12 @@ memory but the throttles and the activity it wrote last.
 - Role bindings: every change builds a new snapshot of bindings
   (`auth.yaml`'s, the bootstrap binding, the `MeshiRoleBinding`s) and
   swaps it in; grants are computed again for every request.
+- The first administrator gets two `MeshiRoleBinding`s of their own, and
+  the annotation `auth.meshi.zhurko.de/first-administrator` on the user
+  says that this is done. Every replica may make them; the one that marks
+  the user first decides which they are, and the others remove what they
+  made. The implicit bootstrap binding, which goes by the user's UID, holds
+  only until a replica's snapshot has the two.
 
 ### The secret store seam
 

@@ -87,7 +87,7 @@ export interface UserPatch {
 }
 
 /** The changes to a user that answer 204 and take a reason. */
-export type UserAction = 'mfa-reset' | 'unlock' | 'reactivate' | 'sign-out';
+export type UserAction = 'unlock' | 'reactivate' | 'sign-out';
 
 export const SUBJECT_KINDS = ['User', 'Group', 'Email', 'Subject'] as const;
 export type SubjectKind = (typeof SUBJECT_KINDS)[number];

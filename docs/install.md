@@ -404,8 +404,9 @@ open `https://meshi.example.com` and sign in. Then:
 - Give people their roles under **Administration → Role bindings**, or
   as `api.auth.roleBindings`. A person of the provider whom no binding
   names cannot sign in (`no_access`).
-- Remove `api.auth.local.bootstrap.username`, if you used it, once
-  real bindings exist.
+- `api.auth.local.bootstrap.username`, if you used it, can stay or go:
+  the first administrator has role bindings of their own
+  ([what the name does later](authentication.md#the-first-administrator)).
 - Turn off the shared tokens you no longer need: the viewer token
   first ([Turning a role off](security.md#turning-a-role-off)); both
   with `api.auth.tokens.enabled: false`. Keep the admin token for
@@ -621,6 +622,34 @@ servers](accounts.md#new-servers-by-themselves) into the rescue system by itself
   one that waits in the rescue system would stay `Available` there, as if a person had
   decided that its disks may be erased. Without Kubernetes you go back to the copy: a server
   that came since is listed again, and a person decides about it.
+
+Upgrading from v0.1.0-rc.5 or older to a newer release, with [local
+users](authentication.md#local-users):
+
+- **Everybody who can sign in goes on doing so**, with the password and the app they
+  have. Shared tokens and identity providers are as they were.
+- **The first administrator** that meshi made for `local.bootstrap.username` gets role
+  bindings of their own at the first start, and the name in the settings does nothing
+  after that. Do not change or remove the name in the same step as the upgrade: it has to
+  be there once ([an administrator that an older meshi
+  made](authentication.md#an-administrator-that-an-older-meshi-made)).
+- **With an `http` publicURL**, as with a port-forward, local users sign in once more, and
+  a page that is open has to be loaded again ([sign-in over
+  http](authentication.md#sign-in-over-http)). While old and new replicas run side by
+  side, a sign-in at an old one is asked for again at a new one. With `https` nothing
+  changes.
+- **Sessions of local users that began without a second factor** end where
+  `local.mfa.required` is on, as it is unless you turned it off. The next sign-in sets up
+  the app. So it is only where the setting was turned on after they signed in.
+- **Scripts** that call `POST /api/v1/users/{name}/mfa-reset` get `200` with a temporary
+  password now, and `204` no more: the old password ends with the second factor.
+- **To go back to v0.1.0-rc.5**, there is nothing to do first: it takes the new role
+  bindings as those of everybody else. Only when somebody has taken a role away from the
+  first administrator since, remove `local.bootstrap` from the settings before, as that
+  release gives the user both roles as long as it is there. For the same reason only
+  somebody who holds both roles can reset this user while the name is there. Without Kubernetes you go back
+  to the copy of the database ([update and go back](#update-and-go-back)), where the name
+  in the settings counts again.
 
 Read the release notes for changes to values. `helm rollback` returns to
 an earlier release, CRDs included; meshi's objects stay, except fields
@@ -1424,7 +1453,7 @@ MESHI_HOST=meshi.example.com
 
 The first line makes every `docker compose` command above work with this
 file. Then write `auth/auth.yaml`, which says how people sign in. This one
-is enough for the first administrator, here `alice`:
+is enough for the first administrator, here `admin`:
 
 ```yaml
 apiVersion: auth.meshi.zhurko.de/v1alpha1
@@ -1433,12 +1462,12 @@ publicURL: https://meshi.example.com
 local:
   enabled: true
   bootstrap:
-    username: alice
+    username: admin
 ```
 
 There is no secret in it, and the user of the container has to read it
 (`chmod 755 auth`, `chmod 644 auth/auth.yaml`). Start both, and print the
-one-time password of `alice`:
+one-time password of `admin`:
 
 ```console
 $ docker compose up -d
@@ -1996,7 +2025,7 @@ asks the ISP for nothing before it has credentials again.
    package):
 
    ```console
-   $ meshi user reset-password alice --reason "the key of the database was lost"
+   $ meshi user reset-password admin --reason "the key of the database was lost"
    ```
 
    It prints a password for one sign-in. The other users show **No
@@ -2082,7 +2111,7 @@ here. What the rest of the documentation does with them goes like this:
 | read the first administrator's one-time password (the Secret `meshi-auth-bootstrap`) | `meshi user initial-password` |
 | write the client secret of an identity provider (`clientSecretRef`) | `meshi secret set NAME KEY < file` |
 | reset a person's password or second factor with an annotation | `meshi user reset-password NAME --reason WHY`, with `--reset-mfa` for the second factor; a user-admin resets others in the UI |
-| let a disabled user in again when nobody can sign in | `meshi user enable NAME` |
+| let a disabled or inactive user in again when nobody can sign in | `meshi user enable NAME` |
 | delete the keyring and the sessions | `meshi keyring rotate` |
 | clear the recorded SSH host key of a server that was installed again | `meshi host forget-key NAMESPACE/NAME`; for a server with a login of its own, set that login again in the UI |
 | set an account's `url` | not yet |
@@ -2095,7 +2124,7 @@ administrator, two-factor authentication, identity providers, role
 bindings, sessions and the audit log. [Docker Compose with
 HTTPS](#docker-compose-with-https) has it all in its files. Elsewhere,
 write an `auth.yaml` that only the user who runs meshi, or `root`, can
-change. This one is enough for the first administrator, here `alice`:
+change. This one is enough for the first administrator, here `admin`:
 
 ```yaml
 apiVersion: auth.meshi.zhurko.de/v1alpha1
@@ -2104,7 +2133,7 @@ publicURL: http://localhost:8080
 local:
   enabled: true
   bootstrap:
-    username: alice
+    username: admin
 ```
 
 `publicURL` is the address that people open in the browser. `http` works
@@ -2139,7 +2168,9 @@ $ meshi user initial-password
 ```
 
 With the package it is `sudo meshi user initial-password`. Open
-`http://localhost:8080` and sign in with the password.
+`http://localhost:8080` and sign in with the password. `127.0.0.1` with
+the same port works too ([sign-in over
+http](authentication.md#sign-in-over-http)).
 
 For people on other machines, a web server with a certificate has to be
 in front, on the same machine. With [Caddy](https://caddyserver.com/) this

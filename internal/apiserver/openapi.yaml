@@ -26,11 +26,15 @@ info:
     the operations marked `public` needs a principal: a shared token as
     `Authorization: Bearer <token>` (the files `admin` and `viewer` of
     `--tokens-dir`, at least 32 characters), or the UI's session cookie.
-    With an `Authorization` header the cookie is not read. In auth mode
-    `none` every request is an admin's. An unsafe request (POST, PUT, PATCH,
-    DELETE) without a bearer token carries `X-Meshi-CSRF: 1`, in auth mode
-    `none` too; changes a browser sends from a page of another origin
-    (`Sec-Fetch-Site` `cross-site` or `same-site`) are refused with 403.
+    With an `Authorization` header the cookie is not read. With an http
+    `publicURL` the session of a local user needs a second value beside the
+    cookie: the answer that sets the cookie has it in `X-Meshi-Page`, and
+    every request sends it back in the same header (else 401
+    `page_value_required`). In auth mode `none` every request is an
+    admin's. An unsafe request (POST, PUT, PATCH, DELETE) without a bearer
+    token carries `X-Meshi-CSRF: 1`, in auth mode `none` too; changes a
+    browser sends from a page of another origin (`Sec-Fetch-Site`
+    `cross-site` or `same-site`) are refused with 403.
 
     **Permissions.** Each operation names in `x-meshi-permission` what it
     needs: a permission, `authenticated` (any principal) or `public`
@@ -1890,7 +1894,8 @@ paths:
         `publicURL` when it is set, for a link to it); with them, local
         users with their password policy, the identity providers in
         auth.yaml's order, and the token field unless `tokens.uiSignIn` is
-        false.
+        false, which counts at publicURL's own host. No token field where no
+        shared token is set.
       x-meshi-permission: public
       security: []
       responses:
@@ -1908,9 +1913,9 @@ paths:
       description: |
         The token typed into the sign-in page becomes a session of its role,
         with the limits of every session; the UI keeps only the cookie. A
-        wrong token counts toward the address's throttle. 404 where
-        sessions are not served or `tokens.uiSignIn` is false: bearer
-        tokens work either way.
+        wrong token counts toward the address's throttle. 404 on another
+        host than publicURL's, another name of the same machine included, or
+        when `tokens.uiSignIn` is false: bearer tokens work either way.
       x-meshi-permission: public
       security:
         - csrf: []
@@ -2247,6 +2252,48 @@ paths:
           $ref: "#/components/responses/TooManyFailures"
         "503":
           $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/session/mfa/totp/recovered:
+    post:
+      operationId: startOwnTOTPAfterRecovery
+      tags: [session]
+      summary: A new TOTP secret right after a sign-in with a recovery code.
+      description: |
+        For whoever lost their authenticator app: with the `newAppTicket` of
+        the sign-in, and without the password and another code. The ticket
+        works for ten minutes, in the session of that sign-in only, and until
+        the user's credentials change; then 409 `conflict`. The step cookie
+        holds the new secret until the confirmation, as after
+        /api/v1/session/mfa/totp.
+      x-meshi-permission: authenticated
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewApp"
+      responses:
+        "200":
+          description: The new secret; the step cookie is set.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TOTPEnrollment"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
   /api/v1/session/mfa/totp/confirm:
     post:
       operationId: confirmOwnTOTP
@@ -2572,7 +2619,11 @@ paths:
       operationId: resetMFA
       tags: [access]
       summary: Remove a local user's TOTP and recovery codes.
-      description: Not for oneself. The user sets up TOTP again at the next sign-in. 403 `escalation` as for a password reset.
+      description: |
+        Not for oneself. Gives a temporary password with it, as a password
+        reset with `resetMFA`: whoever only knows the old password cannot set
+        up TOTP in the user's place. The user sets it up again at the next
+        sign-in. 403 `escalation` as for a password reset.
       x-meshi-permission: access.manage
       security:
         - bearer: []
@@ -2585,8 +2636,12 @@ paths:
             schema:
               $ref: "#/components/schemas/Reason"
       responses:
-        "204":
-          description: Done.
+        "200":
+          description: The temporary password.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemporaryPassword"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -2908,7 +2963,8 @@ components:
       description: |
         The UI's session cookie (`meshi-session` with an http publicURL on a
         loopback address): HttpOnly, SameSite=Strict, set by the sign-in
-        routes. Not read on a request with an Authorization header.
+        routes. Not read on a request with an Authorization header. With an
+        http publicURL a local user's session needs `X-Meshi-Page` too.
     csrf:
       type: apiKey
       in: header
@@ -2966,6 +3022,12 @@ components:
       description: The session cookie (__Host-meshi-session, or meshi-session with an http loopback publicURL).
       schema:
         type: string
+    PageValue:
+      description: |
+        With an http publicURL only: the value that the next requests with
+        the cookie of this answer send in the same header.
+      schema:
+        type: string
   responses:
     BadRequest:
       description: Malformed JSON, an unknown field, a bad query (code bad_request).
@@ -2977,8 +3039,9 @@ components:
       description: |
         No credentials (`unauthorized`), a bearer token that is no shared
         token (`invalid_token`), a malformed or forged session cookie
-        (`invalid_session`), or a session that ended (`session_ended` with
-        the `reason`).
+        (`invalid_session`), a session that ended (`session_ended` with
+        the `reason`), or the cookie of a local user's session without its
+        `X-Meshi-Page`, with an http publicURL (`page_value_required`).
       headers:
         WWW-Authenticate:
           schema:
@@ -3086,7 +3149,9 @@ components:
       description: |
         A wrong code (`invalid_credentials`), or a step cookie that is
         missing, forged or expired, or credentials that changed since the
-        password step (`invalid_session`): start the sign-in again.
+        password step (`invalid_session`): start the sign-in again. With an
+        http publicURL also the cookie without the `X-Meshi-Page` of the step
+        before (`page_value_required`).
       content:
         application/json:
           schema:
@@ -3150,6 +3215,8 @@ components:
       headers:
         Set-Cookie:
           $ref: "#/components/headers/SessionCookie"
+        X-Meshi-Page:
+          $ref: "#/components/headers/PageValue"
       content:
         application/json:
           schema:
@@ -3173,17 +3240,17 @@ components:
           properties:
             code:
               type: string
-              enum: [bad_request, unauthorized, invalid_token, invalid_session, session_ended, invalid_credentials,
-                user_disabled, user_inactive, forbidden, escalation, self_grant, csrf_header_missing, not_found,
-                method_not_allowed, misdirected_host, conflict, last_user_admin, invalid, unknown_user,
-                password_policy, too_many_failures, too_many_streams, internal, unavailable, auth_unavailable]
+              enum: [bad_request, unauthorized, invalid_token, invalid_session, session_ended,
+                page_value_required, invalid_credentials, user_disabled, user_inactive, forbidden,
+                escalation, self_grant, csrf_header_missing, not_found, method_not_allowed, misdirected_host,
+                conflict, last_user_admin, invalid, unknown_user, password_policy, too_many_failures, too_many_streams, internal, unavailable, auth_unavailable]
             message:
               type: string
             reason:
               type: string
               description: Why a session ended (code session_ended).
               enum: [idle, absolute, signed_out, revoked, evicted, replaced, user_disabled, user_deleted,
-                credentials_changed, token_rotated, key_retired]
+                credentials_changed, mfa_required, token_rotated, key_retired]
             permission:
               $ref: "#/components/schemas/Permission"
             namespace:
@@ -3359,23 +3426,39 @@ components:
           $ref: "#/components/schemas/InfoAuth"
     AuthMethods:
       type: object
-      required: [sessions, tokens, identityProviders]
+      required: [sessions, tokens, tokenSessions, pageValue, identityProviders]
       properties:
         sessions:
           type: boolean
-          description: Sign-in sessions are on for this host.
+          description: |
+            Sign-in sessions are on for this host: publicURL's or, with an http
+            one of this machine, localhost, 127.0.0.1 and [::1] with its port.
         publicURL:
           type: string
           description: Where sessions are served, when auth.yaml sets publicURL.
         tokens:
           type: boolean
-          description: The page shows the token field.
+          description: The page shows the token field; false where no shared token is set.
+        tokenSessions:
+          type: boolean
+          description: |
+            A token typed into the page becomes a session here. Elsewhere, also at
+            another name of the same machine, the page keeps it for its tab and
+            sends it as a bearer token.
+        pageValue:
+          type: boolean
+          description: A local user's session needs `X-Meshi-Page` here, as publicURL is http.
         local:
           $ref: "#/components/schemas/LocalMethod"
         identityProviders:
           type: array
           items:
             $ref: "#/components/schemas/ProviderButton"
+        identityProvidersAt:
+          type: string
+          description: |
+            Where a sign-in with these providers starts, when that is not this
+            host: publicURL, at another name of the same machine.
     LocalMethod:
       type: object
       required: [minLength, maxLength, composition]
@@ -3515,6 +3598,20 @@ components:
           description: New recovery codes after a TOTP set-up, shown once.
           items:
             type: string
+        newAppTicket:
+          type: string
+          description: |
+            With `done` after a sign-in with a recovery code: lets this session
+            set up a new authenticator app
+            (/api/v1/session/mfa/totp/recovered).
+    NewApp:
+      type: object
+      required: [ticket]
+      additionalProperties: false
+      properties:
+        ticket:
+          type: string
+          description: The `newAppTicket` of the sign-in.
     TOTPEnrollment:
       type: object
       required: [secret, otpauthURI]
@@ -3545,7 +3642,7 @@ components:
           type: string
         code:
           type: string
-          description: A TOTP code, when the user has TOTP.
+          description: A TOTP code or a recovery code, when the user has TOTP.
     OwnFactors:
       type: object
       required: [password]
@@ -3555,7 +3652,7 @@ components:
           type: string
         code:
           type: string
-          description: A TOTP code, when the user has TOTP.
+          description: A TOTP code or a recovery code, when the user has TOTP.
     LogoutAnswer:
       type: object
       properties:

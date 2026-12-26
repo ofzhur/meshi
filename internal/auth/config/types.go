@@ -200,7 +200,8 @@ type LocalConfig struct {
 type BootstrapConfig struct {
 	// Username is the local user meshi makes, with a one-time password in
 	// the Secret meshi-auth-bootstrap, when no local user exists and no
-	// other binding gives access.manage.
+	// other binding gives access.manage. The user gets role bindings of
+	// their own; after that the name does nothing.
 	Username string `json:"username,omitempty"`
 }
 

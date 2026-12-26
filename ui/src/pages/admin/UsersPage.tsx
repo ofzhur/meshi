@@ -47,7 +47,7 @@ import { methodText, userState } from './text';
 
 /** A change asked for in a dialog. */
 type Pending =
-  | { kind: 'password-reset'; user: User }
+  | { kind: 'password-reset' | 'mfa-reset'; user: User }
   | { kind: UserAction; user: User }
   | { kind: 'disable' | 'enable'; user: User }
   | { kind: 'delete'; user: User };
@@ -58,6 +58,7 @@ interface Shown {
   password: string;
   expiresAt: string;
   created: boolean;
+  resetMFA: boolean;
 }
 
 /** A grant to a user: by name for local users, by subject for provider users (design section 3.2). */
@@ -193,7 +194,7 @@ export function UsersPage() {
           onClose={() => setCreating(false)}
           onCreated={(a) => {
             setCreating(false);
-            setShown({ user: a.user.name, password: a.temporaryPassword, expiresAt: a.expiresAt, created: true });
+            setShown({ user: a.user.name, password: a.temporaryPassword, expiresAt: a.expiresAt, created: true, resetMFA: false });
           }}
         />
       )}
@@ -203,6 +204,7 @@ export function UsersPage() {
           password={shown.password}
           expiresAt={shown.expiresAt}
           created={shown.created}
+          resetMFA={shown.resetMFA}
           onClose={() => setShown(null)}
           onGrant={
             shown.created
@@ -341,6 +343,14 @@ function UserChange({ pending, onClose, onPassword }: { pending: Pending; onClos
     toast.success(title, name);
     onClose();
   };
+  const resetPassword = (reason: string, resetMFA: boolean) =>
+    reset.mutate(
+      { name, reason, resetMFA },
+      {
+        onSuccess: (a) =>
+          onPassword({ user: name, password: a.temporaryPassword, expiresAt: a.expiresAt, created: false, resetMFA }),
+      },
+    );
 
   switch (kind) {
     case 'password-reset':
@@ -356,12 +366,7 @@ function UserChange({ pending, onClose, onPassword }: { pending: Pending; onClos
             help: 'For a lost authenticator: the user sets it up again at the next sign-in.',
           }}
           onClose={onClose}
-          onConfirm={(reason, resetMFA) =>
-            reset.mutate(
-              { name, reason, resetMFA },
-              { onSuccess: (a) => onPassword({ user: name, password: a.temporaryPassword, expiresAt: a.expiresAt, created: false }) },
-            )
-          }
+          onConfirm={resetPassword}
         >
           <p>
             meshi makes a temporary password for {who} and shows it to you once. Every session of {name} ends; at the next
@@ -376,15 +381,17 @@ function UserChange({ pending, onClose, onPassword }: { pending: Pending; onClos
           title={`Reset two-factor authentication of ${name}?`}
           confirmLabel="Reset two-factor"
           danger
-          busy={action.isPending}
-          error={action.error}
+          busy={reset.isPending}
+          error={reset.error}
           onClose={onClose}
-          onConfirm={(reason) => action.mutate({ name, action: 'mfa-reset', reason }, { onSuccess: done('Two-factor authentication reset') })}
+          onConfirm={(reason) => resetPassword(reason, true)}
         >
           <p>
-            The authenticator and the recovery codes of {who} stop working, and every session of {name} ends. At the next
-            sign-in they set up two-factor authentication again.
+            The authenticator, the recovery codes and the password of {who} stop working, and every session of {name} ends.
+            meshi makes a temporary password and shows it to you once: at the next sign-in they choose a new password and set
+            up two-factor authentication again.
           </p>
+          <p className="text-muted">The old password alone would let anybody who knows it set up an app in their place.</p>
         </ReasonDialog>
       );
     case 'unlock':
@@ -469,6 +476,7 @@ function UserChange({ pending, onClose, onPassword }: { pending: Pending; onClos
             {who} and {user.type === 'Local' ? 'their password and two-factor authentication' : 'what meshi knows of them'} are
             deleted, and every session of {name} ends. Bindings that name {name} stay: a new user of that name would get
             their access.
+            {user.type === 'Local' && ' Only those that meshi made for its first administrator are deleted with them.'}
           </p>
           {user.type === 'External' && (
             <p className="text-muted">A binding that still matches them lets them in again at their next sign-in.</p>

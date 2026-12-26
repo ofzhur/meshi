@@ -175,7 +175,7 @@ func parseFlags(args []string, stderr io.Writer) (cfg config, code int) {
 	fs.StringVar(&cfg.store, "store", storeSQLite, "where meshi keeps everything: sqlite (a new database in the temporary directory) or kubernetes (envtest's kube-apiserver and etcd, for kubectl)")
 	fs.StringVar(&cfg.address, "address", "127.0.0.1", "address meshi's API and UI listen on")
 	fs.IntVar(&cfg.port, "port", 8080, "port of meshi's API and UI")
-	fs.StringVar(&cfg.token, "token", "dev-admin-token-for-local-development-only", "the API's admin token")
+	fs.StringVar(&cfg.token, "token", "dev-admin-token-for-local-development-only", "the API's admin token; empty turns the role off with --auth=all")
 	fs.StringVar(&cfg.viewerToken, "viewer-token", "dev-viewer-token-for-local-development-only", "the API's viewer token; empty turns the role off")
 	fs.StringVar(&cfg.uiDir, "ui-dir", "", "serve the UI from this directory (a build, ui/dist) instead of the one embedded at compile time")
 	fs.BoolVar(&cfg.verbose, "v", false, "log the controllers' and the providers' details")
@@ -773,11 +773,14 @@ meshi (version %s) is running, with %s and fake Hetzner APIs.
 			fmt.Fprintf(w, "  person        the header %s of a request from %s\n", cfg.proxyUserHeader, cfg.trustedProxies)
 		}
 	} else {
-		viewer := cfg.viewerToken
+		admin, viewer := cfg.token, cfg.viewerToken
+		if admin == "" {
+			admin = "(off)"
+		}
 		if viewer == "" {
 			viewer = "(off)"
 		}
-		fmt.Fprintf(w, "  admin token   %s\n  viewer token  %s\n", cfg.token, viewer)
+		fmt.Fprintf(w, "  admin token   %s\n  viewer token  %s\n", admin, viewer)
 	}
 	token := cfg.token
 	if cfg.auth == authNone {
@@ -849,7 +852,7 @@ func (c *config) check() error {
 		return fmt.Errorf("--auth %q: use %s, %s or %s", c.auth, authToken, authAll, authNone)
 	}
 	switch {
-	case c.auth != authNone && c.token == "":
+	case c.auth == authToken && c.token == "":
 		return errors.New("--token is empty: the API would refuse every request")
 	case c.noMeshi && c.auth != authToken:
 		return fmt.Errorf("--no-meshi runs no meshi, so --auth=%s has nothing to set up: run meshi yourself with --auth-mode or --auth-config", c.auth)

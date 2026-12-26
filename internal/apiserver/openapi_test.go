@@ -231,6 +231,7 @@ func TestOpenAPINamesEveryCode(t *testing.T) {
 			CodeBadRequest, CodeUnauthorized, CodeForbidden, CodeNotFound, CodeMethodNotAllowed,
 			CodeConflict, CodeInvalid, CodeInternal, CodeUnavailable,
 			authz.CodeUnauthorized, authz.CodeInvalidToken, authz.CodeInvalidSession, authz.CodeSessionEnded,
+			authz.CodePageValueRequired,
 			authz.CodeInvalidCredentials, authz.CodeUserDisabled, authz.CodeUserInactive, authz.CodeForbidden,
 			authz.CodeEscalation, authz.CodeSelfGrant, authz.CodeCSRFHeaderMissing, authz.CodeLastUserAdmin,
 			authz.CodeMisdirectedHost, authz.CodePasswordPolicy, authz.CodeUnknownUser, authz.CodeTooManyFailures,
@@ -242,7 +243,7 @@ func TestOpenAPINamesEveryCode(t *testing.T) {
 		want: []string{
 			authz.ReasonIdle, authz.ReasonAbsolute, authz.ReasonSignedOut, authz.ReasonRevoked,
 			authz.ReasonEvicted, authz.ReasonReplaced, authz.ReasonUserDisabled, authz.ReasonUserDeleted,
-			authz.ReasonCredentialsChanged, authz.ReasonTokenRotated, authz.ReasonKeyRetired,
+			authz.ReasonCredentialsChanged, authz.ReasonMFARequired, authz.ReasonTokenRotated, authz.ReasonKeyRetired,
 		},
 	}, {
 		name: "sign-in error codes",
@@ -349,7 +350,7 @@ func TestOpenAPISchemas(t *testing.T) {
 		"InfoAuth":      InfoAuth{BelowFloor: []config.BelowFloor{{}}},
 		"BelowFloor":    config.BelowFloor{},
 		// The sign-in routes' answers (internal/auth/httpauth).
-		"AuthMethods":    httpauth.AuthMethods{PublicURL: "https://meshi.example.com", Local: &httpauth.LocalMethod{}},
+		"AuthMethods":    httpauth.AuthMethods{PublicURL: "https://meshi.example.com", Local: &httpauth.LocalMethod{}, IdentityProvidersAt: "http://localhost:8080"},
 		"LocalMethod":    httpauth.LocalMethod{},
 		"ProviderButton": httpauth.ProviderButton{},
 		"Session":        httpauth.Session{Session: &httpauth.SessionInfo{}},
