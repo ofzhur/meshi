@@ -846,7 +846,18 @@ func (c *Cloud) serverAction(w http.ResponseWriter, req *http.Request, id, name 
 			transitional = "starting"
 		}
 		a.done = func() { c.setPower(s, true, was) }
-	case "poweroff", "shutdown":
+	case "shutdown":
+		if s.Status == "running" {
+			transitional = "stopping"
+		}
+		a.done = func() {
+			if was && c.bootsOf(s).ignores {
+				s.Status = "running"
+				return
+			}
+			c.setPower(s, false, was)
+		}
+	case "poweroff":
 		if s.Status == "running" {
 			transitional = "stopping"
 		}

@@ -26,7 +26,9 @@ import { disksOfThing, fixedDisk, providerVolume } from '../lib/decision';
 import { formatDiskSize, plural } from '../lib/format';
 import { hostTitle } from '../lib/host';
 import { KEEP_ALL } from '../lib/keep';
+import { looked } from './fixtures';
 import { planKeep } from './mockKeep';
+import { stillInRescue, waitsInRescue } from './mockRescue';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -122,6 +124,13 @@ const BLIND = ['ifBlank', 'ifOldSystem', 'anything'];
 
 /** What a wish does to the disks of a look (null: nobody looked), as POST …/disks/plan answers it. */
 export function mockPlan(host: HostDetail, kept: HostDisks | undefined, wish: DiskPlanRequest, now: number = Date.now()): DiskPlan {
+  const plan = planOf(host, kept, wish, now);
+  if (!plan.hash) return plan;
+  const decision = mockDecision(plan, wish, '', false, '', 'Person', now);
+  return { ...plan, nothingToLose: mockNothingToLose({ ...(kept ?? ({ survey: null, lastCheck: null } as HostDisks)), decision }, now, host) };
+}
+
+function planOf(host: HostDetail, kept: HostDisks | undefined, wish: DiskPlanRequest, now: number): DiskPlan {
   const survey = kept?.survey ?? null;
   const plan: DiskPlan = {
     resourceVersion: kept?.resourceVersion ?? '',
@@ -136,6 +145,7 @@ export function mockPlan(host: HostDetail, kept: HostDisks | undefined, wish: Di
     kept: 0,
     expires: null,
     needsName: false,
+    nothingToLose: false,
   };
   const problem = (field: string, key: string, text: string) => plan.problems.push({ field, key, text } satisfies PlanProblem);
   const blind = BLIND.includes(wish.allow ?? '');
@@ -272,7 +282,22 @@ export function mockDecision(plan: DiskPlan, wish: DiskPlanRequest, by: string, 
   return d;
 }
 
-/** The condition DisksFree of a host, as the host controller judges it (hostdisks.Free); h tells what was installed there. */
+const THEN_INSTALL =
+  "start it from its disks, and install once its system runs: the install shuts it down cleanly itself. Where the account's key does not get in there, have it wait in the rescue system again first, without a reset";
+
+/** Why an install that keeps the data cannot start on a server in the rescue system, as v1alpha1.WaitingKeepWhy; '' where it can, and for one that is not there. */
+export function mockKeepWhy(h: HostDetail): string {
+  if (!stillInRescue(h) || (waitsInRescue(h) && h.rescue?.clean)) return '';
+  switch (h.rescue?.clean) {
+    case true:
+      return `the rescue system that it is in is not ready for an install: have it wait there again, then install; or ${THEN_INSTALL}`;
+    case false:
+      return `its old system was not shut down cleanly, as it was reset, or its power cut, while it ran: ${THEN_INSTALL}`;
+  }
+  return `nobody knows whether its old system was shut down cleanly: ${THEN_INSTALL}`;
+}
+
+/** The condition DisksFree of a host, as the host controller judges it (hostdisks.Free); h tells what was installed there, and where it is. */
 export function mockFree(kept: HostDisks | undefined, now: number = Date.now(), h?: HostDetail): DisksFree {
   const d = kept?.decision ?? null;
   const survey = kept?.survey ?? null;
@@ -287,20 +312,37 @@ export function mockFree(kept: HostDisks | undefined, now: number = Date.now(), 
     return { status: 'False', reason: 'Changed', message: `${h.serverName || h.name} was installed with this decision already: look at it and decide again` };
   }
   const check = kept?.lastCheck;
+  // (as hostdisks.Void: the account's rule decides about a new server alone)
+  if (d.source === 'Policy' && h?.acquisition.arrival !== 'New') return mockFree({ ...kept!, decision: null }, now, h);
   if (check && check.result !== 'Same' && check.decision === d.hash) {
     const what = (check.differences[0] ?? 'a look found what the decision does not cover').split('. ')[0];
     return { status: 'False', reason: 'Changed', message: `the disks changed since ${who} decided: ${what}` };
   }
   if (d.expires && Date.parse(d.expires) <= now) return { status: 'False', reason: 'RunOut', message: 'the decision is older than 30 days' };
-  if (d.way === 'keep') return { status: 'False', reason: 'KeepsData', message: 'its data is to be kept: it can be installed, not claimed' };
+  if (d.way === 'keep') {
+    const why = h ? mockKeepWhy(h) : '';
+    const message = why
+      ? `its data is to be kept, and an install cannot start in the rescue system: ${why}`
+      : `its data is to be kept: it can be installed${h && stillInRescue(h) ? ' from the rescue system that it waits in' : ''}, not claimed`;
+    return { status: 'False', reason: 'KeepsData', message };
+  }
+  if (d.free && d.source === 'Policy') return { status: 'True', reason: 'Policy', message: "free by the account's rule for new servers: what the last look found may be erased" };
   if (d.free) return { status: 'True', reason: 'Freed', message: `${who} said on ${new Date(d.at ?? '').toUTCString().slice(5, 11)} that its disks may be erased` };
   return { status: 'False', reason: 'Decided', message: `decided by ${who}: ready to install` };
+}
+
+/** Whether a decision lets everything on the disks go (hostdisks.NothingToLose): what the last look found, or whatever is on them. */
+export function mockNothingToLose(kept: HostDisks | undefined, now: number = Date.now(), h?: HostDetail): boolean {
+  const d = kept?.decision;
+  if (!d || d.way !== 'erase' || !['Decided', 'Freed'].includes(mockFree(kept, now, h).reason)) return false;
+  return d.allow === 'anything' || (d.allow === 'listed' && d.gone.length > 0 && !d.stays.some((i) => !['carrier', 'swap', 'empty', 'boot'].includes(i.role)));
 }
 
 const STATE_OF: Record<string, 'None' | 'Decided' | 'Free' | 'Changed' | 'RunOut'> = {
   Changed: 'Changed',
   RunOut: 'RunOut',
   Freed: 'Free',
+  Policy: 'Free',
   Decided: 'Decided',
   KeepsData: 'Decided',
 };
@@ -327,4 +369,15 @@ export function noteDisks(h: HostDetail, kept: HostDisks | undefined, now: numbe
     free,
     waits,
   };
+}
+
+/** anna decided about a server with an old system: its data stays, and the system alone is replaced. */
+export function decideToKeep(state: { disks: Record<string, HostDisks | undefined> }, h: HostDetail) {
+  const { summary, answer } = looked('keep');
+  h.disks = summary;
+  const kept: HostDisks = { ...answer, host: h.name, resourceVersion: '1' };
+  const wish: DiskPlanRequest = { way: 'keep', keep: { root: '', keepRoot: false, format: [] } };
+  kept.decision = { ...mockDecision(mockPlan(h, kept, wish), wish, 'user:anna', false, ''), survey: kept.survey?.hash ?? '' };
+  state.disks[`${h.namespace}/${h.name}`] = kept;
+  noteDisks(h, kept);
 }

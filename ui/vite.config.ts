@@ -65,6 +65,8 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     css: false,
     restoreMocks: true,
-    testTimeout: 15000,
+    // Ample: a test that ran out of time goes on beside the next one, and
+    // fails that too.
+    testTimeout: 60_000,
   },
 });

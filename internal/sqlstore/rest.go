@@ -7,7 +7,6 @@ package sqlstore
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,6 +58,9 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !isWatch(r) { // which lasts as long as its client likes
 		defer e.store.metrics.observe(a, time.Now())
+		ctx, cancel := e.store.limited(r.Context(), a)
+		defer cancel()
+		r = r.WithContext(ctx)
 	}
 	if err := e.serve(w, r); err != nil {
 		st := e.store.status(a, err)
@@ -80,6 +82,11 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 // serve answers r, or returns an error before it has written anything.
 func (e *endpoint) serve(w http.ResponseWriter, r *http.Request) error {
+	// Not every request would find out by itself that the database is another
+	// meshi's now: a GET of an object that is there reads nothing else.
+	if e.store.over.Err() != nil {
+		return context.Cause(e.store.over)
+	}
 	gv, rest, ok := splitPath(r.URL.Path)
 	if !ok {
 		return apierrors.NewNotFound(schema.GroupResource{}, r.URL.Path)
@@ -167,6 +174,14 @@ func writeObject(w http.ResponseWriter, code int, r *record) error {
 
 func (e *endpoint) get(w http.ResponseWriter, req *request) error {
 	r, err := e.store.get(req.Context(), e.store.readers, req.kind, req.namespace, req.name)
+	if apierrors.IsNotFound(err) {
+		// While a backup is put back into a database on a server, its tables are
+		// there before their rows. A transaction asks for that as it begins.
+		err = e.store.read(req.Context(), func(tx snapshot) (err error) {
+			r, err = e.store.get(req.Context(), tx, req.kind, req.namespace, req.name)
+			return err
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -183,10 +198,12 @@ func (e *endpoint) list(w http.ResponseWriter, req *request) error {
 	}
 	var records []*record
 	var rev int64
-	if err := e.store.read(req.Context(), func(tx *sql.Tx) error {
-		if rev, err = revision(req.Context(), tx); err != nil {
+	if err := e.store.read(req.Context(), func(tx snapshot) error {
+		at, err := tx.at(req.Context())
+		if err != nil {
 			return err
 		}
+		rev = at.rev
 		if err := checkListOptions(req.query, rev); err != nil {
 			return err
 		}

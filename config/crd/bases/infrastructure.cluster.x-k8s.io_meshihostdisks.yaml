@@ -62,15 +62,17 @@ spec:
           metadata:
             type: object
           spec:
-            description: MeshiHostDisksSpec is what a person decided about the server's
+            description: MeshiHostDisksSpec is what was decided about the server's
               disks.
             properties:
               decision:
                 description: |-
                   Decision is what may happen to the disks; absent while nobody
-                  decided. The API writes it for a person with the right to install;
-                  meshi writes one by itself only for an install that a person asked
-                  for on a server whose disks look empty, and takes away the one an
+                  decided. The API writes it for a person with the right to install.
+                  meshi writes one by itself for an install that a person asked for on a
+                  server whose disks look empty, and, where nobody decided, for a new
+                  server with nothing but a fresh system on its disks, where the account
+                  has meshi take those (rescue.newServers). It takes away the one an
                   install used once it looked afterwards.
                 properties:
                   at:
@@ -114,7 +116,8 @@ spec:
                   policy:
                     description: |-
                       Policy is the id of the account's rule that decided (source
-                      Policy).
+                      Policy): newServers. It counts only while the server is a new one
+                      (status.acquisition.arrival of its host).
                     maxLength: 64
                     type: string
                   source:

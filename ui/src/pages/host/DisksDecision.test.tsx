@@ -2,8 +2,8 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DiskPlanRequest, HostDetail } from '../../api/types';
 import { installEntry, looked } from '../../test/fixtures';
 import { mockDecision, mockPlan, noteDisks } from '../../test/mockDisks';
@@ -132,6 +132,8 @@ describe('what happens to the disks', () => {
 });
 
 describe('disk by disk', () => {
+  afterEach(() => void vi.useRealTimers());
+
   it('leaves the disks with data, says the problems at the disk, and solves a split group with one click', async () => {
     const { panel, user } = await openPanel(lookedState('data'));
     await user.click(await panel.findByRole('radio', { name: 'Choose disk by disk' }));
@@ -168,16 +170,30 @@ describe('disk by disk', () => {
   it('asks the plan once the changes stop, one request at a time', async () => {
     const { panel, user, state } = await openPanel(lookedState('data'));
     await user.click(await panel.findByRole('radio', { name: 'Choose disk by disk' }));
+    // the plan of this way, before the changes
+    expect(await panel.findByText('choose at least one disk for the new system')).toBeInTheDocument();
     const disks = panel.getAllByTestId('decision-disk');
-    await user.click(within(disks[0]!).getByRole('radio', { name: 'New system' }));
-    await user.click(within(disks[1]!).getByRole('radio', { name: 'New system' }));
-    await user.click(within(disks[2]!).getByRole('radio', { name: 'Erase' }));
-    await waitFor(() => expect(panel.getByRole('button', { name: 'They may be erased' })).toBeDefined(), { timeout: 100 }).catch(() => undefined);
+    const choose = (disk: number, name: string) => fireEvent.click(within(disks[disk]!).getByRole('radio', { name }));
+    const plans = () => state.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/disks/plan')).map((r) => (r.body as DiskPlanRequest).disks?.map((d) => d.use));
+    const before = plans().length;
+
+    // The test moves the clock, and no answer comes in until it is the real one again.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    choose(0, 'New system');
+    vi.advanceTimersByTime(299);
+    choose(1, 'New system');
+    vi.advanceTimersByTime(300); // asks
+    choose(2, 'New system');
+    vi.advanceTimersByTime(300); // waits for that answer
+    choose(2, 'Erase');
+    vi.advanceTimersByTime(300); // takes its place
+    vi.useRealTimers();
+
     await waitFor(() => expect(panel.getByRole('button', { name: 'Save the decision' })).toBeEnabled());
-    const plans = state.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/disks/plan'));
-    // the first choice, and the last: the clicks between came within 300 ms of each other
-    expect(plans.length).toBeLessThanOrEqual(3);
-    expect((plans.at(-1)?.body as DiskPlanRequest).disks?.map((d) => d.use)).toEqual(['system', 'system', 'erase']);
+    expect(plans().slice(before)).toEqual([
+      ['system', 'system', 'leave'],
+      ['system', 'system', 'erase'],
+    ]);
   });
 });
 

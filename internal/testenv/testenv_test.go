@@ -21,11 +21,13 @@ func TestSelection(t *testing.T) {
 		{store: "envtest", fail: noAssets},
 		{store: "envtest", assets: "bin/k8s"},
 		{store: "sqlite"},
-		{store: "sqlite3", fail: "MESHI_TEST_STORE=sqlite3: there are envtest and sqlite"},
-		{store: "SQLite", assets: "bin/k8s", fail: "MESHI_TEST_STORE=SQLite: there are envtest and sqlite"},
+		{store: "postgres", fail: "MESHI_TEST_POSTGRES is not set: the tests on PostgreSQL need the URL of a server, with a superuser (docs/development.md)"},
+		{store: "sqlite3", fail: "MESHI_TEST_STORE=sqlite3: there are envtest, sqlite and postgres"},
+		{store: "SQLite", assets: "bin/k8s", fail: "MESHI_TEST_STORE=SQLite: there are envtest, sqlite and postgres"},
 	} {
 		t.Setenv(storeVariable, c.store)
 		t.Setenv("KUBEBUILDER_ASSETS", c.assets)
+		t.Setenv("MESHI_TEST_POSTGRES", "")
 		if testing.Short() {
 			c.skip = "-short"
 		}

@@ -847,8 +847,14 @@ func TestWatcherInvalidAtStart(t *testing.T) {
 	}
 	var logs logLines
 	w := NewWatcher(path, WatcherOptions{Log: logs.logger()})
+	if w.Loaded() {
+		t.Error("the watcher says that it has read the file, and has not")
+	}
 	if c := w.Reload(context.Background()); c.SessionsEnabled() || w.Valid() {
 		t.Error("an invalid file at start turned sessions on, or counts as valid")
+	}
+	if !w.Loaded() { // meshi would wait for the file to be right before it is ready
+		t.Error("an invalid file does not count as read")
 	}
 	if logs.count("shared tokens only until it is fixed") != 1 {
 		t.Errorf("logs:\n%s", strings.Join(logs.lines, "\n"))
@@ -888,7 +894,7 @@ func TestWatcherStart(t *testing.T) {
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	go func() { done <- empty.Start(ctx2) }()
 	cancel2()
-	if err := <-done; err != nil || empty.Current().SessionsEnabled() || !empty.Valid() {
+	if err := <-done; err != nil || empty.Current().SessionsEnabled() || !empty.Valid() || !empty.Loaded() {
 		t.Errorf("no path: %v", err)
 	}
 }

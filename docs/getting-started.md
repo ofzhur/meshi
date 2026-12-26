@@ -187,12 +187,17 @@ credential is an API token of that project.
    first part of every host name.
 4. Under **Credentials**, keep **Enter them** and paste the token into
    **API token**.
-5. Untick **Acquire hosts before they are Available**. With it, each
-   server is looked at and checked before its host is `Available`: those
-   you have already when you ask for it, later ones by meshi itself. The
-   account's key has to be on the servers for that. This
-   tutorial does without; turn it on later in the account's edit dialog
-   ([acquisition](accounts.md#acquisition)).
+5. Untick **Available means: waits in the rescue system, ready for an
+   install**, and then **Acquire hosts before they are Available**, which
+   appears below it. With the first, a host is `Available` only once you have
+   moved its server to Hetzner's rescue system, where it waits for an install,
+   and meshi moves it back there after a restart ([servers that wait in the
+   rescue system](accounts.md#servers-that-wait-in-the-rescue-system)). With
+   the second, each server is looked at and checked before its host is
+   `Available`: those you have already when you ask for it, later ones by meshi
+   itself. The account's key has to be on the servers for that. This tutorial
+   does without both, and restarts none of your servers; turn them on later in
+   the account's edit dialog ([acquisition](accounts.md#acquisition)).
 6. Leave the other settings (description, sync interval, host labels,
    SSH inspection) as they are, and choose **Add account**. SSH
    inspection is on with a key meshi makes, and inspects nothing until

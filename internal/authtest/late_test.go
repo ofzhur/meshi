@@ -62,7 +62,7 @@ func newLateInstallation(t *testing.T, delay time.Duration) *installation {
 	}
 	env := &testenv.Environment{
 		CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "crd", "bases")}, Scheme: scheme,
-		Store: testenv.SQLite, FeedDelay: delay,
+		Store: testenv.Database(), FeedDelay: delay,
 	}
 	cfg, err := env.Start()
 	if err != nil {

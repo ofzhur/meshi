@@ -80,6 +80,10 @@ type Options struct {
 	// points new accounts at its fake Hetzner APIs with it. The meshi
 	// binary never sets it, so accounts talk to the ISPs' real APIs.
 	DefaultURLs map[v1alpha1.ProviderType]string
+	// Check is asked before every call, and before every request of one that
+	// has several (asking); an error keeps it from going out. nil: everything
+	// goes out.
+	Check func() error
 }
 
 // Cache builds and keeps the ump provider of each account, keyed by the
@@ -102,6 +106,9 @@ func New(reader client.Reader, opts Options) *Cache {
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = DefaultConcurrency
 	}
+	if opts.Check != nil {
+		opts.HTTPClient = asking(opts.HTTPClient, opts.Check)
+	}
 	return &Cache{
 		reader: reader, opts: opts, accounts: map[types.NamespacedName]*Account{},
 		slots: map[types.NamespacedName]chan struct{}{}, kept: map[types.NamespacedName]*sync.RWMutex{},
@@ -118,6 +125,10 @@ type Account struct {
 	// Namespace and Name are the account's.
 	Namespace string
 	Name      string
+	// Credentials names the credentials that the provider was built with: the UID of
+	// their Secret and its version. Another Secret, and each change of it, has
+	// another.
+	Credentials string
 
 	uid           types.UID
 	generation    int64
@@ -126,6 +137,8 @@ type Account struct {
 	// kept keeps Read calls apart from Change calls; shared, like slots,
 	// with the account's provider built before and after.
 	kept *sync.RWMutex
+	// check is Options.Check.
+	check func() error
 }
 
 // Capabilities are what the provider can do, as ump names them
@@ -154,6 +167,11 @@ func (a *Account) Do(ctx context.Context, fn func(ctx context.Context) error) er
 		return fmt.Errorf("waiting for a free slot of account %s/%s: %w", a.Namespace, a.Name, ctx.Err())
 	}
 	defer func() { <-a.slots }()
+	if a.check != nil {
+		if err := a.check(); err != nil { // after the wait, which may be long
+			return err
+		}
+	}
 	return fn(ctx)
 }
 
@@ -240,10 +258,16 @@ func (c *Cache) Get(ctx context.Context, acct *v1alpha1.MeshiAccount) (*Account,
 	}
 	a := &Account{
 		Provider: p, Type: acct.Spec.Type, Namespace: acct.Namespace, Name: acct.Name,
-		uid: acct.UID, generation: acct.Generation, secretVersion: secret.ResourceVersion, slots: slots, kept: kept,
+		uid: acct.UID, generation: acct.Generation, secretVersion: secret.ResourceVersion, slots: slots, kept: kept, check: c.opts.Check,
+		Credentials: CredentialsOf(&secret),
 	}
 	c.accounts[key] = a
 	return a, nil
+}
+
+// CredentialsOf names the credentials in a Secret (Account.Credentials).
+func CredentialsOf(sec *corev1.Secret) string {
+	return string(sec.UID) + "/" + sec.ResourceVersion
 }
 
 // CheckAccountSecret's errors.

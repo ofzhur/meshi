@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { DISKS_WORDS, type DiskSurvey, type DiskThing } from '../api/types';
 import { looked } from '../test/fixtures';
-import { diskBars, diskSerial, disksWordHelp, disksWordLabel, formatUptime, holdsText, isCannotTell, lookedFrom, thingRows } from './disks';
+import { diskBars, diskSerial, disksVersion, disksWordHelp, disksWordLabel, formatUptime, holdsText, isCannotTell, lookedFrom, thingRows } from './disks';
 
 function surveyOf(server: Parameters<typeof looked>[0]): DiskSurvey {
   return looked(server).answer.survey as DiskSurvey;
@@ -41,6 +41,18 @@ describe('the words', () => {
 
   it('says where a look was made from', () => {
     expect([lookedFrom('running'), lookedFrom('rescue'), lookedFrom('')]).toEqual(['while running', 'from the rescue system', '']);
+  });
+});
+
+describe('disksVersion', () => {
+  const { summary } = looked('keep');
+  const says = (message: string) => ({ disks: { ...summary, free: { status: 'False', reason: 'KeepsData', message } } }) as const;
+
+  it('changes with what the host says of an install, not with its reason alone: its server went to the rescue system, or left it', () => {
+    const can = says('its data is to be kept: it can be installed, not claimed');
+    expect(disksVersion(says('its data is to be kept, and an install cannot start in the rescue system: …'))).not.toBe(disksVersion(can));
+    expect(disksVersion(says('its data is to be kept: it can be installed, not claimed'))).toBe(disksVersion(can));
+    expect(disksVersion({ disks: null })).toBeNull();
   });
 });
 

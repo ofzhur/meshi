@@ -23,6 +23,10 @@ const (
 	// DisksFreeFreed (True): a person said that the disks may be erased,
 	// by others too.
 	DisksFreeFreed = "Freed"
+	// DisksFreePolicy (True): what the last look found may be erased by the
+	// account's rule for new servers (rescue.newServers), as the server came
+	// new and had nothing but a fresh system on its disks.
+	DisksFreePolicy = "Policy"
 	// DisksFreeUndecided (False): there is something on the disks and
 	// nobody decided, or the decision cannot be read.
 	DisksFreeUndecided = "Undecided"

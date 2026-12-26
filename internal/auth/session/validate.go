@@ -32,7 +32,8 @@ type Session struct {
 	// session.
 	User *authv1alpha1.MeshiUser
 	// LastActivity is the last activity meshi trusts: the stored one
-	// with a valid MAC, or this replica's last write, or the creation.
+	// with a valid MAC, or this replica's last write, or the creation. The end
+	// of a time without the database counts too.
 	LastActivity time.Time
 	// IdleExpiresAt is when the session ends without activity.
 	IdleExpiresAt time.Time
@@ -112,7 +113,8 @@ type CheckOptions struct {
 //     session_ended, token_rotated).
 //
 // Every error is an *authz.AuthError. What cannot be checked now (no
-// ring, a cache that does not answer) is 503 auth_unavailable, never 401.
+// ring, a cache that does not answer, shared tokens that cannot be read) is
+// 503 auth_unavailable, never 401.
 func (s *Store) Check(ctx context.Context, value string, opts CheckOptions) (*Session, error) {
 	c, err := ParseCookie(value)
 	if err != nil {
@@ -283,7 +285,11 @@ func (s *Store) checkToken(ctx context.Context, rec *authv1alpha1.MeshiSession) 
 	if err != nil {
 		return keyError(err)
 	}
-	if !s.tokenCurrent(ctx, authz.Role(rec.Spec.TokenRole), key, rec.Spec.TokenFingerprint) {
+	current, err := s.tokenCurrent(ctx, authz.Role(rec.Spec.TokenRole), key, rec.Spec.TokenFingerprint)
+	switch {
+	case err != nil:
+		return unavailable()
+	case !current:
 		return ended(authz.ReasonTokenRotated, rec)
 	}
 	return nil

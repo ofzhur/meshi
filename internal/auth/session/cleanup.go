@@ -121,7 +121,8 @@ func keepFirst(first, err error) error {
 }
 
 // endReason says why a session has ended, "" when it has not, or when it
-// cannot be told now (no ring: only the absolute limit is checked).
+// cannot be told now (no ring: only the absolute limit is checked; shared
+// tokens that cannot be read).
 func (s *Store) endReason(ctx context.Context, rec *authv1alpha1.MeshiSession, now time.Time) string {
 	if !now.Before(rec.Spec.ExpiresAt.Time) {
 		return authz.ReasonAbsolute
@@ -139,10 +140,14 @@ func (s *Store) endReason(ctx context.Context, rec *authv1alpha1.MeshiSession, n
 	}
 	if rec.Spec.Kind == authv1alpha1.SessionToken {
 		key, err := s.keys.Key(ctx, rec.Spec.KeyID, keyring.TokenFingerprint)
-		if err == nil && !s.tokenCurrent(ctx, authz.Role(rec.Spec.TokenRole), key, rec.Spec.TokenFingerprint) {
-			return authz.ReasonTokenRotated
+		if err != nil {
+			return ""
 		}
-		return ""
+		current, err := s.tokenCurrent(ctx, authz.Role(rec.Spec.TokenRole), key, rec.Spec.TokenFingerprint)
+		if err != nil || current {
+			return ""
+		}
+		return authz.ReasonTokenRotated
 	}
 	if rec.Spec.User == nil {
 		return ""

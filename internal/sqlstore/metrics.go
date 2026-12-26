@@ -5,7 +5,6 @@
 package sqlstore
 
 import (
-	"os"
 	"sync/atomic"
 	"time"
 
@@ -31,8 +30,10 @@ var (
 // variables, as those of other packages are: a meshi on Kubernetes has
 // none of them, and a process may open several databases.
 type storeMetrics struct {
-	// file is the database, "" until it is open.
-	file      string
+	// sizes are those of the database (dialect), nil until it is open.
+	sizes func() map[string]int64
+	// own are those that only this kind of database has (dialect).
+	own       []prometheus.Collector
 	requests  *prometheus.HistogramVec
 	errors    *prometheus.CounterVec
 	lastWrite atomic.Int64 // Unix milliseconds, 0 for never
@@ -77,13 +78,16 @@ func (m *storeMetrics) Describe(ch chan<- *prometheus.Desc) {
 	ch <- lastWriteDesc
 	m.requests.Describe(ch)
 	m.errors.Describe(ch)
+	for _, c := range m.own {
+		c.Describe(ch)
+	}
 }
 
 // Collect implements prometheus.Collector.
 func (m *storeMetrics) Collect(ch chan<- prometheus.Metric) {
-	for label, file := range map[string]string{"database": m.file, "log": m.file + "-wal"} {
-		if st, err := os.Stat(file); err == nil {
-			ch <- prometheus.MustNewConstMetric(sizeDesc, prometheus.GaugeValue, float64(st.Size()), label)
+	if m.sizes != nil {
+		for label, size := range m.sizes() {
+			ch <- prometheus.MustNewConstMetric(sizeDesc, prometheus.GaugeValue, float64(size), label)
 		}
 	}
 	if ms := m.lastWrite.Load(); ms != 0 {
@@ -91,4 +95,7 @@ func (m *storeMetrics) Collect(ch chan<- prometheus.Metric) {
 	}
 	m.requests.Collect(ch)
 	m.errors.Collect(ch)
+	for _, c := range m.own {
+		c.Collect(ch)
+	}
 }
