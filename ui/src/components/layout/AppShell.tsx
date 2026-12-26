@@ -12,7 +12,7 @@ import { useAuth } from '../../auth/auth-context';
 import { ChangePasswordDialog } from '../../auth/ChangePasswordDialog';
 import { OwnSessionsDialog } from '../../auth/OwnSessionsDialog';
 import { initials, methodLabel, principalName, rolesSummary, tokenRole } from '../../auth/principal';
-import { TwoFactorDialog } from '../../auth/TwoFactorDialog';
+import { NewAppDialog, TwoFactorDialog } from '../../auth/TwoFactorDialog';
 import { useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
 import { nextTheme, setThemePreference, useThemePreference, type ThemePreference } from '../../lib/theme';
 import { cn } from '../../lib/util';
@@ -40,7 +40,7 @@ export function AppShell() {
         Skip to content
       </a>
       <header className="sticky top-0 z-30 border-b border-border bg-surface/85 backdrop-blur supports-[backdrop-filter]:bg-surface/75">
-        <div className="mx-auto flex min-h-14 max-w-[1680px] flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 sm:flex-nowrap sm:py-0 lg:gap-x-5">
+        <div className="mx-auto flex min-h-14 max-w-[1680px] flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 lg:gap-x-5">
           <Link to={withNamespace('/', ns)} className="flex items-center gap-2.5 rounded-md" aria-label="meshi, CAPSHI inventory: hosts">
             <Logo />
             <span className="flex flex-col leading-tight">
@@ -48,7 +48,7 @@ export function AppShell() {
               <span className="hidden text-[11px] text-muted md:block">CAPSHI inventory</span>
             </span>
           </Link>
-          <nav aria-label="Main" className="flex items-center gap-1">
+          <nav aria-label="Main" className="flex flex-wrap items-center gap-1">
             <TopLink to={withNamespace('/', ns)} end>
               Hosts
             </TopLink>
@@ -57,13 +57,16 @@ export function AppShell() {
             <TopLink to={withNamespace('/archive', ns)}>Archive</TopLink>
             {can('access.read', '*') && <TopLink to={withNamespace('/admin', ns)}>Administration</TopLink>}
           </nav>
-          <div className="ml-auto flex items-center gap-2">
+          {/* On a phone the tooltips stand below all of these, not each below its own: there is no room for that. */}
+          <div className="relative ml-auto flex flex-wrap items-center justify-end gap-2">
             {multi && <NamespaceSelect namespaces={info.namespaces} />}
             <LiveIndicator />
             {readOnly && (
               <Tooltip
                 content={credential === 'session' ? 'You may look but not change anything' : 'This token may look but not change anything'}
                 side="bottom"
+                align="end"
+                className="max-sm:static"
               >
                 <Badge tone="warning" icon={<Eye className="size-3" aria-hidden />} data-testid="read-only-badge">
                   read-only
@@ -90,6 +93,7 @@ export function AppShell() {
           <ProjectCredit version={info.version} />
         </div>
       </footer>
+      <NewAppDialog />
       <IdleDialog />
     </div>
   );
@@ -147,7 +151,7 @@ function UserMenu() {
                 {initials(name)}
               </span>
             )}
-            <span className="hidden max-w-36 truncate lg:inline">{name}</span>
+            <span className="hidden max-w-36 truncate xl:inline">{name}</span>
             {info.role && <RoleBadge role={info.role} title={roles.length ? rolesSummary(roles, multi) : `Signed in as ${info.role}`} />}
             <ChevronDown className="size-3.5 text-muted" aria-hidden />
           </span>
@@ -212,7 +216,7 @@ function NamespaceSelect({ namespaces }: { namespaces: string[] }) {
   const options = ns && !namespaces.includes(ns) ? [...namespaces, ns].sort() : namespaces;
   return (
     <div className="flex shrink-0 items-center gap-1.5">
-      <label htmlFor={id} className="hidden text-xs text-muted lg:inline">
+      <label htmlFor={id} className="hidden text-xs text-muted xl:inline">
         Namespace
       </label>
       <Select id={id} size="sm" value={ns} onChange={(e) => setNs(e.target.value)} aria-label="Namespace" className="max-w-40">
@@ -243,7 +247,7 @@ function LiveIndicator() {
   const { mode } = useLive();
   const s = LIVE[mode];
   return (
-    <Tooltip content={s.help} side="bottom">
+    <Tooltip content={s.help} side="bottom" align="end" className="max-sm:static">
       <span
         role="status"
         aria-label={`Updates: ${s.label}`}
@@ -256,7 +260,7 @@ function LiveIndicator() {
           {s.pulse && <span className={cn('absolute inline-flex size-full animate-ping rounded-full opacity-60', s.dot)} />}
           <span className={cn('relative inline-flex size-2 rounded-full', s.dot)} />
         </span>
-        <span className="hidden lg:inline">{s.label}</span>
+        <span className="hidden xl:inline">{s.label}</span>
       </span>
     </Tooltip>
   );

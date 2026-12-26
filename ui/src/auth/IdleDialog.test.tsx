@@ -51,7 +51,7 @@ function renderSignedIn(state: MockState) {
   return r;
 }
 
-const idleDialog = () => screen.findByRole('dialog', { name: 'You will be signed out soon' }, { timeout: 3000 });
+const idleDialog = () => screen.findByRole('dialog', { name: 'You will be signed out soon' });
 
 describe('the idle dialog', () => {
   beforeEach(() => {
@@ -60,15 +60,18 @@ describe('the idle dialog', () => {
     vi.stubGlobal('BroadcastChannel', FakeChannel);
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
   it('asks two minutes before the idle limit, and "Stay signed in" keeps the session', async () => {
+    // The clock stands still: the time left does not depend on how long this takes.
+    vi.useFakeTimers({ toFake: ['Date'] });
     const state = aliceWithLeft(90_000);
     const { user } = renderSignedIn(state);
     const dialog = await idleDialog();
     expect(within(dialog).getByTestId('idle-dialog')).toHaveTextContent('meshi signs you out after 15 minutes without activity.');
-    expect(within(dialog).getByRole('timer')).toHaveTextContent(/^1:(2|3)\d$/);
+    expect(within(dialog).getByRole('timer')).toHaveTextContent('1:30');
     expect(state.auth.activity).toBe(0);
 
     await user.click(within(dialog).getByRole('button', { name: 'Stay signed in' }));
@@ -87,11 +90,13 @@ describe('the idle dialog', () => {
   });
 
   it('shows the sign-in page with the reason when the limit ended the session', async () => {
+    // The clock stands still: a slow machine does not use up the 1.5 seconds before the session ends below.
+    vi.useFakeTimers({ toFake: ['Date'] });
     const state = aliceWithLeft(1500);
     renderSignedIn(state);
     await idleDialog();
     state.auth.cookie!.ended = 'idle';
-    expect(await screen.findByRole('form', { name: 'Sign in' }, { timeout: 4000 })).toBeInTheDocument();
+    expect(await screen.findByRole('form', { name: 'Sign in' })).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('You were signed out after 15 minutes without activity.');
   });
 

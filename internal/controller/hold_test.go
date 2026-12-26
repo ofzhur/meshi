@@ -612,6 +612,12 @@ func TestHoldOnAnOlderCRD(t *testing.T) {
 // schema what that one did not have.
 func (s *testSuite) withOlderHosts(t *testing.T, older func(properties map[string]any)) *testSuite {
 	t.Helper()
+	return s.withOlderCRD(t, "meshihosts", older)
+}
+
+// withOlderCRD is withOlderHosts for the CRD of any kind, by its plural.
+func (s *testSuite) withOlderCRD(t *testing.T, plural string, older func(properties map[string]any)) *testSuite {
+	t.Helper()
 	dir := t.TempDir()
 	files, err := filepath.Glob(filepath.Join("..", "..", "config", "crd", "bases", "*.yaml"))
 	if err != nil || len(files) == 0 {
@@ -622,7 +628,7 @@ func (s *testSuite) withOlderHosts(t *testing.T, older func(properties map[strin
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.HasSuffix(f, "_meshihosts.yaml") {
+		if strings.HasSuffix(f, "_"+plural+".yaml") {
 			var crd map[string]any
 			if err := yaml.Unmarshal(data, &crd); err != nil {
 				t.Fatal(err)

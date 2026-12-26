@@ -60,6 +60,7 @@ func openSQLite(ctx context.Context, tmp string) (*store, error) {
 	file := filepath.Join(tmp, "meshi.db")
 	opts := manager.DefaultOptions()
 	opts.Database = "sqlite:" + file
+	opts.APIBindAddress = "127.0.0.1:0" // run has its own
 	// Only with -v, and errors always: the advice to back the key up is
 	// not for a directory that goes away.
 	opts.Logger = ctrl.Log.WithName("meshi").V(1)

@@ -109,6 +109,34 @@ func TestAccountHostLabelsValidation(t *testing.T) {
 	}
 }
 
+// TestAccountRescueValidation: an account requires that its servers wait in
+// the rescue system only while acquisition is on; the question may be open.
+func TestAccountRescueValidation(t *testing.T) {
+	s := needSuite(t)
+	ns := s.namespace(t)
+	for _, tt := range []struct {
+		acquisition map[string]any
+		why         string
+	}{
+		{map[string]any{"enabled": true, "rescue": map[string]any{"required": true, "trustFirstHostKey": true}}, ""},
+		{map[string]any{"enabled": true, "rescue": map[string]any{"trustFirstHostKey": true}}, ""},
+		{map[string]any{"enabled": true, "rescue": map[string]any{}}, ""},
+		{map[string]any{"enabled": false, "rescue": map[string]any{"required": false}}, ""},
+		{map[string]any{"rescue": map[string]any{"trustFirstHostKey": true}}, ""},
+		{map[string]any{"rescue": map[string]any{"required": true}}, "rescue.required needs enabled: a host is acquired before it is Available"},
+		{map[string]any{"enabled": false, "rescue": map[string]any{"required": true}}, "rescue.required needs enabled: a host is acquired before it is Available"},
+		{map[string]any{"enabled": true, "rescue": map[string]any{"required": "yes"}}, "required"},
+	} {
+		err := s.dryRun(accountObject(ns, "robot-main", accountSpec(func(spec map[string]any) { spec["acquisition"] = tt.acquisition })))
+		if tt.why == "" && err != nil {
+			t.Errorf("acquisition %v refused: %v", tt.acquisition, err)
+		}
+		if tt.why != "" && (err == nil || !strings.Contains(err.Error(), tt.why)) {
+			t.Errorf("acquisition %v: %v, want %q", tt.acquisition, err, tt.why)
+		}
+	}
+}
+
 // TestSpecRequired: neither kind is taken without a spec.
 func TestSpecRequired(t *testing.T) {
 	s := needSuite(t)
@@ -498,6 +526,82 @@ func TestHostHistoryValidation(t *testing.T) {
 	} {
 		if err := status(st); err == nil {
 			t.Errorf("status %.200v accepted", st)
+		}
+	}
+}
+
+// TestHostWaitingValidation: what status.waiting takes. A later release's state
+// or word for the system that runs passes; the limits are the ones that meshi cuts its texts to, and the host key
+// is one line.
+func TestHostWaitingValidation(t *testing.T) {
+	s := needSuite(t)
+	ns := s.namespace(t)
+	ctx := context.Background()
+	h := &v1alpha1.MeshiHost{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "robot-main-2345601"},
+		Spec:       v1alpha1.MeshiHostSpec{AccountRef: v1alpha1.LocalReference{Name: "robot-main"}, ServerID: "2345601"},
+	}
+	if err := s.c.Create(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	waiting := func(k string, v any) map[string]any {
+		w := map[string]any{"state": "Ready", "since": "2026-12-23T18:40:12Z"}
+		if w[k] = v; v == nil {
+			delete(w, k)
+		}
+		return w
+	}
+	try := func(w map[string]any) error {
+		data, err := json.Marshal(map[string]any{"status": map[string]any{"waiting": w}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.c.Status().Patch(ctx, h.DeepCopy(), client.RawPatch(types.MergePatchType, data), client.DryRunAll)
+	}
+	for _, w := range []map[string]any{
+		waiting("state", "Ready"),
+		waiting("state", "NoAnswer"),
+		waiting("state", "NotThere"),
+		waiting("state", "Moving"),
+		waiting("runs", "Rescue"),
+		waiting("runs", "Unknown"),
+		waiting("runs", "Leaving"),
+		waiting("runs", "Moving"),
+		waiting("message", strings.Repeat("m", v1alpha1.MaxWaitingMessage)),
+		waiting("by", strings.Repeat("b", v1alpha1.MaxWaitingBy)),
+		waiting("operationID", strings.Repeat("a", v1alpha1.MaxWaitingOperationID)),
+		waiting("hostKey", "ssh-ed25519 "+strings.Repeat("A", v1alpha1.MaxWaitingHostKey-len("ssh-ed25519 "))),
+		waiting("key", "SHA256:"+strings.Repeat("A", 43)),
+		waiting("readyAt", "2026-12-23T19:10:12Z"),
+	} {
+		if err := try(w); err != nil {
+			t.Errorf("waiting %.200v refused: %v", w, err)
+		}
+	}
+	for _, w := range []map[string]any{
+		waiting("state", nil),
+		waiting("state", ""),
+		waiting("state", "ready"),
+		waiting("state", "Not there"),
+		waiting("state", strings.Repeat("R", 33)),
+		waiting("runs", ""),
+		waiting("runs", "rescue"),
+		waiting("runs", "Not known"),
+		waiting("runs", strings.Repeat("R", 33)),
+		waiting("runs", true),
+		waiting("since", nil),
+		waiting("since", "yesterday"),
+		waiting("message", strings.Repeat("m", v1alpha1.MaxWaitingMessage+1)),
+		waiting("by", strings.Repeat("b", v1alpha1.MaxWaitingBy+1)),
+		waiting("operationID", strings.Repeat("a", v1alpha1.MaxWaitingOperationID+1)),
+		waiting("address", strings.Repeat("1", 65)),
+		waiting("hostKey", strings.Repeat("A", v1alpha1.MaxWaitingHostKey+1)),
+		waiting("hostKey", "ssh-ed25519 AAAA\nssh-ed25519 BBBB"),
+		waiting("key", strings.Repeat("A", 65)),
+		waiting("readyAt", "soon"),
+	} {
+		if err := try(w); err == nil {
+			t.Errorf("waiting %.200v accepted", w)
 		}
 	}
 }

@@ -234,7 +234,7 @@ func TestStoreHostGone(t *testing.T) {
 	}
 	h = newHost(t, ns, "robot-main-2345678", login(), acct)
 	left := read(t, h)
-	if testenv.OnSQLite() != (left == nil) || left != nil && !hostlogin.Leftover(left, h) {
+	if testenv.OnDatabase() != (left == nil) || left != nil && !hostlogin.Leftover(left, h) {
 		t.Fatalf("after the host was deleted: %s", data(left))
 	}
 	if err := hostlogin.Put(t.Context(), store, h, left, []byte("of the second host")); err != nil {
@@ -246,7 +246,7 @@ func TestStoreHostGone(t *testing.T) {
 	if err := store.Delete(t.Context(), acct); err != nil {
 		t.Fatal(err)
 	}
-	if sec := read(t, h); testenv.OnSQLite() && sec != nil {
+	if sec := read(t, h); testenv.OnDatabase() && sec != nil {
 		t.Error("the Secret stayed after its host's account was deleted")
 	}
 }

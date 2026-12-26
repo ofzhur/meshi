@@ -52,6 +52,9 @@ func TestRescueCleanup(t *testing.T) {
 		{"refused: armed by someone else, or the provider said no", rescueRecord{Rescue: used}, nil},
 		{"armed", rescueRecord{Rescue: armed}, []string{"leave-rescue"}},
 		{"armed, the reset recorded", rescueRecord{Rescue: armed, ResetAt: &at}, []string{"leave-rescue", "boot-back"}},
+		{"armed, and nobody asked it to shut down", rescueRecord{Rescue: armed, Shut: &shutRecord{ArmedAt: &at, OwnKeys: []string{"SHA256:x"}}}, []string{"leave-rescue"}},
+		{"asked to shut down", rescueRecord{Rescue: armed, Shut: &shutRecord{ArmedAt: &at, PressedAt: &at}}, []string{"leave-rescue", "boot-back"}},
+		{"asked to shut down, and it waited before", rescueRecord{Rescue: armed, Waited: &v1alpha1.HostWaiting{}, Shut: &shutRecord{ArmedAt: &at, PressedAt: &at}}, []string{"leave-rescue"}},
 		{"the arm used up", rescueRecord{Rescue: used, ResetAt: &at}, []string{"leave-rescue", "boot-back"}},
 		{"on its way back", rescueRecord{Rescue: used, ResetAt: &at, Back: &rescueBack{SentAt: &at}}, []string{"leave-rescue", "boot-back"}},
 	} {

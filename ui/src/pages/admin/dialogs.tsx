@@ -120,6 +120,7 @@ export function TemporaryPasswordDialog({
   password,
   expiresAt,
   created,
+  resetMFA,
   onGrant,
   onClose,
 }: {
@@ -128,6 +129,8 @@ export function TemporaryPasswordDialog({
   expiresAt: string;
   /** A new user: the dialog says so and offers to grant a role. */
   created: boolean;
+  /** The authenticator and the recovery codes went with the old password. */
+  resetMFA: boolean;
   onGrant?: () => void;
   onClose: () => void;
 }) {
@@ -136,7 +139,13 @@ export function TemporaryPasswordDialog({
       open
       onClose={onClose}
       size="sm"
-      title={created ? `User ${user} created` : `Password of ${user} reset`}
+      title={
+        created
+          ? `User ${user} created`
+          : resetMFA
+            ? `Password and two-factor authentication of ${user} reset`
+            : `Password of ${user} reset`
+      }
       description="The temporary password is shown only now. Copy it before you close this dialog."
       footer={
         <>
@@ -161,7 +170,8 @@ export function TemporaryPasswordDialog({
         </div>
         <p>
           Give it to {user} through a channel you trust. At the next sign-in they choose their own password
-          {created ? ' and set up two-factor authentication when it is required' : ''}.
+          {created || resetMFA ? ' and set up two-factor authentication when it is required' : ''}.
+          {resetMFA && ' Their old password, authenticator app and recovery codes no longer work.'}
         </p>
         <p className="text-muted">
           It stops working <RelativeTime time={expiresAt} /> ({formatDateTime(expiresAt)}). meshi does not show it again: if

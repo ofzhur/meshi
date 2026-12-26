@@ -26,10 +26,21 @@ if [ -d /run/systemd/system ]; then
 		exit 0
 	fi
 fi
+if [ -e /var/lib/meshi/meshi.db ]; then
+	cat <<'TEXT'
+
+meshi is installed, and does not run. Its database is there already, so people
+sign in as before.
+  Start it, now and at every boot:  sudo systemctl enable --now meshi
+TEXT
+	exit 0
+fi
 cat <<'TEXT'
 
 meshi is installed, and does not run yet.
   Start it, now and at every boot:  sudo systemctl enable --now meshi
-  Show the admin token:             sudo meshi token show admin
-  Sign in with it, on this machine: http://127.0.0.1:8080
+  Show the one-time password:       sudo meshi user initial-password
+  Sign in with it as admin:         http://127.0.0.1:8080, on this machine
+The first sign-in asks for an app on your phone that shows codes, and for a
+password of your own. A script needs a token: sudo meshi token rotate admin
 TEXT

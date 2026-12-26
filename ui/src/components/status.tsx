@@ -5,6 +5,7 @@
 import { Plug, PlugZap, Power, Server } from 'lucide-react';
 import type { HardwareSource, Host, HostPhase, Operation, PowerState } from '../api/types';
 import { holdLine } from '../lib/hold';
+import { availableHelp, availableTone } from '../lib/phaseWords';
 import { priceHelp, sinceHelp } from '../lib/price';
 import { providerInfo } from '../lib/providers';
 import { ACTION_LABEL, OPERATION_TONE, PHASE_HELP, PHASE_TONE, POWER_TONE, isOperationActive } from '../lib/status';
@@ -14,17 +15,27 @@ import { Spinner } from './ui/Spinner';
 import { TONE_DOT, type Tone } from './ui/tones';
 
 /**
- * A host's phase; tone is that of the words beside it (HostPhase). A held
- * host's title says who holds it and why; one that is Missing as well is
- * held still, and the badge says so.
+ * A host's phase; tone and help are what this host makes of it (HostPhase).
+ * A held host's title says who holds it and why; one that is Missing as well
+ * is held still, and the badge says so.
  */
-export function PhaseBadge({ phase, hold, tone }: { phase: HostPhase; hold?: Host['hold']; tone?: Tone | undefined }) {
+export function PhaseBadge({
+  phase,
+  hold,
+  tone,
+  help = PHASE_HELP[phase],
+}: {
+  phase: HostPhase;
+  hold?: Host['hold'];
+  tone?: Tone | undefined;
+  help?: string | undefined;
+}) {
   const held = hold ? holdLine(hold) + (hold.note && `\n${hold.note}`) : '';
   return (
     <Badge
       tone={tone ?? PHASE_TONE[phase] ?? 'neutral'}
       dot
-      title={(phase !== 'Held' && held ? `${PHASE_HELP[phase]}\nHeld: ${held}` : held) || PHASE_HELP[phase]}
+      title={(phase !== 'Held' && held ? `${help}\nHeld: ${held}` : held) || help}
       data-testid="phase-badge"
     >
       {phase}
@@ -38,13 +49,15 @@ export function PhaseBadge({ phase, hold, tone }: { phase: HostPhase; hold?: Hos
   );
 }
 
-export function PhaseDot({ phase, className }: { phase: HostPhase; className?: string }) {
+/** The dot of a host's phase, in the tone that its badge has where the host is Available. */
+export function PhaseDot({ host, className }: { host: Host; className?: string }) {
+  const { phase } = host;
   return (
     <span
       role="img"
       aria-label={`Phase ${phase}`}
-      title={`${phase}: ${PHASE_HELP[phase]}`}
-      className={cn('inline-block size-2 shrink-0 rounded-full', TONE_DOT[PHASE_TONE[phase] ?? 'neutral'], className)}
+      title={`${phase}: ${phase === 'Available' ? availableHelp(host) : PHASE_HELP[phase]}`}
+      className={cn('inline-block size-2 shrink-0 rounded-full', TONE_DOT[availableTone(host) ?? PHASE_TONE[phase] ?? 'neutral'], className)}
     />
   );
 }

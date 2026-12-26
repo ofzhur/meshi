@@ -56,7 +56,9 @@ start](#quick-start) begins with the choice.
   on its disks waits until somebody decides: keep the data and replace
   the system, choose disk by disk, erase everything, or leave it alone,
   seeing what is gone and what stays.
-  The decision is stored and can be taken back; it starts nothing.
+  The decision is stored and can be taken back; it starts nothing. Only
+  for a new server that nobody has used may an account decide this ahead
+  (below).
 - **Installs an operating system** on a server outside any cluster,
   when a person asks for it on the host's page: it erases only what the
   decision about the disks lists, checks once more in the rescue system
@@ -69,7 +71,16 @@ start](#quick-start) begins with the choice.
   passes or somebody accepts it. The servers an account has when you add
   it are yours to look at first: meshi logs in to none of them before
   somebody asks for it. A server it cannot log in to it looks
-  at in the ISP's rescue system, when somebody asks for that.
+  at in the ISP's rescue system, when somebody asks for that. An account
+  can want more, and one that you add in the UI does unless you untick it:
+  its hosts are `Available` only while their servers wait in that rescue
+  system, ready for an install. meshi moves a server back there that restarts.
+  Unless you untick that too, meshi also restarts new servers into it by
+  itself: those that you order with the account's key, with a fresh system
+  that nobody has used and nothing else on their disks. That system may be
+  erased then. With this last part all of it is built. It was tried on a
+  server of Hetzner Cloud; one ordered at Hetzner Robot [is still to
+  come](docs/roadmap.md#acquisition-before-available).
 - **Leaves servers alone.** Mark a server that is in use, with a note
   that says why: its host is `Held`, and no cluster can claim it, until
   somebody with the permission releases it.
@@ -88,9 +99,10 @@ start](#quick-start) begins with the choice.
 - **Has a UI.** A fast, simple web UI to search, filter and sort hosts,
   see their hardware and provider details, label them, put them in
   maintenance and run operations; light and dark.
-- **Signs people in, when you want it to.** Out of the box two API
-  tokens, `admin` and `viewer`, open the UI and the API. Set a public
-  URL and people sign in with your identity provider (Google, GitHub,
+- **Signs people in.** Without Kubernetes a new meshi asks for a password
+  and the code of an app from its first start. On Kubernetes two API
+  tokens, `admin` and `viewer`, open the UI and the API at first. Set a
+  public URL and people sign in with your identity provider (Google, GitHub,
   Microsoft Entra ID, GitLab, Okta, Keycloak, Auth0 or any OIDC
   provider) or as local users with two-factor authentication; role
   bindings give them `viewer`, `operator` or `admin` per namespace, and
@@ -177,12 +189,15 @@ yet, or back
 changes adds the accounts again. meshi finds the servers again, but the
 labels, the notes, the prices and the history of the hosts stay behind.
 
-> **Which release?** The newest is v0.1.0-rc.4, a pre-release, the first
-> that installs operating systems. The packages, the files for Docker
-> Compose and the binaries are in the
+> **Which release?** The newest is v0.1.0-rc.5, a pre-release. What is new in
+> it was tried on servers of Hetzner Cloud, but on none of Hetzner Robot yet:
+> there, begin with a server that nobody needs. The packages, the files for
+> Docker Compose and the binaries are in the
 > [releases](https://github.com/ofzhur/meshi/releases) from v0.1.0-rc.2 on;
-> v0.1.0-rc.1 runs on Kubernetes only. Helm takes a pre-release only by its
-> version: add `--version 0.1.0-rc.4` to the command below. You can also
+> v0.1.0-rc.1 runs on Kubernetes only. Up to v0.1.0-rc.5 they begin with a
+> shared token: `meshi token show admin` in the place of
+> `meshi user initial-password`. Helm takes a pre-release only by its
+> version: add `--version 0.1.0-rc.5` to the command below. You can also
 > [build all of it yourself](docs/install.md#build-them-yourself).
 
 ### With Helm
@@ -260,15 +275,19 @@ $ sudo dnf install ./meshi-*.x86_64.rpm
 
 On arm64 the names end with `_arm64.deb` and `.aarch64.rpm`.
 
-Start the service, now and at every boot, and print the admin token:
+Start the service, now and at every boot, and print the one-time password
+of the first administrator:
 
 ```console
 $ sudo systemctl enable --now meshi
-$ sudo meshi token show admin
+$ sudo meshi user initial-password
 ```
 
-Browse to <http://127.0.0.1:8080> on that machine, paste the token, and
-[add an account](#add-accounts). meshi listens on that machine only. From
+Browse to <http://127.0.0.1:8080> on that machine and sign in as `admin`
+with it. meshi asks for an app on your phone that shows codes, and for a
+password of your own ([the first
+sign-in](docs/install.md#the-first-sign-in)). Then [add an
+account](#add-accounts). meshi listens on that machine only. From
 another one, open a tunnel first, and then the same address there:
 
 ```console
@@ -287,12 +306,14 @@ its own. In that directory:
 
 ```console
 $ docker compose up -d
-$ docker compose exec meshi /meshi token show admin
+$ docker compose exec meshi /meshi user initial-password
 ```
 
-Browse to <http://127.0.0.1:8080> on that machine, paste the token, and
-[add an account](#add-accounts). Everything is in the volume
-`meshi_data`. For several people and a name of your own,
+The second line prints a one-time password. Browse to
+<http://127.0.0.1:8080> on that machine, sign in as `admin` with it ([the
+first sign-in](docs/install.md#the-first-sign-in)), and [add an
+account](#add-accounts). Everything is in the volume `meshi_data`. For
+people on other machines and a name of your own,
 `compose.https.yaml` puts a proxy with a certificate in front.
 [Installation](docs/install.md#with-docker-compose) has both, with the
 backup and the update.
@@ -309,13 +330,15 @@ $ mkdir -m 700 data
 $ ./meshi --database "sqlite:$PWD/data/meshi.db"
 ```
 
-In another terminal, in the same directory, print the admin token:
+In another terminal, in the same directory, print the one-time password of
+the first administrator:
 
 ```console
-$ ./meshi token show admin --database "sqlite:$PWD/data/meshi.db"
+$ ./meshi user initial-password --database "sqlite:$PWD/data/meshi.db"
 ```
 
-Browse to <http://127.0.0.1:8080> and paste it. Ctrl-C stops meshi, and
+Browse to <http://127.0.0.1:8080> and sign in as `admin` with it ([the
+first sign-in](docs/install.md#the-first-sign-in)). Ctrl-C stops meshi, and
 the same line starts it again where it was. To look at meshi without an
 ISP account, `make dev` in a checkout runs it with
 [made-up servers](#development).
@@ -384,9 +407,13 @@ cloud-main-100002    worker-01   cloud-main   203.0.113.12   ccx33       nbg1   
 robot-main-2345678   worker-07   robot-main   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   1m
 ```
 
-The hosts of an account added in the UI stay `Pending` until meshi
-could log in to their servers: put the account's public key on them, or
-see the [other ways](docs/accounts.md#from-a-new-account-to-available-hosts).
+The hosts of an account added in the UI stay `Pending` until somebody made their
+servers ready for an install: each one then waits in the ISP's rescue system, and its old
+system is stopped. Leave the servers alone that are in use. meshi [does it by
+itself](docs/accounts.md#new-servers-by-themselves) with the servers that you order later
+with the account's key, unless you untick that. An account can also do
+without all of it ([from a new account to Available
+hosts](docs/accounts.md#from-a-new-account-to-available-hosts)).
 
 [Getting started](docs/getting-started.md) walks through this step by
 step; [Cluster API](docs/cluster-api.md) does the same with clusterctl

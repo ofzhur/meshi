@@ -37,8 +37,16 @@ it does the same to your servers.
 > the binaries are in the
 > [releases](https://github.com/ofzhur/meshi/releases) from v0.1.0-rc.2
 > on; v0.1.0-rc.1 runs on Kubernetes only. All are pre-releases, which
-> Helm takes only by their version: add `--version 0.1.0-rc.4`, the newest, to the
+> Helm takes only by their version: add `--version 0.1.0-rc.5`, the newest, to the
 > `helm` commands that name the chart `oci://ghcr.io/ofzhur/charts/meshi`.
+>
+> **v0.1.0-rc.5 on Hetzner Robot.** What is new in it was tried on servers of
+> Hetzner Cloud, but on none of Hetzner Robot yet: servers that [wait in the
+> rescue system](hosts.md#a-server-that-waits-in-the-rescue-system), the [clean
+> shutdown](hosts.md#the-old-system-shuts-down-first) before a move, installs that
+> [keep the data](hosts.md#keeping-the-data), and the [account's key at the
+> ISP](accounts.md#the-key-at-the-isp). Begin with a server that nobody needs, and
+> have a backup of the data that is to stay.
 
 On Kubernetes, the two tools install the same objects, one Deployment
 with its CRDs, RBAC, a Service and the Secret with the API tokens:
@@ -153,7 +161,7 @@ identity provider or as local users with two-factor authentication, see
 | `watchNamespaces` | all | Namespaces meshi watches for accounts, hosts and OS profiles. With some, meshi's rights become Roles in them ([below](#restricting-meshi-to-namespaces)). |
 | `defaultSyncInterval` | `15m` | The sync interval of accounts that set none. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
 | `maxConcurrentOperations` | `4` | Host operation steps that run at once: an operation of one step (refresh, inspect, acquire, power) is one step. |
-| `acquisition.enabledForNewAccounts` | `true` | Accounts added in the UI or through the API have meshi log in to each server and check it before its host is `Available`, unless they say otherwise ([acquisition](accounts.md#acquisition)). |
+| `acquisition.enabledForNewAccounts` | `true` | Accounts added in the UI or through the API have meshi log in to each server and check it before its host is `Available`, unless they say otherwise ([acquisition](accounts.md#acquisition)). With an SSH key they also have their servers [wait in the rescue system](accounts.md#what-a-new-account-starts-with): a host is `Available` only there, and meshi moves its server back after a restart. `false` turns both off. |
 | `maxAutomaticOperationsPerAccount` | `2` | Hosts of an account meshi acquires by itself at once. |
 | `ump.storage` | ump's own, `https://ump.zhurko.de/dl` | Where meshi reads the published OS profiles: a mirror of ump's storage, for example ([OS profiles](profiles.md#the-storage)). |
 | `ump.rescueVersion` | the version this meshi was built with | The version of ump's rescue image an [install](hosts.md#installing-an-operating-system) loads from that storage; its installer must run detached. |
@@ -227,6 +235,30 @@ networkPolicy:
         matchLabels:
           kubernetes.io/metadata.name: ingress-nginx
 ```
+
+### A load balancer or a monitor
+
+`GET /readyz`, on the port of the UI and the API, answers `200` with `ok`
+when a meshi can serve people, and `503` with `not ready` when it cannot.
+Nobody has to sign in for it, and any host name is fine:
+
+```console
+$ curl -sS https://meshi.example.com/readyz
+ok
+```
+
+- **In the cluster** there is nothing to set up. The chart has Kubernetes
+  ask the same on another port, and the Service leads only to pods that
+  are ready.
+- **A load balancer that asks the pods itself**, as those of some clouds
+  do: give it the path `/readyz` and the container's port 8080, and let it
+  in with `networkPolicy.apiFrom` when you use that. Each replica answers
+  for itself, so one that is not ready gets nobody until it is.
+- **A monitor** asks the address that people open. Behind an
+  authenticating proxy, let that path through without a sign-in.
+
+[Health checks](reference.md#health-checks) says what is behind the
+answer, and what it does not say.
 
 ### Behind an authenticating proxy
 
@@ -372,8 +404,9 @@ open `https://meshi.example.com` and sign in. Then:
 - Give people their roles under **Administration → Role bindings**, or
   as `api.auth.roleBindings`. A person of the provider whom no binding
   names cannot sign in (`no_access`).
-- Remove `api.auth.local.bootstrap.username`, if you used it, once
-  real bindings exist.
+- `api.auth.local.bootstrap.username`, if you used it, can stay or go:
+  the first administrator has role bindings of their own
+  ([what the name does later](authentication.md#the-first-administrator)).
 - Turn off the shared tokens you no longer need: the viewer token
   first ([Turning a role off](security.md#turning-a-role-off)); both
   with `api.auth.tokens.enabled: false`. Keep the admin token for
@@ -496,24 +529,138 @@ roles `operator` and `admin` have one more permission, `hosts.install`,
 which releases held hosts
 ([roles](authentication.md#roles-and-permissions)).
 
-Upgrading from v0.1.0-rc.4 or older to the release with [Keep the data,
-replace the system](hosts.md#keeping-the-data): the looks at the servers'
+Upgrading from v0.1.0-rc.4 or older to v0.1.0-rc.5 or newer, with [Keep the
+data, replace the system](hosts.md#keeping-the-data): the looks at the servers'
 disks that meshi has do not say where the old system mounts its volumes.
 The new choice stays grey for these hosts until meshi [looks at the
 server](hosts.md#what-is-on-the-disks) again. The decisions made before
 stay as they are.
 
-Upgrading from v0.1.0-rc.4 or older to the release with [the account's
+Upgrading from v0.1.0-rc.4 or older to v0.1.0-rc.5 or newer, with [the account's
 key at the ISP](accounts.md#the-key-at-the-isp): the accounts that exist
 have it off, and an upgrade changes nothing at an ISP. Turn it on with the
 button on the account's card. An account added in the UI or through the
 API after the upgrade has its key registered at the ISP; scripts that do
 not want that send `"registerKey": false` in `inspection`.
 
+Upgrading from v0.1.0-rc.4 or older to v0.1.0-rc.5 or newer, where an account can
+have its servers [wait in the rescue
+system](accounts.md#servers-that-wait-in-the-rescue-system):
+
+- **Nothing restarts, and no host changes its phase.** No account that is
+  there has the setting after the upgrade, and meshi sets it by itself for
+  none. It logs in to no server that it left alone before, and asks the ISP
+  nothing more.
+- **Where a person turns it on, meshi restarts servers by itself from then on**:
+  one that waits in the rescue system, restarts and runs its old system again is
+  shut down and [moved
+  back](hosts.md#when-a-server-that-waits-restarts), at most 3 times in 24 hours. It
+  is so for no other account and for no server that was not moved to the rescue
+  system before. To stop it for one server, leave that alone (`hold`); for an
+  account, turn the setting off or pause the account.
+- **New accounts have it**: one from the UI, unless you untick **Available means:
+  waits in the rescue system, ready for an install**, and one from the API with
+  acquisition and an SSH key, unless the request says otherwise. An account from
+  kubectl, git or the chart's values has it only where you write it ([what a new
+  account starts with](accounts.md#servers-that-wait-in-the-rescue-system)).
+- **The UI shows `Available` in two forms**: green for a server that is
+  ready in the rescue system, grey for any other, with `runs its own
+  system` or `is off` beside it. These are the same hosts as before the
+  upgrade.
+- **The UI asks once for each account that has hosts** what `Available` is
+  to mean there. **Leave it as it is** ends the question and changes
+  nothing. Only people who may change the account are asked.
+- **Scripts that add accounts through the API** and want `Available` to mean what
+  it did send `"rescue": {"required": false}` in `acquisition`. Without that the
+  hosts of such an account are `Pending` until somebody makes their servers ready;
+  on Hetzner Cloud also until the account has `trustFirstHostKey`, which the answer
+  says (`acquisition.rescue.problem`). A `PATCH` that sends `"acquisition":
+  {"enabled": ...}` alone does not touch the setting. The account in the API's answers always has `acquisition`
+  now, also where it was `null`.
+- **An `acquire-rescue` may wait for its turn** now, in every account: at
+  most three servers of one are moved at a time, on Hetzner Robot only so
+  many in an hour ([one move after
+  another](hosts.md#one-move-after-another)). A script that asks for many
+  has them done one after the other. Where an account's syncs use up Robot's
+  limit, [none starts](accounts.md#how-many-moves-an-hour) until its
+  `syncInterval` is longer.
+- **An `acquire-rescue` has the server's old system shut down first** now, in
+  every account. v0.1.0-rc.4 reset the server at once. An operation that went
+  through before may fail for that: a system that does not shut down within 15
+  minutes runs on, and is not reset. A script that wants the reset all the same
+  sends `"hard": "true"` in `params`. A server of which Robot does not say whether
+  it is on is refused at once without that. Nobody has to ask for the reset where
+  the disks may be erased, or nothing is there to shut down ([when the server does
+  not shut down](hosts.md#when-the-server-does-not-shut-down)).
+- **Hetzner Cloud accounts** with `passwordToNewHostKey` go on as they are.
+  New ones that only need the rescue system use
+  [`trustFirstHostKey`](accounts.md#a-rescue-systems-first-host-key),
+  which sends no password anywhere.
+- While the upgrade runs, the older meshi may still answer a request. It
+  refuses the setting (`400`), and nothing is changed: send it again.
+
+Upgrading from v0.1.0-rc.5 or older to the release where meshi moves an account's [new
+servers](accounts.md#new-servers-by-themselves) into the rescue system by itself:
+
+- **Nothing happens by itself after the upgrade that did not before.** No account that is
+  there has the setting, and meshi turns it on for none. An account that the API, git, the
+  chart or kubectl makes has it only where it is written there. Only the UI's dialog for a
+  new account has the box ticked, for people who may install.
+- **Where a person turns it on**, the servers that are there at that moment are not new, and
+  never will be. A server that comes later, takes the account's key and holds nothing but
+  a fresh system is restarted into the rescue system. So order no server with that key that
+  meshi is not to have. To every other server that comes to such an account meshi logs in
+  only when somebody asks for it.
+- **Scripts** that read hosts may find `New` in `acquisition.arrival` now, the decision of
+  the account's rule with the source `Policy`, and operations with the reason `new server`.
+- **Without Kubernetes** the database gets a new format with the first start, and
+  v0.1.0-rc.5 opens it no more. meshi puts a copy beside it first, whose name begins with
+  `meshi.db.for-v0.1.0-rc.5-` after an update from that release ([update and go
+  back](#update-and-go-back)).
+- **To go back to v0.1.0-rc.5 on Kubernetes**, do the three steps of *New servers and `helm
+  rollback`* [below](#crds-and-new-fields) first. That release does not know a new server:
+  one that waits in the rescue system would stay `Available` there, as if a person had
+  decided that its disks may be erased. Without Kubernetes you go back to the copy: a server
+  that came since is listed again, and a person decides about it.
+
+Upgrading from v0.1.0-rc.5 or older to a newer release, with [local
+users](authentication.md#local-users):
+
+- **Everybody who can sign in goes on doing so**, with the password and the app they
+  have. Shared tokens and identity providers are as they were.
+- **The first administrator** that meshi made for `local.bootstrap.username` gets role
+  bindings of their own at the first start, and the name in the settings does nothing
+  after that. Do not change or remove the name in the same step as the upgrade: it has to
+  be there once ([an administrator that an older meshi
+  made](authentication.md#an-administrator-that-an-older-meshi-made)).
+- **With an `http` publicURL**, as with a port-forward, local users sign in once more, and
+  a page that is open has to be loaded again ([sign-in over
+  http](authentication.md#sign-in-over-http)). While old and new replicas run side by
+  side, a sign-in at an old one is asked for again at a new one. With `https` nothing
+  changes.
+- **Sessions of local users that began without a second factor** end where
+  `local.mfa.required` is on, as it is unless you turned it off. The next sign-in sets up
+  the app. So it is only where the setting was turned on after they signed in.
+- **Scripts** that call `POST /api/v1/users/{name}/mfa-reset` get `200` with a temporary
+  password now, and `204` no more: the old password ends with the second factor.
+- **To go back to v0.1.0-rc.5**, there is nothing to do first: it takes the new role
+  bindings as those of everybody else. Only when somebody has taken a role away from the
+  first administrator since, remove `local.bootstrap` from the settings before, as that
+  release gives the user both roles as long as it is there. For the same reason only
+  somebody who holds both roles can reset this user while the name is there. Without Kubernetes you go back
+  to the copy of the database ([update and go back](#update-and-go-back)), where the name
+  in the settings counts again.
+
 Read the release notes for changes to values. `helm rollback` returns to
 an earlier release, CRDs included; meshi's objects stay, except fields
 the older CRDs lack, which go at a host's next write ([CRDs and new
 fields](#crds-and-new-fields)).
+
+Kubernetes keeps meshi's objects, so nothing makes a copy of them before
+an upgrade, and nothing keeps an older release from writing them. That is
+different [without Kubernetes](#update-and-go-back). To be able to go back
+to the state from before, make a backup of the cluster, as of its etcd,
+before you upgrade.
 
 ### CRDs and new fields
 
@@ -540,8 +687,20 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   account that is added with acquisition, or whose acquisition is turned
   on, does not finish its sync: its condition `Synced` is `False` with
   such a message about `status.acquisition.arrival`, and meshi logs in to
-  none of its servers by itself. A
-  whole CRD that is missing is different: the release with [OS
+  none of its servers by itself. Setting
+  [`acquisition.rescue`](accounts.md#servers-that-wait-in-the-rescue-system)
+  through the API or the UI answers `500` with a message that names the CRD,
+  and so does adding an account with a key: in the UI, which sends the
+  setting, and through the API, which turns it on by itself unless the request says
+  `"rescue": null` in `acquisition`. From the chart's values or with kubectl,
+  Kubernetes drops it, and the account is as one without it. No server is [moved
+  back](hosts.md#when-a-server-that-waits-restarts) after a restart: the move ends
+  `Failed` with such a message about `status.waiting.returns`, before it touches the
+  server. With the CRDs of v0.1.0-rc.5 it is so for
+  [`acquisition.rescue.newServers`](accounts.md#new-servers-by-themselves) alone: the API and
+  the UI answer `500`, and the UI also as it adds an account, unless **Take new servers with this key
+  by itself** is not ticked; from the chart's values or with kubectl, Kubernetes drops
+  it. A whole CRD that is missing is different: the release with [OS
   profiles](profiles.md) added the kind `MeshiOSProfile`, and without
   its CRD meshi stops two minutes after each start, with `failed to wait
   for meshiosprofile caches to sync` in its log. The release that looks at
@@ -678,6 +837,69 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   a host. The keys stay at the ISP ([accounts](accounts.md#the-key-at-the-isp)):
   note `status.keysAtISP` before you roll back if you want to remove
   them there.
+- **Servers that wait in the rescue system, and `helm rollback`**: the
+  release with [them](hosts.md#a-server-that-waits-in-the-rescue-system)
+  added the parameter `then` of `acquire-rescue` and `status.waiting` to
+  MeshiHost. With CRDs older than meshi an `acquire-rescue` with
+  `then=wait` fails at its last step, with a message that names the CRD,
+  and the server goes back to its disks. A release before it refuses a
+  request with `then`, looks at no server that waits, and knows nothing of
+  it: its `inspect` refuses such a server, which shows another host key than
+  its own system's, and its older CRDs drop `status.waiting` at the next
+  write of the host. The servers stay in the rescue system until somebody
+  restarts them. Start them from their disks before you roll back, or note
+  which they are. This lists them:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[]
+      | select(.status.waiting | .state == "Ready" or .state == "NoAnswer" or .runs == "Rescue" or .runs == "Unknown")
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+- **The shutdown before the rescue system, and `helm rollback`**: the
+  release with [it](hosts.md#the-old-system-shuts-down-first) added the
+  parameter `hard` and the steps `arm-rescue` and `shut-down` of
+  `acquire-rescue`, and `ownKeys`, `clean` and `wentOff` to
+  `status.waiting`. A release before it refuses a request with `hard`,
+  and resets the server at once. An `acquire-rescue` that is under way
+  when you roll back may stop after the server was shut down: it is off
+  then, and nobody starts it. So let such operations end first (above).
+  With CRDs older than meshi a `then=wait` fails at its last step, as
+  above, and the server goes back to its disks.
+- **Accounts that require the rescue system, and `helm rollback`**: the
+  release with [that setting](accounts.md#servers-that-wait-in-the-rescue-system)
+  added `spec.acquisition.rescue` to MeshiAccount and the condition
+  `InRescue` to MeshiHost. A release before it knows neither. **Hosts that
+  are `Pending` only because their servers do not wait there become
+  `Available`** as soon as it writes them, with whatever runs on their
+  servers. It [moves no server back](hosts.md#when-a-server-that-waits-restarts)
+  either: one that restarts runs its old system, and its host stays `Available`. But a
+  move back that still waits for its turn is a move like any other to it: withdraw it
+  first (**Cancel…**) where the old system is to run on. Put
+  those that nobody may use in maintenance, or leave them alone (`hold`), before you
+  roll back. This lists them:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[] | select(.status.phase == "Pending")
+      | select(any(.status.conditions[]?; .type == "InRescue" and .status == "False"))
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+
+  The older CRDs drop the setting at the next write of the account, and the
+  next upgrade does not bring it back: set it again then. This lists the
+  accounts that have it:
+
+  ```console
+  $ kubectl get macct -A -o json | jq -r '.items[] | select(.spec.acquisition.rescue)
+      | "\(.metadata.namespace)/\(.metadata.name) \(.spec.acquisition.rescue | tojson)"'
+  ```
+
+  With `trustFirstHostKey` goes what lets meshi use Hetzner Cloud's rescue
+  system: the older release refuses `acquire-rescue` and `install` for such
+  an account until it has `passwordToNewHostKey`, which also lets its
+  password go to new host keys. The older release has no [queue of the
+  moves](hosts.md#one-move-after-another): every `acquire-rescue` that waits
+  for its turn starts at once, or, with `then`, ends `Failed` where the
+  release does not know that. Withdraw them, or let them end.
 - **The key at the ISP and `helm rollback`**: the release with
   [`registerKey`](accounts.md#the-key-at-the-isp) added
   `spec.inspection.registerKey` and `status.ssh.atISP` to MeshiAccount.
@@ -690,6 +912,28 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   $ kubectl get macct -A -o json | jq -r '.items[] | select(.spec.inspection.registerKey)
       | "\(.metadata.namespace)/\(.metadata.name)"'
   ```
+- **New servers and `helm rollback`**: the release with [new servers that move by
+  themselves](accounts.md#new-servers-by-themselves) added `newServers` to the account's
+  `spec.acquisition.rescue`, `status.acquisition.known` to MeshiAccount, and to MeshiHost
+  the value `New` of `status.acquisition.arrival`, `arrivalMessage` and
+  `status.waiting.ownLogins`. A release before it
+  takes a move of a new server that waits for its turn for one like any other, and the
+  decision of the account's rule for one that holds whatever becomes of the server. So
+  before you roll back:
+
+  1. Turn the setting off for the accounts that have it. Every new server that is not in
+     the rescue system yet is left to a person then, and its decision goes.
+  2. Let moves that began end.
+  3. Leave the hosts that this still lists alone (`hold`), and release them. That ends the
+     rule's decision about their disks. Their servers go on waiting in the rescue system.
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[] | select(.status.acquisition.arrival == "New")
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+
+  The next upgrade does not bring the setting back: turn it on again then. meshi begins its
+  list of the account's servers anew, and the ones that are there are not new.
 - **OS profiles and `helm rollback`**: a rollback to a release before
   them takes nothing away. The CRD `MeshiOSProfile` is kept
   (`crds.keep`), and so are your profiles; the older meshi does not look
@@ -947,11 +1191,13 @@ differ in this:
 | Log | `sudo journalctl -u meshi` | `docker compose logs meshi` | the terminal |
 | [Commands](#commands) | `sudo meshi ...` | `docker compose exec meshi /meshi ...` | `meshi ... --database sqlite:<file>` |
 
-What comes after the three is for all of them: [what is
+What comes after the three is for all of them: [the first
+sign-in](#the-first-sign-in), [what is
 different](#what-is-different-from-a-meshi-in-a-cluster) from a meshi in
 a cluster, [the files](#the-files), [the commands](#commands), [back up
 and restore](#back-up-and-restore), [update and go
-back](#update-and-go-back), and [sign-in for people](#sign-in-for-people).
+back](#update-and-go-back), and [sign-in for people](#sign-in-for-people),
+with a second factor and without.
 
 ### With a package
 
@@ -977,14 +1223,16 @@ The installation starts nothing. It says how to go on:
 
 ```console
 $ sudo systemctl enable --now meshi
-$ sudo meshi token show admin
+$ sudo meshi user initial-password
 ```
 
 The first line starts meshi, now and at every boot, and returns when it
-is ready. The second prints the admin token. Browse to
-<http://127.0.0.1:8080> on that machine, paste the token, and add an
-account under **Accounts → Add account**. From another machine, open a
-tunnel first and use the same address there:
+is ready, for which it has five minutes. The second prints the one-time
+password of the first administrator, `admin`. Browse to
+<http://127.0.0.1:8080> on that machine, sign in with it ([the first
+sign-in](#the-first-sign-in)), and add an account under **Accounts → Add
+account**. From another machine, open a tunnel first and use the same
+address there:
 
 ```console
 $ ssh -L 8080:127.0.0.1:8080 <machine>
@@ -994,7 +1242,7 @@ $ ssh -L 8080:127.0.0.1:8080 <machine>
 |---|---|
 | `/usr/bin/meshi` | the program |
 | `/etc/meshi/meshi.env` | the settings. An update keeps your changes |
-| `/var/lib/meshi` | [the database](#the-files) with its key and the tokens, for the user `meshi` only |
+| `/var/lib/meshi` | [the database](#the-files) with its key, and the shared tokens if there are any, for the user `meshi` only |
 | `/usr/lib/systemd/system/meshi.service` | the service. `sudo systemctl edit meshi` changes it without touching this file |
 
 The service runs as the user `meshi`, whom the package makes, and has no
@@ -1036,13 +1284,17 @@ $ sudo install -d -o meshi -g meshi -m 0700 /var/backups/meshi
 $ sudo -u meshi meshi database backup /var/backups/meshi/meshi-2026-12-17.db
 ```
 
-The key and the tokens are the rest of it. Keep them somewhere else than
-the database:
+The key is the rest of it. Keep it somewhere else than the database;
+without it, the secrets in the backup are [lost](#when-the-key-is-lost):
 
 ```console
 $ sudo install -d -m 0700 /root/meshi-keys
-$ sudo cp -Rp /var/lib/meshi/meshi.db.key /var/lib/meshi/tokens /root/meshi-keys/
+$ sudo cp -p /var/lib/meshi/meshi.db.key /root/meshi-keys/
 ```
+
+Where there are shared tokens, in `/var/lib/meshi/tokens`, a script may
+need them again. Copy them to the same place with `sudo cp -Rp
+/var/lib/meshi/tokens /root/meshi-keys/`.
 
 Restore with the service stopped:
 
@@ -1058,7 +1310,7 @@ the new version, and a stopped one stays stopped. There is no apt or yum
 repository yet, so nothing updates meshi by itself.
 
 **Remove** it with `sudo apt remove meshi` or `sudo dnf remove meshi`. The
-service stops. The database stays, with its key and the tokens, also after
+service stops. The database stays, with its key and all that belongs to it, also after
 `sudo apt purge meshi`: no package ever deletes it. When you are sure,
 delete it with the backups and the settings, and the user `meshi` last:
 
@@ -1082,13 +1334,16 @@ the image of the same release. In that directory:
 
 ```console
 $ docker compose up -d
-$ docker compose exec meshi /meshi token show admin
+$ docker compose exec meshi /meshi user initial-password
 ```
 
-Browse to <http://127.0.0.1:8080> on that machine, paste the token, and
-add an account under **Accounts → Add account**. The file publishes meshi
-on `127.0.0.1` only. From another machine, use a tunnel as [with the
-package](#with-a-package), or [HTTPS under a name of your
+The second line prints the one-time password of the first administrator,
+`admin`. Browse to <http://127.0.0.1:8080> on that machine, sign in with it
+([the first sign-in](#the-first-sign-in)), and add an account under
+**Accounts → Add account**. The file publishes meshi on `127.0.0.1` only,
+and people sign in there only. Another port of `127.0.0.1` works too, as
+`127.0.0.1:9000:8080` below `ports:`. From another machine, use a tunnel as
+[with the package](#with-a-package), or [HTTPS under a name of your
 own](#docker-compose-with-https).
 
 Docker keeps other machines away from `127.0.0.1` from Docker Engine 28 on.
@@ -1101,8 +1356,8 @@ chain `DOCKER-USER`.
 
 The container runs as the user with the number 65532, with a read-only
 root file system and without any capability. All that meshi writes is in
-the volume `meshi_data`: [the database](#the-files) with its key and the
-tokens.
+the volume `meshi_data`: [the database](#the-files) with its key, and the
+shared tokens if there are any.
 
 **Settings** are in `compose.yaml`: add [flags](reference.md#flags) under
 `command:`, and run `docker compose up -d` again.
@@ -1131,14 +1386,17 @@ $ sudo install -d -o 65532 -g 65532 -m 0700 backup
 $ docker compose run --rm -v "$PWD/backup:/backup" meshi database backup /backup/meshi-2026-12-17.db
 ```
 
-The key and the tokens are the [rest of the
-backup](#back-up-and-restore). They come out of the container with:
+The key is the [rest of the backup](#back-up-and-restore); without it, the
+secrets in the backup are [lost](#when-the-key-is-lost). It comes out of the
+container with:
 
 ```console
 $ mkdir -m 700 keys
 $ docker compose cp meshi:/var/lib/meshi/meshi.db.key keys/
-$ docker compose cp meshi:/var/lib/meshi/tokens keys/
 ```
+
+Where there are shared tokens, a script may need them again: `docker compose
+cp meshi:/var/lib/meshi/tokens keys/`.
 
 To restore the backup:
 
@@ -1148,8 +1406,8 @@ $ docker compose run --rm -v "$PWD/backup:/backup" meshi database restore /backu
 $ docker compose up -d
 ```
 
-**On another machine**, or when the volume is gone, the key and the tokens
-go into a new volume first. In a directory with `compose.yaml`, `keys` and
+**On another machine**, or when the volume is gone, what you have in `keys`
+goes into a new volume first. In a directory with `compose.yaml`, `keys` and
 `backup`:
 
 ```console
@@ -1170,7 +1428,7 @@ same volume.
 
 **Remove** it with `docker compose down`. The volume stays, and `docker
 compose up -d` goes on with it. `docker compose down --volumes` deletes
-the volume too, with the database, its key and the tokens.
+the volume too, with the database, its key and all that belongs to it.
 
 The image has meshi in it and nothing else, no shell either. To look at
 the files in the volume, or to delete an old one that `database restore`
@@ -1182,9 +1440,8 @@ $ docker run --rm -v meshi_data:/data busybox ls -l /data
 
 ### Docker Compose with HTTPS
 
-For [people who sign in](#sign-in-for-people) with accounts of their own,
-`compose.https.yaml` puts [Caddy](https://caddyserver.com/) in front of
-meshi. Caddy has the certificate and the ports 80 and 443. meshi has no
+For people on other machines, `compose.https.yaml` puts
+[Caddy](https://caddyserver.com/) in front of meshi. Caddy has the certificate and the ports 80 and 443. meshi has no
 port on the machine: from the network, people reach it through Caddy only,
 with [Docker Engine 28 or later](#with-docker-compose). You need a name in
 the DNS that leads to the machine, here `meshi.example.com`. Caddy gets
@@ -1206,7 +1463,7 @@ MESHI_HOST=meshi.example.com
 
 The first line makes every `docker compose` command above work with this
 file. Then write `auth/auth.yaml`, which says how people sign in. This one
-is enough for the first administrator, here `alice`:
+is enough for the first administrator, here `admin`:
 
 ```yaml
 apiVersion: auth.meshi.zhurko.de/v1alpha1
@@ -1215,23 +1472,26 @@ publicURL: https://meshi.example.com
 local:
   enabled: true
   bootstrap:
-    username: alice
+    username: admin
 ```
 
 There is no secret in it, and the user of the container has to read it
 (`chmod 755 auth`, `chmod 644 auth/auth.yaml`). Start both, and print the
-one-time password of `alice`:
+one-time password of `admin`:
 
 ```console
 $ docker compose up -d
 $ docker compose exec meshi /meshi user initial-password
 ```
 
-Browse to `https://meshi.example.com` and sign in with it.
+Browse to `https://meshi.example.com` and sign in with it ([the first
+sign-in](#the-first-sign-in)).
 
 - **The volume is the one of `compose.yaml`.** A meshi that you have
-  started with that file goes on here with its accounts and hosts, after
-  `docker compose down` there.
+  started with that file goes on here with its accounts, its hosts and its
+  people, after `docker compose down` there. Who has signed in there as
+  `admin` does so here, with the same password and the same app, and there
+  is no one-time password any more.
 - **A certificate of your own**, or a name that only your network knows:
   the comment in `Caddyfile` says what to write there.
 - **The network between the two** has the addresses `10.213.77.0/28`, and
@@ -1264,20 +1524,21 @@ logs to the terminal, one JSON object a line. Among the last lines of the
 start is one that says where the UI is and how to sign in:
 
 ```
-{"level":"info", ..., "msg":"meshi is ready: open http://127.0.0.1:8080 and sign in with the admin token; it is in the file /home/jane/meshi/data/tokens/admin"}
+{"level":"info", ..., "msg":"meshi is ready: open http://127.0.0.1:8080 and sign in as admin with the one-time password, which is in the database and works until 2026-12-28 09:14 UTC: 'meshi user initial-password --database sqlite:/home/jane/meshi/data/meshi.db' shows it"}
 ```
 
-In another terminal, in the same directory, print the token:
+In another terminal, in the same directory, print the password:
 
 ```console
 $ export MESHI_DATABASE="sqlite:$PWD/data/meshi.db"
-$ ./meshi token show admin
+$ ./meshi user initial-password
 ```
 
 The variable `MESHI_DATABASE` does the same as the flag `--database`, for
 the server and for [the commands](#commands). Browse to
-<http://127.0.0.1:8080>, paste the token, and add an account under
-**Accounts → Add account**.
+<http://127.0.0.1:8080>, sign in as `admin` with it ([the first
+sign-in](#the-first-sign-in)), and add an account under **Accounts → Add
+account**.
 
 Ctrl-C or a `SIGTERM` stops meshi; the next start with the same file goes
 on where it stopped. An update is another binary on the same database,
@@ -1303,7 +1564,7 @@ $ sudo install -o root -g meshi -m 0640 meshi.env /etc/meshi/meshi.env
 $ sudo install -m 0644 meshi.service /etc/systemd/system/meshi.service
 $ sudo systemctl daemon-reload
 $ sudo systemctl enable --now meshi
-$ sudo meshi token show admin
+$ sudo meshi user initial-password
 ```
 
 From then on it is as [with the package](#with-a-package), except for two
@@ -1340,6 +1601,40 @@ $ git clone https://github.com/ofzhur/meshi.git && cd meshi
 `make packages` and `make dist` build for amd64 and arm64. With
 `DIST_ARCHS=amd64` behind it, it is one of them.
 
+### The first sign-in
+
+A new meshi has one account, `admin`, who may do everything. Its password
+is made at the first start, works once, and for 24 hours. The command above
+prints it; the log says where it is, and never what it is.
+
+1. Open <http://127.0.0.1:8080> and sign in as `admin` with the one-time
+   password.
+2. meshi shows a QR code. Scan it with an app that shows codes (TOTP), such
+   as the one that you use elsewhere already, and type the code that it
+   shows then.
+3. Keep the ten recovery codes that meshi shows. Each opens the account once
+   when the phone is gone ([two-factor
+   authentication](authentication.md#two-factor-authentication)).
+4. Choose a password of your own, of at least 12 characters, with a letter
+   and a digit.
+
+From then on you sign in with your password and a code. Accounts for others
+are made in the UI, under **Administration → Users**.
+
+- **The 24 hours are over**, or the password is lost: `meshi user
+  initial-password` says so, and names the command that makes a new one:
+  `meshi user reset-password admin --reason "…"`.
+- **The code is not taken**: the clocks of the phone and of the machine that
+  meshi runs on differ by more than half a minute. Set both by the network.
+- **No phone at hand**, or no second factor wanted: [turn it
+  off](#turning-the-second-factor-off), for now or for good.
+- **A script** needs a token. meshi has made none: `meshi token rotate admin`
+  makes one ([a token for a script](#a-token-for-a-script)).
+
+A meshi that runs with a database from before, up to v0.1.0-rc.5, has none
+of this: people sign in there with the shared tokens, as before the update
+([sign-in for people](#sign-in-for-people)).
+
 ### What is different from a meshi in a cluster
 
 - **It listens on this machine only**: the API and the UI on
@@ -1373,18 +1668,21 @@ The first start makes them, for the user who runs meshi and nobody else
 | File | Holds |
 |---|---|
 | `meshi.db` | everything meshi keeps. What Kubernetes keeps in Secrets (ISP credentials, SSH keys and passwords, the secrets of sign-in) is encrypted in it |
-| `meshi.db.key` | the key of those secrets; `--database-key-file` names another place |
-| `tokens/admin`, `tokens/viewer` | the API tokens of the two roles, each a random one |
+| `meshi.db.key` | the key of those secrets; `--database-key-file` names another place. Keep a copy of it, apart from the backups of the database: without it [the secrets are lost](#when-the-key-is-lost) |
+| `tokens/admin`, `tokens/viewer` | the shared API tokens of the two roles, where there are any |
 | `meshi.db-wal`, `meshi.db-shm` | the newest changes, while meshi runs or after a crash; they belong to the database |
 | `meshi.db.lock` | nothing: meshi holds it while it has the database open |
 | `meshi.db.sock` | nothing: the [commands](#commands) reach a running meshi through it |
+| `meshi.db.for-<version>-<time>` | the database from before an update, as [an older version](#update-and-go-back) opens it |
 
-meshi makes the tokens when you do not say how people sign in: not with
-`--tokens-dir`, `--auth-config` or `--auth-mode none`. It writes them into
-a new or empty directory only, and never over a file that is there. To
-change a token, run `meshi token rotate admin`, or write one of your own,
-of at least 32 characters, into its file; to turn a role off, empty the
-file. meshi sees it within 5 seconds.
+meshi makes the two tokens by itself only where they are the way to sign
+in: with `--sign-in=token`, with a database from before that flag, and [in a
+network without HTTPS](#in-the-network-without-https). It writes them into a
+new or empty directory only, and never over a file that is there. Where
+people have accounts of their own it makes none, and those that are there go
+on working. To make or change a token, run `meshi token rotate admin`, or
+write one of your own, of at least 32 characters, into its file; to turn a
+role off, empty the file. meshi sees it within 5 seconds.
 
 Where they are: in `/var/lib/meshi` with the package, in the volume with
 Docker Compose, and beside the database that you have named with the
@@ -1399,10 +1697,10 @@ protects.
 
 What people do with `kubectl` where meshi runs on Kubernetes, the program
 does itself. Each command works while meshi runs and while it is stopped,
-only `database restore` needs it stopped:
+only `database restore` and `database forget-key` need it stopped:
 
 ```console
-$ meshi token show admin
+$ meshi user initial-password
 $ meshi user list
 $ meshi database check
 ```
@@ -1416,19 +1714,19 @@ one, and the [reference](reference.md#commands) has them all.
   installs, with the flags there that say where the key, the tokens and
   `auth.yaml` are. What you give with the command wins. The server itself
   never reads that file: systemd gives it what is in there.
-- **With the package**: `sudo meshi token show admin`, and while the
-  service is stopped `sudo -u meshi meshi token show admin`.
-- **With Docker Compose**: `docker compose exec meshi /meshi token show
-  admin`, and with `-T` for a command that reads a value from a file or a
+- **With the package**: `sudo meshi user list`, and while the
+  service is stopped `sudo -u meshi meshi user list`.
+- **With Docker Compose**: `docker compose exec meshi /meshi user list`,
+  and with `-T` for a command that reads a value from a file or a
   pipe. While the container is stopped: `docker compose run --rm meshi
   database check`.
-- **With the binary**: `meshi token show admin --database
+- **With the binary**: `meshi user list --database
   sqlite:<file>`, or with `MESHI_DATABASE` set. sudo does not pass that
   variable on.
 - **Run them as the user who runs meshi.** Anybody else is refused, and
   told which user it is; root can use them while meshi runs.
 - **They wait for a meshi that has just been started**, some seconds for
-  the database and the tokens of a first start, and up to a minute for the
+  the database of a first start, and up to a minute for the
   sign-in. So a command can follow right after the start.
 - **While meshi runs**, the command goes to it over a socket beside the
   database, `meshi.db.sock`. Nothing is added to the API, and nobody
@@ -1457,19 +1755,49 @@ a file system that has no sockets. It logs a WARNING then, and while it
 runs only `database backup` and `database check` work; the other commands
 need it stopped.
 
+### Is meshi ready?
+
+```console
+$ curl -sS http://127.0.0.1:8080/readyz
+ok
+```
+
+`ok`, with the status `200`, means that people can use meshi. `not ready`,
+with `503`, means that they cannot, or not all of it, such as while meshi
+cannot read the database; its log says why. Nobody needs a token for this,
+so a program that watches over meshi can ask it, and through a web server
+in front too: `https://meshi.example.com/readyz`.
+
+With a full disk it stays `ok`, as meshi can still be read, but nothing can
+be changed. With the shared tokens everything can still be seen then. With
+sign-in sessions that lasts 15 minutes only: meshi cannot store that
+somebody is active, so it signs them out, and nobody can sign in again
+before there is room on the disk. So watch `meshi_database_errors_total` of
+the [metrics](reference.md#metrics) too. [Health
+checks](reference.md#health-checks) has the rest. The files for Docker
+Compose have no `healthcheck`, as the image has no program that could ask:
+ask from outside.
+
 ### Back up and restore
 
-Three things make a backup: the database, its key, and the tokens. [With
+Two things make a backup: the database and its key. The database has the
+people in it, with their passwords, their apps and their rights, and it
+knows how they sign in, so nothing else is needed for that. [With
 a package](#with-a-package) and [with Docker
 Compose](#with-docker-compose) there are the exact commands for these
 two. With the binary, and a database in `$HOME/meshi`:
 
 ```console
 $ meshi database backup /backup/database/meshi-2026-12-17.db
-$ cp -Rp "$HOME/meshi/meshi.db.key" "$HOME/meshi/tokens" /backup/keys/
+$ cp -p "$HOME/meshi/meshi.db.key" /backup/keys/
 ```
 
-If you start meshi with `--auth-config`, your `auth.yaml` is the fourth.
+The shared tokens, where there are any, are files in the directory `tokens`
+beside the database. Copy it to the key: the scripts that use them need the
+same ones again. Without it, a meshi whose people sign in with the tokens
+makes new ones at its next start.
+
+If you start meshi with `--auth-config`, your `auth.yaml` belongs to it too.
 It holds no secret, so it can lie with the database. So can
 `/etc/meshi/meshi.env`, or the files of Docker Compose:
 
@@ -1484,7 +1812,8 @@ copy `meshi.db` itself while meshi runs: the newest changes are in
 
 Keep the key apart from the database. Together they are your ISP
 credentials in the clear. Without the key nobody can read them again,
-and you would have to add every account's credentials anew. The key does
+and you would have to [enter every account's credentials
+anew](#when-the-key-is-lost). The key does
 not change by itself, so one copy of it is enough until you run
 `database rotate-key`; the database changes all the time. `database
 backup` prints the ID of the key that the backup needs, as `database
@@ -1500,14 +1829,32 @@ The command looks at the whole backup first, at its version and at the
 key file beside the database, which must have the key of the backup. Only
 then it puts the backup in place, and keeps the database until now as
 `meshi.db.before-<time>`. On another machine, or after the directory is
-lost, make the directory, copy the key file, `tokens` and your
-`auth.yaml` into it, for the user who runs meshi and nobody else, and then
-run the command. With the package, `sudo chown -R meshi:meshi
+lost, make the directory, copy the key file into it, and `tokens` and your
+`auth.yaml` if you have them, for the user who runs meshi and nobody else,
+and then run the command. With the package, `sudo chown -R meshi:meshi
 /var/lib/meshi` gives the files to that user, and [with Docker
 Compose](#with-docker-compose) there are the commands for a new volume.
-People's passwords and sessions are as they were at the backup too.
+How people sign in, their passwords and sessions are as they were at the
+backup too: a backup from before the [second factor](#sign-in-for-people)
+comes back with its shared tokens, and a newer one with its people.
 Operations that waited or ran at the time of the backup can run again when
 meshi starts, such as a reboot that went through since.
+
+<a id="servers-that-waited-at-the-backup"></a>
+**Servers that waited in the rescue system at the time of the backup** may be in use
+since, and the backup does not know that. So the restore takes out of it when meshi
+last found each of them there, and says so. meshi looks at each once
+it starts, and [moves none back](hosts.md#when-a-server-that-waits-restarts) that it
+does not find waiting: such a host is `Pending`, and a person decides. A copy of
+`meshi.db` that you put in place by hand, a machine that is set back to a snapshot
+without its memory, and a restored Kubernetes cluster or PostgreSQL database are as safe
+there: meshi moves back only servers that it has seen wait since it was started, and takes
+only a server for [new](accounts.md#new-servers-by-themselves) that it has seen come since
+then. A
+snapshot with the machine's memory holds what meshi had seen as well: pause the accounts
+before you go back to one, or restart meshi right after it. Do not let the
+old meshi and the restored one run at the same time, as [two with one ISP
+account](accounts.md#moved-back-after-a-restart) do not know of each other.
 
 `meshi database check` reads the whole database and says whether it is in
 order, its version, its size, what is in it, and which keys it needs. It
@@ -1515,10 +1862,34 @@ works on a running meshi too.
 
 ### Update and go back
 
-Make a backup before you change the version of meshi. A newer meshi may
-bring the database up to date when it opens it, and an older one then
-refuses it: `a newer meshi wrote it`. The backup is the way back. Here the
-new version is 0.3.0:
+A newer meshi may bring the database up to date when it opens it for the
+first time. An older one then refuses it: `a newer meshi wrote it`. So the
+newer meshi first puts a copy beside the database, such as
+`meshi.db.for-v0.1.0-rc.4-20261224T101500Z`. The name says which version
+opens it, the newest one that does, and when it was made, in UTC. Its log
+says so once, in a line that begins with `WARNING: this meshi has brought
+the database up to date`. A [command](#commands) that you run before the
+first start of the new version does the same, and says so at the terminal.
+
+The copy is like one of `database backup`: one file, for the user who runs
+meshi only, with the secrets in it encrypted. meshi never writes over one
+and never deletes one. Delete it when you are sure that you do not go back.
+There is none when the new version leaves the database as it is; the older
+one then opens that. There is none for a database that the new version has
+made either: an older one does not open that.
+
+**Before an update:**
+
+- **Make a backup of your own**, on another disk: the copy is on the same
+  one as the database.
+- **Have as much room on the disk** as `meshi.db` needs, once more. When
+  the copy does not fit, meshi does not start and says `make room on the
+  disk`. The database is as it was then, and the older meshi still opens
+  it.
+- **Let operations end.** What waits or runs in the copy can run again
+  after you have gone back, such as a reboot.
+
+Here the new version is 0.3.0:
 
 ```console
 $ sudo -u meshi meshi database backup /var/backups/meshi/before-the-update.db
@@ -1528,72 +1899,95 @@ $ sudo apt install ./meshi_0.3.0_amd64.deb
 This is with the package; a meshi that runs is started again with the new
 version. With dnf the second line is `sudo dnf install
 ./meshi-0.3.0-1.x86_64.rpm`. Name the version here: with the old package
-beside the new one, a `*` would mean both. The other two ways have their
-line about updates above.
+beside the new one, a `*` would mean both. When you have changed
+`/etc/meshi/meshi.env` and the new package has another one, apt asks which
+to take: `N` keeps yours, and all that it says goes on to hold. dnf keeps
+yours without asking, and puts the new one beside it as
+`meshi.env.rpmnew`. The other two ways have their line about updates above.
+
+In a script nobody can answer apt. It then stops at that question: the package
+is half installed, and the old meshi goes on running. This keeps your file
+without a question:
+
+```console
+$ sudo apt-get install -y -o Dpkg::Options::=--force-confold ./meshi_0.3.0_amd64.deb
+```
+
+Where apt has stopped already, `sudo dpkg --force-confold --configure -a` ends
+the update in the same way.
+
+**How people sign in stays as it is.** A database from before `--sign-in`, up
+to v0.1.0-rc.5, goes on with its shared tokens, also when it is moved or put
+back from a backup, and an `auth.yaml` goes on to count. [One
+line](#from-shared-tokens-to-people) takes such a meshi over to people with a
+second factor.
 
 After an update from v0.1.0-rc.4 or older, look at a server again before
 you [keep its data](hosts.md#keeping-the-data): the older looks do not say
 where the old system mounts its volumes ([upgrade](#upgrade)).
 
-To go back, stop meshi, put the older version in its place, and start it.
-Here that is 0.2.0:
+**To go back**, stop meshi, put the older version in its place, have that
+one restore the copy, and start it. When that version does not know
+`--sign-in`, as v0.1.0-rc.5 and older ones do not, take the flag out of
+`/etc/meshi/meshi.env` or `compose.yaml` before the start, or it ends with
+`flag provided but not defined`. People then sign in as they did before the
+update. Tokens that the older version makes go on after the next update:
+empty their files then. Here the older version is 0.2.0:
 
 ```console
 $ sudo systemctl stop meshi
 $ sudo apt install --allow-downgrades ./meshi_0.2.0_amd64.deb
+$ sudo ls /var/lib/meshi
+$ sudo -u meshi meshi database restore /var/lib/meshi/meshi.db.for-v0.2.0-20270112T101500Z
 $ sudo systemctl start meshi
 ```
 
 With dnf the second line is `sudo dnf downgrade
-./meshi-0.2.0-1.x86_64.rpm`. With Docker Compose, write the older tag into
-`compose.yaml` and run `docker compose up -d`.
+./meshi-0.2.0-1.x86_64.rpm`. With Docker Compose:
 
-v0.1.0-rc.2 takes no notice of the decisions about the disks, and shows
-the hosts that wait for one as `Available` ([decisions and
-rollback](#crds-and-new-fields)). It opens the database of this version,
-as both keep objects of version 1, and at its first write of an object it
-drops what it does not know: the decision (`spec.decision`), the last
-check of a look (`status.lastCheck`) and the gate (`status.disks.gate`). They do not come back with the next update:
-the decisions are to be made again, and the hosts that waited for one
-stay `Available`. Leave those hosts alone (`hold`) before you go back,
-and decide about their disks again after the update.
+```console
+$ docker compose stop
+$ docker run --rm -v meshi_data:/data busybox ls /data
+```
 
-Let installs end, or cancel them and wait for their cleanup, before you
-go back: v0.1.0-rc.2 does not know the action, ends an install under
-way `Failed` without its cleanup, and may leave the server in a rescue
-system with disks that may be half-written. It drops the installs
-(`status.installs`), and what an install writes to and found afterwards
-(`status.written`, `status.afterwards`). The hosts an install held stay
-held, and its logins to the servers meshi installed use the account's
-port, user and password again, which those servers do not take.
+Then write the older tag into `compose.yaml`, and go on with the name of
+the copy:
 
-A decision to [keep a server's data](hosts.md#keeping-the-data) means
-nothing to a version from before it, v0.1.0-rc.4 included: such a host
-without the gate becomes `Available` with its data on it. Leave these
-hosts alone too before you go back, and finish an install that failed
-while it wrote ([what is dropped](#crds-and-new-fields)).
+```console
+$ docker compose run --rm meshi database restore /var/lib/meshi/meshi.db.for-v0.2.0-20270112T101500Z
+$ docker compose up -d
+```
 
-A version from before [a server's own
-login](hosts.md#a-server-with-a-login-of-its-own), v0.1.0-rc.4 included,
-logs in to such a server as its account says, and drops the login when it
-writes the host. The password stays in the database until you update again.
-Remove these logins before you go back, and set them again after the
-update.
+What you have then is the state from right before the update:
 
-A version that does not know [the servers that were there
-before](concepts.md#servers-that-were-there-before), v0.1.0-rc.4
-included, logs in to those that wait by itself, and drops the mark when
-it writes the host. Leave the ones it must not log in to alone (`hold`)
-before you go back.
+- **What has changed since then is lost**: new accounts, notes, users, the
+  history, decisions about disks, logins of servers. `database restore`
+  keeps the database until now as `meshi.db.before-<time>`. When you update
+  again, the newer version can restore that one.
+- **What the older version does not know is gone**, also what an account
+  says with it. Where it does not know that an account [wants its servers in
+  the rescue system](accounts.md#servers-that-wait-in-the-rescue-system), the
+  hosts that were `Pending` for that alone are `Available` again as soon as it
+  starts, whatever their servers run. Leave those alone after it that nobody
+  is to use. It moves no [new server](accounts.md#new-servers-by-themselves) either.
+- **The servers are as they are**, and meshi finds them again. It does not
+  know what the newer version has done with them. So let installs end, or
+  cancel them and wait for their cleanup, before you go back, and [start
+  the servers from their
+  disks](hosts.md#a-server-that-waits-in-the-rescue-system) that wait in
+  the rescue system. Keys that meshi has registered at an ISP stay there.
+- **Servers left alone since the update** (`hold`) are not marked any more.
+  Note them before you go back, and leave them alone again after it. Where
+  their account has [acquisition](accounts.md#acquisition) or `auto`
+  inspections, the older version may log in to them as soon as it starts.
+- **After `database rotate-key`**, the copy needs the key file from before
+  that ([a new key](#give-the-database-a-new-key)).
 
-A version from before [`registerKey`](accounts.md#the-key-at-the-isp),
-v0.1.0-rc.4 included, drops the setting when it writes the account. The
-keys stay at the ISP. Turn the setting on again after the update.
-
-When the older meshi refuses the database, restore the backup from before
-the update with it, as above. What has changed since then is lost: new
-accounts, notes, users and the history. The servers themselves are as they
-are, and meshi finds them again.
+v0.1.0-rc.2, v0.1.0-rc.3 and v0.1.0-rc.4 open each other's databases, so a
+copy named for v0.1.0-rc.4 can be of any of them. Restore it with the one
+that you had. An older one of them drops what it does not know: v0.1.0-rc.2
+shows the hosts that wait for a decision about their disks as `Available`,
+loses these decisions, and ends an install under way without its cleanup.
 
 ### Give the database a new key
 
@@ -1616,6 +2010,171 @@ interrupted, the key file has both keys, the database opens, and the next
 Give every database a key file of its own. The command removes every key
 that this database does not need, and another one could need it.
 
+### When the key is lost
+
+The key file `meshi.db.key` opens the secrets in the database. When it is
+gone, with every copy of it, nobody can read them again, and meshi does
+not start. Everything else is still there: the servers, their notes,
+prices, labels and history, the accounts, the profiles and the users.
+`meshi database forget-key` gives the secrets up and keeps the rest, and
+then you enter the credentials again.
+
+**How you notice.** meshi does not start, and [its
+log](#without-kubernetes) ends with one line:
+
+```
+meshi: the key file /var/lib/meshi/meshi.db.key is missing, and the database holds secrets sealed with the key 1f0c9a3e: put the key file back from its backup. Only when no copy of the key is left: see 'meshi help database forget-key'
+```
+
+Or the line says that the key is `not in the key file`, or that the file
+`holds no key` or has a line that is `not a key`: there is a file, and it
+is another one, or damaged. A meshi that runs has read the key when it
+started, and goes on without the file. `meshi database check` tells you
+then.
+
+**Look for the key first.** Most often it is only in another place, and
+nothing is lost:
+
+- Does meshi still run? Then leave it running until you have looked: it
+  works as before as long as nobody stops it.
+- Which file does meshi read? `--database-key-file` names it, with the
+  package in `/etc/meshi/meshi.env`. The name may be wrong, or the disk
+  or the volume with the file not mounted.
+- Is there a copy? In `/root/meshi-keys` or the directory `keys`, if you
+  made the backup as [above](#back-up-and-restore), in the backup of the
+  machine, or on the machine where this meshi ran before.
+- Is it the right one? The message and `meshi database check` name the ID
+  of the key that the database needs. A copy from before `meshi database
+  rotate-key` is another key. `forget-key` says which keys a file has.
+- Does the message name a line that is `not a key`? One such line is
+  enough, and meshi does not read the file, also when the key is intact in
+  another line. Put `#` before that line, and start meshi. A whole key has
+  44 characters, and the last one is `=`.
+
+Put the file back in its place, for the user who runs meshi (`chown`, and
+`chmod 600`), and start meshi. That is all.
+
+**What is lost without it**, and what stays:
+
+| Gone | Stays |
+|---|---|
+| the accounts' credentials at the ISP | the accounts and their settings |
+| the SSH keys that meshi made or you gave it, and the SSH passwords | the servers, with notes, labels, prices, dates and history |
+| the password or the key of a server with a login of its own | which user, port and host key that login has |
+| passwords, authenticator apps and recovery codes of local users | the users, their roles and emails |
+| the client secrets of identity providers | `auth.yaml` |
+| the sessions: everybody signs in again | the shared tokens, which are files |
+
+The servers themselves go on as they are. Nothing restarts, and meshi
+asks the ISP for nothing before it has credentials again.
+
+**Step by step:**
+
+1. Stop meshi, and run the command at a terminal. With the package:
+
+   ```console
+   $ sudo systemctl stop meshi
+   $ sudo -u meshi meshi database forget-key
+   ```
+
+   With Docker Compose:
+
+   ```console
+   $ docker compose stop
+   $ docker compose run --rm meshi database forget-key
+   ```
+
+   With the binary, `meshi database forget-key --database
+   "sqlite:$HOME/meshi/meshi.db"`.
+
+2. Read what it says. It lists by name what is lost: each account, each
+   server with a login of its own, each user, each client secret. Nothing
+   has changed yet. When it is right, type `forget`.
+
+   The command refuses when the key file has the key, also when another
+   line of the file is damaged, when it belongs to another database, and
+   when a file beside it has the key. It refuses too when such a file may
+   have the key and the user who runs meshi has no right to read it. Read
+   what it says about the file then, before you move anything away.
+
+3. Now meshi has a new key in `meshi.db.key`. Copy the file to where you
+   keep such things, [apart from the backups](#back-up-and-restore) of the
+   database. Keep what the command printed too: it is the list for the
+   next steps.
+
+4. Start meshi: `sudo systemctl start meshi`, or `docker compose up -d`.
+
+5. Sign in. A shared token, if you have one, works as before: `meshi token
+   show admin`. A person with a password needs a new one, also `admin` of a
+   meshi without an `auth.yaml`, and for the first of them you make it on the
+   machine (`sudo meshi …` with the package):
+
+   ```console
+   $ meshi user reset-password admin --reason "the key of the database was lost"
+   ```
+
+   It prints a password for one sign-in. The other users show **No
+   password** in the UI, where a user-admin resets them. Who had an
+   authenticator app sets it up again.
+
+6. Give each account new credentials. It shows `SecretNotFound` until
+   then. Make them at the ISP, a new API token or a new web service
+   password, and enter them with **Edit** and [**Rotate
+   credentials**](accounts.md#rotating-credentials). A sync starts at once.
+
+7. Give each account a new SSH key with [**New key…**](accounts.md#a-new-key),
+   and its SSH password if it had one. The servers still have only the old
+   public key. Add the new one to their `authorized_keys` where meshi is
+   to log in; an install and the rescue system take the new key by
+   themselves.
+
+8. For a server with [a login of its
+   own](hosts.md#a-server-with-a-login-of-its-own), set that login again:
+   until then meshi cannot log in there, and says so at its next look.
+   Write a provider's client secret with `meshi secret set`, as when you
+   set it up.
+
+**Afterwards at the ISP.** The old credentials still work there, and
+whoever finds the old key and an old copy of the database can read them.
+So delete the old API tokens, and change the web service password if you
+have not yet. The command names the public keys that meshi had put there:
+delete them when no server needs them any more, and take the old line out
+of the servers' `authorized_keys`.
+
+**Servers in the middle of something.** The command names them. meshi
+cannot log in any more to a server that [waits in the rescue
+system](hosts.md#a-server-that-waits-in-the-rescue-system), and says so at
+the host: move it there again once the account has its new key. An
+operation that was under way when meshi stopped cannot go on. Most end as
+failed at once. An install, or anything else with several steps, tries for
+some time first, and until then the account takes no new SSH key: wait for
+it, or cancel it. Look at that server then, as an install may have left it
+in the rescue system.
+
+**Only a backup is left**, and its key is gone. `meshi database restore`
+refuses such a backup. Put it in the place of the database yourself, and
+then go on with the steps above. With the package:
+
+```console
+$ sudo systemctl stop meshi
+$ sudo -u meshi mkdir -m 700 /var/lib/meshi/before
+$ sudo -u meshi sh -c 'mv /var/lib/meshi/meshi.db* /var/lib/meshi/before/'
+$ sudo -u meshi cp /var/backups/meshi/meshi-2026-12-17.db /var/lib/meshi/meshi.db
+$ sudo -u meshi meshi database forget-key
+```
+
+**One of several keys.** The key file can hold more than one key, such as
+after an interrupted `rotate-key`. When one of them is lost, only what
+that one had encrypted goes, and the key file stays as it is.
+
+**When the key turns up after all.** `forget-key` keeps the database until
+then beside it, as `meshi.db.before-<time>`. Stop meshi, add the line with
+the old key to the key file, below the new one, and restore that copy with
+`meshi database restore`: all of it is there again, as it was then. What
+you have changed since is not in it. The database until this moment is
+kept in the same way. Delete the copies when you do not need them any
+more.
+
 ### What you do with kubectl elsewhere
 
 There is no API server, so `kubectl`, GitOps and manifests do not work
@@ -1631,13 +2190,13 @@ here. What the rest of the documentation does with them goes like this:
 | give a server [a login of its own](hosts.md#a-server-with-a-login-of-its-own) | the UI, or the [API](api.md#a-login-for-one-server), which keep the password or the key |
 | write OS profiles | the UI, or the [API](api.md#os-profiles) |
 | read an object's events | the host's history in the UI; for accounts too, meshi's log with `--zap-log-level debug` |
-| read or change an API token | `meshi token show admin`, `meshi token rotate admin`; or its file, above |
+| read, make or change an API token | `meshi token show admin`, `meshi token rotate admin`; or its file, above |
 | change `auth.yaml` in the ConfigMap | the file that `--auth-config` names; meshi reads it again every 10 seconds |
 | manage users, role bindings and sessions | the administration pages or the API, for a person with `user-admin` |
 | read the first administrator's one-time password (the Secret `meshi-auth-bootstrap`) | `meshi user initial-password` |
 | write the client secret of an identity provider (`clientSecretRef`) | `meshi secret set NAME KEY < file` |
 | reset a person's password or second factor with an annotation | `meshi user reset-password NAME --reason WHY`, with `--reset-mfa` for the second factor; a user-admin resets others in the UI |
-| let a disabled user in again when nobody can sign in | `meshi user enable NAME` |
+| let a disabled or inactive user in again when nobody can sign in | `meshi user enable NAME` |
 | delete the keyring and the sessions | `meshi keyring rotate` |
 | clear the recorded SSH host key of a server that was installed again | `meshi host forget-key NAMESPACE/NAME`; for a server with a login of its own, set that login again in the UI |
 | set an account's `url` | not yet |
@@ -1645,12 +2204,161 @@ here. What the rest of the documentation does with them goes like this:
 
 ### Sign-in for people
 
+A meshi with a database of its own begins with [an account for a
+person](#the-first-sign-in), a password and the code of an app. There is no
+file with settings for that. The flag `--sign-in` says something else:
+
+| `--sign-in` | How people sign in |
+|---|---|
+| `two-factor` | with a password and the code of an app. A new meshi does this without the flag |
+| `password` | with a password alone, which then has at least 15 characters. meshi warns of it at each start |
+| `token` | with the shared tokens `admin` and `viewer`, which meshi makes. Nobody has an account of their own |
+
+An `auth.yaml` of your own ([below](#an-authyaml-of-your-own)) says it in the
+place of the flag, and so does `--auth-mode none`. meshi refuses the flag
+beside them.
+
+**The database notes it.** When a new database is made, it notes whether
+people or tokens are the way to sign in. So the next start without the flag
+does the same, and so does the database at another place, or a backup that
+is put back.
+
+- `two-factor` is noted, and holds from then on, also without the flag.
+- `password` holds only while the flag is there. Without it, the next
+  sign-in asks for an app again. So a second factor that somebody has turned
+  off is never off by surprise, as after a restore.
+- `token` is noted with a new database. On one whose people have accounts it
+  holds only while the flag is there, and afterwards they are there as
+  before. Where only the note says `token`, and no flag, the log has a WARNING
+  at each start: it may come from a first start with an address in the
+  network.
+- **A database from before the flag** notes nothing, and stays with its
+  shared tokens. The same is true for one that began with an `auth.yaml`,
+  `--auth-mode none` or `--tokens-dir`: without them it has tokens. It asks
+  for people with `--sign-in=two-factor`.
+
+#### Turning the second factor off
+
+A password alone is all that then stands between a stolen password and your
+servers, so turn it off only where meshi is on one machine that is yours.
+
+- **With the package**: `/etc/meshi/meshi.env` has the line as a comment.
+  Take the `#` away. Of several lines `MESHI_ARGS=` the last one counts,
+  alone, so put flags that you have already into the same line. Then run
+  `sudo systemctl restart meshi`:
+
+  ```
+  MESHI_ARGS=--sign-in=password
+  ```
+
+- **With Docker Compose**: `compose.yaml` has the line as a comment below
+  `command:`. Take the `#` away, and run `docker compose up -d`.
+- **With the binary, or one container**: add the flag to the command line.
+
+Who has an app already is still asked for its code. This takes the app away,
+and prints a one-time password:
+
+```console
+$ meshi user reset-password admin --reset-mfa --reason "no second factor here"
+```
+
+Without a phone at the first sign-in, start with the flag, and take it out
+later: the next sign-in then sets up the app, and sessions that began
+without a code end. There is no button for all this in the UI: who has
+taken over an administrator's session must not turn it off.
+
+#### From shared tokens to people
+
+An installation from before, with its shared tokens, goes over with one line:
+`--sign-in=two-factor`, in the same places as above. At its next start meshi
+makes the account `admin`, and you go on as at [the first
+sign-in](#the-first-sign-in). The database notes it, so you can take the line
+out again after that start. The tokens go on for scripts. When none needs
+them, empty the files `tokens/admin` and `tokens/viewer`: they open meshi
+without a second factor.
+
+A database with an account that can manage access already, as from an
+`auth.yaml` that you no longer use, gets no `admin`. That person signs in with
+their password. When their role came from `local.bootstrap` of a file up to
+v0.1.0-rc.5, start the new version once with that file before you go over:
+it gives them the role for good ([an administrator that an older meshi
+made](authentication.md#an-administrator-that-an-older-meshi-made)). If you
+have gone over already, do it now: the log says `No user here can manage
+access` at each start, and so does `meshi user initial-password`. When the file
+is gone, write [one](#an-authyaml-of-your-own) with that person's name in
+`local.bootstrap.username`.
+
+#### A token for a script
+
+A script signs in with a shared token, as before. Where people have accounts,
+meshi has made none, and `meshi token show admin` says so. This makes one, and
+prints it:
+
+```console
+$ meshi token rotate admin
+$ meshi token show admin
+```
+
+Whoever has the token can do what the role `admin` can, without a password
+and a second factor, over the API and on the sign-in page. A script that only
+reads needs `viewer`. A script that sets up machines, old and new versions of
+meshi, can ask for both in one line; the first part works where there is a
+token already:
+
+```console
+$ TOKEN=$(meshi token show admin || { meshi token rotate admin >/dev/null && meshi token show admin; })
+```
+
+A meshi that runs takes a new token within 5 seconds. Until then it can answer
+`401`, so let the script try again.
+
+With `--tokens-dir` the tokens are in a directory of yours. meshi makes none
+there. Where people have accounts the tokens in it work too, and an empty
+`--tokens-dir=` means that there are none. A new database begins with people
+then, also without `--sign-in`.
+
+#### In the network without HTTPS
+
+A password that goes over `http` can be read by whoever is on the way. So a
+new meshi that other machines may reach as it is, with an
+`--api-bind-address` other than `127.0.0.1`, or with a name in
+`--allowed-hosts`, begins with the shared tokens, as before. At each start
+its log says why, and what to do:
+
+```
+WARNING: no second factor: the shared tokens are the way to sign in, because meshi listens on 192.0.2.10:8080, an address in the network, and http does not keep a password from the network. For accounts with a second factor, put HTTPS in front of meshi, and say in an auth.yaml how people sign in (--auth-config; docs/install.md, "Sign-in for people")
+```
+
+- A tunnel needs nothing of this: with `ssh -L 8080:127.0.0.1:8080
+  <machine>`, meshi stays on `127.0.0.1`, and people sign in through the
+  tunnel.
+- In a container meshi has to listen on all addresses, and begins with
+  people all the same. They sign in at `127.0.0.1`, `localhost` and `[::1]`
+  only, with any port. Under another name or address the sign-in page says
+  where to go. So when you publish the port to the network, take a token, or
+  put HTTPS in front.
+- With `--sign-in=two-factor` meshi begins with people on `0.0.0.0` too, and
+  they sign in from the machine itself or through a tunnel. On an address
+  that is not this machine's own it refuses the flag.
+- A database whose people have accounts already, and that you move to an
+  address in the network: there the tokens are the way in, and meshi makes
+  them if there are none. The accounts are there again as soon as meshi
+  listens on `127.0.0.1` or has an `auth.yaml` with `https`.
+- A meshi that began in the network, and that you move to `127.0.0.1`: the
+  tokens stay the way in. The log says so at each start, until you start it
+  once with `--sign-in=two-factor`, or for good with `--sign-in=token`.
+- An address that meshi cannot listen on, as with a typing mistake, decides
+  nothing: meshi ends before it makes a database or a token.
+
+#### An auth.yaml of your own
+
 `--auth-config` works as on Kubernetes: local users, the first
 administrator, two-factor authentication, identity providers, role
-bindings, sessions and the audit log. [Docker Compose with
-HTTPS](#docker-compose-with-https) has it all in its files. Elsewhere,
-write an `auth.yaml` that only the user who runs meshi, or `root`, can
-change. This one is enough for the first administrator, here `alice`:
+bindings, sessions and the audit log. You need it for an address with HTTPS,
+for an identity provider, and for every setting that is not the usual one.
+[Docker Compose with HTTPS](#docker-compose-with-https) has it all in its
+files. Elsewhere, write an `auth.yaml` that only the user who runs meshi, or
+`root`, can change. This one does what a new meshi does without a file:
 
 ```yaml
 apiVersion: auth.meshi.zhurko.de/v1alpha1
@@ -1659,7 +2367,7 @@ publicURL: http://localhost:8080
 local:
   enabled: true
   bootstrap:
-    username: alice
+    username: admin
 ```
 
 `publicURL` is the address that people open in the browser. `http` works
@@ -1686,15 +2394,13 @@ Name it in `/etc/meshi/meshi.env`, and run `sudo systemctl restart meshi`:
 MESHI_ARGS=--auth-config=/etc/meshi/auth.yaml
 ```
 
-Then print the one-time password of the first administrator, whom
-`local.bootstrap` names:
-
-```console
-$ meshi user initial-password
-```
-
-With the package it is `sudo meshi user initial-password`. Open
-`http://localhost:8080` and sign in with the password.
+A meshi whose people sign in already goes on with them: `admin` signs in with
+the same password and the same app, and has the same rights. When there is
+nobody yet, meshi makes the user whom `local.bootstrap` names, and `meshi user
+initial-password` prints their one-time password. Open
+`http://localhost:8080`; `127.0.0.1` with the same port works too ([sign-in
+over http](authentication.md#sign-in-over-http)). Take `--sign-in` out when
+you name a file: meshi refuses the two together.
 
 For people on other machines, a web server with a certificate has to be
 in front, on the same machine. With [Caddy](https://caddyserver.com/) this
@@ -1720,8 +2426,12 @@ $ meshi secret set meshi-idp-corp client-secret < client-secret.txt
 ```
 
 With `--auth-config` meshi makes no tokens, and takes those that are in
-the directory `tokens` beside the database, as before. `meshi token
+the directory `tokens` beside the database. `meshi token
 rotate admin` makes one where there is none.
+
+When you take the file away again, the database decides, as
+[above](#sign-in-for-people): one that has noted people asks for a password
+and a code, on this machine only, and another one for a token.
 
 ### What is missing so far
 

@@ -3,13 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # meshi with Docker Compose, without Kubernetes: one container, and a
-# volume with the database, its key and the tokens.
+# volume with the database and its key.
 #
 #   docker compose up -d
-#   docker compose exec meshi /meshi token show admin
+#   docker compose exec meshi /meshi user initial-password
 #
-# Then open http://127.0.0.1:8080 on this machine. How to update meshi, to
-# back it up and to reach it from elsewhere:
+# Then open http://127.0.0.1:8080 on this machine, and sign in as admin with
+# that one-time password. meshi asks for an app on your phone that shows
+# codes, and for a password of your own. How to update meshi, to back it up
+# and to reach it from elsewhere:
 # https://github.com/ofzhur/meshi/blob/main/docs/install.md#with-docker-compose
 
 name: meshi
@@ -20,6 +22,8 @@ services:
     # Further flags of meshi go here; docs/reference.md has them all.
     command:
       - --api-bind-address=:8080
+      # No second factor, for as long as this line is there:
+      # - --sign-in=password
     environment:
       # meshi and its commands in the container find the database with it.
       MESHI_DATABASE: sqlite:/var/lib/meshi/meshi.db

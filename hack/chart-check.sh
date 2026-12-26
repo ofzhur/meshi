@@ -13,8 +13,7 @@
 #   hack/chart-check.sh            # make chart-check
 #
 # HELM, KUBECONFORM and K8S_VERSION override the tools and the Kubernetes
-# version validated against. kubeconform reads the built-in kinds' schemas
-# from raw.githubusercontent.com.
+# version validated against. hack/kubeconform.sh runs kubeconform.
 
 set -euo pipefail
 
@@ -50,10 +49,8 @@ diff -r config/crd/bases "$CHART/files/crds" >/dev/null ||
 step "JSON schemas of the CRDs for kubeconform"
 go run ./hack/crdschema -out "$work/schemas" config/crd/bases/*.yaml
 
-# command: with KUBECONFORM=kubeconform, the function must not call itself.
 kubeconform() {
-	command "$KUBECONFORM" -strict -ignore-missing-schemas -summary \
-		-kubernetes-version "$K8S_VERSION" \
+	KUBECONFORM=$KUBECONFORM K8S_VERSION=$K8S_VERSION KUBECONFORM_CACHE=$work/cache hack/kubeconform.sh \
 		-schema-location default \
 		-schema-location "$work/schemas/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json" \
 		-schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{ .Group }}/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json' \
@@ -173,16 +170,35 @@ if grep -q 'passwordToNewHostKey' "$work/robot-main.yaml"; then fail "full: want
 grep -A1 -x '    passwordRef:' "$work/cloud-main.yaml" | has '      name: cloud-main-root-password' - ||
 	fail "full: want cloud-main's passwordRef"
 has '    passwordToNewHostKey: true' "$work/cloud-main.yaml" || fail "full: want cloud-main's passwordToNewHostKey"
+has '  paused: true' "$work/cloud-main.yaml" || fail "full: want cloud-main paused"
+if grep -q 'paused' "$work/robot-main.yaml"; then fail "full: want no paused on robot-main, which does not say"; fi
 if grep -q 'sshKeyRef' "$work/cloud-main.yaml"; then fail "full: want no sshKeyRef on cloud-main, which has a password only"; fi
 # robot-main has its key kept at the ISP; for cloud-main, which does not say,
 # the chart writes nothing.
 has '    registerKey: true' "$work/robot-main.yaml" || fail "full: want robot-main's registerKey"
 if grep -q 'registerKey' "$work/cloud-main.yaml"; then fail "full: want no registerKey on cloud-main"; fi
 # A false is written: helm leaves alone what the chart does not name, so the
-# values could not turn off what the UI turned on.
+# values could not turn off what the UI turned on. Not that of paused: an
+# upgrade must not resume an account that somebody paused in the UI.
+off='accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].paused=false'
+off+=',accounts[0].inspection.existingSecret=k,accounts[0].inspection.passwordToNewHostKey=false,accounts[0].inspection.registerKey=false'
 "$HELM" template "$RELEASE" "$CHART" -n "$NAMESPACE" "${KUBE_VERSION[@]}" "${API_VERSIONS[@]}" \
-	--set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].inspection.existingSecret=k,accounts[0].inspection.registerKey=false' >"$work/register-off.yaml"
-has '    registerKey: false' "$work/register-off.yaml" || fail "registerKey=false: want it in the account"
+	--set "$off" >"$work/off.yaml"
+for line in '    passwordToNewHostKey: false' '    registerKey: false'; do
+	has "$line" "$work/off.yaml" || fail "a value that is false: want \"$line\" in the account"
+done
+if grep -qx '  paused: .*' "$work/off.yaml"; then fail "paused=false: want no paused in the account"; fi
+# Whether meshi restarts new servers by itself is what the values say. Where they
+# say nothing the chart leaves it alone, and required=false turns it off, as the
+# CRD takes no newServers without it.
+has '      newServers: true' "$work/robot-main.yaml" || fail "full: want robot-main's newServers"
+if grep -q 'newServers' "$work/cloud-main.yaml"; then fail "full: want no newServers on cloud-main"; fi
+for required in true false; do
+	"$HELM" template "$RELEASE" "$CHART" -n "$NAMESPACE" "${KUBE_VERSION[@]}" "${API_VERSIONS[@]}" \
+		--set "$off,accounts[0].acquisition.enabled=true,accounts[0].acquisition.rescue.required=$required" >"$work/rescue-$required.yaml"
+done
+if grep -q '      newServers: ' "$work/rescue-true.yaml"; then fail "required=true: want no newServers where the values have none"; fi
+has '      newServers: false' "$work/rescue-false.yaml" || fail "required=false: want newServers: false"
 # robot-main has its hosts acquired; cloud-main does not say, so the chart
 # writes nothing, whatever the default for new accounts is.
 grep -A1 -x '  acquisition:' "$work/robot-main.yaml" | has '    enabled: true' - ||
@@ -275,6 +291,7 @@ grep -q '^NOTE: no maxAuthAge for the provider(s) keycloak:' "$work/notes" || fa
 grep -q '^NOTE: networkPolicy.egress is on' "$work/notes" || fail "NOTES auth-oidc: want the egress note"
 notes auth-local -f "$CHART/ci/auth-local-values.yaml"
 grep -q "get secret meshi-auth-bootstrap -o jsonpath='{.data.password}'" "$work/notes" || fail "NOTES auth-local: want the bootstrap command"
+has '     On a fresh installation meshi makes the first administrator admin.' "$work/notes" || fail "NOTES auth-local: want that only a fresh installation makes the first administrator"
 grep -q 'port-forward svc/meshi 8080:80$' "$work/notes" || fail "NOTES auth-local: want the port-forward to publicURL's port"
 grep -q '^  api.auth.local.password.composition=none, floor letters-and-digits' "$work/notes" || fail "NOTES auth-local: want the settings below their floor"
 if grep -q 'meshi-api-tokens' "$work/notes"; then fail "NOTES auth-local: want no token command (tokens are off)"; fi
@@ -320,6 +337,7 @@ refuse "/multiNamespace" --set multiNamespace=maybe
 refuse "/maxAutomaticOperationsPerAccount" --set maxAutomaticOperationsPerAccount=0
 refuse "/acquisition/enabledForNewAccounts" --set acquisition.enabledForNewAccounts=maybe
 refuse "/accounts/0/acquisition" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s' --set-json 'accounts[0].acquisition={}'
+refuse "/accounts/0/acquisition/rescue/newServers" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].acquisition.enabled=true,accounts[0].acquisition.rescue.required=true,accounts[0].acquisition.rescue.newServers=maybe'
 refuse "/ump/storage" --set ump.storage=ftp://storage.example.com
 refuse "/ump/storage" --set ump.storage=https://ops@storage.example.com/dl
 refuse "/ump/storage" --set 'ump.storage=https://ops:12345/x@storage.example.com/dl'

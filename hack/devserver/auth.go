@@ -293,6 +293,7 @@ func prepareAuth(ctx context.Context, c client.Client, idps []*fakeIDP, teamClou
 			Description:    "Team B's project of the fake Cloud API (dev server)",
 			HostLabels:     map[string]string{"pool": "cloud"},
 			CredentialsRef: v1alpha1.SecretReference{Name: secretName},
+			Acquisition:    answered(false),
 		},
 	}
 	if err := c.Create(ctx, acct); err != nil {
@@ -479,10 +480,12 @@ func defaultPublicURL(address string, port int) (string, error) {
 // printAuthBanner prints how to sign in with each method of --auth=all.
 func printAuthBanner(w io.Writer, cfg config, boot *bootstrap, idps []*fakeIDP, authFile string, st *store) {
 	fmt.Fprintf(w, `
-Sign-in sessions are on at %s only; other hosts get the shared tokens.
+Sign-in sessions are on at %s, and at localhost, 127.0.0.1 and
+[::1] with the same port where that is one of them; other hosts get the
+shared tokens.
 Open it and sign in:
 
-  Shared token     the admin or viewer token above: a session of token:admin or token:viewer
+  Shared token     the admin or viewer token above, unless off: a session of token:admin or token:viewer
   Bootstrap user   %s, one-time password %s (until %s);
                    the first sign-in changes it and enrols TOTP
 

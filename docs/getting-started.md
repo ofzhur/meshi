@@ -33,9 +33,10 @@ decide: do it only on a server you may erase.
   UI](#3-add-a-hetzner-cloud-project-in-the-ui). What the tutorial shows
   in the UI and with the API is the same for you. Leave out what it does
   with `kubectl`, and add the Robot account in the UI as you add the first
-  one. Where it reads the token for the API with `kubectl`, meshi's own
-  command does that: with the package it is `TOKEN=$(sudo meshi token show
-  admin)`, and [installation](install.md#commands) has the other ways.
+  one. Where it reads the token for the API with `kubectl`, make one first,
+  as meshi has made none here: with the package that is `sudo meshi token
+  rotate admin`, and then `TOKEN=$(sudo meshi token show admin)`.
+  [Installation](install.md#a-token-for-a-script) has the other ways.
 - **You want the servers for Cluster API.** Follow [Cluster
   API](cluster-api.md) to add meshi to a management cluster with
   `clusterctl init --infrastructure meshi`, then continue here at [2.
@@ -187,12 +188,17 @@ credential is an API token of that project.
    first part of every host name.
 4. Under **Credentials**, keep **Enter them** and paste the token into
    **API token**.
-5. Untick **Acquire hosts before they are Available**. With it, each
-   server is looked at and checked before its host is `Available`: those
-   you have already when you ask for it, later ones by meshi itself. The
-   account's key has to be on the servers for that. This
-   tutorial does without; turn it on later in the account's edit dialog
-   ([acquisition](accounts.md#acquisition)).
+5. Untick **Available means: waits in the rescue system, ready for an
+   install**, and then **Acquire hosts before they are Available**, which
+   appears below it. With the first, a host is `Available` only once you have
+   moved its server to Hetzner's rescue system, where it waits for an install,
+   and meshi moves it back there after a restart ([servers that wait in the
+   rescue system](accounts.md#servers-that-wait-in-the-rescue-system)). With
+   the second, each server is looked at and checked before its host is
+   `Available`: those you have already when you ask for it, later ones by meshi
+   itself. The account's key has to be on the servers for that. This tutorial
+   does without both, and restarts none of your servers; turn them on later in
+   the account's edit dialog ([acquisition](accounts.md#acquisition)).
 6. Leave the other settings (description, sync interval, host labels,
    SSH inspection) as they are, and choose **Add account**. SSH
    inspection is on with a key meshi makes, and inspects nothing until

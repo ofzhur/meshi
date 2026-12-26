@@ -177,7 +177,7 @@ func TestLengthRule(t *testing.T) {
 			if got := e.store.State(ctx, authz.RoleAdmin); got != tt.want {
 				t.Fatalf("state %q, want %q", got, tt.want)
 			}
-			role, ok := e.store.Authenticate(ctx, tt.token)
+			role, ok, _ := e.store.Authenticate(ctx, tt.token)
 			if wantOK := tt.want == StateOK; ok != wantOK || (ok && role != authz.RoleAdmin) {
 				t.Errorf("Authenticate: %q %v, want ok %v", role, ok, wantOK)
 			}
@@ -190,7 +190,7 @@ func TestLengthRule(t *testing.T) {
 				}
 			}
 			// The viewer's token is not affected.
-			if role, ok := e.store.Authenticate(ctx, viewerToken); !ok || role != authz.RoleViewer {
+			if role, ok, _ := e.store.Authenticate(ctx, viewerToken); !ok || role != authz.RoleViewer {
 				t.Errorf("viewer token: %q %v", role, ok)
 			}
 		})
@@ -200,10 +200,10 @@ func TestLengthRule(t *testing.T) {
 func TestShortTokenRefused(t *testing.T) {
 	ctx := context.Background()
 	e := newStoreEnv(t, "admin-password1\n", viewerToken)
-	if _, ok := e.store.Authenticate(ctx, "admin-password1"); ok {
+	if _, ok, _ := e.store.Authenticate(ctx, "admin-password1"); ok {
 		t.Fatal("a token of 15 characters was accepted")
 	}
-	if got := e.store.Enabled(ctx); len(got) != 1 || got[0] != authz.RoleViewer {
+	if got, _ := e.store.Enabled(ctx); len(got) != 1 || got[0] != authz.RoleViewer {
 		t.Errorf("enabled roles %v, want [viewer]", got)
 	}
 	lines := e.logs.containing("token file admin has 15 characters; at least 32 are required; the role is off")
@@ -254,12 +254,12 @@ func TestVerifiers(t *testing.T) {
 			if got := e.store.State(ctx, authz.RoleAdmin); got != tt.want {
 				t.Fatalf("state %q, want %q", got, tt.want)
 			}
-			role, ok := e.store.Authenticate(ctx, tt.token)
+			role, ok, _ := e.store.Authenticate(ctx, tt.token)
 			if wantOK := tt.want == StateVerifier; ok != wantOK || (ok && role != authz.RoleAdmin) {
 				t.Errorf("Authenticate: %q %v, want ok %v", role, ok, wantOK)
 			}
 			// The verifier itself is no token.
-			if _, ok := e.store.Authenticate(ctx, strings.TrimSpace(tt.content)); ok {
+			if _, ok, _ := e.store.Authenticate(ctx, strings.TrimSpace(tt.content)); ok {
 				t.Error("the file's content was accepted as a token")
 			}
 			if tt.want == StateInvalid {
@@ -282,7 +282,7 @@ func TestFilesChange(t *testing.T) {
 	ctx := context.Background()
 	e := newStoreEnv(t, adminToken+"\n", viewerToken)
 	auth := func(token string) authz.Role {
-		role, _ := e.store.Authenticate(ctx, token)
+		role, _, _ := e.store.Authenticate(ctx, token)
 		return role
 	}
 	if auth(adminToken) != authz.RoleAdmin || auth(viewerToken) != authz.RoleViewer {
@@ -381,7 +381,7 @@ func TestFilesSymlinkSwap(t *testing.T) {
 	}
 	clock := newClock()
 	s := NewStore(Options{Source: Files{Dir: dir}, Now: clock.Now})
-	if role, ok := s.Authenticate(ctx, adminToken); !ok || role != authz.RoleAdmin {
+	if role, ok, _ := s.Authenticate(ctx, adminToken); !ok || role != authz.RoleAdmin {
 		t.Fatalf("admin token through the links: %q %v", role, ok)
 	}
 
@@ -395,10 +395,10 @@ func TestFilesSymlinkSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Add(DefaultCheckInterval)
-	if _, ok := s.Authenticate(ctx, adminToken); ok {
+	if _, ok, _ := s.Authenticate(ctx, adminToken); ok {
 		t.Error("the old token still works after the swap")
 	}
-	if role, ok := s.Authenticate(ctx, rotated); !ok || role != authz.RoleAdmin {
+	if role, ok, _ := s.Authenticate(ctx, rotated); !ok || role != authz.RoleAdmin {
 		t.Errorf("the new token after the swap: %q %v", role, ok)
 	}
 }
@@ -417,7 +417,7 @@ func TestFilesInvalid(t *testing.T) {
 			t.Errorf("%s: state %q, want invalid", role, got)
 		}
 	}
-	if _, ok := s.Authenticate(ctx, strings.Repeat("a", MaxFileSize+1)); ok {
+	if _, ok, _ := s.Authenticate(ctx, strings.Repeat("a", MaxFileSize+1)); ok {
 		t.Error("the token of an oversized file was accepted")
 	}
 	if got := logs.containing("token file cannot be used"); len(got) != 2 {
@@ -433,7 +433,7 @@ func TestFilesInvalid(t *testing.T) {
 func TestSameTokenIsAdmins(t *testing.T) {
 	ctx := context.Background()
 	e := newStoreEnv(t, adminToken, adminToken)
-	if role, ok := e.store.Authenticate(ctx, adminToken); !ok || role != authz.RoleAdmin {
+	if role, ok, _ := e.store.Authenticate(ctx, adminToken); !ok || role != authz.RoleAdmin {
 		t.Errorf("the shared token: %q %v, want admin", role, ok)
 	}
 	if len(e.logs.containing("WARNING: the admin and viewer tokens are the same")) != 1 {
@@ -445,11 +445,11 @@ func TestNoSource(t *testing.T) {
 	ctx := context.Background()
 	logs := &logLines{}
 	s := NewStore(Options{Log: logs.logger()})
-	if got := s.Enabled(ctx); len(got) != 0 {
+	if got, _ := s.Enabled(ctx); len(got) != 0 {
 		t.Errorf("enabled roles %v, want none", got)
 	}
 	for _, tok := range []string{"", "anything", adminToken} {
-		if _, ok := s.Authenticate(ctx, tok); ok {
+		if _, ok, _ := s.Authenticate(ctx, tok); ok {
 			t.Errorf("token %q accepted without a source", tok)
 		}
 	}
@@ -464,10 +464,10 @@ func TestNoSource(t *testing.T) {
 func TestMissingDirectory(t *testing.T) {
 	ctx := context.Background()
 	s := NewStore(Options{Source: Files{Dir: filepath.Join(t.TempDir(), "missing")}})
-	if got := s.Enabled(ctx); len(got) != 0 {
+	if got, _ := s.Enabled(ctx); len(got) != 0 {
 		t.Errorf("enabled roles %v, want none", got)
 	}
-	if _, ok := s.Authenticate(ctx, ""); ok {
+	if _, ok, _ := s.Authenticate(ctx, ""); ok {
 		t.Error("the empty token was accepted")
 	}
 }
@@ -492,9 +492,9 @@ func TestFingerprints(t *testing.T) {
 
 	e := newStoreEnv(t, adminToken, Verifier(viewerToken))
 	for role, tok := range map[authz.Role]string{authz.RoleAdmin: adminToken, authz.RoleViewer: viewerToken} {
-		fp, ok := e.store.Fingerprint(ctx, role, key)
-		if !ok || fp != Fingerprint(key, tok) || len(fp) != 64 {
-			t.Errorf("%s: store %q %v, token %q", role, fp, ok, Fingerprint(key, tok))
+		fp := Fingerprint(key, tok)
+		if ok, err := e.store.HasFingerprint(ctx, role, key, fp); !ok || err != nil || len(fp) != 64 {
+			t.Errorf("%s: %q is that of its token: %v %v", role, fp, ok, err)
 		}
 		if strings.Contains(fp, shortSum(tok)) {
 			t.Errorf("%s: the fingerprint holds the unkeyed sum", role)
@@ -506,13 +506,18 @@ func TestFingerprints(t *testing.T) {
 
 	e.change(t, authz.RoleAdmin, "rotated-admin-token-2222222222222222222")
 	e.clock.Add(DefaultCheckInterval)
-	if fp, ok := e.store.Fingerprint(ctx, authz.RoleAdmin, key); !ok || fp == Fingerprint(key, adminToken) {
-		t.Error("the fingerprint did not change with the token")
+	if ok, err := e.store.HasFingerprint(ctx, authz.RoleAdmin, key, Fingerprint(key, adminToken)); ok || err != nil {
+		t.Errorf("the fingerprint did not change with the token: %v", err)
+	}
+	if ok, err := e.store.HasFingerprint(ctx, authz.RoleAdmin, key, Fingerprint(key, "rotated-admin-token-2222222222222222222")); !ok || err != nil {
+		t.Errorf("the new token's fingerprint is none: %v", err)
 	}
 	e.change(t, authz.RoleAdmin, "")
 	e.clock.Add(DefaultCheckInterval)
-	if _, ok := e.store.Fingerprint(ctx, authz.RoleAdmin, key); ok {
-		t.Error("a role that is off has a fingerprint")
+	for _, fp := range []string{"", Fingerprint(key, ""), fingerprintOf(key, [32]byte{})} {
+		if ok, err := e.store.HasFingerprint(ctx, authz.RoleAdmin, key, fp); ok || err != nil {
+			t.Errorf("a role that is off has the fingerprint %q (%v)", fp, err)
+		}
 	}
 }
 
@@ -552,7 +557,7 @@ func TestStoreConcurrent(t *testing.T) {
 				if i%2 == 0 {
 					e.store.Authenticate(ctx, adminToken)
 				} else {
-					e.store.Fingerprint(ctx, authz.RoleViewer, []byte("k"))
+					e.store.HasFingerprint(ctx, authz.RoleViewer, []byte("k"), "f")
 				}
 				e.clock.Add(time.Second)
 			}
@@ -563,7 +568,7 @@ func TestStoreConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 	e.clock.Add(DefaultCheckInterval)
-	if role, ok := e.store.Authenticate(ctx, adminToken+"-19"); !ok || role != authz.RoleAdmin {
+	if role, ok, _ := e.store.Authenticate(ctx, adminToken+"-19"); !ok || role != authz.RoleAdmin {
 		t.Errorf("the last token: %q %v", role, ok)
 	}
 }

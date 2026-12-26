@@ -58,14 +58,17 @@ key does unless you say otherwise.{{ end }}
 
    - a local user's name and password{{ if $auth.local.mfa.required }}, and a TOTP code{{ end }}.
 {{- with $auth.local.bootstrap.username }}
-     The first administrator is {{ . }}: once meshi runs, read the one-time
+     On a fresh installation meshi makes the first administrator {{ . }}.
+     Once meshi runs, and until they have signed in, read the one-time
      password (valid for {{ $auth.local.password.temporaryLifetime }}; you choose a new one{{ if $auth.local.mfa.required }} and set up TOTP{{ end }} at the
      first sign-in):
 
   kubectl -n {{ $ns }} get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
 
-     Give people their roles (role bindings), then remove
-     api.auth.local.bootstrap.username.
+     They get role bindings of their own. Once this version has started
+     with api.auth.local.bootstrap.username, changing or removing it
+     makes no other user and takes no role away. Give other people their
+     roles under Administration.
 {{- end }}
 {{- end }}
 {{- if $tokens }}

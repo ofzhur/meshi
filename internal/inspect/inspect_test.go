@@ -365,6 +365,36 @@ func TestRunKeyThenPassword(t *testing.T) {
 	})
 }
 
+// TestRunPasswordHeld: a password that is held goes to a recorded host key and to
+// no other, whatever the target allows, and the error says why in place of a
+// word about the setting that allows it.
+func TestRunPasswordHeld(t *testing.T) {
+	const password = "correct horse battery staple"
+	const why = "it may run another system than its own"
+	ctx := context.Background()
+	srv := startServer(t, inspecttest.AMDRyzenNVMe)
+	srv.SetPassword(password)
+	target := Target{Address: srv.Host, Port: srv.Port, Password: password, PasswordToNewHostKey: true, PasswordHeld: why}
+	held := func(err, want error, logins string) {
+		t.Helper()
+		if !errors.Is(err, want) || !strings.Contains(err.Error(), why) || strings.Contains(err.Error(), "passwordToNewHostKey") {
+			t.Errorf("error %v", err)
+		}
+		if got := methods(srv.Attempts()); got != logins {
+			t.Errorf("attempts %q, want %q", got, logins)
+		}
+	}
+	_, err := Run(ctx, target)
+	held(err, ErrPasswordNeedsHostKey, "")
+	target.Signer = otherSigner(t)
+	_, err = Run(ctx, target)
+	held(err, ErrLoginRefused, "publickey")
+	target.KnownHostKey = srv.HostKeyFingerprint()
+	if _, err := Run(ctx, target); err != nil {
+		t.Errorf("the password to the recorded key: %v", err)
+	}
+}
+
 // TestRunPasswordMethods: a server that offers only one of the password
 // logins gets the password by that one.
 func TestRunPasswordMethods(t *testing.T) {

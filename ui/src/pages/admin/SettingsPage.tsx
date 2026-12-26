@@ -31,7 +31,7 @@ export function SettingsPage() {
     <>
       <SectionHeader
         title="Settings"
-        description="Sign-in settings are defined in the Helm values (api.auth) or auth.yaml; the UI only shows them. meshi reads auth.yaml again within a minute or two of a change."
+        description="Sign-in settings are defined in the Helm values (api.auth) or auth.yaml, or come with meshi (--sign-in); the UI only shows them. meshi reads auth.yaml again within a minute or two of a change."
       />
 
       <section aria-labelledby="below-floor-heading" className="space-y-2">

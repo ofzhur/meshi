@@ -66,6 +66,9 @@ COPY --from=build /meshi /meshi
 # takes the owner and the rights from here. Nothing is in it, and on
 # Kubernetes nothing uses it.
 COPY --from=build --chown=65532:65532 /data/ /var/lib/
+# With a database, meshi asks for a password only where http does not take it
+# through the network. An address in a container is not in the network yet.
+ENV MESHI_CONTAINER=true
 USER 65532:65532
 EXPOSE 8080 8081 8082
 ENTRYPOINT ["/meshi"]

@@ -624,7 +624,7 @@ func TestLookHostGone(t *testing.T) {
 		looked := d.clock.Now()
 		remove(d)
 		d.makeHost(ctx)
-		if !testenv.OnSQLite() && s.hostDisks(t, d.key) == nil {
+		if !testenv.OnDatabase() && s.hostDisks(t, d.key) == nil {
 			t.Fatal("nothing is left of the host that is gone")
 		}
 		// its look fails: what is stored is none of its own
@@ -645,7 +645,7 @@ func TestLookHostGone(t *testing.T) {
 		// sees the object appear
 		ns := s.namespace(t)
 		d := &v1alpha1.MeshiHostDisks{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "gone-1"}}
-		if !testenv.OnSQLite() {
+		if !testenv.OnDatabase() {
 			// the database takes no object of an owner that is not there
 			yes := true
 			d.OwnerReferences = []metav1.OwnerReference{{

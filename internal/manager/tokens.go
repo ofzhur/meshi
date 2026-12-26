@@ -14,11 +14,43 @@ import (
 	"runtime"
 
 	"github.com/go-logr/logr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/token"
+	"github.com/ofzhur/meshi/internal/inprocess"
 	"github.com/ofzhur/meshi/internal/sqlstore"
 )
+
+// makeTokens makes the shared tokens at the first start, a new random one for
+// each role, where opts have them, and logs where they are.
+func (d *Database) makeTokens(ctx context.Context, opts Options) error {
+	if !opts.tokenSecret {
+		return makeTokens(opts.TokensDir, d.log)
+	}
+	c, err := client.New(d.Config(), client.Options{})
+	if err != nil {
+		return err
+	}
+	tokens := token.Secret{Reader: c, Namespace: opts.SystemNamespace}
+	made, err := tokens.Make(ctx, c)
+	if inprocess.IsUnreadable(err) {
+		// No start makes that good, and without one nobody can do anything.
+		d.log.Error(err, "the shared tokens are in the database, and cannot be read: nobody can use them until they can be, or until somebody has deleted them and the next start makes new ones",
+			"admin", tokens.Where(authz.RoleAdmin), "viewer", tokens.Where(authz.RoleViewer))
+		return nil
+	}
+	if made {
+		d.log.Info("made new tokens for the API and the UI, one for each role; they are in the database, encrypted, for every meshi on it",
+			"admin", showToken(authz.RoleAdmin), "viewer", showToken(authz.RoleViewer))
+	}
+	return err
+}
+
+// showToken is the command that shows role's token when it is in the
+// database. The database is that of meshi's service, whose settings the
+// command reads.
+func showToken(role authz.Role) string { return "meshi token show " + string(role) }
 
 // makeTokens makes a new random token for each role in dir, and logs
 // where they are. A directory that has anything in it stays as it is: a
@@ -81,10 +113,14 @@ func fillTokens(dir string) error {
 	return nil
 }
 
-// tokenSource reads the token files of TokensDir; nil when there is none.
-func (o Options) tokenSource() token.Source {
-	if o.TokensDir == "" {
+// tokenSource reads the shared tokens: from the files of TokensDir, or from
+// the store, through reader; nil when there are none.
+func (o Options) tokenSource(reader client.Reader) token.Source {
+	switch {
+	case o.noTokens():
 		return nil
+	case o.tokenSecret:
+		return token.Secret{Reader: reader, Namespace: o.SystemNamespace}
 	}
 	files := token.Files{Dir: o.TokensDir}
 	if o.database != nil {

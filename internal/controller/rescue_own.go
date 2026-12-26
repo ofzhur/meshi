@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,9 @@ type ownSystem struct {
 	// Says is what that system says of itself and of the disk it runs from
 	// (asks); "" where a host key or a port told that it is the server's own.
 	Says string `json:"says,omitempty"`
+	// Waited says that it is not the server's own system but the rescue system
+	// that the server waited in before: the reset did not restart it.
+	Waited bool `json:"waited,omitempty"`
 }
 
 // askTimeout is how long the question what a system runs from may take, with the
@@ -125,18 +129,24 @@ func waited(err error) bool {
 // step waits as long as it does for a silent server.
 func (t *rescueTrip) ownRuns(ctx context.Context, err error) (out stepOutcome, own bool) {
 	now := t.s.r.now()
-	if !waited(err) || t.rec.Power != v1alpha1.PowerOff && !passed(t.rec.ResetAt, resetTakes, now) {
+	if !waited(err) || !t.rec.wasOff() && !passed(t.rec.ResetAt, resetTakes, now) {
 		return stepOutcome{}, false
 	}
 	seen, _ := t.look(ctx)
-	own = seen == systemDisks || seen != systemInRescue && errors.Is(err, install.ErrOwnSystem)
+	own = seen == systemDisks || seen == systemWaited || seen != systemInRescue && errors.Is(err, install.ErrOwnSystem)
 	switch {
 	case !own && (t.rec.Own == nil || !passed(t.rec.ResetAt, rescueAnswers, now)):
 		return stepOutcome{}, false
 	case t.rec.Own != nil:
+		if own {
+			t.rec.Own.Waited = seen == systemWaited
+		}
 		return stepFailed(t.ownError(err)), true
 	}
-	t.rec.Own = &ownSystem{Says: truncate(t.says, maxOwnSays)}
+	t.rec.Own = &ownSystem{Says: truncate(t.says, maxOwnSays), Waited: seen == systemWaited}
+	if t.rec.Own.Waited {
+		return t.lookAgain("the reset did not restart the server; meshi looks once more"), true
+	}
 	return t.lookAgain("the server " + startedOwn + " again, not into the rescue system; meshi looks once more"), true
 }
 
@@ -147,9 +157,12 @@ const maxOwnSays = 512
 // after the reset (Own): what happened, that nothing was changed, and what a
 // person does.
 func (t *rescueTrip) ownError(err error) error {
+	if t.rec.Own.Waited {
+		return &endMessage{err: err, text: v1alpha1.Title(t.s.host) + " still runs the rescue system that it waited in: the reset did not restart it. Look at it at its provider, then try again"}
+	}
 	var b strings.Builder
 	b.WriteString(v1alpha1.Title(t.s.host) + " " + startedOwn + " again, not into the rescue system")
-	if t.rec.Power != v1alpha1.PowerOff {
+	if !t.rec.wasOff() {
 		b.WriteString(", or the reset did not restart it")
 	}
 	b.WriteString(": " + nonEmpty(t.rec.Own.Says, "its own system answers there"))
@@ -175,32 +188,71 @@ func (t *rescueTrip) recordOwn(ctx context.Context, err error) error {
 // the reset into the rescue system, seen is what a look finds now: nothing is
 // sent to it. A server that was off is on now, which the operation says. Where
 // the look does not find that system, somebody may restart the server, into the
-// armed rescue system too: meshi looks for backLimit, and says then that a
-// person has to.
+// armed rescue system too: meshi looks for backLimit, asks the provider then
+// whether it is on, and says that a person has to look. One that went off so late
+// after meshi asked its system to (lateDown) is started again.
 func (t *rescueTrip) leaveOwn(ctx context.Context, p *rescueProvider, seen rescueSystem) stepOutcome {
-	off, back := t.rec.Power == v1alpha1.PowerOff, t.rec.Back
+	off, back, now := t.rec.Power == v1alpha1.PowerOff, t.rec.Back, t.s.r.now()
+	back.Unsure = back.Unsure.next(seen != systemDisks, now)
+	waits := seen != systemDisks && !back.Unsure.lasted(backLimit)
 	var state provider.PowerState
-	if off {
+	if off && (!waits || t.offDue(now)) {
 		var err error
-		if state, err = t.power(ctx, p); err != nil {
+		if state, err = t.askPower(ctx, p); err != nil {
 			return stepFailed(err)
 		}
 		if state == provider.PowerOff {
 			return t.leaves("", state)
 		}
 	}
-	back.Unsure = back.Unsure.next(seen != systemDisks, t.s.r.now())
 	switch {
 	case seen == systemDisks:
 		return t.foundOwn(state)
-	case !back.Unsure.lasted(backLimit):
+	case waits:
 		return t.lookAgain("waiting for the server to show which system it runs")
 	case off:
 		return t.leaves(leftOnUnseen, state)
 	case seen == systemUnknown:
 		return t.leaves(leftOther, state)
 	}
-	return t.leaves(leftUnknown, state)
+	how, state, err := t.dark(ctx, p)
+	switch {
+	case err != nil:
+		return stepFailed(err)
+	case how == leftOff && t.rec.lateDown():
+		t.rec.Shut.OffAgain = true
+		return t.powerOn(ctx, p)
+	}
+	return t.leaves(how, state)
+}
+
+// lateDown says of a server that is off, and that was reset into the rescue system
+// as its system had not shut down, whether it may have gone off as meshi had asked
+// it to: the reset did not restart it then.
+func (rec *rescueRecord) lateDown() bool {
+	return rec.Waited == nil && rec.pressed() && !rec.Shut.Down && !rec.Shut.Restarted
+}
+
+// dark asks the provider for the power of a server that answers nothing and is
+// left as it is, and says how that is: on, off, or nobody knows. An error is the
+// provider's rate limit, which passes.
+func (t *rescueTrip) dark(ctx context.Context, p *rescueProvider) (how string, state provider.PowerState, err error) {
+	state, err = t.power(ctx, p)
+	switch {
+	case refusedForRateLimit(err):
+		return "", state, err
+	case err != nil:
+		logf.FromContext(ctx).Info("the provider did not say whether the server is on", "error", oneLine(err.Error()))
+		state = "" // (it told none)
+	case state == provider.PowerOn:
+		return leftSilent, state, nil
+	case state == provider.PowerOff:
+		return leftOff, state, nil
+	}
+	if t.rec.Shut != nil {
+		return leftMaybeOff, state, nil
+	}
+	return leftUnknown, state, nil
 }
 
 // leaveUnsure is what the way back does with a server that was off and shows a
@@ -229,10 +281,20 @@ func (t *rescueTrip) foundOwn(state provider.PowerState) stepOutcome {
 func (t *rescueTrip) leaves(how string, state provider.PowerState) stepOutcome {
 	t.rec.Left = how
 	done := outcome{message: nonEmpty(leftText(how), "the server was left as it is")}
+	if sh := t.rec.Shut; sh != nil && sh.Silent {
+		done.message = joinNotes(done.message, sh.notTaken())
+	}
 	if state != "" {
 		done.mutate = func(h *v1alpha1.MeshiHost) { notePower(h, state) }
 	}
 	return stepDone(done).with(t.checkpoint(), "")
+}
+
+// noteTold writes the power that the provider told settled to the host's status.
+func (t *rescueTrip) noteTold(h *v1alpha1.MeshiHost) {
+	if t.told != "" {
+		notePower(h, t.told)
+	}
 }
 
 // leftText is what a message says of a server that boot-back left in another
@@ -247,6 +309,20 @@ func leftText(how string) string {
 		return "the server was off before, and is still on: its system may run, so meshi does not cut its power; look at it, and switch it off at its provider unless its system runs"
 	case leftUnknown:
 		return "the server may be shut down: look at it at its provider, and reset it there if nothing runs"
+	case leftMaybeOff:
+		return "the server may be off: look at it at its provider, and switch it on there if it is"
+	case leftSilent:
+		return "the server is on and answers nothing, and its own system may run there, so meshi does not reset it: look at it at its provider, and reset it there if nothing runs"
+	case leftWaits:
+		return "the server still waits in the rescue system"
+	case leftStays:
+		return "the server did not go off, and runs on: meshi does not watch it any more, so whoever shuts it down now starts it as well, or tries again"
+	case leftUp:
+		return "the server went off, and its own system runs again"
+	case leftQuiet:
+		return "the server was started from its disks, and does not answer yet"
+	case leftOff:
+		return "the server is off: switch it on, or try again"
 	}
 	return ""
 }
@@ -258,13 +334,15 @@ func rescueNote(note func(*v1alpha1.OperationStatus) string) func(*v1alpha1.Oper
 	return func(op *v1alpha1.OperationStatus) string {
 		var rec rescueRecord
 		var says []string
-		if err := json.Unmarshal([]byte(op.Checkpoint), &rec); err == nil && rec.Own != nil &&
+		if err := json.Unmarshal([]byte(op.Checkpoint), &rec); err == nil && rec.Own != nil && !rec.Own.Waited &&
 			(op.Cleanup == nil || !strings.Contains(op.Cleanup.Message, startedOwn)) {
 			says = append(says, "the server "+startedOwn+" again, not into the rescue system, and nothing was changed there")
 		}
-		if n := note(op); n != "" {
-			says = append(says, n)
-		}
-		return strings.Join(says, "; ")
+		return joinNotes(append(says, note(op))...)
 	}
+}
+
+// joinNotes is what a message adds of these: those that say something.
+func joinNotes(notes ...string) string {
+	return strings.Join(slices.DeleteFunc(notes, func(n string) bool { return n == "" }), "; ")
 }

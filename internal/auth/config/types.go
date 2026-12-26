@@ -200,7 +200,8 @@ type LocalConfig struct {
 type BootstrapConfig struct {
 	// Username is the local user meshi makes, with a one-time password in
 	// the Secret meshi-auth-bootstrap, when no local user exists and no
-	// other binding gives access.manage.
+	// other binding gives access.manage. The user gets role bindings of
+	// their own; after that the name does nothing.
 	Username string `json:"username,omitempty"`
 }
 
@@ -531,6 +532,9 @@ type Config struct {
 	BelowFloor []BelowFloor
 	// SHA256 is the hex SHA-256 of the file, for the audit log.
 	SHA256 string
+	// BuiltIn says that there is no file: these are the settings of the
+	// function BuiltIn.
+	BuiltIn bool
 }
 
 // BelowFloor is a setting weaker than its floor: accepted, but logged and

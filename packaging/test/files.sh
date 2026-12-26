@@ -39,9 +39,15 @@ ok "meshi version" version v0.0.1-rc.1
 
 start
 ok "the UI" the_ui
+ok "admin signs in with the one-time password, an app and a password of their own" signs_in_first "mfa-enrollment password-change"
+ok "there are no shared tokens" no_tokens
+ok "until a script needs one" token_for_scripts
 token=$(meshi token show admin)
+ok "which works then" soon has_access
 ok "an account, with the token that root sees" add_account
+ok "no secret in the log" no_secret cat /root/meshi.log
 stop
+ok "stopped: root learns which user can see the first password too" says "sudo -u meshi" meshi user initial-password
 ok "stopped: root learns which user can use the commands" says "sudo -u meshi" meshi token show admin
 ok "stopped: that user can" [ "$(sudo -u meshi meshi token show admin)" = "$token" ]
 ok "another user learns that it needs sudo" says "run this command with sudo" sudo -u nobody meshi token show admin
@@ -90,6 +96,7 @@ usermod --shell /bin/sh meshi # as an operator may, and is no reason to refuse a
 ok "upgrade to $(basename "$new"), which keeps the settings and the database" upgraded
 usermod --shell /usr/sbin/nologin meshi
 start
+ok "admin signs in with the same app" signs_in mfa
 ok "the account is still there" has_account
 stop
 ok "remove, which keeps the database and says where it is" removed
@@ -97,4 +104,29 @@ ok "install it again" put_in "$new"
 start
 ok "the account is still there" has_account
 stop
-[ "$format" = rpm ] || ok "purge, which keeps the database too" purged
+[ "$format" = deb ] || exit 0
+ok "purge, which keeps the database too" purged
+
+# The settings have changed here and in the new package, as in the update from
+# v0.1.0-rc.5. dnf puts the new file beside the other one. apt asks, and in a
+# script nobody answers: the commands of docs/install.md for that.
+other_settings() {
+	dpkg-deb -R "$new" /root/other && echo "# one more example" >>/root/other/etc/meshi/meshi.env && dpkg-deb -b /root/other /root/other.deb
+}
+ok "a package with other settings" other_settings
+ok "install $(basename "$old") again" put_in "$old"
+echo "# a line of the operator" >>/etc/meshi/meshi.env
+half_way() {
+	refused "end of file on stdin at conffile prompt" put_in /root/other.deb && [ "$(dpkg-query -W -f '${db:Status-Status}' meshi)" != installed ]
+}
+ok "an update in a script stops at the question which settings to take" half_way
+kept() {
+	[ "$(dpkg-query -W -f '${db:Status-Status}' meshi)" = installed ] && version v0.0.1 && installed &&
+		grep -x '# a line of the operator' /etc/meshi/meshi.env && ! grep 'one more example' /etc/meshi/meshi.env
+}
+ends_it() { sudo dpkg --force-confold --configure -a && kept; }
+ok "one command ends it, and keeps the settings" ends_it
+again() { put_back "$old" -o Dpkg::Options::=--force-confold; }
+ok "back to $(basename "$old")" again
+no_question() { sudo apt-get install -y -o Dpkg::Options::=--force-confold /root/other.deb && kept; }
+ok "the update with an option that keeps the settings" no_question

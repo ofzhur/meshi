@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { copyText, inSight } from './util';
+import { copyText, inSight, limiter } from './util';
 
 // jsdom is no secure context, as a page over plain HTTP, and has no
 // execCommand: this one copies the field whose whole text is selected.
@@ -81,5 +81,34 @@ describe('what is in sight', () => {
     expect(inSight(el)).toBe(true);
     vi.stubGlobal('visualViewport', { offsetTop: 550, height: 250 });
     expect(inSight(el)).toBe(false);
+  });
+});
+
+describe('running only some tasks at once', () => {
+  it('begins the next one as one ends, also where that failed, in their order', async () => {
+    const run = limiter(2);
+    const begun: string[] = [];
+    const ends: Record<string, { ok: () => void; fail: (e: Error) => void }> = {};
+    const task = (name: string) =>
+      run(() => {
+        begun.push(name);
+        return new Promise<string>((resolve, reject) => (ends[name] = { ok: () => resolve(name), fail: reject }));
+      });
+    const [a, b, c, d] = [task('a'), task('b'), task('c'), task('d')];
+    await vi.waitFor(() => expect(begun).toEqual(['a', 'b']));
+    ends.b!.fail(new Error('refused'));
+    await expect(b).rejects.toThrow('refused');
+    await vi.waitFor(() => expect(begun).toEqual(['a', 'b', 'c']));
+    ends.a!.ok();
+    await expect(a).resolves.toBe('a');
+    await vi.waitFor(() => expect(begun).toEqual(['a', 'b', 'c', 'd']));
+    ends.c!.ok();
+    ends.d!.ok();
+    await Promise.all([c, d]);
+    // All places are free again.
+    const e = task('e');
+    await vi.waitFor(() => expect(begun).toContain('e'));
+    ends.e!.ok();
+    await expect(e).resolves.toBe('e');
   });
 });

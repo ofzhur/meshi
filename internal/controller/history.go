@@ -32,11 +32,18 @@ const (
 	maxHistoryBy        = 256
 	maxHistoryAction    = 32
 	maxHistoryOperation = 64
+	// maxReason is the longest reason of an operation that meshi asked for by
+	// itself.
+	maxReason = 64
 )
 
-// phaseChange is a change of a host's phase; zero when it did not change.
+// phaseChange is a change of a host's phase; zero when it did not change. came says
+// that the write found that its server is a new one, and left why it leaves such a
+// server to a person.
 type phaseChange struct {
 	from, to v1alpha1.HostPhase
+	came     bool
+	left     string
 }
 
 func (c phaseChange) archived() bool {
@@ -52,7 +59,9 @@ func (c phaseChange) restored() bool {
 // archived, a Restored entry when the archive is removed, a Phase entry
 // for the other changes, except those to and from Missing, which the
 // sync's Missing and Listed entries tell. A host's first phase is no
-// change. It seeds the history of a host that has none.
+// change. It seeds the history of a host that has none. The writes of the
+// controllers go through phaseWriter.setPhase, which brings the condition in
+// line that the phase follows.
 //
 // It runs inside patchStatus's mutate, which may run again on a fresh
 // copy after a conflict: it decides from the host it is given only.
@@ -79,7 +88,10 @@ func setPhase(h *v1alpha1.MeshiHost, now time.Time) phaseChange {
 		v1alpha1.AppendHistory(h, v1alpha1.HistoryEntry{Time: at, Type: v1alpha1.HistoryRestored, Phase: to})
 	case to == v1alpha1.HostMissing, from == v1alpha1.HostMissing:
 	default:
-		v1alpha1.AppendHistory(h, v1alpha1.HistoryEntry{Time: at, Type: v1alpha1.HistoryPhase, Phase: to})
+		// a server that answers now and then would fill the history
+		if e := (v1alpha1.HistoryEntry{Time: at, Type: v1alpha1.HistoryPhase, Phase: to}); !repeatsWaiting(h, e) {
+			v1alpha1.AppendHistory(h, e)
+		}
 	}
 	return phaseChange{from: from, to: to}
 }
@@ -114,6 +126,9 @@ func recordOperation(h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, st
 	e, ok := operationEntry(opReq, state, msg, now)
 	if !ok || repeatsAutomaticFailure(h.Status.History, e) {
 		return false
+	}
+	if op := h.Status.LastOperation; op != nil && op.ID == opReq.ID {
+		e.StartedAt = op.StartedAt.DeepCopy()
 	}
 	v1alpha1.AppendHistory(h, e)
 	return true
@@ -163,8 +178,15 @@ func operationEntry(opReq *v1alpha1.OperationRequest, state v1alpha1.OperationSt
 	}, true
 }
 
-// recordPhaseEvent records the Archived or Restored event of a change.
+// recordPhaseEvent records the Archived or Restored event of a change, and what it
+// says of a new server.
 func recordPhaseEvent(rec events.EventRecorder, h *v1alpha1.MeshiHost, c phaseChange) {
+	switch {
+	case c.came:
+		recordEvent(rec, h, nil, corev1.EventTypeNormal, EventNewServer, "Sync", "%s", newCameText)
+	case c.left != "":
+		recordEvent(rec, h, nil, corev1.EventTypeNormal, EventNewServerLeft, "Sync", "%s%s", newLeftText, c.left)
+	}
 	switch {
 	case c.archived():
 		by, reason := "someone", ""

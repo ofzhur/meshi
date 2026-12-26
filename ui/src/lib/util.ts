@@ -67,6 +67,23 @@ export function objectKey(o: { namespace: string; name: string }): string {
   return `${o.namespace}/${o.name}`;
 }
 
+/** Lets at most `limit` of the tasks that it is given run at once: the others wait, in their order. */
+export function limiter(limit: number): <R>(task: () => Promise<R>) => Promise<R> {
+  let free = limit;
+  const waiting: (() => void)[] = [];
+  return async (task) => {
+    if (free > 0) free--;
+    else await new Promise<void>((begin) => waiting.push(begin));
+    try {
+      return await task();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else free++;
+    }
+  };
+}
+
 /** Runs tasks with at most `limit` at once; settles all. */
 export async function settleAll<T, R>(
   items: T[],

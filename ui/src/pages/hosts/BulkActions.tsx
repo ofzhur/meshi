@@ -3,10 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useQueryClient } from '@tanstack/react-query';
-import { CircleAlert, Hand, Power, PowerOff, RefreshCw, RotateCcw, ShieldCheck, Tag, TagsIcon, Wrench, X } from 'lucide-react';
+import { CircleAlert, HardDriveDownload, Hand, Power, PowerOff, RefreshCw, RotateCcw, ScanSearch, ShieldCheck, Tag, TagsIcon, Undo2, Wrench, X } from 'lucide-react';
 import { useId, useState } from 'react';
 import { errorMessage } from '../../api/client';
-import { invalidateHosts, recordOperation } from '../../api/queries';
+import { forgetRequestedOperation, invalidateHosts, recordOperation } from '../../api/queries';
 import type { Host, HostAction, HostPatch } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
@@ -21,20 +21,29 @@ import { plural } from '../../lib/format';
 import { heldText } from '../../lib/hold';
 import { hostLabel, hostTitle, showsObjectName } from '../../lib/host';
 import { isSystemLabel, validateLabelKey, validateLabelValue } from '../../lib/labels';
+import { moveWaits } from '../../lib/makeReady';
 import { useMultiNamespace } from '../../lib/namespace';
+import { busyProblem } from '../../lib/power';
+import { selectionEndsNewServers, selectionEndsOwnMoves } from '../../lib/newServers';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { settleAll } from '../../lib/util';
+import { movesToRescue, neverThere, selectionLeavesRescue } from '../../lib/waiting';
 import { skippedNote, splitByNamespace } from './permissions';
 
 type Pending =
   | { kind: 'power'; action: HostAction }
+  | { kind: 'maintenance' }
   | { kind: 'hold' }
+  | { kind: 'withdraw' }
   | { kind: 'add-label' }
   | { kind: 'remove-label' }
   | null;
 
 /** A claimed host takes power actions only with force. */
 const isClaimed = (h: Host) => h.phase === 'Claimed';
+
+/** How many of the hosts an action leaves out for what they are, and that. */
+const leftOut = (n: number, why: string) => (n > 0 ? `${plural(n, 'host')} skipped: ${why}` : null);
 
 const notes = (...lines: (string | null)[]) => lines.filter((x): x is string => x !== null);
 
@@ -47,12 +56,15 @@ export function BulkActions({
   selected,
   matching,
   onSelectAllMatching,
+  onMakeReady,
   onClear,
 }: {
   selected: Host[];
   /** How many hosts match the filters (all pages) and can be selected. */
   matching: number;
   onSelectAllMatching: () => void;
+  /** Opens the dialog that has these servers wait in the rescue system. It is not in here: the hosts may leave the list, and the bar, while it is open. */
+  onMakeReady: (hosts: Host[]) => void;
   onClear: () => void;
 }) {
   const { client: api, can } = useAuth();
@@ -80,11 +92,25 @@ export function BulkActions({
   const powerHosts = operate.allowed.filter((h) => !claimed.skipped.includes(h));
   const both = splitByNamespace(operate.allowed, (ns) => can('hosts.update', ns));
   const holdHosts = both.allowed.filter((h) => !isClaimed(h) && !h.hold);
+  // Checking again is for servers that wait in the rescue system, or did: of one
+  // that nobody ever moved there it would find out nothing.
+  const lookedFor = (h: Host) => h.rescue !== null && h.phase !== 'Archived' && !neverThere(h) && !movesToRescue(h);
+  const checkHosts = operate.allowed.filter((h) => lookedFor(h) && !busyProblem(h));
+  // A move that waits for its turn is withdrawn with the rights that ask for one.
+  const waiting = both.allowed.filter(moveWaits);
   const updateNotes = notes(skippedNote(update.skipped.length, 'hosts.update', where(update)));
   const operateNotes = notes(skippedNote(operate.skipped.length, 'hosts.operate', where(operate)));
   const powerNotes = [
     ...operateNotes,
     ...notes(skippedNote(claimed.skipped.length, 'hosts.force', where(claimed), 'claimed host')),
+  ];
+  const checkNotes = [
+    ...operateNotes,
+    ...notes(leftOut(operate.allowed.length - checkHosts.length, 'not in the rescue system before, or busy')),
+  ];
+  const withdrawNotes = [
+    ...operateNotes,
+    ...notes(skippedNote(both.skipped.length, 'hosts.update', where(both)), leftOut(both.allowed.length - waiting.length, 'no move there that waits')),
   ];
   const claimedCount = both.allowed.filter(isClaimed).length;
   const heldCount = both.allowed.filter((h) => !isClaimed(h) && h.hold).length;
@@ -134,6 +160,9 @@ export function BulkActions({
 
   const patchAll = (what: string, patch: HostPatch, onFailed?: (message: string) => void) =>
     run(what, update.allowed, updateNotes, (h) => api.patchHost(h.namespace, h.name, patch), onFailed);
+  const maintenanceOn = () => patchAll('Maintenance on', { maintenance: true });
+  // It is asked about only where it ends something that meshi would do.
+  const endsNew = selectionEndsNewServers(update.allowed, 'maintenance');
   const openDialog = (kind: 'add-label' | 'remove-label' | 'hold') => {
     setDialogError(null);
     setPending({ kind });
@@ -153,6 +182,14 @@ export function BulkActions({
   // that it was taken up: no host is held yet, and it can still fail.
   const holdAll = (note: string) =>
     run('Asked to leave alone', holdHosts, holdNotes, (h) => act(h, 'hold', false, note ? { note } : undefined), setDialogError);
+  const checkAll = () => run('Check again', checkHosts, checkNotes, (h) => act(h, 'inspect', false));
+  // The operation that the person saw waiting, and only while it waits: one that
+  // began meanwhile is not cancelled half way.
+  const withdrawAll = () =>
+    run('Withdrew the move', waiting, withdrawNotes, async (h) => {
+      await api.withdrawOperation(h.namespace, h.name, h.lastOperation?.id ?? '');
+      forgetRequestedOperation(qc, h);
+    });
   // Force goes only where hosts.force is held: elsewhere the API refuses it.
   const powerAll = (action: HostAction, force: boolean) =>
     run(ACTION_LABEL[action], powerHosts, powerNotes, (h) => act(h, action, force && can('hosts.force', h.namespace)));
@@ -178,7 +215,7 @@ export function BulkActions({
       <span className="mx-1 h-4 w-px bg-border-strong" aria-hidden />
       {update.allowed.length > 0 && (
         <>
-          <Button size="sm" icon={<Wrench className="size-3.5" />} disabled={busy} onClick={() => void patchAll('Maintenance on', { maintenance: true })}>
+          <Button size="sm" icon={<Wrench className="size-3.5" />} disabled={busy} onClick={() => (endsNew ? setPending({ kind: 'maintenance' }) : void maintenanceOn())}>
             Maintenance on
           </Button>
           <Button size="sm" disabled={busy} onClick={() => void patchAll('Maintenance off', { maintenance: false })}>
@@ -200,6 +237,27 @@ export function BulkActions({
           onClick={() => void acquireAll()}
         >
           {ACTION_LABEL.acquire}
+        </Button>
+      )}
+      {both.allowed.length > 0 && (
+        <Button size="sm" icon={<HardDriveDownload className="size-3.5" />} disabled={busy} title={MAKE_READY_HELP} onClick={() => onMakeReady(selected)}>
+          Make ready for an install…
+        </Button>
+      )}
+      {waiting.length > 0 && (
+        <Button size="sm" icon={<Undo2 className="size-3.5" />} disabled={busy} onClick={() => setPending({ kind: 'withdraw' })}>
+          Withdraw moves…
+        </Button>
+      )}
+      {operate.allowed.some(lookedFor) && (
+        <Button
+          size="sm"
+          icon={<ScanSearch className="size-3.5" />}
+          disabled={busy || checkHosts.length === 0}
+          title="Looks now whether these servers are in the rescue system. Nothing restarts."
+          onClick={() => void checkAll()}
+        >
+          Check again
         </Button>
       )}
       {both.allowed.length > 0 && (
@@ -253,6 +311,25 @@ export function BulkActions({
           }}
         />
       )}
+      {pending?.kind === 'maintenance' && (
+        <ConfirmDialog
+          open
+          onClose={() => setPending(null)}
+          onConfirm={() => void maintenanceOn().then(() => setPending(null))}
+          busy={busy}
+          title={`Maintenance on for ${plural(update.allowed.length, 'host')}?`}
+          confirmLabel="Maintenance on"
+        >
+          <p>A host in maintenance is not given to clusters.</p>
+          {endsNew && (
+            <p className="font-medium" data-testid="ends-new-servers">
+              {endsNew}
+            </p>
+          )}
+          <HostNames hosts={update.allowed} />
+          <SkippedNotes notes={updateNotes} />
+        </ConfirmDialog>
+      )}
       {pending?.kind === 'hold' && (
         <HoldNoteDialog
           title={`Leave ${plural(holdHosts.length, 'server')} alone?`}
@@ -266,9 +343,36 @@ export function BulkActions({
             void holdAll(note).then((ok) => ok && setPending(null));
           }}
         >
+          <EndsReturns hosts={holdHosts} action="hold" />
           <HostNames hosts={holdHosts} />
           <SkippedNotes notes={holdNotes} />
         </HoldNoteDialog>
+      )}
+      {pending?.kind === 'withdraw' && (
+        <ConfirmDialog
+          open
+          onClose={() => setPending(null)}
+          onConfirm={() => void withdrawAll().then(() => setPending(null))}
+          busy={busy}
+          ready={waiting.length > 0}
+          title={waiting.length === 1 ? 'Withdraw the move to the rescue system?' : `Withdraw ${waiting.length} moves to the rescue system?`}
+          confirmLabel="Withdraw"
+        >
+          {waiting.length > 0 ? (
+            <>
+              <p>
+                {waiting.length === 1 ? 'It has' : 'They have'} not begun: {waiting.length === 1 ? 'the server stays' : 'the servers stay'} as{' '}
+                {waiting.length === 1 ? 'it is' : 'they are'}. What was decided about the disks stays, too. A move that begins before this
+                reaches it goes on.
+              </p>
+              <EndsReturns hosts={waiting} action="withdraw" />
+              <HostNames hosts={waiting} />
+            </>
+          ) : (
+            <p>None of them waits for its turn any more. A move that has begun goes on.</p>
+          )}
+          <SkippedNotes notes={withdrawNotes} />
+        </ConfirmDialog>
       )}
       {pending?.kind === 'add-label' && (
         <LabelDialog
@@ -303,6 +407,8 @@ export function BulkActions({
     </div>
   );
 }
+
+const MAKE_READY_HELP = "Shuts the servers down, starts the ISP's rescue system and leaves them there, ready for an install. The dialog says first which, and what may happen to their disks.";
 
 /** Which selected hosts an action leaves out, and why. */
 function SkippedNotes({ notes }: { notes: string[] }) {
@@ -349,6 +455,16 @@ function HeldSentences({ hosts }: { hosts: Host[] }) {
   );
 }
 
+/** That meshi does not move servers of the selection to the rescue system by itself then, back or as new ones. */
+function EndsReturns({ hosts, action }: { hosts: Host[]; action: HostAction | 'withdraw' }) {
+  const text = selectionEndsOwnMoves(hosts, action);
+  return text ? (
+    <p className="font-medium" data-testid="ends-returns">
+      {text}
+    </p>
+  ) : null;
+}
+
 function PowerConfirm({
   action,
   hosts,
@@ -370,6 +486,7 @@ function PowerConfirm({
 }) {
   const [force, setForce] = useState(false);
   const id = useId();
+  const leaves = selectionLeavesRescue(hosts, action);
   return (
     <ConfirmDialog
       open
@@ -382,6 +499,12 @@ function PowerConfirm({
     >
       <HeldSentences hosts={hosts} />
       <p>{ACTION_HELP[action]}</p>
+      {leaves && (
+        <p className="font-medium" data-testid="leaves-rescue">
+          {leaves}
+        </p>
+      )}
+      <EndsReturns hosts={hosts} action={action} />
       <HostNames hosts={hosts} />
       <SkippedNotes notes={notes} />
       {claimed > 0 && (

@@ -84,6 +84,8 @@ func TestCommandSettings(t *testing.T) {
 			files: command.Files{KeyFile: "/k/key", TokensDir: "/t", AuthConfig: "/etc/auth.yaml"}},
 		{name: "the service's flag for the database", settings: service + "MESHI_ARGS=--database=sqlite:srv/other.db", database: "/srv/other.db", fromSettings: true,
 			files: command.Files{KeyFile: "/srv/other.db.key", TokensDir: "/srv/tokens"}},
+		{name: "no shared tokens", settings: service + "MESHI_ARGS=--sign-in=two-factor --tokens-dir=", database: "/srv/meshi/meshi.db", fromSettings: true,
+			files: command.Files{KeyFile: "/srv/meshi/meshi.db.key"}},
 		{name: "a relative name", settings: "MESHI_DATABASE=sqlite:m.db", database: "/m.db", files: command.Files{KeyFile: "/m.db.key", TokensDir: "/tokens"}, fromSettings: true},
 		{name: "--database", settings: service + args, args: []string{"--database=sqlite:/a.db"}, database: "/a.db",
 			files: command.Files{KeyFile: "/a.db.key", TokensDir: "/tokens", DefaultTokensDir: true}},
@@ -130,7 +132,7 @@ func TestCommandSettings(t *testing.T) {
 
 // TestPackagedSettings: the settings that the package installs name the
 // database in the directory of the service, and meshi takes the flags of
-// the examples in them.
+// the examples in them, each as soon as the # before it is gone.
 func TestPackagedSettings(t *testing.T) {
 	text, err := os.ReadFile(filepath.Join("..", "..", "packaging", "meshi.env"))
 	if err != nil {
@@ -150,15 +152,18 @@ func TestPackagedSettings(t *testing.T) {
 		if _, err := completed(t, want[DatabaseVariable], splitWords(example)...); err != nil {
 			t.Errorf("%s: %v", example, err)
 		}
+		if got := parseSettings(strings.Replace(string(text), line, strings.TrimPrefix(line, "#"), 1))[argsVariable]; got != example {
+			t.Errorf("without the # the flags are %q, want %q", got, example)
+		}
 	}
-	if examples != 2 {
+	if examples != 3 {
 		t.Errorf("there are %d examples", examples)
 	}
 	unit, err := os.ReadFile(filepath.Join("..", "..", "packaging", "meshi.service"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{"EnvironmentFile=" + command.SettingsFile, "ExecStart=/usr/bin/meshi $" + argsVariable, "Type=notify", "StateDirectory=meshi"} {
+	for _, line := range []string{"EnvironmentFile=" + command.SettingsFile, "ExecStart=/usr/bin/meshi $" + argsVariable, "Type=notify", "TimeoutStartSec=300", "StateDirectory=meshi"} {
 		if !strings.Contains(string(unit), "\n"+line+"\n") {
 			t.Errorf("the unit lacks %s", line)
 		}

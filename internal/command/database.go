@@ -11,9 +11,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ofzhur/meshi/internal/auth/audit"
+	"github.com/ofzhur/meshi/internal/auth/token"
 	"github.com/ofzhur/meshi/internal/sqlstore"
 )
 
@@ -63,10 +65,11 @@ func databaseBackup(ctx context.Context, e *Env, c Call, a *Answer) error {
 	}
 	a.line("Wrote the backup %s (%s).", target, bytesText(done.Size))
 	err = keyOfBackup(e.KeyFile, &done.Keys, a)
+	tokens := token.Files{Dir: e.TokensDir}
 	switch {
 	case e.DefaultTokensDir:
-		a.line("The shared tokens are not in it: they are in %s, or in the directory that meshi's flag --tokens-dir names.", e.TokensDir)
-	case e.TokensDir != "":
+		a.line("The shared tokens, where there are any, are not in it: they are in %s, or in the directory that meshi's flag --tokens-dir names.", e.TokensDir)
+	case e.TokensDir != "" && slices.ContainsFunc(token.Roles, tokens.Has):
 		a.line("The shared tokens are not in it: they are in %s.", e.TokensDir)
 	}
 	if e.AuthConfig != "" {
@@ -124,8 +127,11 @@ func databaseRestore(ctx context.Context, e *Env, c Call, a *Answer) error {
 	for _, log := range done.OldLogs {
 		a.line("There was no database, but changes that belong to one: they are kept as %s. If somebody has moved a database away from here, they are its newest changes.", log)
 	}
-	a.line("Passwords, users and sessions are as they were at the backup too. To end every session: meshi keyring rotate")
+	a.line("How people sign in, passwords, users and sessions are as they were at the backup too. To end every session: meshi keyring rotate")
 	a.line("Operations that waited or ran at the time of the backup can run again when meshi starts, such as a reboot that went through since.")
+	if done.Unseen > 0 {
+		a.line("Servers that waited in the rescue system at the time of the backup may be in use since: meshi moves none of them back there by itself until it has found it there again.")
+	}
 	return nil
 }
 
@@ -164,19 +170,20 @@ func databaseCheck(ctx context.Context, e *Env, _ Call, a *Answer) error {
 // kindNames are the objects that a person knows, in the order in which
 // contents has them.
 var kindNames = []struct{ kind, one string }{
-	{"meshiaccounts.infrastructure.cluster.x-k8s.io", "account"},
-	{"meshihosts.infrastructure.cluster.x-k8s.io", "host"},
+	{kindAccounts, "account"},
+	{kindHosts, "host"},
 	{"meshiosprofiles.infrastructure.cluster.x-k8s.io", "OS profile"},
-	{"meshiusers.auth.meshi.zhurko.de", "user"},
+	{kindUsers, "user"},
 	{"meshirolebindings.auth.meshi.zhurko.de", "role binding"},
 	{"meshisessions.auth.meshi.zhurko.de", "session"},
-	{"secrets", "secret"},
+	{kindSecrets, "secret"},
 }
 
 // contents says how many objects there are of each kind that a person
 // knows.
 func contents(kinds map[string]int) string {
 	rest := maps.Clone(kinds)
+	delete(rest, kindLeases) // where meshi notes something about itself
 	var parts []string
 	for _, k := range kindNames {
 		if n := rest[k.kind]; n > 0 {

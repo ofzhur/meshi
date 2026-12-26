@@ -23,10 +23,17 @@ ok "nothing has started, and the preset keeps it so" idle
 
 # There is no storage to reach here.
 settings --ump-storage=http://127.0.0.1:9
-at_once() { sudo systemctl enable --now meshi && token=$(sudo meshi token show admin) && [ ${#token} -ge 32 ]; }
-ok "the first start, and the admin token right after it" at_once
+at_once() { sudo systemctl enable --now meshi && signs_in_first "mfa-enrollment password-change"; }
+ok "the first start, and right after it admin signs in with the one-time password, an app and a password of their own" at_once
+ok "there are no shared tokens" no_tokens
+ok "until a script needs one" token_for_scripts
 token=$(sudo meshi token show admin)
+ok "which works then" soon has_access
+ok "the journal says where the one-time password is" says "sign in as admin with the one-time password, which is in the database" journalctl -u meshi --no-pager
+ok "no secret in the journal" no_secret journalctl --no-pager
 ok "/readyz" ready
+ok "/readyz on the port of the UI" ready_for_all
+ok "a start may take five minutes" [ "$(state TimeoutStartUSec)" = 5min ]
 ok "the UI" the_ui
 ok "a request with the token" says '"role":"admin"' api GET info
 ok "an account" add_account
@@ -75,6 +82,58 @@ again() { active && [ "$(main_pid)" != "$crashed" ] && ready; }
 ok "a meshi that is killed starts again" soon again
 ok "the account is still there" has_account
 
+# The values of --sign-in, in the line that meshi.env has as a comment.
+sign_in() {
+	settings --ump-storage=http://127.0.0.1:9 "$@" && systemctl reset-failed meshi && systemctl restart meshi
+}
+# journal is what this start of meshi has written.
+journal() { journalctl "_SYSTEMD_INVOCATION_ID=$(state InvocationID)" --no-pager; }
+ok "meshi.env has that line" grep -x '#MESHI_ARGS=--sign-in=password' /etc/meshi/meshi.env
+ok "admin signs in with the same app" signs_in mfa
+ok "--sign-in=password" sign_in --sign-in=password
+ok "the journal warns of it" says "WARNING: no second factor: with --sign-in=password" journal
+ok "who has an app is asked for its code all the same" signs_in mfa
+without_app() {
+	sudo meshi user reset-password admin --reset-mfa --reason "a test" --yes >/root/first-password && rm /root/admin.json &&
+		own="sentence 2 of the test" && signs_in password-change </root/first-password
+}
+ok "without the app, a password and one of their own" without_app
+ok "from then on the password is enough" signs_in ""
+ok "without that line" sign_in
+ok "the next sign-in sets up an app" signs_in mfa-enrollment
+ok "--sign-in=token" sign_in --sign-in=token
+nobody_signs_in() { ! signs_in mfa; }
+ok "nobody signs in with an account" nobody_signs_in
+ok "the token works" has_account
+ok "without that line" sign_in
+ok "admin is there as before" signs_in mfa
+ok "the token works on" has_account
+
+# A database from a meshi that did not know --sign-in, as this one, which
+# notes nothing where another flag says how people sign in.
+from_before() {
+	systemctl stop meshi && mv /var/lib/meshi /var/lib/meshi.people && sign_in --auth-mode=none && systemctl stop meshi && no_tokens &&
+		echo "nobody has named this file" >/etc/meshi/auth.yaml && sign_in
+}
+ok "an installation from before, with an auth.yaml that no flag names" from_before
+people=$token
+token=$(sudo meshi token show admin)
+ok "it has its tokens" has_access
+ok "and no account" refused "people sign in with the shared tokens here" sudo meshi user initial-password
+not_a_word() { journal | grep "meshi is ready" && ! journal | grep -i "second factor"; }
+ok "and the journal says nothing of a second factor" not_a_word
+over() { sign_in --sign-in=two-factor && mv /root/admin.json /root/people.json && signs_in_first "mfa-enrollment password-change" && has_access; }
+ok "with --sign-in=two-factor it goes over to people, and the token works on" over
+ok "without that line" sign_in
+ok "that stays" signs_in mfa
+back_again() {
+	systemctl stop meshi && rm -r /var/lib/meshi && mv /var/lib/meshi.people /var/lib/meshi && mv /root/people.json /root/admin.json &&
+		rm /etc/meshi/auth.yaml && sign_in
+}
+ok "the first database again" back_again
+token=$people
+ok "with its own token" has_account
+
 systemctl reset-failed meshi # the starts until now count too
 settings --no-such-flag
 fails() { ! systemctl restart meshi; }
@@ -103,18 +162,15 @@ kind: AuthConfig
 publicURL: http://127.0.0.1:8080
 local:
   enabled: true
-  bootstrap: {username: alice}
+  bootstrap: {username: admin}
 YAML
 settings --ump-storage=http://127.0.0.1:9 --auth-config=/etc/meshi/auth.yaml
-signs_in() {
-	systemctl reset-failed meshi && systemctl start meshi && password=$(sudo meshi user initial-password) &&
-		curl -fsS -m 20 -H 'Content-Type: application/json' -H 'X-Meshi-CSRF: 1' -o /dev/null \
-			-d "{\"username\":\"alice\",\"password\":\"$password\"}" http://127.0.0.1:8080/api/v1/auth/login/password
-}
-ok "sign-in for people: the first one's password right after the start, and it works" signs_in
+ok "with an auth.yaml" systemctl reset-failed meshi
+ok "the start" systemctl start meshi
+ok "admin goes along, with the app and the rights" signs_in mfa
 knows_auth() {
 	systemctl stop meshi && users=$(sudo -u meshi meshi user list 2>&1) || return 1
-	case $users in *auth-config*) echo "$users"; return 1 ;; *alice*admin*) ;; *) echo "$users"; return 1 ;; esac
+	case $users in *auth-config*) echo "$users"; return 1 ;; *admin*user-admin*) ;; *) echo "$users"; return 1 ;; esac
 }
 ok "stopped: the commands take auth.yaml from the settings" knows_auth
 ok "start" systemctl start meshi

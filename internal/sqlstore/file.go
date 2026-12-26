@@ -20,7 +20,7 @@ import (
 )
 
 // File is a database's file, for what can be done with it without a Store:
-// Backup, Check and Restore.
+// Backup, Check, Restore and ForgetKey.
 type File struct {
 	name string
 	// lock is nil while another process has the database open.
@@ -234,7 +234,7 @@ func (n *KeyNeed) settled() bool { return len(n.Lost) == 0 && len(n.Behind) == 0
 
 // keysNeeded compares the Secrets in db with keyFile.
 func keysNeeded(ctx context.Context, db querier, keyFile string) (*KeyNeed, error) {
-	used, err := usedKeys(ctx, db)
+	used, err := usedKeys(ctx, db, sqliteKeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -348,6 +348,9 @@ type Restored struct {
 	// without their database, under the names that they have now. They hold
 	// changes that the database misses, wherever somebody has put it.
 	OldLogs []string
+	// Unseen is how many hosts of the backup said when meshi had last found their
+	// server ready in the ISP's rescue system.
+	Unseen int
 }
 
 // Kept are the files that hold what was there before.
@@ -363,6 +366,9 @@ func (r *Restored) Kept() []string {
 // backup would open with keyFile: it is a database of meshi's, no newer
 // than this meshi, undamaged, and the key file has every key that it
 // needs. from stays as it is.
+//
+// One thing is not as it is in the backup (unseen): when meshi last found a
+// server in the rescue system.
 //
 // The database is the old one or the new one at every moment. After a
 // failure, or when the process is killed, a file beside it may be left of
@@ -383,6 +389,10 @@ func (f *File) Restore(ctx context.Context, from, keyFile string, now time.Time)
 		return nil, err
 	}
 	defer removeDatabase(tmp)
+	hosts, err := unseen(ctx, tmp)
+	if err != nil {
+		return nil, fmt.Errorf("%s cannot be restored, and nothing has changed: %w", from, advise(err))
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -390,6 +400,7 @@ func (f *File) Restore(ctx context.Context, from, keyFile string, now time.Time)
 	if err != nil {
 		return nil, fmt.Errorf("keeping the database until now: %w", advise(err))
 	}
+	done.Unseen = hosts
 	if err := os.Rename(tmp, f.name); err != nil {
 		if kept := done.Kept(); len(kept) > 0 {
 			err = fmt.Errorf("%w; what was there is kept as %s", err, strings.Join(kept, " and "))
@@ -397,6 +408,27 @@ func (f *File) Restore(ctx context.Context, from, keyFile string, now time.Time)
 		return nil, err
 	}
 	return done, syncDirectory(filepath.Dir(f.name))
+}
+
+// unseen has no host of a database say when its server was last found ready in
+// the ISP's rescue system, and returns how many did. A server that restarts there
+// is moved back by meshi itself where that was a short while ago; and since the
+// backup, somebody may have taken it into use. The hosts say it again once meshi
+// has looked at their servers (v1alpha1.HostWaiting.MadeReady). Nobody else has
+// the database open, and it is in one file before and after.
+func unseen(ctx context.Context, file string) (hosts int, err error) {
+	db, err := sql.Open("sqlite", dataSource(file, url.Values{"_pragma": {busyPragma(), "synchronous(FULL)", "fullfsync(ON)"}}))
+	if err != nil {
+		return 0, err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	const kind, readyAt = "meshihosts.infrastructure.cluster.x-k8s.io", "$.status.waiting.readyAt"
+	done, err := db.ExecContext(ctx, `UPDATE objects SET data = json_remove(data, ?) WHERE kind = ? AND json_type(data, ?) IS NOT NULL`, readyAt, kind, readyAt)
+	if err != nil {
+		return 0, err
+	}
+	n, err := done.RowsAffected()
+	return int(n), err
 }
 
 // CheckRestore does what Restore does before it changes anything.
@@ -533,7 +565,7 @@ func inOneFile(ctx context.Context, file string) error {
 // that to have the newest changes.
 func (f *File) keep(ctx context.Context, damaged bool, now time.Time) (_ *Restored, err error) {
 	done := &Restored{File: f.name}
-	old := f.name + keptSuffix + now.UTC().Format("20060102T150405Z")
+	old := f.keptName(now)
 	all := append([]string{""}, besides...)
 	if !slices.ContainsFunc(all, func(suffix string) bool { return hasContent(f.name + suffix) }) {
 		removeDatabase(f.name)
@@ -588,9 +620,17 @@ func (f *File) keep(ctx context.Context, damaged bool, now time.Time) (_ *Restor
 	return done, syncDirectory(dir)
 }
 
-// keptSuffix is in the name of a database that Restore keeps, before the
-// time.
+// keptSuffix is in the name of a database that Restore or ForgetKey keeps,
+// before the time.
 const keptSuffix = ".before-"
+
+// keptTime is the form of the time in the name of a file that is kept.
+const keptTime = "20060102T150405Z"
+
+// keptName is the name under which the database until now is kept.
+func (f *File) keptName(now time.Time) string {
+	return f.name + keptSuffix + now.UTC().Format(keptTime)
+}
 
 // dropSecondNames removes the second names that a killed Restore has given
 // the database and not used: they are no copies of what it was then, but

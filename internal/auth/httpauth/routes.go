@@ -53,6 +53,7 @@ type Route struct {
 //	POST /api/v1/session/activity                   a session
 //	POST /api/v1/session/password                   a local user's session
 //	POST /api/v1/session/mfa/totp                   a local user's session
+//	POST /api/v1/session/mfa/totp/recovered         a local user's session, after a recovery code
 //	POST /api/v1/session/mfa/totp/confirm           a local user's session
 //	POST /api/v1/session/mfa/recovery-codes         a local user's session
 //
@@ -75,6 +76,7 @@ func (s *Service) Routes() []Route {
 		{http.MethodPost, "/api/v1/session/activity", authz.Authenticated, s.serve(s.handleActivity)},
 		{http.MethodPost, "/api/v1/session/password", authz.Authenticated, s.serve(s.handleOwnPassword)},
 		{http.MethodPost, "/api/v1/session/mfa/totp", authz.Authenticated, s.serve(s.handleOwnTOTP)},
+		{http.MethodPost, "/api/v1/session/mfa/totp/recovered", authz.Authenticated, s.serve(s.handleRecoveredTOTP)},
 		{http.MethodPost, "/api/v1/session/mfa/totp/confirm", authz.Authenticated, s.serve(s.handleOwnTOTPConfirm)},
 		{http.MethodPost, "/api/v1/session/mfa/recovery-codes", authz.Authenticated, s.serve(s.handleRecoveryCodes)},
 	}
@@ -147,11 +149,13 @@ func errForbidden(perm authz.Permission, format string, args ...any) error {
 }
 
 // errSessionsOff is the 404 of a sign-in endpoint where sign-in sessions
-// are not served: no publicURL, or another host than publicURL's.
-var errSessionsOff = &httpError{
-	status:  http.StatusNotFound,
-	code:    codeNotFound,
-	message: "sign-in sessions are not served on this host; set publicURL in auth.yaml and open meshi at it",
+// are not served: no publicURL, or another host than publicURL's, which it
+// then names.
+func (s *Service) errSessionsOff() error {
+	if c := s.config(); c.SessionsEnabled() {
+		return errNotFound("sign-in sessions are not served on this host; open meshi at %s", publicURLOf(c))
+	}
+	return errNotFound("sign-in sessions are not served on this host; set publicURL in auth.yaml and open meshi at it")
 }
 
 // writeError answers err as JSON: an *authz.RuleError (403 escalation,
@@ -205,7 +209,7 @@ func (s *Service) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		out = errorDetail{Code: codeInternal, Message: "the request failed; the log has the details" + refSuffix(o.RequestID)}
 		if inprocess.IsFailure(err) {
 			status = http.StatusServiceUnavailable
-			out = errorDetail{Code: codeUnavailable, Message: inprocess.UnavailableMessage + refSuffix(o.RequestID)}
+			out = errorDetail{Code: codeUnavailable, Message: inprocess.FailureMessage(err) + refSuffix(o.RequestID)}
 		}
 	}
 	if out.Message == "" {
