@@ -87,7 +87,7 @@ func TestAcquireRescueAction(t *testing.T) {
 		t.Fatalf("acquire-rescue: %+v, %v", info, info.Check())
 	}
 	if info.Permission != PermissionHostsUpdate || !reflect.DeepEqual(info.Capabilities, []string{CapabilityRescue, CapabilityPower}) ||
-		!info.Confirm || !info.Unclaimed || info.Queued || len(info.Params) != 0 || info.Deadline != 30*time.Minute {
+		!info.Confirm || !info.Unclaimed || info.Queued || !reflect.DeepEqual(info.ParamNames(), []string{ParamThen, ParamHard}) || info.Params[0].Required || info.Params[1].Required || info.Deadline != time.Hour {
 		t.Errorf("acquire-rescue: %+v", info)
 	}
 	for _, tt := range []struct {
@@ -96,8 +96,8 @@ func TestAcquireRescueAction(t *testing.T) {
 		want []ActionStep
 	}{
 		{"steps", info.Steps, []ActionStep{
-			{"check", time.Minute}, {"enter-rescue", 4 * time.Minute}, {"collect", 390 * time.Second},
-			{"leave-rescue", time.Minute}, {"boot-back", 2 * time.Minute},
+			{"check", time.Minute}, {"arm-rescue", 2 * time.Minute}, {"shut-down", 2 * time.Minute}, {"enter-rescue", 4 * time.Minute}, {"collect", 390 * time.Second},
+			{"leave-rescue", time.Minute}, {"stay", 30 * time.Second}, {"boot-back", 2 * time.Minute},
 		}},
 		{"cleanup steps", info.CleanupSteps, []ActionStep{{"leave-rescue", time.Minute}, {"boot-back", 2 * time.Minute}}},
 	} {
@@ -123,9 +123,9 @@ func TestRescueProblem(t *testing.T) {
 		{"no SSH settings", ProviderHetznerRobot, nil, "192.0.2.11", "needs the account's SSH key"},
 		{"a password only", ProviderHetznerRobot, &InspectionSpec{PasswordRef: &SecretReference{Name: "p"}}, "192.0.2.11", "a password does not open one"},
 		{"Cloud", ProviderHetznerCloud, &InspectionSpec{SSHKeyRef: &SecretReference{Name: "k"}}, "192.0.2.11",
-			`turn on "Trust a rescue system's first host key" in the account's SSH settings (spec.inspection.passwordToNewHostKey)`},
+			`turn on "Trust a rescue system's first host key" in the account's settings (spec.acquisition.rescue.trustFirstHostKey)`},
 		{"Cloud with a password as well", ProviderHetznerCloud, &InspectionSpec{SSHKeyRef: &SecretReference{Name: "k"}, PasswordRef: &SecretReference{Name: "p"}}, "192.0.2.11",
-			`turn on "Send the password to a new host key" in the account's SSH settings (spec.inspection.passwordToNewHostKey)`},
+			`turn on "Trust a rescue system's first host key" in the account's settings (spec.acquisition.rescue.trustFirstHostKey)`},
 		{"no IPv4", ProviderHetznerRobot, &InspectionSpec{SSHKeyRef: &SecretReference{Name: "k"}}, "", "needs an IPv4 address"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -321,6 +321,16 @@ func TestCheckParams(t *testing.T) {
 			errs: []string{"params.note"}, texts: []string{"say why the host is accepted"}},
 		{name: "no note", action: ActionAccept,
 			errs: []string{"params.note"}, texts: []string{"is required"}},
+		{name: "stay in the rescue system", action: ActionAcquireRescue, params: map[string]string{"then": "wait"},
+			want: map[string]string{"then": "wait"}},
+		{name: "go back", action: ActionAcquireRescue, params: map[string]string{"then": "back"},
+			want: map[string]string{"then": "back"}},
+		{name: "neither", action: ActionAcquireRescue, params: map[string]string{"then": "Wait"},
+			errs: []string{"params.then"}, texts: []string{`"Wait" is neither wait nor back`}},
+		{name: "an empty then", action: ActionAcquireRescue, params: map[string]string{"then": ""},
+			errs: []string{"params.then"}, texts: []string{`"" is neither wait nor back`}},
+		{name: "then of another action", action: ActionAcquire, params: map[string]string{"then": "wait"},
+			errs: []string{"params"}, texts: []string{"acquire takes no parameters"}},
 		{name: "a hold's note, trimmed", action: ActionHold, params: map[string]string{"note": " runs the old shop "},
 			want: map[string]string{"note": "runs the old shop"}},
 		{name: "a hold's longest note", action: ActionHold, params: map[string]string{"note": long[1:]},

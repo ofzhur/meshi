@@ -10,6 +10,7 @@ import type { Host, HostHold, LivePhase } from '../api/types';
 import { byteLength } from './acquisition';
 import { hostTitle } from './host';
 import { phaseWords } from './phaseWords';
+import { rescueRequired } from './waiting';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -71,22 +72,47 @@ export function releasedHold(hold: HostHold, now?: number): string {
   return `This server is held by ${who}${day && ` since ${day}`} (${hold.reason})${note}`;
 }
 
+/** What a server does where its host is not Available because of it, by where it is seen from the rescue system. */
+const NOT_READY: Record<string, string> = {
+  Moving: 'its server is on its way to the rescue system',
+  NoAnswer: 'its server does not answer in the rescue system',
+  NotThere: 'its server does not wait in the rescue system',
+};
+
 /**
  * The phase a held host has once it is released, as ComputePhase, and
  * what keeps it from being Available. A release takes the decision about
  * the disks back, unless it frees them (freeDisks): a host that its disks
- * keep Pending (the gate) stays so where they do not look empty.
+ * keep Pending (the gate) stays so where they do not look empty, and so does
+ * every host of an account that requires the rescue system, which its server
+ * has to wait in too.
  */
 export function afterRelease(
-  host: Pick<Host, 'phase' | 'removedAt' | 'maintenance' | 'detailsUpdated' | 'acquisition'> & Partial<Pick<Host, 'disks' | 'hardware'>>,
+  host: Pick<Host, 'phase' | 'removedAt' | 'maintenance' | 'detailsUpdated' | 'acquisition'> &
+    Partial<Pick<Host, 'disks' | 'hardware' | 'conditions' | 'rescue'>>,
   freeDisks = false,
 ): { phase: LivePhase; why: string } {
   if (host.phase === 'Missing' || host.removedAt !== null) return { phase: 'Missing', why: "its account's last listing did not have it" };
   if (host.maintenance) return { phase: 'Maintenance', why: 'it is in maintenance as well' };
   if (!host.detailsUpdated) return { phase: 'Pending', why: 'its details were not read yet' };
-  const waits = phaseWords({ ...host, phase: 'Pending', hardware: host.hardware ?? null, disks: null });
+  const conditions = host.conditions ?? [];
+  const waits = phaseWords({
+    ...host,
+    phase: 'Pending',
+    hold: null,
+    hardware: host.hardware ?? null,
+    disks: null,
+    rescue: null,
+    conditions,
+    power: 'unknown',
+    ipv4: '',
+    lastOperation: null,
+  });
   if (waits) return { phase: 'Pending', why: waits.text };
-  if (host.disks?.gate && !freeDisks && host.disks.word !== 'blank') return { phase: 'Pending', why: 'somebody is to decide what happens to its disks' };
+  const required = rescueRequired({ conditions });
+  const state = host.rescue?.state ?? 'NotThere';
+  if (required && state !== 'Ready') return { phase: 'Pending', why: NOT_READY[state] ?? NOT_READY.NotThere ?? '' };
+  if ((required || host.disks?.gate) && !freeDisks && host.disks?.word !== 'blank') return { phase: 'Pending', why: 'somebody is to decide what happens to its disks' };
   return { phase: 'Available', why: '' };
 }
 

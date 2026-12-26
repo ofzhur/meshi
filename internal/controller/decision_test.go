@@ -13,6 +13,7 @@ import (
 	"time"
 
 	umpdisks "github.com/ofzhur/ump/pkg/disks"
+	"github.com/ofzhur/ump/pkg/install/installtest"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
@@ -470,6 +471,52 @@ func TestDecisionKeepsData(t *testing.T) {
 	}
 }
 
+// TestDecisionAfterACancel: a decision that frees the disks for others runs out
+// some time after somebody cancelled an operation of several steps, and nothing else
+// changes on the host. meshi looks at it by itself then, so that nobody is given its
+// server any more.
+func TestDecisionAfterACancel(t *testing.T) {
+	s := needSuite(t)
+	for name, tc := range map[string]struct {
+		ask func(*rescueHost)
+		// step is where it is cancelled: nothing was sent to the server.
+		step string
+	}{
+		"a move":     {func(d *rescueHost) { d.move(v1alpha1.ThenWait) }, v1alpha1.StepArmRescue},
+		"an install": {func(d *rescueHost) { d.install(d.s.hostDisks(d.t, d.key).Spec.Decision) }, v1alpha1.StepEnterProviderRescue},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := s.installHost(t, rescueSetup{typ: cloudType})
+			d.decideEraseOf(inspecttest.DisksData)
+			d.changeDisks(func(k *v1alpha1.MeshiHostDisks) { k.Spec.Decision.Free = true })
+			end := d.clock.Now().Add(v1alpha1.DecisionLife)
+			d.once()
+			d.setStatus(func(h *v1alpha1.MeshiHost) { h.Status.Disks.Gate = true })
+			if d.once(); d.host().Status.Phase != v1alpha1.HostAvailable || d.again < v1alpha1.DecisionLife-time.Hour {
+				t.Fatalf("%s before, and looked at again in %s", d.host().Status.Phase, d.again)
+			}
+			tc.ask(d)
+			d.run(tc.step)
+			d.removeRequest()
+			h := d.run("")
+			if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || !strings.HasPrefix(op.Message, "cancelled: ") || h.Status.Phase != v1alpha1.HostAvailable {
+				t.Fatalf("ended %s: %s; %s", op.State, op.Message, h.Status.Phase)
+			}
+			for looks := 0; d.clock.Now().Before(end); looks++ {
+				if d.again == 0 || looks > 5 {
+					t.Fatalf("after %d looks nobody looks at the host any more", looks)
+				}
+				d.clock.Add(d.again)
+				d.once()
+			}
+			if h := d.host(); h.Status.Phase != v1alpha1.HostPending || h.Status.Disks.Decision != v1alpha1.DecisionRunOut {
+				t.Errorf("the decision ran out, and the host is %s, its disks %+v", h.Status.Phase, h.Status.Disks)
+			}
+		})
+	}
+}
+
 // TestReleaseFreeKeptMeanwhile: a person decides to keep the server's data
 // while a release with disks=free is about to write its own decision. The
 // person's stays, and the release ends as it does where that decision was
@@ -566,6 +613,89 @@ func TestDecisionSeenByTheManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.waitHost(t, ns, name, "forgotten", free(v1alpha1.DisksFreeNotLooked, "", v1alpha1.HistoryDisksDecisionRemoved, 1))
+}
+
+// TestDecisionKeepsDataSeenByTheManager: where the data is to be kept, the suite's
+// running manager brings what the host says of its disks in line with every write
+// that changes whether an install can start in the rescue system. The loop that looks
+// at servers which wait, and the listing, make such writes, and none of the two reads
+// the decision.
+func TestDecisionKeepsDataSeenByTheManager(t *testing.T) {
+	s := needSuite(t)
+	ns := s.namespace(t)
+	s.cloudAccount(t, ns, "cloud-main", nil, nil)
+	s.waitSettled(t, ns, "cloud-main", 8)
+	name := cloudHost(fakehetzner.CloudWebFSN)
+	// (nothing else looks at the server meanwhile)
+	s.changeAccount(t, ns, "cloud-main", func(a *v1alpha1.MeshiAccount) { a.Spec.Paused = true })
+	h := s.waitHost(t, ns, name, "listed", func(*v1alpha1.MeshiHost) error { return nil })
+
+	m, err := installtest.Start(installtest.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if err := m.SetDisks(installtest.LVMSurvey()); err != nil {
+		t.Fatal(err)
+	}
+	survey := m.Disks()
+	survey.From = umpdisks.FromRescue
+	seen := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	looked, err := hostdisks.Encode(survey, seen, "0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, plan := hostdisks.Make(survey, umpdisks.Wish{Way: umpdisks.WayKeep}, hostdisks.MachineOf(h))
+	if d == nil {
+		t.Fatalf("no decision: %+v", plan.Problems)
+	}
+	text, err := hostdisks.Text(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := &v1alpha1.MeshiHostDisks{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
+	if err := controllerutil.SetControllerReference(h, kept, s.c.Scheme()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.c.Create(context.Background(), kept); err != nil {
+		t.Fatal(err)
+	}
+	direct := patcher{c: s.c, reader: s.c}
+	if err := patchStatus(context.Background(), direct, kept, func(d *v1alpha1.MeshiHostDisks) { d.Status.Survey = looked }); err != nil {
+		t.Fatal(err)
+	}
+	change(t, s.c, kept, func(k *v1alpha1.MeshiHostDisks) {
+		k.Spec.Decision = &v1alpha1.DiskDecision{Text: text, Hash: d.Hash(), Survey: looked.Hash, Source: v1alpha1.DecisionByPerson, By: "user:anna", At: metav1.NewTime(seen.Add(time.Minute))}
+	})
+	says := func(want string) {
+		t.Helper()
+		s.waitHost(t, ns, name, want, func(h *v1alpha1.MeshiHost) error {
+			if c := v1alpha1.DisksFreeCondition(h); c == nil || c.Reason != v1alpha1.DisksFreeKeepsData || c.Message != want {
+				return fmt.Errorf("DisksFree %+v", c)
+			}
+			return nil
+		})
+	}
+	const cannot = "its data is to be kept, and an install cannot start in the rescue system: "
+	says("its data is to be kept: it can be installed, not claimed")
+	at := metav1.NewTime(seen)
+	for _, tc := range []struct {
+		state v1alpha1.WaitingState
+		clean *bool
+		want  string
+	}{
+		{v1alpha1.WaitingReady, new(true), "its data is to be kept: it can be installed from the rescue system that it waits in, not claimed"},
+		{v1alpha1.WaitingReady, nil, cannot + "nobody knows whether its old system was shut down cleanly: " + v1alpha1.ThenInstall},
+		{v1alpha1.WaitingReady, new(false), cannot + "its old system was not shut down cleanly, as it was reset, or its power cut, while it ran: " + v1alpha1.ThenInstall},
+		{v1alpha1.WaitingNotThere, nil, "its data is to be kept: it can be installed, not claimed"},
+	} {
+		if err := patchStatus(context.Background(), direct, h, func(h *v1alpha1.MeshiHost) {
+			h.Status.Waiting = &v1alpha1.HostWaiting{State: tc.state, Message: "as somebody found it", Address: "192.0.2.11", HostKey: "ssh-ed25519 AAAA", Since: at, ReadyAt: &at, Clean: tc.clean}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		says(tc.want)
+	}
 }
 
 // TestNoteDisksLongBy: a name longer than the host's status keeps (one
@@ -837,9 +967,10 @@ func TestUpgradeKeepsPhases(t *testing.T) {
 	}
 }
 
-// TestDiskCounts: the metrics count hosts by word and by DisksFree,
-// without archived hosts, with every word and reason named.
-func TestDiskCounts(t *testing.T) {
+// TestHostCounts: the metrics count hosts by word, by DisksFree and by where
+// their servers are, seen from the rescue system, without archived hosts, with
+// every word, reason and state named.
+func TestHostCounts(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -857,14 +988,22 @@ func TestDiskCounts(t *testing.T) {
 		}
 		return h
 	}
+	waits := func(h *v1alpha1.MeshiHost, state v1alpha1.WaitingState) *v1alpha1.MeshiHost {
+		h.Status.Waiting = &v1alpha1.HostWaiting{State: state}
+		return h
+	}
+	missing := func(h *v1alpha1.MeshiHost) *v1alpha1.MeshiHost {
+		h.Status.Conditions = append(h.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionListed, Status: metav1.ConditionFalse, Reason: "NotListed"})
+		return h
+	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		host("a", v1alpha1.DisksHasData, v1alpha1.DisksFreeUndecided, false),
-		host("b", v1alpha1.DisksHasData, v1alpha1.DisksFreeDecided, false),
-		host("c", v1alpha1.DisksBlank, v1alpha1.DisksFreeBlank, false),
+		waits(host("b", v1alpha1.DisksHasData, v1alpha1.DisksFreeDecided, false), v1alpha1.WaitingReady),
+		missing(waits(host("c", v1alpha1.DisksBlank, v1alpha1.DisksFreeBlank, false), v1alpha1.WaitingReady)),
 		host("d", "", "", false),
-		host("e", v1alpha1.DisksHasData, v1alpha1.DisksFreeUndecided, true),
+		waits(host("e", v1alpha1.DisksHasData, v1alpha1.DisksFreeUndecided, true), v1alpha1.WaitingReady),
 	).Build()
-	counts := &diskCounts{words: hostsByDisks.words, free: hostsByDisks.free}
+	counts := &hostCounts{words: hostsCounted.words, free: hostsCounted.free, rescue: hostsCounted.rescue}
 	var reader client.Reader = c
 	counts.hosts.Store(&reader)
 	got := map[string]float64{}
@@ -881,6 +1020,7 @@ func TestDiskCounts(t *testing.T) {
 	for k, want := range map[string]float64{
 		"word=has-data": 2, "word=blank": 1, "word=not-looked": 1, "word=old-system": 0,
 		"reason=Undecided": 1, "reason=Decided": 1, "reason=Blank": 1, "reason=Freed": 0, "reason=RunOut": 0, "reason=Changed": 0, "reason=NotLooked": 0,
+		"state=Ready": 1, "state=Moving": 0, "state=NoAnswer": 0, "state=NotThere": 0,
 	} {
 		if v, ok := got[k]; !ok || v != want {
 			t.Errorf("%s: %v (%v), want %v", k, v, ok, want)

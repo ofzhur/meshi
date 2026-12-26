@@ -127,6 +127,8 @@ ok "up" compose up -d
 ok "the admin token right after it" compose exec -T meshi /meshi token show admin
 token=$(compose exec -T meshi /meshi token show admin)
 ok "the UI" the_ui "$(url '')"
+ready() { [ "$(curl -fsS -m 20 "$@")" = ok ]; }
+ok "/readyz, without a token" soon ready "$(url readyz)"
 ok "an account" api POST accounts '{"name":"robot-main","type":"hetzner-robot","paused":true,"credentials":{"login":"#ws+example","password":"example-password"}}'
 id=$(compose ps -q meshi)
 confined() {
@@ -210,6 +212,7 @@ password=$(compose exec -T meshi /meshi user initial-password 2>/dev/null)
 ok "Caddy's own certificate authority" soon compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$work/root.crt"
 https=(--cacert "$work/root.crt" --connect-to "$host:443:$(compose port caddy 443)")
 ok "the UI over HTTPS" soon the_ui "${https[@]}" "https://$host/"
+ok "/readyz through Caddy" soon ready "${https[@]}" "https://$host/readyz"
 signs_in() {
 	curl -fsS -m 20 "${https[@]}" -H 'Content-Type: application/json' -H 'X-Meshi-CSRF: 1' -H 'X-Forwarded-For: 203.0.113.50' -D "$work/headers" \
 		-d "{\"username\":\"alice\",\"password\":\"$password\"}" "https://$host/api/v1/auth/login/password" && grep -i '^set-cookie: __Host-' "$work/headers"

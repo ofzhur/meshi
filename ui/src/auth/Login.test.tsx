@@ -110,7 +110,7 @@ describe('login', () => {
 
   it('explains when the API cannot be reached', async () => {
     renderApp({ overrides: [http.get('*/api/v1/info', () => HttpResponse.error())] });
-    expect(await screen.findByRole('heading', { name: 'Cannot reach the meshi API' }, { timeout: 3000 })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Cannot reach the meshi API' })).toBeInTheDocument();
     const box = screen.getByRole('heading', { name: 'Cannot reach the meshi API' }).parentElement as HTMLElement;
     expect(within(box).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
     await waitFor(() => expect(within(box).getByRole('button', { name: 'Use another token' })).toBeInTheDocument());

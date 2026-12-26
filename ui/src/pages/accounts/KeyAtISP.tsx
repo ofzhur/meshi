@@ -12,6 +12,7 @@ import { Button } from '../../components/ui/Button';
 import { useToast } from '../../components/ui/toast-context';
 import { ispKeyName, presentKeyAtISP } from '../../lib/ispKey';
 import { providerLabel } from '../../lib/providers';
+import { requiresRescue } from '../../lib/rescueSetting';
 import { accountState } from '../../lib/status';
 import { registerKeyPatch } from './accountForm';
 
@@ -160,7 +161,9 @@ function WhatItIsFor({
       </>
     );
   }
-  return 'Choose it when you order a server: meshi then logs in and acquires it by itself.';
+  return `Choose it when you order a server: meshi then logs in and acquires it by itself.${
+    requiresRescue(account) ? ' The host is Pending after that until someone makes the server ready in the rescue system.' : ''
+  }`;
 }
 
 /** While no sync has looked for the key: when one does. */

@@ -53,6 +53,10 @@ spec:
       name: Type
       priority: 1
       type: string
+    - jsonPath: .status.waiting.state
+      name: Rescue
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -722,7 +726,8 @@ spec:
                     description: |-
                       Via is where that acquisition read the hardware, or was to: running
                       (the system the server runs, acquire) or rescue (the provider's
-                      rescue system, acquire-rescue).
+                      rescue system: acquire-rescue, or acquire while the server waits
+                      there).
                     enum:
                     - running
                     - rescue
@@ -1198,6 +1203,13 @@ spec:
                       maxLength: 32
                       pattern: ^[A-Z][A-Za-z]*$
                       type: string
+                    startedAt:
+                      description: |-
+                        StartedAt is when the operation began (Operation entries); absent for
+                        one that never did, as it was withdrawn or refused before, and in the
+                        entries of releases that did not write it.
+                      format: date-time
+                      type: string
                     state:
                       description: |-
                         State is how the operation ended: Succeeded or Failed (Operation
@@ -1212,8 +1224,8 @@ spec:
                       description: |-
                         Type is what happened: Discovered, Phase, Missing, Listed,
                         Operation, Archived, Restored, DisksDecided, DisksChanged,
-                        DisksRunOut, DisksDecisionRemoved or Installed; later releases add
-                        types.
+                        DisksRunOut, DisksDecisionRemoved, Installed, InRescue or LeftRescue;
+                        later releases add types.
                       maxLength: 32
                       pattern: ^[A-Z][A-Za-z]*$
                       type: string
@@ -1441,6 +1453,14 @@ spec:
                       Emptied when the operation ends.
                     maxLength: 1024
                     type: string
+                  reason:
+                    description: |-
+                      Reason is why meshi asked for the operation by itself: restarted (the
+                      server waited in the ISP's rescue system, restarted, and its old system
+                      ran again). Absent for whatever a person asked for, and for the
+                      operations of meshi's own that need no word.
+                    maxLength: 64
+                    type: string
                   requestedAt:
                     format: date-time
                     type: string
@@ -1601,6 +1621,146 @@ spec:
                 maxItems: 256
                 type: array
                 x-kubernetes-list-type: atomic
+              waiting:
+                description: |-
+                  Waiting says whether the server waits in the ISP's rescue system, ready
+                  for an install, or how it left it; absent while nobody ever left it
+                  there (acquire-rescue with then=wait). It says nothing of the phase.
+                  Only the host controller writes it.
+                properties:
+                  address:
+                    description: |-
+                      Address is the IPv4 address at which the rescue system that the server
+                      was left in answers, on port 22.
+                    maxLength: 64
+                    type: string
+                  by:
+                    description: |-
+                      By is who moved the server there, or took it out: the principal's
+                      name as in status.lastOperation; empty where nobody asked for it, as
+                      after a power cut.
+                    maxLength: 256
+                    type: string
+                  clean:
+                    description: |-
+                      Clean says whether the system on the server's disks shut down before the
+                      move: true where the ISP said that the server was off after that system was
+                      asked to, false where the server was reset, or its power cut, while it ran.
+                      Absent where nobody knows, as of a server that was off before the move, and
+                      once that system may have run since or the server was off since. A move of a
+                      server that waits already leaves it as it is where the server still shows
+                      the host key of that rescue system.
+                    type: boolean
+                  hostKey:
+                    description: |-
+                      HostKey is the public SSH host key of that rescue system, as a line of
+                      known_hosts has it without the address. The server runs that system
+                      for as long as it shows this key: a rescue system makes a new one at
+                      each start.
+                    maxLength: 1024
+                    pattern: ^[^\x00-\x1f\x7f-\x9f]*$
+                    type: string
+                  key:
+                    description: |-
+                      Key is the SHA256 fingerprint of the account's SSH key that it lets in
+                      as root.
+                    maxLength: 64
+                    type: string
+                  message:
+                    description: Message says why, in a sentence without its full
+                      stop.
+                    maxLength: 512
+                    type: string
+                  operationID:
+                    description: |-
+                      OperationID is the operation request's ID that moved it there, or took
+                      it out.
+                    maxLength: 64
+                    type: string
+                  ownKeys:
+                    description: |-
+                      OwnKeys are the SHA256 fingerprints of the host keys of the system on
+                      the server's disks, read without a login right before that was shut down
+                      for the move. A server that shows one of them again runs that system. A
+                      move of a server that waits already, or was switched off there, leaves
+                      them as the first one wrote them, unless its own system ran in between, or
+                      may have. None where nothing answered then.
+                    items:
+                      maxLength: 64
+                      type: string
+                    maxItems: 8
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  readyAt:
+                    description: |-
+                      ReadyAt is when it last let meshi in there, to about half an hour:
+                      meshi asks more often than it writes that down. A rescue system that
+                      the server was left in without being made ready there has none, and
+                      neither has a host of a database that was put back from a backup, until
+                      meshi has looked at its server.
+                    format: date-time
+                    type: string
+                  readyFrom:
+                    description: |-
+                      ReadyFrom is since when meshi has found it ready there again and again,
+                      never more than 30 days apart: the start of the move, or the look, that
+                      found it so first. A decision about the server's disks that held then
+                      holds until 30 days after readyAt; one that had run out by then does not
+                      come back.
+                    format: date-time
+                    type: string
+                  returns:
+                    description: |-
+                      Returns are the times at which meshi began to move the server back by
+                      itself, after it restarted and its old system ran again: the last three,
+                      the oldest first. Less than three within 24 hours, however they ended, are
+                      needed for another. A move that a person asked for, and that brings the
+                      server there, empties them.
+                    items:
+                      format: date-time
+                      type: string
+                    maxItems: 3
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  runs:
+                    description: |-
+                      Runs says of a server that is NotThere whether it may run a rescue system
+                      all the same: Rescue (one runs there, as far as meshi knows, and is not
+                      ready for an install), Unknown (nobody knows which system runs, and nobody
+                      asked for the server's own one) or Leaving (nobody has seen which system
+                      runs, but the server is in use: somebody asked that it start from its
+                      disks, or an operation on it failed). Absent for any other: another system
+                      runs, or the server is off, as message says. The CRD checks its form, not a
+                      list, as that of state.
+                    maxLength: 32
+                    minLength: 1
+                    pattern: ^[A-Z][A-Za-z]*$
+                    type: string
+                  since:
+                    description: Since is since when this state holds.
+                    format: date-time
+                    type: string
+                  state:
+                    description: |-
+                      State is Ready (it waits there and let meshi in when it was last
+                      asked), NoAnswer (it waited there and answers nothing now, or was not
+                      asked since its host was archived or Missing) or NotThere (it left it, or
+                      is not ready there: message says what is known). The CRD
+                      checks its form, not a list, so that a later release may add one.
+                    maxLength: 32
+                    minLength: 1
+                    pattern: ^[A-Z][A-Za-z]*$
+                    type: string
+                  wentOff:
+                    description: |-
+                      WentOff says of a server that is NotThere that it went off in the rescue
+                      system, or may have, and that nothing was seen to start it since: ownKeys
+                      still speak of the system on its disks.
+                    type: boolean
+                required:
+                - since
+                - state
+                type: object
             type: object
         required:
         - spec

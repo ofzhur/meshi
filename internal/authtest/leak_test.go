@@ -678,7 +678,7 @@ func TestLeakHostLogin(t *testing.T) {
 func (in *installation) checkDatabase(name string) {
 	in.t.Helper()
 	files, err := testFiles()
-	if err != nil || testenv.OnSQLite() != (len(files) > 0) {
+	if err != nil || testenv.OnDatabase() != (len(files) > 0) {
 		in.t.Fatalf("the files of the database: %v, %v", files, err)
 	}
 	in.mu.Lock()

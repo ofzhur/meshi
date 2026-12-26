@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/ofzhur/ump/pkg/provider"
@@ -26,6 +27,14 @@ type rescueProvider struct {
 	account *ispclient.Account
 	rescue  provider.Rescue
 	power   provider.Power
+	// off says that the server is off. What ump's library calls for as a reset
+	// then switches it on: a reset does nothing to a server that is off at some
+	// providers. startErr is the error of that.
+	off      bool
+	startErr error
+	// taken says that the provider took what ump's library called for as a
+	// reset.
+	taken bool
 }
 
 // What ump's library looks for in a provider.
@@ -139,7 +148,14 @@ func (p *rescueProvider) PowerState(ctx context.Context, m provider.Machine) (pr
 }
 
 func (p *rescueProvider) Reboot(ctx context.Context, m provider.Machine, mode provider.RebootMode) error {
-	return p.account.Do(ctx, func(ctx context.Context) error { return p.power.Reboot(ctx, m, mode) })
+	if p.off {
+		p.startErr = p.PowerOn(ctx, m)
+		p.taken = p.startErr == nil || errors.Is(p.startErr, provider.ErrActionAccepted)
+		return p.startErr
+	}
+	err := p.account.Do(ctx, func(ctx context.Context) error { return p.power.Reboot(ctx, m, mode) })
+	p.taken = err == nil || errors.Is(err, provider.ErrActionAccepted)
+	return err
 }
 
 func (p *rescueProvider) PowerOn(ctx context.Context, m provider.Machine) error {

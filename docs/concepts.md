@@ -255,7 +255,7 @@ stateDiagram-v2
   direction LR
   [*] --> Pending: first listed
   Pending --> Available: details read, acquired or accepted, and disks free
-  Available --> Pending: ruled out
+  Available --> Pending: ruled out, or left the rescue system
   Pending --> Maintenance: maintenance on
   Available --> Maintenance: maintenance on
   Maintenance --> Available: maintenance off
@@ -285,12 +285,15 @@ its details were read. "Disks free" is for hosts acquired since meshi
 has decisions about the disks: such a host stays `Pending` while there
 is something on its disks and nobody decided that it may be erased. Any
 host whose data a person decided to keep is `Pending` too, and so is one
-whose data an install kept, until somebody frees its disks.
+whose data an install kept, until somebody frees its disks. "Left the
+rescue system" is for accounts that have their hosts [`Available` only in
+the rescue system](#available-only-in-the-rescue-system); there a host whose data
+is to be kept is `Available` too, while its install can start there.
 
 | Phase | Means | Entered when | Left when |
 |---|---|---|---|
-| `Pending` | listed, details not read yet; or not acquired yet, on an account whose acquisition is on; or acquired since meshi has decisions, or installed with its data kept, and nobody decided yet what may happen to what is on its disks; or a person decided to keep its data | the sync worker creates the host; an acquisition a person asked for rules an `Available` host out; an acquisition ends well on a server with something on its disks; a decision is taken back, changes or runs out, or a look finds something on disks that looked empty; a person decides to keep the server's data; a host that is not acquired, or that waits for a decision, comes out of maintenance, is released, listed again or restored | the first `refresh` succeeded (`status.detailsUpdated` is set) and, with the account's acquisition on, the host is acquired or accepted, or acquisition is turned off, and its disks are free (condition `DisksFree` is `True`) where it waits for that, or the decision to keep its data is taken back; maintenance is turned on, a person leaves the server alone or archives the host, or a listing lacks it |
-| `Available` | listed and described, and acquired where the account asks for it; free to be provisioned | the first refresh succeeded, with acquisition on the host is also acquired or accepted; maintenance is turned off; a person or a consumer releases the host; a missing host is listed again; the host is restored | maintenance is turned on, a person leaves the server alone or archives the host, the host is claimed, an acquisition rules it out, or a listing lacks it; a person decides to keep the server's data; for a host with the gate also: its decision is taken back, changes or runs out, or a look finds something on disks that looked empty |
+| `Pending` | listed, details not read yet; or not acquired yet, on an account whose acquisition is on; or acquired since meshi has decisions, or installed with its data kept, and nobody decided yet what may happen to what is on its disks; or a person decided to keep its data; or the account has its servers wait in the rescue system, and this one does not, or [no install that keeps its data](hosts.md#keep-on-waiting) can start there | the sync worker creates the host; an acquisition a person asked for rules an `Available` host out; an acquisition ends well on a server with something on its disks; a decision is taken back, changes or runs out, or a look finds something on disks that looked empty; a person decides to keep the server's data; a host that is not acquired, or that waits for a decision, comes out of maintenance, is released, listed again or restored; the server left the rescue system that its account wants it in, or the account starts to want that | the first `refresh` succeeded (`status.detailsUpdated` is set) and, with the account's acquisition on, the host is acquired or accepted, or acquisition is turned off, and its disks are free (condition `DisksFree` is `True`) where it waits for that, or the decision to keep its data is taken back; where the account wants the server in the rescue system, it waits there as well; maintenance is turned on, a person leaves the server alone or archives the host, or a listing lacks it |
+| `Available` | listed and described, and acquired where the account asks for it; free to be provisioned; where the account asks for it, the server waits in the rescue system, ready for an install | the first refresh succeeded, with acquisition on the host is also acquired or accepted; maintenance is turned off; a person or a consumer releases the host; a missing host is listed again; the host is restored | maintenance is turned on, a person leaves the server alone or archives the host, the host is claimed, an acquisition rules it out, or a listing lacks it; a person decides to keep the server's data; for a host with the gate also: its decision is taken back, changes or runs out, or a look finds something on disks that looked empty |
 | `Maintenance` | taken out of provisioning by an operator | you set `spec.maintenance: true`; the host is restored or released | you set it to `false`, a person leaves the server alone or archives the host, or a listing lacks it |
 | `Held` | a person left the server alone, and nothing is installed on it; or meshi installs or installed a system on it. No cluster claims it | somebody asks for `hold` or `install` (`spec.hold` is set); a held host is listed again | somebody releases it (`spec.hold` is removed), or a listing lacks it |
 | `Claimed` | a consumer (in step 2 a `MeshiMachine`) holds the host | `spec.consumerRef` is set | `spec.consumerRef` is cleared, or a listing lacks it |
@@ -307,7 +310,10 @@ The phase is the first of these that applies:
 6. `Pending` when the details were never read, when condition
    `Acquired` is `False`, or when condition `DisksFree` is not `True`
    and `status.disks.gate` is set, or the decision keeps the server's
-   data (`status.disks.way` is `keep`);
+   data (`status.disks.way` is `keep`); on a host with the condition
+   `InRescue`, instead of this about its disks, when that condition is
+   `False`, or when the reason of `DisksFree` is none of `Blank`, `Freed`
+   and `Decided`;
 7. `Available` otherwise.
 
 So a host that is listed again returns to whatever the rest says
@@ -318,7 +324,8 @@ never described, or that is not acquired, is `Maintenance`, then
 `Pending` again when you turn it off. Only a successful listing makes a
 host `Missing`: a sync that fails leaves every host as it was. An upgrade
 of meshi changes no phase: only an acquisition that ends after it sets
-the gate, or an install that keeps a server's data.
+the gate, or an install that keeps a server's data, and no account has
+its servers wait in the rescue system before somebody says so.
 
 meshi writes the phase to `status.phase` whenever it updates the
 host's status and whenever the host's spec changes. The API and the UI
@@ -346,7 +353,7 @@ Condition `Acquired` says where a host is, and its message says why:
 | Reason | Status | Means |
 |---|---|---|
 | `NotRequired` | `True` | the account's acquisition is off |
-| `Grandfathered` | `True` | the host was `Available` when the account's acquisition was turned on, and stays so |
+| `Grandfathered` | `True` | the host was `Available` when the account's acquisition was turned on, and counts as acquired |
 | `Acquired` | `True` | an acquisition logged in, and no check failed |
 | `Overridden` | `True` | a person accepted the host as it is, with a note |
 | `Waiting` | `False` | no acquisition has ended yet; the message says what the host waits for |
@@ -366,25 +373,81 @@ happens to it`.
   only when their `spec.acquisition` says so, and so have those from
   before meshi had acquisitions.
 - Turning it on takes nothing away: a host that is `Available` at that
-  moment stays so. Every other host of the account waits for its
-  acquisition, a claimed or held one or one in maintenance until it is
-  released or out of maintenance.
+  moment stays so, unless the account is to have its servers [wait in the
+  rescue system](#available-only-in-the-rescue-system) as well. Every
+  other host of the account waits for its acquisition, a claimed or held
+  one or one in maintenance until it is released or out of maintenance.
 - Turning it off makes the hosts that waited, failed or were ruled out
   `Available`. The records of the acquisitions stay.
-- A host that is `Available` leaves that phase only when an acquisition
-  that a person asked for finds something wrong with it. An acquisition
-  that fails leaves it as it is.
+- An acquisition takes a host out of `Available` only when a person asked
+  for it and it finds something wrong. One that fails leaves the host as it
+  is.
 - `status.acquisition` keeps the record: what the provider says the
   server has, how the last acquisition ended and what it checked, and
   who accepted the host and why.
 - A server that does not let meshi in, or has no system yet, can be
   acquired through the ISP's rescue system (`acquire-rescue`). That
-  restarts the server, so meshi never does it by itself: a person asks
-  for it.
+  restarts the server, so a person asks for it. The server goes back to its disks then, or [waits in the rescue
+  system](hosts.md#a-server-that-waits-in-the-rescue-system) where the
+  person asked for that. Its phase depends on it only where the account
+  says so, as follows.
 
 What an acquisition reads, its checks and what to do with a host that
 does not get through are in [hosts](hosts.md#acquisition); the setting
 is in [ISP accounts](accounts.md#acquisition).
+
+#### Available only in the rescue system
+
+`Available` says that nothing is in the way of an install. It does not
+say what the server runs: it may run its old system, or be off. An account
+can ask for more, with `spec.acquisition.rescue.required`: its hosts are
+`Available` only while their servers wait in the ISP's rescue system,
+ready for an install. Every host of such an account has the condition
+`InRescue`, and no other host has it:
+
+| Status | Reason | Means |
+|---|---|---|
+| `True` | `Ready` | the server waits in the rescue system, and let meshi in when meshi last looked |
+| `False` | `Moving` | it is on its way there, or its move waits for its turn |
+| `False` | `NoAnswer` | it waited there, and nothing answers there now |
+| `False` | `NotThere` | nobody moved it there yet, its last move did not go through, or it left: the message says which |
+
+With `False` the host is `Pending`, unless it is archived, missing,
+claimed, held or in maintenance. With `True` it is `Available` once its
+disks look empty or somebody decided about them, for others or for an
+install of their own. A decision that keeps data does only where the old system
+shut down before the move, so that the install [can start
+there](hosts.md#keep-on-waiting). Else the host stays `Pending`, and the condition
+`DisksFree` says what to do.
+
+- **A person moves a server there the first time**, with `acquire-rescue`
+  and `then=wait`, which restarts it ([a server that
+  waits](hosts.md#a-server-that-waits-in-the-rescue-system)). meshi examines
+  a server that comes later as in every account, in the system it runs; the
+  host is `Pending` after that until somebody moves the server.
+- **Turning the setting on or off restarts nothing.** Turned on, the
+  `Available` hosts whose servers do not wait there become `Pending`.
+  Turned off, the condition goes, the hosts are `Available` or `Pending` by
+  the rules of the other accounts, and the servers stay where they are.
+- **A server that restarts while it waits starts its old system, and meshi
+  moves it back.** It sees the restart the next time it looks, within about 10
+  minutes; until then the host says `Ready`. The host is `Pending` then. meshi asks
+  the old system to shut down, starts the server into the rescue system again,
+  and does so [at most 3 times in 24
+  hours](hosts.md#when-a-server-that-waits-restarts). It leaves a server alone
+  that somebody may use again: such a host stays `Pending`, and says why.
+- **An install takes the server out.** Its host is held for the install, and
+  `Pending` once somebody released it, as the server runs its new system.
+  Somebody moves the server there again when it is free for another install.
+- A server without an IPv4 address cannot wait there. Its host stays
+  `Pending`, and its message says so: leave it alone (`hold`), or do not
+  ask this of its account.
+- An account that nobody was asked about, or that says `false`, means by
+  `Available` what it always did. The UI shows such a host in grey, with
+  what the server runs.
+
+The setting, what it needs and what the UI asks once for each account are
+in [ISP accounts](accounts.md#servers-that-wait-in-the-rescue-system).
 
 #### Servers that were there before
 
@@ -416,8 +479,13 @@ so again after an acquisition that failed, once an `inspect` has gone
 through or somebody has cancelled an `acquire-rescue`: you can still
 leave the server alone.
 
-The mark changes nothing else. A host that was `Available` stays so, and
-one that is acquired is a host like any other. Servers that come later
+In an account that has its servers [wait in the rescue
+system](#available-only-in-the-rescue-system), taking a server is moving
+it there (`acquire-rescue` with `then=wait`): `acquire` or `accept` alone
+leaves its host `Pending`.
+
+The mark changes nothing else. A host that was `Available` stays so where
+the rest says so, and one that is acquired is a host like any other. Servers that come later
 have no mark, and neither have the hosts of an account whose acquisition
 was on before meshi had it: meshi logs in to those by itself. The mark
 goes only with the host. A host that somebody deleted and that a sync
@@ -441,7 +509,7 @@ used (`accept`, `hold`, `release`):
 | `refresh` | reads the provider's details of the server, the hardware the provider states and the reverse DNS entries of its addresses |
 | `inspect` | logs in over SSH, reads the hardware and looks at [what is on the disks](#what-is-on-the-disks) (read-only commands) |
 | `acquire` | logs in over SSH, reads the hardware and the health of the disks, checks them against what the provider says ([acquisition](#acquisition)), and looks at what is on the disks (read-only commands) |
-| `acquire-rescue` | restarts the server into the ISP's rescue system, reads there what `acquire` reads, and starts it from its disks again ([hosts](hosts.md#acquiring-through-the-rescue-system)) |
+| `acquire-rescue` | has the server's system shut down, starts the server into the ISP's rescue system, reads there what `acquire` reads, and starts it from its disks again ([hosts](hosts.md#acquiring-through-the-rescue-system)), or leaves it there; takes the parameters `then`, `wait` or `back`, which may be left out: `back` ([a server that waits](hosts.md#a-server-that-waits-in-the-rescue-system)), and `hard`, `true`, which lets it reset [a server that does not shut down](hosts.md#when-the-server-does-not-shut-down) |
 | `accept` | takes a host that is not acquired as it is; takes the parameter `note`, why; asks neither the server nor the provider anything |
 | `power-on` | switches the server on |
 | `power-off` | asks the operating system to shut down (ACPI) |
@@ -505,7 +573,7 @@ stateDiagram-v2
 
 | State | Means |
 |---|---|
-| `Pending` | asked for, not started. The API answers a request with it, and shows it as the host's `lastOperation` at once; the host's `status.lastOperation` shows the request once the host controller takes it up (until then the operation before it). A request on a paused account waits in it, with a message saying so, until the account is resumed, unless it is a `hold` or a `release`; a `refresh`, power or `set-rdns` operation that hit the ISP's rate limit, or an `acquire` that has to ask the provider for the hardware, waits in it for 5 minutes and runs again. |
+| `Pending` | asked for, not started. The API answers a request with it, and shows it as the host's `lastOperation` at once; the host's `status.lastOperation` shows the request once the host controller takes it up (until then the operation before it). An `acquire-rescue` may wait in it for its turn, with a message that says how many moves of the account are before it ([the queue](hosts.md#one-move-after-another)). A request on a paused account waits in it, with a message saying so, until the account is resumed, unless it is a `hold` or a `release`; a `refresh`, power or `set-rdns` operation that hit the ISP's rate limit, or an `acquire` that has to ask the provider for the hardware, waits in it for 5 minutes and runs again. |
 | `Running` | the host controller is running it; `startedAt` is set. An operation of several steps stays `Running` from its first step to its end: between its steps, while a step waits (to look again, or for the ISP's rate limit, which does not send it back to `Pending`), and through its cleanup. `step` says which step it is at, `progress` how far it got. |
 | `Succeeded` | it went through; `finishedAt` is set |
 | `Failed` | it did not go through, it was refused, or it was cancelled or interrupted; `message` says why. An operation of several steps that fails, runs out of time, is cancelled or whose host is archived runs its cleanup first, and its message ends with what the cleanup did. |
@@ -573,7 +641,7 @@ The rules:
   needs a host that waits for its acquisition, failed it or is ruled
   out; `acquire-rescue` needs a host that is listed, not claimed and not
   left alone, whatever `force` says, an IPv4 address, the account's SSH
-  key, on Hetzner Cloud its `passwordToNewHostKey`, and the host's name
+  key, on Hetzner Cloud its `trustFirstHostKey`, and the host's name
   to confirm; `install` needs the same, the parameters `profile` and
   `hostname`, a profile meshi can install on the server, and a decision
   about the disks that lets it, or disks that look empty; `hold` needs a
@@ -600,8 +668,9 @@ The rules:
 
 ### Requests meshi makes by itself
 
-meshi asks for three operations on its own, and all three only read.
-They are requests like anyone else's, with `requestedBy: meshi`, and
+meshi asks for four operations on its own. Three of them only read; the
+fourth moves a server back into the rescue system, which restarts it. They
+are requests like anyone else's, with `requestedBy: meshi`, and
 meshi writes them only on a host that is not archived and has no
 request waiting:
 
@@ -623,7 +692,10 @@ request waiting:
   did not have its server [there
   before](#servers-that-were-there-before), and
   that meshi has something to log in to with: a login of the server's
-  own, or SSH settings of the account that fit it. It runs read-only commands,
+  own, or SSH settings of the account that fit it. It does not wait for a
+  power that Hetzner Robot does not tell, where there is a key or a login
+  of the server's own, and [the account's password cannot go to an unknown
+  host key](accounts.md#acquisition). It runs read-only commands,
   and looks at [what is on the disks](#what-is-on-the-disks), as each
   `inspect` does.
   The accounts take turns. Within an account, the hosts that wait for
@@ -638,6 +710,11 @@ request waiting:
   ends, the next one is asked for. A host that waits for its turn
   carries no request, so nobody's operation on it is refused.
   `spec.inspection.auto` has no say in it.
+- `acquire-rescue`, when the account has its servers wait in the rescue
+  system (`spec.acquisition.rescue.required`), for a server that a person
+  moved there and that restarted while it waited. It is the one request of
+  meshi's own that restarts a server, and it stands in nobody's way
+  ([hosts](hosts.md#when-a-server-that-waits-restarts)).
 
 ## Hardware facts
 
@@ -718,7 +795,7 @@ and the server given to others:
 | `False` | `Decided` | a person decided for an installation of their own |
 | `False` | `KeepsData` | a person decided for an installation of their own that keeps data on a disk it writes to |
 | `False` | `Changed` | a look since the decision found something that it does not cover |
-| `False` | `RunOut` | the decision loses something known and is older than 30 days |
+| `False` | `RunOut` | the decision loses something known and [ran out](hosts.md#when-a-decision-holds), after 30 days as a rule |
 | `Unknown` | `NotLooked` | meshi has not read the disks |
 
 An acquisition that looked at the disks and ends well, taking the host
@@ -731,7 +808,10 @@ the UI says `decide about its disks` beside it when nobody decided.
 
 A server whose data is kept is never for a cluster, which would erase
 it, nor for anybody else: such a decision frees nobody, and the host is
-`Pending` until it is taken back, with the gate or without it. The new
+`Pending` until it is taken back, with the gate or without it. Only where the
+account has its servers wait in the rescue system it is `Available`, for the
+install that somebody decided on, while [that can start
+there](hosts.md#keep-on-waiting). The new
 system takes the old one's place, and the volumes stay
 ([keeping the data](hosts.md#keeping-the-data)). The install uses the
 decision up and leaves the gate, so the host stays `Pending` after its
@@ -826,10 +906,34 @@ both: at every sync the account's value replaces the host's.
   collector when you delete the account. Neither does it archive or
   restore one: only people do.
 - **Switch power.** A sync only reads the power state. Power changes
-  only on an operation request that someone made: a power action, or an
+  only on an operation request that someone made, or as meshi [moves a server
+  back](#moves-back-after-a-restart) that waited in the rescue system: a power
+  action, or an
   `acquire-rescue` or `install`, each of which restarts the server
-  twice. An `install` that keeps the server's data shuts it down first,
-  and resets no system that runs and did not take the shutdown.
+  twice (once where an `acquire-rescue` is to leave it in the rescue
+  system, and once where an `install` finds it waiting there). An
+  `install` that keeps the server's data shuts it down first, and resets
+  no system that runs and did not take the shutdown.
+- **Cut off a system that did not shut down.** An `acquire-rescue` asks the
+  system that the server runs to shut down, with the ISP's power button, and
+  waits until the ISP says that the server is off. One that is still on after
+  15 minutes runs on, and the operation fails. meshi resets it only where the
+  person who asked allowed that for this operation (`hard`), or where a
+  person decided that everything on its disks may go, and never sooner than 5
+  minutes after it asked. So it is with a server that answers nothing after its
+  start into the rescue system, as its own system may have started there instead,
+  also where the rescue system had let meshi in before
+  ([hosts](hosts.md#a-server-that-answers-nothing)); and with one that was left in
+  the rescue system and of which nobody knows which system it runs. A server
+  whose power the ISP does not tell is refused without one of the two.
+  Two kinds of server have nothing to shut down, and are reset at once: one that
+  runs a rescue system, and one that answers nothing, whose disks were empty at
+  the last look, and on which meshi began no install since
+  ([hosts](hosts.md#the-old-system-shuts-down-first)). If somebody installed a
+  system there by hand since, shut that down first. An `install` that erases the
+  disks shuts nothing down: a person decided about them. It resets the server at
+  once, unless it [starts in the rescue
+  system](hosts.md#an-install-on-a-server-that-waits) that the server waits in.
 - **Leave a server alone, or release it.** Only people do, on an
   operation request or with kubectl. An `install` that a person asked
   for holds its host, and only a person releases it. meshi neither
@@ -859,7 +963,8 @@ both: at every sync the account's value replaces the host's.
   and mounts nothing. Neither ever accepts an SSH host key that
   differs from the one it recorded first, nor sends a password to a host
   key it did not record, unless the account's `passwordToNewHostKey`
-  allows the first one. A recorded key is only as trustworthy as the
+  allows it where none is recorded; of a system that runs from memory, as
+  a rescue system does, none is. A recorded key is only as trustworthy as the
   first login that recorded it, one with the account's key included, and
   meshi sends the password to the address and key in the host's status
   ([security](security.md#ssh-inspection)). The password of a server's
@@ -868,7 +973,13 @@ both: at every sync the account's value replaces the host's.
   interrupts what runs on the server, and writes nothing on its disks
   either. To see what is on them it starts arrays and volumes read-only
   and mounts file systems read-only there, and takes all of it back.
-  It does so only in a rescue system that this very operation started.
+  It does so only in a rescue system that this very operation started, or
+  that an earlier one left the server in because somebody asked for that.
+  In such a system, before the server stays there, meshi turns password
+  logins off. That changes the rescue system in the server's memory, and
+  no disk; meshi asks it first what it runs from. An `install` that keeps the
+  data has such a system refuse whatever would write to the server's disks,
+  right before it leaves it: a setting in its memory too.
   An `install` writes a new system to a server only on a person's
   request, and on that request only to the disks that a decision names.
   A server with anything on its disks is refused without one. Right
@@ -883,21 +994,38 @@ both: at every sync the account's value replaces the host's.
   not there, so that you can choose it for a new server. It is on for
   accounts added in the UI or through the API with a key, and off for
   all others until you turn it on. Everything else meshi changes there
-  only on an operation request someone made: the power actions;
+  only on an operation request someone made, or as it [moves a server
+  back](#moves-back-after-a-restart): the power actions;
   `set-rdns`, which sets or removes the reverse DNS entry of one of the
   host's addresses; and `acquire-rescue` and `install`, which register
   the account's public key there if the ISP does not have it, arm the
-  rescue system, reset the server into it, disarm it, and reset the
-  server back, switch it off again or, after an install, start it from
-  its disks. The key stays at the ISP: meshi removes none
-  ([accounts](accounts.md#the-key-at-the-isp)). Renaming and cancelling
-  it does not do.
-- **Boot a server into a rescue system.** It does so only for an
-  `acquire-rescue` or an `install` that someone asked for, on that host.
-  No setting of an account has it do so by itself. An `acquire-rescue`
+  rescue system, have the server shut down, start or reset it into the rescue
+  system, disarm that, and reset the server back (an `install` on a server
+  that waits in the rescue system needs none of that, and [starts from
+  there](hosts.md#an-install-on-a-server-that-waits)), switch it off
+  again, leave it in the rescue system where the person asked for that or,
+  after an install, start it from its disks. The key stays at the ISP:
+  meshi removes none ([accounts](accounts.md#the-key-at-the-isp)).
+  Renaming and cancelling it does not do.
+- <a id="moves-back-after-a-restart"></a>**Boot a server into a rescue
+  system**, with one exception. It does so for an `acquire-rescue` or an `install`
+  that someone asked for, on that host. The exception is a server that somebody had
+  moved there, in an account that wants [its servers
+  there](#available-only-in-the-rescue-system)
+  (`acquisition.rescue.required`): when it restarts and its old system runs again,
+  meshi has that shut down and moves the server back, [at most 3 times in 24
+  hours](hosts.md#when-a-server-that-waits-restarts). It touches no other system than
+  the one that was shut down for the rescue system, and none of a server that somebody
+  took since: held, claimed, archived, in maintenance, with its data to be kept, or
+  with anything asked for on it. A new account from the UI has this setting unless you
+  take it away, and one from the API unless it says otherwise; every other account only
+  once a person sets it.
+  meshi moves no server there that nobody moved there before. An `acquire-rescue`
   leaves a rescue system alone that somebody else armed, and fails; an
   `install` disarms it and arms the ISP's rescue system again with the
-  account's key.
+  account's key. An `install` that finds in the place of the rescue system
+  where a server waited a system that nobody knows restarts nothing, and
+  ends.
 - **Make or replace an SSH key.** meshi makes a key for an account only
   when someone turns SSH on for it through the API or the UI without a
   key of their own, and a new key only when someone asks for one. It
@@ -934,7 +1062,9 @@ both: at every sync the account's value replaces the host's.
   acquisition was turned on. It logs in and only reads the
   hardware, the health of the disks and what is on them, and it makes
   the host `Available` or keeps it `Pending`
-  ([acquisition](#acquisition)).
+  ([acquisition](#acquisition)). Where the account has its servers wait in
+  the rescue system, the host stays `Pending` until a person moves the
+  server there.
 - **Look at the disks, with both of these.** What they read of the disks
   is: their models and serial numbers, the partitions, volumes and file
   systems, their labels, sizes and mount points, what is encrypted, when
@@ -944,6 +1074,29 @@ both: at every sync the account's value replaces the host's.
   recognised, they read samples, to see whether they hold zeros. They
   never report the names or contents of files, users or passwords
   ([security](security.md#what-is-on-the-disks)).
+- **Look whether a server still waits in the rescue system.** Somebody may
+  have asked that a server stay there. Every 10 minutes, and as it
+  starts, meshi logs in to each of these servers with the account's key,
+  and only to the host key of the rescue system that it left the server
+  in. It runs nothing there and asks the ISP nothing. What it finds is in
+  the host's `status.waiting`, and a change is in its history. A server
+  that left the rescue system is not looked at again
+  ([hosts](hosts.md#what-the-host-says)). Where the account has its
+  servers wait there, the host's phase follows what it finds. The look
+  itself does nothing to the server.
+- **Move a server back that waited and restarted.** Only where the account
+  has its servers wait in the rescue system. When the look finds that such a
+  server restarted and runs its old system again, meshi asks for the way back
+  by itself: it has that system shut down, and starts the server into the
+  rescue system again, at most 3 times in 24 hours. It leaves a server alone
+  that somebody may use again, or whose data is to be kept
+  ([hosts](hosts.md#when-a-server-that-waits-restarts)). It is the only
+  restart that nobody asks for.
+- **Start the moves that people asked for, one after another.** Not every
+  `acquire-rescue` starts at once: at most three of an account run at a
+  time, and on Hetzner Robot only as many an hour as the ISP's limit of
+  requests leaves room for. The others wait for their turn, in the order
+  they were asked for ([hosts](hosts.md#one-move-after-another)).
 - **Read ump's storage.** When someone lists the published OS profiles
   or looks at one, and when meshi checks a profile of your own, it reads
   the list, the named entries and the profile from ump's storage, over
@@ -956,19 +1109,27 @@ both: at every sync the account's value replaces the host's.
   exist; without any, it reads nothing until someone looks
   ([OS profiles](profiles.md#the-storage)).
 - **Clean up after an operation of several steps.** When an operation of
-  several steps that someone asked for fails, runs out of time, is
-  cancelled, or its host is archived, meshi runs that action's cleanup
+  several steps fails, runs out of time, is cancelled, or its host is
+  archived, meshi runs that action's cleanup
   without a new request, and only for the steps that started: it undoes
   what they left behind. `acquire-rescue` and `install` are such
   actions. Their cleanup disarms the rescue system where the operation
-  armed it, and where the operation reset the server, resets it back to
-  its disks, or switches it off again when it was off. A server that
+  armed it, and where the operation restarted the server, resets it back to
+  its disks, or switches it off again when it was off. A server that an
+  `acquire-rescue` asked to shut down, and that did not, meshi watches until 30
+  minutes after that, and starts it again if the ISP says that it went off.
+  While the ISP refuses to start a server that meshi had shut down, meshi asks
+  again at least every 5 minutes, for up to 6 hours, and for 30 minutes at least
+  once it is back after a stop; every other cleanup has 30 minutes. A server that
   started its own system in place of the rescue system is left as it
   runs, also when it was off before, and so is one that answers with a
   system meshi does not know and cannot log in to, or refuses its
-  connections. Where the data is to stay and the server may run the
-  system on its disks, it is only asked to shut down, and left on where
-  it does not. A server that an install shut down and did not reset is
+  connections. A server that was in the rescue system before the
+  operation, or may have been, as nobody knows, is never started from its
+  disks: it stays in the system that it runs, or off. Where the data is to
+  stay and the server may run the system on its disks, it is only asked to
+  shut down, and left on where it does not. A server that an install shut
+  down and did not reset is
   started again once it is down; one that still runs, that runs a system
   meshi does not know, or of which nobody can say, is left as it is, and
   the message says so. An install's cleanup also takes its hold away, or
@@ -983,14 +1144,16 @@ both: at every sync the account's value replaces the host's.
 - **Check the decision about the disks.** meshi checks every look, its
   own included, against the decision about the server's disks, and a
   decision that loses something known runs out 30 days after it was
-  made; a decision to keep the data whose install failed while it wrote
-  holds until that is finished. A host with the gate is `Pending` again
-  when a look finds what its decision does not cover, or something on
-  disks that looked empty, and when its decision runs out; a freed host
-  is then no longer free
+  made, or [later where the server waited in the rescue
+  system](hosts.md#when-a-decision-holds); a decision to keep the data
+  whose install failed while it wrote holds until that is finished. A
+  host with the gate is `Pending` again when a look finds what its
+  decision does not cover, or something on disks that looked empty, and
+  when its decision runs out; a freed host is then no longer free
   ([what happens to the disks](#what-happens-to-the-disks)). A host
-  whose data a person decided to keep stays `Pending` through that. Nothing on
-  the server changes. After an install that went through, meshi takes
+  whose data a person decided to keep stays `Pending` through that, unless its
+  account has it wait in the rescue system and the install can start there. Nothing
+  on the server changes. After an install that went through, meshi takes
   away the decision it used.
 - **Remove a server's own login that is of no use any more.** After an
   install that took the server's old system away, and when somebody
@@ -999,14 +1162,18 @@ both: at every sync the account's value replaces the host's.
   made yourself stays ([when meshi removes the
   login](hosts.md#when-meshi-removes-the-login)).
 
-The three requests it makes by itself, with the look at the disks that
-belongs to two of them, and its reading of ump's storage, change
-nothing. Registering the key adds one public key at the ISP and changes
-no server. The cleanup changes a server only after an operation that
-someone asked for, and only to undo what that operation started.
+The requests for a refresh, an inspection and an acquisition that it makes
+by itself, with the look at the disks that belongs to two of them, its looks
+at the servers that wait in the rescue system, and its reading of ump's
+storage, change nothing. Registering the key adds one public key at the ISP
+and changes no server. The move back restarts a server, writes nothing to its
+disks, and runs only in an account that wants its servers in the rescue
+system. The cleanup changes a server only after an operation that
+someone asked for, or after such a move back, and only to undo what that
+operation started.
 
 An install changes a server only when a person asks for it. Step 2 is
-to change servers by itself: boot a host into a rescue system, write a
+to do that by itself, too: boot a host into a rescue system, write a
 new operating system over its disks and restart it. It is planned to do
 that only to a host that a `MeshiMachine` of one of your clusters has
 claimed, and a host that is held or in maintenance is never claimed. Nothing of this is to run while the cluster is paused, and a
@@ -1038,7 +1205,9 @@ What this means for the inventory today:
 - `Maintenance` keeps a host out of provisioning; `Pending`, `Missing`
   and `Claimed` hosts are not claimed either. With acquisition on, a
   host is `Available` only once meshi looked at the server, or somebody
-  accepted it.
+  accepted it. Only in an account that has its servers [wait in the rescue
+  system](#available-only-in-the-rescue-system) does it also say that the
+  server is ready for an install.
 - A claim is to need more than `Available`: condition `DisksFree`
   `True`, that is, disks that look empty or that a person said may be
   erased by others ([what happens to the

@@ -103,9 +103,13 @@ func (l *logBuffer) String() string {
 // tokenSource is a token.Source in memory.
 type tokenSource struct {
 	tokens map[authz.Role]string
+	away   atomic.Bool // it cannot be read
 }
 
 func (s *tokenSource) Read(_ context.Context, role authz.Role, known string) ([]byte, string, error) {
+	if s.away.Load() {
+		return nil, "", token.ErrUnavailable
+	}
 	v, ok := s.tokens[role]
 	if !ok {
 		return nil, "", fs.ErrNotExist
@@ -117,6 +121,7 @@ func (s *tokenSource) Read(_ context.Context, role authz.Role, known string) ([]
 }
 
 func (s *tokenSource) Where(role authz.Role) string { return "memory/" + string(role) }
+func (s *tokenSource) What() string                 { return "token" }
 
 // configSource is an apiserver.ConfigSource that hands out one
 // configuration.
@@ -159,6 +164,8 @@ type options struct {
 	// noRing starts without a keyring, as a replica whose secret store
 	// does not answer.
 	noRing bool
+	// noTokens starts with shared tokens that cannot be read.
+	noTokens bool
 	// racingWriter writes every new MeshiUser once right after it is
 	// made, as the access summary does: the creator's copy is stale.
 	racingWriter bool
@@ -176,6 +183,7 @@ type harness struct {
 	ring     *keyring.Keyring
 	sessions *session.Store
 	throttle *token.Throttle
+	source   *tokenSource
 	tokens   *token.Authenticator
 	authz    *authz.BindingAuthorizer
 	local    *local.Service
@@ -345,10 +353,9 @@ func newHarness(t *testing.T, o options) *harness {
 			t.Fatal(err)
 		}
 	}
-	tokenStore := token.NewStore(token.Options{
-		Source: &tokenSource{tokens: map[authz.Role]string{authz.RoleAdmin: adminToken, authz.RoleViewer: viewerToken}},
-		Now:    h.clock.Now, Log: h.logs.logger(), Recorder: h.rec,
-	})
+	h.source = &tokenSource{tokens: map[authz.Role]string{authz.RoleAdmin: adminToken, authz.RoleViewer: viewerToken}}
+	h.source.away.Store(o.noTokens)
+	tokenStore := token.NewStore(token.Options{Source: h.source, Now: h.clock.Now, Log: h.logs.logger(), Recorder: h.rec})
 	h.throttle = token.NewThrottle(token.ThrottleOptions{Limit: 30, Now: h.clock.Now, Recorder: h.rec, Log: h.logs.logger()})
 	h.tokens = token.NewAuthenticator(token.AuthenticatorOptions{
 		Store: tokenStore, Throttle: h.throttle, Origin: apiserver.RequestOrigin, Recorder: h.rec, Log: h.logs.logger(), Now: h.clock.Now,

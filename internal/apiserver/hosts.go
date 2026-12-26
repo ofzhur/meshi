@@ -177,6 +177,7 @@ type hostFilter struct {
 	powers    []string
 	acquired  []string
 	disks     []string
+	rescue    []string
 	q         string
 }
 
@@ -187,6 +188,23 @@ func commaList(v string) []string {
 		if part = strings.TrimSpace(part); part != "" {
 			out = append(out, part)
 		}
+	}
+	return out
+}
+
+// rescueMoveFailed is the filter rescue of the hosts whose last move to the
+// rescue system did not go through (Host.MoveFailed), beside the states of
+// v1alpha1.InRescueStates.
+const rescueMoveFailed = "MoveFailed"
+
+// rescueWords are the values of the filter rescue that a host has.
+func rescueWords(h *Host) []string {
+	var out []string
+	if h.Rescue != nil {
+		out = append(out, h.Rescue.State)
+	}
+	if h.MoveFailed != "" {
+		out = append(out, rescueMoveFailed)
 	}
 	return out
 }
@@ -217,6 +235,9 @@ func (f *hostFilter) match(h *Host) bool {
 		return false
 	}
 	if len(f.disks) > 0 && !slices.ContainsFunc(disksWords(h), func(w string) bool { return slices.Contains(f.disks, w) }) {
+		return false
+	}
+	if len(f.rescue) > 0 && !slices.ContainsFunc(rescueWords(h), func(w string) bool { return slices.Contains(f.rescue, w) }) {
 		return false
 	}
 	if f.q != "" {
@@ -274,6 +295,7 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) error {
 		powers:    commaList(q.Get("power")),
 		acquired:  commaList(q.Get("acquisition")),
 		disks:     commaList(q.Get("disks")),
+		rescue:    commaList(q.Get("rescue")),
 		q:         strings.ToLower(strings.TrimSpace(q.Get("q"))),
 	}
 	var list v1alpha1.MeshiHostList
@@ -289,6 +311,13 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) error {
 	}
 	sort.Slice(out.Items, func(i, j int) bool { return compareHosts(&out.Items[i], &out.Items[j]) < 0 })
 	out.Total = len(out.Items)
+	answers := make([]*Host, 0, len(out.Items))
+	for i := range out.Items {
+		answers = append(answers, &out.Items[i])
+	}
+	if err := s.places(r.Context(), answers...); err != nil {
+		return err
+	}
 	writeJSON(w, http.StatusOK, out)
 	return nil
 }
@@ -304,7 +333,11 @@ func (s *Server) hostDetail(ctx context.Context, h *v1alpha1.MeshiHost) (HostDet
 	case err != nil:
 		return HostDetail{}, fmt.Errorf("reading %s of %s: %w", accountRef(h.Namespace, h.Spec.AccountRef.Name), hostRef(h.Namespace, h.Name), err)
 	}
-	return NewHostDetail(h, &acct), nil
+	out := NewHostDetail(h, &acct)
+	if err := s.places(ctx, &out.Host); err != nil {
+		return HostDetail{}, err
+	}
+	return out, nil
 }
 
 func (s *Server) handleGetHost(w http.ResponseWriter, r *http.Request) error {
@@ -652,7 +685,13 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 	if info, _ := lookupAction(in.Action); info.HostOnly {
 		return s.checkHostOnlyAction(h, in.Action)
 	}
-	if v, ok := openRequest(h); ok {
+	if v, ok := openRequest(h); ok && !takesReturnsPlace(h, in.Action) {
+		switch {
+		case v1alpha1.ReturnAsked(h):
+			return errConflict("%s restarted while it waited in the rescue system, and meshi moves it back there: cancel that, or wait for it (%s)", hostRef(h.Namespace, h.Name), requestName(v))
+		case v1alpha1.WaitsForMove(h):
+			return errConflict("%s has %s that waits for its turn and has not started: withdraw it, then ask again", hostRef(h.Namespace, h.Name), requestName(v))
+		}
 		return errConflict("%s has %s that is not done yet; wait for it", hostRef(h.Namespace, h.Name), requestName(v))
 	}
 	if v1alpha1.StepsActive(h) {
@@ -823,6 +862,13 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// takesReturnsPlace says whether an action takes the place of the move back that
+// meshi asked for by itself, and that has not started: whoever asks for something
+// that decides what the server runs does not have to cancel that first.
+func takesReturnsPlace(h *v1alpha1.MeshiHost, action string) bool {
+	return v1alpha1.ReturnAsked(h) && (action == v1alpha1.ActionAcquireRescue || action == v1alpha1.ActionInstall || v1alpha1.IsPowerAction(action))
+}
+
 // cleaningUp refuses what must wait while an operation of several steps
 // cleans up after a cancel: its request is gone, and the host takes no
 // other until the cleanup ended.
@@ -836,10 +882,15 @@ func cleaningUp(h *v1alpha1.MeshiHost) error {
 // several steps stops after the step under way and runs its cleanup. It
 // needs the action's own permission, as asking for it did. An operation
 // of one step that runs runs to its end, and a cleanup cannot be
-// cancelled.
+// cancelled. With the query waiting=true only a request that waits goes: whoever
+// withdraws many of them stops none that began meanwhile.
 func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) error {
 	ns, name, id := r.PathValue("namespace"), r.PathValue("name"), r.PathValue("id")
 	setAuditDetails(w, map[string]string{"id": id})
+	waiting := r.URL.Query().Get("waiting")
+	if waiting != "" && waiting != "true" {
+		return errInvalid("waiting: %q is not true: leave it out to cancel an operation that runs as well", waiting)
+	}
 	h, err := s.getHost(r.Context(), ns, name)
 	if err != nil {
 		return err
@@ -851,6 +902,9 @@ func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) e
 		op, err := s.cancellable(r, w, h, id)
 		if err != nil {
 			return nil, err
+		}
+		if waiting != "" && op.State != string(v1alpha1.OperationPending) {
+			return nil, errConflict("%s: %s has begun, and goes on", hostRef(h.Namespace, h.Name), op.Action)
 		}
 		answer = op
 		// The value is tested too, as the host controller's removal

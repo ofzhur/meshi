@@ -61,6 +61,13 @@ func TestUIFiles(t *testing.T) {
 		{"POST", "/", 405, "", "no-store", ""},
 		{"GET", "/healthz", 200, "ok", "no-store", "text/plain"},
 		{"GET", "/readyz", 200, "ok", "no-store", "text/plain"},
+		// The probe port has more under these. Here a monitor that asks for
+		// it must not get the page, with its 200.
+		{"GET", "/readyz/", 404, "", "no-store", ""},
+		{"GET", "/readyz/database", 404, "", "no-store", ""},
+		{"HEAD", "/healthz/ping", 404, "", "no-store", ""},
+		{"GET", "/readyzz", 200, "meshi ui", "no-cache", "text/html"},
+		{"POST", "/readyz", 405, "", "no-store", ""},
 		{"GET", "/api/v1/openapi.yaml", 200, "openapi: 3.1.0", "no-store", "application/yaml"},
 		{"GET", "/api/v1/nothing/here", 404, `"code":"not_found"`, "no-store", "application/json"},
 		{"GET", "/api", http.StatusTemporaryRedirect, "", "no-store", ""},

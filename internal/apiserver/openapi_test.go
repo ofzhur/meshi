@@ -284,7 +284,7 @@ func permissionNames() []string {
 
 func TestOpenAPISchemas(t *testing.T) {
 	doc, raw := loadOpenAPI(t)
-	for _, name := range []string{"Host", "HostDetail", "Hardware", "Disk", "HostDMI", "HostBMC", "Account", "AccountSSH", "KeyAtISP", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HostHold", "HostLogin", "HostLoginInput", "HostKeyRequest", "HostKeyAnswer", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "AcceptParams", "InstallParams", "HoldParams", "HostInstall", "HostAcquisition", "AcquisitionRecord", "AccountAcquisition", "AcquisitionInput", "PTRRecord", "OSProfile", "OSProfileValid", "OSProfileList", "OSProfileCreate", "OSProfilePatch", "OSProfileCatalogue", "PublishedProfile", "PublishedProfileFile", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
+	for _, name := range []string{"Host", "HostDetail", "Hardware", "Disk", "HostDMI", "HostBMC", "Account", "AccountSSH", "KeyAtISP", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HostHold", "HostLogin", "HostLoginInput", "HostKeyRequest", "HostKeyAnswer", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "AcceptParams", "InstallParams", "HoldParams", "AcquireRescueParams", "HostRescue", "HostInstall", "HostAcquisition", "AcquisitionRecord", "AccountAcquisition", "AcquisitionInput", "PTRRecord", "OSProfile", "OSProfileValid", "OSProfileList", "OSProfileCreate", "OSProfilePatch", "OSProfileCatalogue", "PublishedProfile", "PublishedProfileFile", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
 		if doc.Components.Schemas[name] == nil {
 			t.Errorf("schema %s is missing", name)
 		}
@@ -377,18 +377,20 @@ func TestOpenAPISchemas(t *testing.T) {
 	if props, got := schemaProperties(t, raw, "AccountSSH"), jsonFields(t, AccountSSH{}); !slices.Equal(sorted(props), sorted(got)) {
 		t.Errorf("schema AccountSSH names %v, the API sends %v", props, got)
 	}
-	// So are a host's hold, login and installs, and a host's and an
-	// account's acquisition.
+	// So are a host's hold, login, installs and wait in the rescue system, and
+	// a host's and an account's acquisition.
 	for name, v := range map[string]any{
 		"HostLogin":           HostLogin{},
 		"HostKeyAnswer":       HostKeyAnswer{},
 		"HostHold":            HostHold{},
+		"HostRescue":          HostRescue{},
 		"HostInstall":         HostInstall{},
 		"HostAcquisition":     HostAcquisition{},
 		"AcquisitionRecord":   AcquisitionRecord{},
 		"AcquisitionCheck":    AcquisitionCheck{},
 		"AcquisitionOverride": AcquisitionOverride{},
 		"AccountAcquisition":  AccountAcquisition{},
+		"AccountRescue":       AccountRescue{},
 		"KeyAtISP":            KeyAtISP{},
 	} {
 		if props, got := schemaProperties(t, raw, name), jsonFields(t, v); !slices.Equal(sorted(props), sorted(got)) {
@@ -474,6 +476,8 @@ func TestOpenAPISchemas(t *testing.T) {
 		"HostKeyRequest":  hostKeyRequest{},
 
 		"AcquisitionInput": acquisitionInput{},
+		"RescueInput":      rescueInput{},
+		"NewSSHKey":        newKeyRequest{},
 	} {
 		props := schemaProperties(t, raw, name)
 		got := jsonFields(t, v)

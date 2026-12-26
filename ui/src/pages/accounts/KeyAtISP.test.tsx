@@ -8,7 +8,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { qk } from '../../api/keys';
 import type { Account, AccountInspection, SSHKeyAtISP } from '../../api/types';
-import { FAKE_KEYS, fakeKeyAtISP, fakeKeyName, fakeSSH } from '../../test/fixtures';
+import { acquisitionSetting, FAKE_KEYS, fakeKeyAtISP, fakeKeyName, fakeSSH } from '../../test/fixtures';
 import { createMockState, mutations, syncKeyAtISP, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 
@@ -105,6 +105,14 @@ describe("the account's key at the ISP, on the card", () => {
     expect(block).toHaveTextContent('Choose it when you order a server');
     expect(within(block).getByText(message)).toBeInTheDocument();
     expect(within(block).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('promises no Available host to an account that requires the rescue system', async () => {
+    const acquisition = acquisitionSetting({ enabled: true, enabledSince: '2026-12-10T10:00:00Z' }, { required: true });
+    await openAccounts({ state: withKey({ account: { acquisition } }) });
+    expect(atISP(card('robot-main'))).toHaveTextContent(
+      'Choose it when you order a server: meshi then logs in and acquires it by itself. The host is Pending after that until someone makes the server ready in the rescue system.',
+    );
   });
 
   it('says why the ISP does not have the key', async () => {

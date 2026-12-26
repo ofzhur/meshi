@@ -305,7 +305,8 @@ func TestNotMine(t *testing.T) {
 }
 
 // TestInOtherHands: root opens no database that another user can put
-// something else in the place of, and uses no such token.
+// something else in the place of, uses no such token, and makes no such key
+// file.
 // packaging/test/files.sh has the cases that matter, with files of root's
 // and links to them.
 func TestInOtherHands(t *testing.T) {
@@ -334,6 +335,15 @@ func TestInOtherHands(t *testing.T) {
 	}
 	if err := s.safeForRoot(check, nil); err != nil {
 		t.Errorf("a command that uses no token: %v", err)
+	}
+	// And so can the key file, which matters to who makes one only.
+	s = &Site{Database: roots, Files: Files{KeyFile: filepath.Join(dir, "meshi.db.key")}}
+	err = s.safeForRoot(find("database forget-key"), nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "root does not make the key file "+s.Files.KeyFile+": /") || !strings.Contains(err.Error(), mine) {
+		t.Errorf("a key file in a directory of this user's: %v", err)
+	}
+	if err := s.safeForRoot(check, nil); err != nil {
+		t.Errorf("a command that makes no key file: %v", err)
 	}
 }
 
@@ -505,6 +515,37 @@ func TestSocketLimits(t *testing.T) {
 	begin = time.Now()
 	if stop(); time.Since(begin) > transferTime/2 {
 		t.Errorf("the stop took %v", time.Since(begin))
+	}
+}
+
+// TestSocketStopping: a connection that is taken as meshi stops, and says
+// nothing, does not hold up the end either.
+func TestSocketStopping(t *testing.T) {
+	database := filepath.Join(shortDir(t), "meshi.db")
+	l, err := listen(database)
+	if err != nil {
+		t.Skip("there is no socket: ", err)
+	}
+	defer func() { _ = l.Close() }()
+	s := &Server{Log: logr.Discard(), Env: &Env{Database: database}, allowed: []int{os.Geteuid()}}
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	for i := range 5000 {
+		silent, err := net.Dial("unix", database+socketSuffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := l.AcceptUnix()
+		if err != nil {
+			t.Fatal(err)
+		}
+		begin := time.Now()
+		s.serve(stopped, c)
+		took := time.Since(begin)
+		_, _ = c.Close(), silent.Close()
+		if took > transferTime/2 {
+			t.Fatalf("connection %d took %v", i, took)
+		}
 	}
 }
 
