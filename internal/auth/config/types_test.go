@@ -31,6 +31,7 @@ sessions:
   absoluteTimeout: 8h
   maxPerUser: 5
   keyRotationInterval: 720h
+  codeValidFor: 15m
 users:
   inactiveAfter: 2160h
 throttle:

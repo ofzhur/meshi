@@ -114,6 +114,7 @@ type installation struct {
 	mu       sync.Mutex
 	replicas []*replica
 	secrets  []secretValue
+	codes    []secretValue // codes of an app: searched as numbers of their own
 	answers  []string
 	ispGot   []string // of recordRequests
 }
@@ -208,6 +209,16 @@ func (in *installation) secret(label string, values ...string) {
 			in.secrets = append(in.secrets, secretValue{label: label, value: v})
 		}
 	}
+}
+
+// oneTimeCode registers a code of an app, which must not leak either. Its six
+// digits are searched as a number of their own, or they would match a part of
+// a time or of a longer number by chance.
+func (in *installation) oneTimeCode(label, code string) string {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.codes = append(in.codes, secretValue{label: label, value: code})
+	return code
 }
 
 // sentinel is a new secret value that names itself: MESHI-LEAK, kind and
@@ -660,17 +671,24 @@ func (in *installation) checkLeaks() {
 	t := in.t
 	in.mu.Lock()
 	vals := append([]secretValue(nil), in.secrets...)
+	codes := append([]secretValue(nil), in.codes...)
 	in.mu.Unlock()
 	sources := in.leakSources()
 	size := 0
 	for _, text := range sources {
 		size += len(text)
 	}
-	t.Logf("the leak check searches %d texts (%d bytes) for %d secret values and MESHI-LEAK", len(sources), size, len(vals))
+	t.Logf("the leak check searches %d texts (%d bytes) for %d secret values, %d codes and MESHI-LEAK", len(sources), size, len(vals), len(codes))
 	for where, text := range sources {
 		for _, v := range vals {
 			if i := strings.Index(text, v.value); i >= 0 {
 				t.Errorf("the %s is in %s: %s", v.label, where, in.mask(excerpt(text, i)))
+			}
+		}
+		for _, c := range codes {
+			alone := regexp.MustCompile(`(^|[^0-9A-Za-z.])` + c.value + `($|[^0-9A-Za-z])`)
+			if at := alone.FindStringIndex(text); at != nil {
+				t.Errorf("the %s is in %s: %s", c.label, where, in.mask(strings.ReplaceAll(excerpt(text, at[0]), c.value, "<"+c.label+">")))
 			}
 		}
 		if i := strings.Index(text, "MESHI-LEAK"); i >= 0 {

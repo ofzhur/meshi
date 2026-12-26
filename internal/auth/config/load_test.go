@@ -156,6 +156,7 @@ func TestDefaults(t *testing.T) {
 		{"absoluteTimeout", d.Sessions.AbsoluteTimeout.Duration, DefaultAbsoluteTimeout},
 		{"maxPerUser", d.Sessions.MaxPerUser, int32(DefaultMaxPerUser)},
 		{"keyRotationInterval", d.Sessions.KeyRotationInterval.Duration, DefaultKeyRotationInterval},
+		{"codeValidFor", d.Sessions.CodeValidFor.Duration, DefaultCodeValidFor},
 		{"inactiveAfter", d.Users.InactiveAfter.Duration, DefaultInactiveAfter},
 		{"failuresPerAddress", d.Throttle.FailuresPerAddress, int32(DefaultFailuresPerAddress)},
 		{"mfa.required", *d.Local.MFA.Required, DefaultMFARequired},
@@ -430,6 +431,7 @@ func TestRefusals(t *testing.T) {
 		{"sessions.absoluteTimeout", "14m", "24h1s"},
 		{"sessions.maxPerUser", "0", "51"},
 		{"sessions.keyRotationInterval", "23h", "8761h"},
+		{"sessions.codeValidFor", "14m", "61m"},
 		{"users.inactiveAfter", "167h", "8761h"},
 		{"throttle.failuresPerAddress", "4", "1001"},
 		{"local.password.minLength", "7", "65"},
@@ -461,6 +463,7 @@ func TestRefusals(t *testing.T) {
 		{"sessions.absoluteTimeout", "15m", "24h"},
 		{"sessions.maxPerUser", "1", "50"},
 		{"sessions.keyRotationInterval", "24h", "8760h"},
+		{"sessions.codeValidFor", "15m", "1h"},
 		{"users.inactiveAfter", "168h", "8760h"},
 		{"throttle.failuresPerAddress", "5", "1000"},
 		{"local.password.minLength", "8", "64"},
@@ -747,6 +750,35 @@ func (l *logLines) count(substr string) int {
 		}
 	}
 	return n
+}
+
+// TestLongMaxAuthAge: whoever is to sign in again for a second factor may not be
+// asked by a provider with a long maxAuthAge, and meshi says so once.
+func TestLongMaxAuthAge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "auth.yaml")
+	entry := func(id, preset, maxAuthAge string) string {
+		return fmt.Sprintf("  - id: %s\n    %s\n    clientID: meshi\n    clientSecretRef: {name: s, key: k}\n%s", id, preset, maxAuthAge)
+	}
+	provider := func(id, maxAuthAge string) string {
+		return entry(id, `keycloak: {url: "https://sso.example.com/", realm: platform, restrictedByProvider: true}`, maxAuthAge)
+	}
+	doc := minimalFile + "sessions: {codeValidFor: 30m}\nidentityProviders:\n" +
+		provider("long", "    maxAuthAge: 12h\n") + provider("same", "    maxAuthAge: 30m\n") + provider("none", "") +
+		// Nobody of Google is asked: it tells of no second factor.
+		entry("google", googleOK, "    maxAuthAge: 12h\n")
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logs logLines
+	w := NewWatcher(path, WatcherOptions{Log: logs.logger(), Now: func() time.Time { return t0 }})
+	for range 2 {
+		if c := w.Reload(context.Background()); len(c.Providers) != 4 {
+			t.Fatalf("%d providers\n%s", len(c.Providers), strings.Join(logs.lines, "\n"))
+		}
+	}
+	if logs.count("WARNING: the maxAuthAge of an identity provider is longer") != 1 || logs.count(`"provider"="long" "maxAuthAge"="12h0m0s" "codeValidFor"="30m0s"`) != 1 {
+		t.Errorf("want one WARNING, of the provider long\n%s", strings.Join(logs.lines, "\n"))
+	}
 }
 
 func TestWatcher(t *testing.T) {

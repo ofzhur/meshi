@@ -1239,6 +1239,27 @@ export interface SignInStep {
    * and from an older meshi.
    */
   newAppTicket?: string;
+  /**
+   * With done after a sign-in in which a code of the app was part: the ticket
+   * of that code. Absent otherwise, and from an older meshi.
+   */
+  factor?: FactorTicket;
+}
+
+/** That the person proved their second factor a moment ago (auth/factor.ts). */
+export interface FactorTicket {
+  /** Goes with later requests in X-Meshi-Factor. */
+  ticket: string;
+  /** When it ends at the latest. */
+  validUntil: string;
+}
+
+/** POST /api/v1/session/factor: a code of the app; none right after a sign-in at a provider. */
+export interface FactorProof {
+  code?: string;
+  /** What for, for the audit log: a word, and a host as namespace/name. */
+  for?: string;
+  host?: string;
 }
 
 /** A code from the authenticator app, or a recovery code. */
@@ -1255,6 +1276,8 @@ export interface TotpEnrollment {
 export interface RecoveryCodes {
   /** Shown once. */
   recoveryCodes: string[];
+  /** With a new app: the ticket of its first code, as in SignInStep. */
+  factor?: FactorTicket;
 }
 
 export interface EnrollmentConfirmed extends SignInStep, RecoveryCodes {}

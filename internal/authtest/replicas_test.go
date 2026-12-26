@@ -308,7 +308,43 @@ func TestReplicas(t *testing.T) {
 	}
 	expect(t, admin.post(a, "/api/v1/users/lena/unlock", map[string]string{"reason": "the test unlocks lena"}), http.StatusNoContent)
 	admin.seen(b, "lena", "unlocked", func(u apiUser) bool { return u.LockedUntil == nil })
-	in.browser("lena unlocked").localSignIn(b, lena)
+	unlocked := in.browser("lena unlocked")
+	unlocked.localSignIn(b, lena)
+
+	t.Log("the ticket of a sign-in on b lets lena in on a; one code sent to a and b at once gives one ticket, and it holds on both")
+	admin.bind(a, "lena-user-admin", "user-admin", []string{"*"}, userSubject("lena"))
+	eventually(t, "lena's role on both replicas", 10*time.Second, func() error {
+		for _, r := range both {
+			if s := unlocked.session(r); !s.hasRole("user-admin") {
+				return fmt.Errorf("replica %s: %+v", r.name, s.Roles)
+			}
+		}
+		return nil
+	})
+	unlocked.createUser(a, "petra")
+	unlocked.setFactor("")
+	code, codeStep = lena.code()
+	together(
+		func() { ax = unlocked.post(a, "/api/v1/session/factor", map[string]string{"code": code}) },
+		func() { ay = unlocked.post(b, "/api/v1/session/factor", map[string]string{"code": code}) },
+	)
+	lena.taken(codeStep)
+	if ay.code == http.StatusOK {
+		ax, ay = ay, ax
+	}
+	expect(t, ax, http.StatusOK)
+	expectError(t, ay, http.StatusConflict, "code_used", "")
+	for i, r := range both {
+		unlocked.createUser(r, fmt.Sprintf("petra-%d", i))
+	}
+
+	t.Log("a ticket is of its session: another session of lena's cannot use it")
+	other := in.browser("lena, another session")
+	other.localSignIn(a, lena)
+	other.setFactor(unlocked.factorTicket())
+	for _, r := range both {
+		expectError(t, other.post(r, "/api/v1/users", map[string]string{"name": "petra-3"}), http.StatusForbidden, "second_factor_required", "code")
+	}
 
 	t.Log("the sixth session of evan ends the oldest, on both replicas")
 	viewer("evan")

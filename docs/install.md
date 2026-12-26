@@ -643,7 +643,27 @@ users](authentication.md#local-users):
   the app. So it is only where the setting was turned on after they signed in.
 - **Scripts** that call `POST /api/v1/users/{name}/mfa-reset` get `200` with a temporary
   password now, and `204` no more: the old password ends with the second factor.
-- **To go back to v0.1.0-rc.5**, there is nothing to do first: it takes the new role
+- **A user-admin with an app is asked for a code again** before they give a role, make,
+  enable or reactivate a user, reset somebody's password or app, or delete a disabled or
+  inactive person of an identity provider, when the last code is older than 15 minutes; one
+  of an identity provider with `maxAuthAge` signs in there again
+  ([asking again](authentication.md#asking-again-for-the-second-factor)). Who has no app,
+  and people of GitHub and Google, go on as they did. A page that was open during the
+  update has to be loaded again before it can ask. Where `maxAuthAge` is longer than 15
+  minutes, the provider may answer without asking; meshi's log says so (`WARNING: the
+  maxAuthAge of an identity provider is longer than sessions.codeValidFor`). Write `15m`.
+- **Scripts that sign in as a local user** and make one of these changes with the
+  session's cookie send the `ticket` of the sign-in's answer in `X-Meshi-Factor`, or get
+  `403 second_factor_required` ([API](api.md#a-second-factor-again)). Nothing changes for
+  scripts with a shared token.
+- **`auth.yaml` has a new setting**, `sessions.codeValidFor`, and the chart writes it. The
+  replicas of the older release refuse such a file (`auth.config.rejected` in the audit
+  log) and go on with the one they have until the upgrade has replaced them.
+- **To go back to v0.1.0-rc.5**, there is nothing to do first, unless you wrote
+  `sessions.codeValidFor` into an `auth.yaml` of your own: take it out, or that release
+  refuses the file and lets nobody sign in but with a shared token. `helm rollback` puts
+  the older file back by itself; the older image alone, with the newer chart's file, has the
+  same trouble. That release takes the new role
   bindings as those of everybody else. Only when somebody has taken a role away from the
   first administrator since, remove `local.bootstrap` from the settings before, as that
   release gives the user both roles as long as it is there. For the same reason only

@@ -138,7 +138,8 @@ func startIDPs(publicURL string) (idps []*fakeIDP, err error) {
 	}, group("corp", oidctest.EntraGroupAdmins), group("corp", oidctest.EntraGroupViewers)))
 
 	// Keycloak: full group paths, the iss parameter of RFC 9207, and
-	// logout at the provider.
+	// logout at the provider. With maxAuthAge a sign-in of alice, who shows a
+	// second factor there, counts as one in meshi for a while.
 	keycloak, err := oidcFake("keycloak", oidctest.Options{Preset: oidctest.Keycloak, ISSParameter: true})
 	if err != nil {
 		return idps, err
@@ -150,7 +151,8 @@ func startIDPs(publicURL string) (idps []*fakeIDP, err error) {
 			"realm":         oidctest.DefaultRealm,
 			"allowedGroups": []string{"/" + oidctest.GroupUsers},
 		},
-		"logout": "provider",
+		"logout":     "provider",
+		"maxAuthAge": "15m",
 	}, group("keycloak", "/"+oidctest.GroupAdmins), group("keycloak", "/"+oidctest.GroupViewers)))
 
 	// GitLab: nickname, and the groups in userinfo.

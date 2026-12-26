@@ -37,6 +37,20 @@ info:
     browser sends from a page of another origin (`Sec-Fetch-Site`
     `cross-site` or `same-site`) are refused with 403.
 
+    **A second factor from now.** What lets somebody in or gives them a right
+    wants a proof that the caller has their second factor now, and not only a
+    session: making or changing a role binding, making, enabling or
+    reactivating a user, resetting a password or a second factor, and deleting
+    a user of a provider who is disabled or inactive, as the provider may sign
+    them in anew then. The proof is the ticket of
+    `POST /api/v1/session/factor`, or of a sign-in with a code, in the header
+    `X-Meshi-Factor`; it counts for `sessions.codeValidFor` of auth.yaml.
+    Without it: 403 `second_factor_required`, with the way to one in `reason`.
+    Whoever cannot prove a second factor (no authenticator app,
+    GitHub, Google, a provider without `maxAuthAge`) is not asked. Whoever could
+    until their provider was taken out of auth.yaml is refused (403
+    `second_factor_unavailable`, `provider_gone`).
+
     **Permissions.** Each operation names in `x-meshi-permission` what it
     needs: a permission, `authenticated` (any principal) or `public`
     (nothing). The roles `viewer`, `operator` and `admin` hold permissions
@@ -53,8 +67,8 @@ info:
     holds `access.read` or `access.manage`.
 
     **Errors** have the shape `{"error": {"code", "message"}}`, with
-    `reason` on a 401 of an ended session, `permission` and `namespace` on
-    a 403, and `rules` on a 422 `password_policy`. Any request may also be
+    `reason` on a 401 of an ended session and a 403 about the second factor,
+    `permission` and `namespace` on other 403s, and `rules` on a 422 `password_policy`. Any request may also be
     answered 421 `misdirected_host` (a Host that is not one of
     `--allowed-hosts`, auth.yaml's `allowedHosts` or publicURL's host), and
     a request with failed credentials 429 `too_many_failures` with
@@ -2176,6 +2190,67 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/session/factor:
+    post:
+      operationId: proveFactor
+      tags: [session]
+      summary: Prove the second factor again.
+      description: |
+        Answers a ticket for `X-Meshi-Factor`. A local user with an
+        authenticator app sends a code of it; a recovery code does not count
+        (422). Whoever signed in at an identity provider that shows a second
+        factor and has `maxAuthAge` sends no code, in the first minute after the
+        sign-in; later they sign in again.
+
+        The ticket counts for `sessions.codeValidFor` from the code or the
+        sign-in, for this session and user only, and until the password or the
+        app changes. It goes on while the account is locked. meshi stores no
+        ticket: keep it in memory, and in no cookie, address or storage. A
+        ticket comes with the last answer of a sign-in with a code too
+        (`factor` of SignInStep), and with a new app (`factor` of
+        RecoveryCodes).
+
+        A wrong code counts towards the lock of the account, as at a sign-in; one
+        that was used already does not. After as many wrong codes in one session
+        as lock an account the session gets no ticket any more
+        (`too_many_codes`), also when somebody unlocked the account meanwhile:
+        sign in again. `for` and `host` go to the audit log.
+      x-meshi-permission: authenticated
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FactorProof"
+      responses:
+        "200":
+          description: The ticket.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FactorTicket"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/CodeRefused"
+        "403":
+          $ref: "#/components/responses/FactorUnavailable"
+        "409":
+          description: The code was used already (code `code_used`); the next one works. Or the credentials changed meanwhile (`conflict`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "429":
+          $ref: "#/components/responses/TooManyFailures"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
   /api/v1/session/password:
     post:
       operationId: changeOwnPassword
@@ -2458,6 +2533,8 @@ paths:
         - bearer: []
         - session: []
           csrf: []
+      parameters:
+        - $ref: "#/components/parameters/Factor"
       requestBody:
         required: true
         content:
@@ -2476,7 +2553,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/AccessForbidden"
+          $ref: "#/components/responses/AccessProof"
         "409":
           $ref: "#/components/responses/Conflict"
         "422":
@@ -2508,12 +2585,17 @@ paths:
       operationId: patchUser
       tags: [access]
       summary: Change a user's name for display, email, or whether it is disabled.
-      description: A disabled user's sessions end. Disabling or enabling needs a reason (422 invalid without one); it goes to the audit log.
+      description: |
+        A disabled user's sessions end. Disabling or enabling needs a reason
+        (422 invalid without one); it goes to the audit log. Only enabling
+        wants a second factor from now (`X-Meshi-Factor`).
       x-meshi-permission: access.manage
       security:
         - bearer: []
         - session: []
           csrf: []
+      parameters:
+        - $ref: "#/components/parameters/Factor"
       requestBody:
         required: true
         content:
@@ -2532,23 +2614,30 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/AccessForbidden"
+          $ref: "#/components/responses/AccessProof"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/AccessConflict"
         "422":
           $ref: "#/components/responses/Invalid"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
     delete:
       operationId: deleteUser
       tags: [access]
       summary: Delete a user; their sessions end and their credentials go.
+      description: |
+        Only for a user of a provider who is disabled or inactive this wants a
+        second factor from now (`X-Meshi-Factor`): their provider may sign them
+        in anew once the user is gone.
       x-meshi-permission: access.manage
       security:
         - bearer: []
         - session: []
           csrf: []
       parameters:
+        - $ref: "#/components/parameters/Factor"
         - name: reason
           in: query
           required: true
@@ -2563,13 +2652,15 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/AccessForbidden"
+          $ref: "#/components/responses/AccessProof"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/AccessConflict"
         "422":
           $ref: "#/components/responses/Invalid"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
   /api/v1/users/{name}/password-reset:
     parameters:
       - $ref: "#/components/parameters/ObjectName"
@@ -2586,6 +2677,8 @@ paths:
         - bearer: []
         - session: []
           csrf: []
+      parameters:
+        - $ref: "#/components/parameters/Factor"
       requestBody:
         required: true
         content:
@@ -2604,7 +2697,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/AccessForbidden"
+          $ref: "#/components/responses/AccessProof"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -2630,6 +2723,8 @@ paths:
         - bearer: []
         - session: []
           csrf: []
+      parameters:
+        - $ref: "#/components/parameters/Factor"
       requestBody:
         required: true
         content:
@@ -2648,7 +2743,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/AccessForbidden"
+          $ref: "#/components/responses/AccessProof"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -2700,6 +2795,8 @@ paths:
         - bearer: []
         - session: []
           csrf: []
+      parameters:
+        - $ref: "#/components/parameters/Factor"
       requestBody:
         required: true
         content:
@@ -2714,11 +2811,13 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/AccessForbidden"
+          $ref: "#/components/responses/AccessProof"
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
           $ref: "#/components/responses/Invalid"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
   /api/v1/users/{name}/sign-out:
     parameters:
       - $ref: "#/components/parameters/ObjectName"
@@ -2787,6 +2886,8 @@ paths:
         - bearer: []
         - session: []
           csrf: []
+      parameters:
+        - $ref: "#/components/parameters/Factor"
       requestBody:
         required: true
         content:
@@ -2805,11 +2906,13 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/AccessForbidden"
+          $ref: "#/components/responses/AccessProof"
         "409":
           $ref: "#/components/responses/AccessConflict"
         "422":
           $ref: "#/components/responses/BindingInvalid"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
   /api/v1/rolebindings/{name}:
     parameters:
       - $ref: "#/components/parameters/ObjectName"
@@ -2846,6 +2949,8 @@ paths:
         - bearer: []
         - session: []
           csrf: []
+      parameters:
+        - $ref: "#/components/parameters/Factor"
       requestBody:
         required: true
         content:
@@ -2864,13 +2969,15 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/AccessForbidden"
+          $ref: "#/components/responses/AccessProof"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/AccessConflict"
         "422":
           $ref: "#/components/responses/BindingInvalid"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
     delete:
       operationId: deleteRoleBinding
       tags: [access]
@@ -3000,6 +3107,15 @@ components:
         type: string
         enum: ["true", "false"]
         default: "false"
+    Factor:
+      name: X-Meshi-Factor
+      in: header
+      description: |
+        The ticket of a second factor from now (POST /api/v1/session/factor).
+        Without one that counts, whoever can get one is refused with 403
+        `second_factor_required`.
+      schema:
+        type: string
     ObjectName:
       name: name
       in: path
@@ -3081,6 +3197,48 @@ components:
         change would give a permission the caller lacks, with `permission`
         and `namespace`), `self_grant` (a binding that names the caller), or
         `forbidden` for a change of oneself (password and MFA resets).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    AccessProof:
+      description: |
+        As AccessForbidden, and `second_factor_required`: the request has no
+        `X-Meshi-Factor` that counts, and nothing was changed. The `reason` is
+        the way to a ticket: `code` (a code of the authenticator app) or
+        `sign_in` (a sign-in at the identity provider again). Or
+        `second_factor_unavailable` with `provider_gone`: the provider of this
+        session is not in auth.yaml any more.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: second_factor_required
+              reason: code
+              message: Nothing was changed. This needs a code from your authenticator app from the last 15 minutes. If the page does not ask for it, reload the page and try again.
+    FactorUnavailable:
+      description: |
+        This caller cannot prove a second factor now (code
+        `second_factor_unavailable`), with the `reason`: `sign_in` (the sign-in
+        at the identity provider is more than a minute ago: sign in again),
+        `shared_token`, `not_signed_in` (auth mode none), `no_app` (a local user
+        without an authenticator app), `provider` (GitHub and Google do not
+        tell), `no_max_auth_age` (the provider's `maxAuthAge` is not set),
+        `not_shown` (the provider showed no second factor at the sign-in),
+        `provider_gone` (it did, and is not in auth.yaml any more) or
+        `too_many_codes` (too many wrong codes in this session: sign in again).
+        Or an unsafe request without `X-Meshi-CSRF` (`csrf_header_missing`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    CodeRefused:
+      description: |
+        A wrong code, or any code while the account is locked (code
+        `invalid_credentials`); the session goes on. Every other code is as for
+        Unauthorized.
       content:
         application/json:
           schema:
@@ -3243,15 +3401,21 @@ components:
               type: string
               enum: [bad_request, unauthorized, invalid_token, invalid_session, session_ended,
                 page_value_required, invalid_credentials, user_disabled, user_inactive, forbidden,
-                escalation, self_grant, csrf_header_missing, not_found, method_not_allowed, misdirected_host,
+                escalation, self_grant, second_factor_required, second_factor_unavailable, code_used,
+                csrf_header_missing, not_found, method_not_allowed, misdirected_host,
                 conflict, last_user_admin, invalid, unknown_user, password_policy, too_many_failures, too_many_streams, internal, unavailable, auth_unavailable]
             message:
               type: string
             reason:
               type: string
-              description: Why a session ended (code session_ended).
+              description: |
+                Why a session ended (code session_ended); how to prove the second
+                factor (second_factor_required), or why it cannot be proved
+                (second_factor_unavailable).
               enum: [idle, absolute, signed_out, revoked, evicted, replaced, user_disabled, user_deleted,
-                credentials_changed, mfa_required, token_rotated, key_retired]
+                credentials_changed, mfa_required, token_rotated, key_retired,
+                code, sign_in, shared_token, not_signed_in, no_app, provider, no_max_auth_age, not_shown,
+                provider_gone, too_many_codes]
             permission:
               $ref: "#/components/schemas/Permission"
             namespace:
@@ -3606,6 +3770,37 @@ components:
             With `done` after a sign-in with a recovery code: lets this session
             set up a new authenticator app
             (/api/v1/session/mfa/totp/recovered).
+        factor:
+          description: With `done` after a sign-in in which a code of the authenticator app was part.
+          $ref: "#/components/schemas/FactorTicket"
+    FactorProof:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          description: The 6 digits of the authenticator app. None for whoever signed in at an identity provider.
+          example: "123456"
+        for:
+          type: string
+          pattern: "^[a-z][a-z0-9-]{0,39}$"
+          description: What the proof is for, for the audit log. It limits nothing.
+          example: new-user
+        host:
+          type: string
+          description: The host it is for, as namespace/name, for the audit log.
+          example: lab/web-1
+    FactorTicket:
+      type: object
+      required: [ticket, validUntil]
+      properties:
+        ticket:
+          type: string
+          description: For the header `X-Meshi-Factor`. A secret, to keep in memory only.
+        validUntil:
+          type: string
+          format: date-time
+          description: When it ends at the latest.
     NewApp:
       type: object
       required: [ticket]
@@ -3633,6 +3828,9 @@ components:
           description: Shown once.
           items:
             type: string
+        factor:
+          description: With the codes of a new authenticator app, whose first code is a proof of it.
+          $ref: "#/components/schemas/FactorTicket"
     OwnPasswordChange:
       type: object
       required: [currentPassword, newPassword]

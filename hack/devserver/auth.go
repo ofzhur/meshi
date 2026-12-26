@@ -62,6 +62,9 @@ const (
 	// maxSessionsPerUser is sessions.maxPerUser: high, so that repeated
 	// test sign-ins of one user do not end each other's sessions.
 	maxSessionsPerUser = 20
+	// codeValidFor is sessions.codeValidFor, the most there is: the code of a
+	// test sign-in counts for the whole run of the browser tests.
+	codeValidFor = "1h"
 	// failuresPerAddress is throttle.failuresPerAddress, the most there
 	// is: every test signs in from 127.0.0.1, and the lockout tests fail
 	// on purpose.
@@ -207,7 +210,7 @@ func authYAML(publicURL string, idps []*fakeIDP) ([]byte, error) {
 		"apiVersion": authconfig.APIVersion,
 		"kind":       authconfig.Kind,
 		"publicURL":  publicURL,
-		"sessions":   map[string]any{"maxPerUser": maxSessionsPerUser},
+		"sessions":   map[string]any{"maxPerUser": maxSessionsPerUser, "codeValidFor": codeValidFor},
 		"throttle":   map[string]any{"failuresPerAddress": failuresPerAddress},
 		"local": map[string]any{
 			"enabled":   true,

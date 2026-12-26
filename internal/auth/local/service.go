@@ -300,6 +300,7 @@ type Service struct {
 	hasher   atomic.Pointer[password.Hasher]
 	hasherMu sync.Mutex
 	perUser  *ratelimit.Bucket
+	codes    atomic.Pointer[sessionCodes]
 
 	unavailableMu sync.Mutex
 	unavailableAt time.Time
@@ -387,6 +388,9 @@ func (s *Service) apply(set Settings) error {
 			return fmt.Errorf("local: %w", err)
 		}
 		s.hasher.Store(nh)
+	}
+	if c := s.codes.Load(); c == nil || c.attempts != set.LockoutAttempts {
+		s.codes.Store(newSessionCodes(set.LockoutAttempts, s.now))
 	}
 	s.settings.Store(&set)
 	return nil

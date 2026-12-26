@@ -1650,6 +1650,13 @@ database](#the-first-sign-in-does-not-work):
 | `You signed in, but you have no role in meshi.` | No role binding names the person, their email or one of their groups. | Run a test sign-in as the person and grant a role ([test sign-in](authentication.md#test-sign-in)). |
 | The provider says the redirect URI is wrong | The callback URL registered at the provider is not meshi's. | Copy the **Callback URL** from **Administration → Identity providers**. |
 | `Sign-in failed. Check your user name, password and code.` | A wrong password, user name or code, a locked user, or a code from a phone with the wrong time. The answer never says which. | Look for the user's `auth.login.failure` events in the audit log; a user-admin can **Unlock…** or reset the user ([a locked-out administrator](authentication.md#a-locked-out-administrator)). |
+| meshi asks for a code though I just signed in | The page was loaded anew and no other tab of meshi was open, or the sign-in was with a recovery code, with a password alone, or more than 15 minutes ago. The page keeps the proof in its memory only. | Type the code that the app shows now ([asking again](authentication.md#asking-again-for-the-second-factor)). |
+| `This code was used already. Wait for the next one.` | Each code works once, also the one of the sign-in. | Wait until the app shows the next one, at most 30 seconds. |
+| `The code was not accepted.` though the app shows it | The clock of the phone or of meshi's machine is wrong by more than 30 seconds, it is the code of another entry in the app, or the account is locked after failed attempts. | Set the clock to automatic. A user-admin sees `Locked` in the list of users and can **Unlock…**; it ends by itself after 30 minutes. |
+| `meshi got 10 wrong codes in this session, and takes no code in it any more.` | So many wrong codes were typed in this session, by you or by somebody who has it too. Unlocking the account does not change that. | Sign out and in again: the code of the sign-in counts. If it was not you, end the others under **Your sessions**, and change the password. |
+| `The identity provider you signed in with is not in auth.yaml any more, …` | The provider was taken out of `auth.yaml`, or has another `id` now, while you were signed in. meshi can ask nobody for your second factor. | Sign out, and sign in in another way or at the provider under its new name. |
+| The first tab still waits after **Sign in again** | The new tab was opened in another browser or a private window, or the sign-in took place more than a minute before the page could ask, and `The other tab cannot go on` says why. | Use the button of the dialog again. |
+| meshi asks people of a provider for nothing | The provider has no `maxAuthAge`, or tells of no second factor. | Set `maxAuthAge: 15m`; look at the provider's MFA policy and at `amr` in a [test sign-in](authentication.md#test-sign-in). |
 | Nobody can manage access | The last user-admin left, was disabled, or lost their binding. | [Nobody can manage access](authentication.md#nobody-can-manage-access). Without Kubernetes, `meshi user enable` and `meshi user reset-password` let a user-admin in again who is disabled, inactive or locked out. |
 
 ### Changes are refused with 403
@@ -1675,6 +1682,16 @@ A change made with a session cookie, or in auth mode `none` with no
 credential at all, must carry `X-Meshi-CSRF: 1`. The UI sends it; a
 script behind an authenticating proxy must add it, and a script with a
 token sends `Authorization: Bearer` and needs nothing more.
+
+```json
+{"error": {"code": "second_factor_required", "reason": "code", "message": "Nothing was changed. This needs a code from your authenticator app from the last 15 minutes. If the page does not ask for it, reload the page and try again."}}
+```
+
+The change lets somebody in or gives a right, and meshi wants [a second
+factor](authentication.md#asking-again-for-the-second-factor) that is not
+old. The page of this meshi asks for it. One that was open during an update
+does not know the question yet: load it again. A script that uses the
+session of a local user sends `X-Meshi-Factor` ([API](api.md#a-second-factor-again)).
 
 ```json
 {"error": {"code": "forbidden", "message": "POST /api/v1/hosts/default/robot-main-2345678/actions from another site is refused"}}

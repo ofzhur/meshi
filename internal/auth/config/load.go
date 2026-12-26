@@ -159,6 +159,7 @@ var durationPaths = [][]string{
 	{"sessions", "idleTimeout"},
 	{"sessions", "absoluteTimeout"},
 	{"sessions", "keyRotationInterval"},
+	{"sessions", "codeValidFor"},
 	{"users", "inactiveAfter"},
 	{"local", "password", "maxAge"},
 	{"local", "password", "temporaryLifetime"},
@@ -254,6 +255,7 @@ func applyDefaults(f *AuthConfig, raw map[string]any) {
 	defaultDuration(&s.AbsoluteTimeout, DefaultAbsoluteTimeout, raw, "sessions", "absoluteTimeout")
 	defaultInt(&s.MaxPerUser, DefaultMaxPerUser, raw, "sessions", "maxPerUser")
 	defaultDuration(&s.KeyRotationInterval, DefaultKeyRotationInterval, raw, "sessions", "keyRotationInterval")
+	defaultDuration(&s.CodeValidFor, DefaultCodeValidFor, raw, "sessions", "codeValidFor")
 	defaultDuration(&f.Users.InactiveAfter, DefaultInactiveAfter, raw, "users", "inactiveAfter")
 	defaultInt(&f.Throttle.FailuresPerAddress, DefaultFailuresPerAddress, raw, "throttle", "failuresPerAddress")
 

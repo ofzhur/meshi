@@ -300,6 +300,18 @@ type ResetInput struct {
 	// the password.
 	ResetMFA bool
 	Origin   token.Origin
+	// Proof is asked last, before anything is written: its error ends the
+	// request. It says whether the caller proved again that they have their
+	// second factor. Nil asks nothing.
+	Proof func(ctx context.Context) error
+}
+
+// prove asks proof, if there is one.
+func prove(ctx context.Context, proof func(context.Context) error) error {
+	if proof == nil {
+		return nil
+	}
+	return proof(ctx)
 }
 
 // ResetPassword gives a local user a temporary password (20 characters,
@@ -324,6 +336,9 @@ func (s *Service) ResetPassword(ctx context.Context, in ResetInput) (*TemporaryP
 		return nil, err
 	}
 	if err := s.checkReset(in.Caller, u); err != nil {
+		return nil, err
+	}
+	if err := prove(ctx, in.Proof); err != nil {
 		return nil, err
 	}
 	return s.giveTemporary(ctx, set, u, temporaryGrant{mfa: in.ResetMFA, reason: reason, actor: audit.ActorOf(in.Caller), origin: in.Origin})
@@ -423,6 +438,8 @@ type NewUserInput struct {
 	DisplayName string
 	Email       string
 	Origin      token.Origin
+	// Proof is as that of ResetInput.
+	Proof func(ctx context.Context) error
 }
 
 // CreateUser makes a local user with a temporary password, which the
@@ -444,6 +461,9 @@ func (s *Service) CreateUser(ctx context.Context, in NewUserInput) (*TemporaryPa
 		return nil, errors.New("local: no role bindings are configured")
 	}
 	if err := s.bindings.Snapshot().CheckUserCreation(in.Caller, in.Name, s.now()); err != nil {
+		return nil, err
+	}
+	if err := prove(ctx, in.Proof); err != nil {
 		return nil, err
 	}
 	u := &authv1alpha1.MeshiUser{

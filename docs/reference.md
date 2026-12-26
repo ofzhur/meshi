@@ -1649,6 +1649,7 @@ floor is accepted, with a WARNING, the metric
 | `sessions.absoluteTimeout` | duration | `8h` | `15m`–`24h` | |
 | `sessions.maxPerUser` | integer | `5` | 1–50 | |
 | `sessions.keyRotationInterval` | duration | `720h` | `24h`–`8760h` | |
+| `sessions.codeValidFor` | duration | `15m` | `15m`–`1h`; how long a second factor counts before meshi [asks for it again](authentication.md#asking-again-for-the-second-factor). A meshi that does not know the field refuses the file: take it out before going back to one | |
 | `users.inactiveAfter` | duration | `2160h` | `0s` (never) or `168h`–`8760h` | set, and at most `2160h` (PCI DSS 8.2.6) |
 | `throttle.failuresPerAddress` | integer | `30` | 5–1000, per 10 minutes; an IPv6 address counts with its /64, one in the well-known NAT64 prefix `64:ff9b::/96` as its IPv4 address | |
 | `local.enabled` | boolean | `false` | | |
@@ -1688,7 +1689,7 @@ preset.
 | `clientSecretExpires` | string | The date the client secret expires (`YYYY-MM-DD`). The UI warns 30 days before, and `meshi_auth_provider_client_secret_expiry_timestamp_seconds` has it. |
 | `requireMFA` | boolean | Refuses a sign-in whose `amr` shows no second factor (`mfa_required`). Refused for `google` and `github`. |
 | `requireACR` | list of strings | Refuses a sign-in whose `acr` is not one of these. |
-| `maxAuthAge` | duration | Sends `max_age` and refuses an `auth_time` older than this (`auth_too_old`). Refused for `github`. |
+| `maxAuthAge` | duration | Sends `max_age` and refuses an `auth_time` older than this (`auth_too_old`). Refused for `github`. Longer than `sessions.codeValidFor`: a WARNING in the log, since the provider may then answer [meshi's question for a second factor](authentication.md#asking-again-for-the-second-factor) from an old sign-in. |
 | `logout` | string | `local` (default): sign-out ends meshi's session only. `provider`: the browser goes on to the provider's end-session URL. Refused for `google` and `github`. |
 | `extraScopes` | list of strings | Scopes to ask for besides the preset's. |
 | `extraAuthParams` | map | Parameters added to the authorization request: `prompt`, `login_hint`, `domain_hint`. Parameters meshi sets itself are refused. |
@@ -2487,8 +2488,8 @@ commands have no address as `source` and no `requestID`.
 | `audit.stopping` | meshi stops |
 | `auth.login.success` | a sign-in, with method and provider |
 | `auth.login.failure` | a failed sign-in, with the code as `reason` |
-| `auth.mfa.success` | the code step of a local sign-in passed |
-| `auth.mfa.failure` | it failed; `reason` `wrong_code` or `code_used` |
+| `auth.mfa.success` | the code step of a local sign-in passed; or a person proved their second factor [again](authentication.md#asking-again-for-the-second-factor), then with the person and their session as the actor. `details` has the `factor` (`totp`, or `provider` with the `provider`), and what it was for (`for`, `host`) as the page gave it |
+| `auth.mfa.failure` | it failed; `reason` `wrong_code`, `code_used`, `locked`, or `too_many_codes` when meshi takes no code in this session any more |
 | `auth.recovery_code.used` | a recovery code was used |
 | `auth.mfa.enrollment.started` | a user began to set up a new app right after a sign-in with a recovery code (`after` `recovery_code` in `details`), or was refused |
 | `auth.mfa.enrolled` | a user set up TOTP; `after` `recovery_code` in `details` where it followed such a sign-in |
@@ -2526,7 +2527,7 @@ commands have no address as `source` and no `requestID`.
 | `bootstrap.created` | the first administrator's one-time password was made |
 | `bootstrap.used` | it was used |
 | `bootstrap.expired` | it expired unused |
-| `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; CSRF refusals at most 10 per address and minute, then a count |
+| `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; `reason` `second_factor_required` for a change that needs [a second factor again](authentication.md#asking-again-for-the-second-factor); CSRF refusals at most 10 per address and minute, then a count |
 | `account.key.registered` | a sync registered the public half of an account's key at the ISP (actor `meshi:account-controller`, kind `System`); the account is the `target`, and `details` has its `type`, the key's `name` at the ISP and its `fingerprintSHA256`. A key that the ISP had already, and a try that failed, make none, nor does a key that an `acquire-rescue` or an `install` registers |
 | `api.write` | a write to accounts, hosts and OS profiles, done or not: method, path, target, status. An allowed check of a profile (`?dryRun=true`) writes nothing and leaves none, and a profile's event never holds its YAML. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For a host's own login, what the request does to it (`login`: `set`, `replaced`, `removed`), and for one that is set `loginAuth`, `loginUser`, `loginPort` and `hostKey` (a fingerprint), never the password or the key. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); for `acquisition.rescue`, `rescueRequired` (`on`, `off`, `not answered`), `trustFirstHostKey` and `newServers` (`on`, `off`), for a patch only what it changed, with `rescueRequiredBefore`, `trustFirstHostKeyBefore` and `newServersBefore`; `force` (`true`) for another key while servers of the account still let the old one in; for the registration of its key at the ISP, `registerKey` (`on`, `off`), when the account is created with inspection settings and when a patch changes it; and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
 | `disks.decided` | a person saved a decision about a server's disks through the API, or a release with `disks=free` wrote one (the actor `meshi:host-controller`, with `operationID` and `requestedBy` in `details`), or the account's rule for new servers did (that actor, `requestedBy` `meshi`, `reason` `new server`); `details` has `way`, `allow`, `source`, `free`, `hash`, how many things are lost (`lost`), how much they hold (`lostUsed`, bytes) and up to 20 of their names (`lostNames`, then `and 14 more`); never a folder's name, never the note |
@@ -2657,8 +2658,8 @@ sync interval: every sync writes the account's status.
 ## Error codes
 
 Every error of the API is `{"error": {"code", "message"}}`, with
-`reason` on a `401 session_ended`, `permission` and `namespace` on a
-`403`, and `rules` on a `422 password_policy` ([API](api.md#errors)).
+`reason` on a `401 session_ended` and on the two `403` of the second
+factor, `permission` and `namespace` on other `403`, and `rules` on a `422 password_policy` ([API](api.md#errors)).
 
 | Code | HTTP | When |
 |---|---|---|
@@ -2675,10 +2676,13 @@ Every error of the API is `{"error": {"code", "message"}}`, with
 | `escalation` | 403 | a change that would give someone a permission the caller lacks |
 | `self_grant` | 403 | a change of a binding that names the caller |
 | `csrf_header_missing` | 403 | a change without a bearer token and without `X-Meshi-CSRF: 1` |
+| `second_factor_required` | 403 | the change lets somebody in or gives a right, and came without a ticket in `X-Meshi-Factor` that counts; `reason` `code` or `sign_in` says how to get one ([API](api.md#a-second-factor-again)) |
+| `second_factor_unavailable` | 403 | meshi cannot check a second factor of this caller, or takes no code in this session any more; `reason` says why ([API](api.md#a-second-factor-again)) |
 | `not_found` | 404 | no such object, or one in a namespace the caller cannot read; a sign-in route while sessions are off |
 | `method_not_allowed` | 405 | a known path, another method; `Allow` names the methods it takes |
 | `conflict` | 409 | already exists, a stale `resourceVersion`, a configuration binding, an operation request that is not done, a claimed or a held host (or, for a release, one that is not held), an archived host (or, for a restore, one that is not archived), a host whose account does not list its server any more, a paused or missing account, a Secret that is not meshi's, an expired TOTP set-up |
 | `last_user_admin` | 409 | the change would leave no enabled user with `access.manage` |
+| `code_used` | 409 | the code of an authenticator app was used already; it does not count toward the lockout |
 | `misdirected_host` | 421 | a `Host` meshi does not answer (`--allowed-hosts`) |
 | `invalid` | 422 | validation; the message names the field |
 | `unknown_user` | 422 | a binding written through the API names a `User` that does not exist |

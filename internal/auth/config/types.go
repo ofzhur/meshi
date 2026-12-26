@@ -35,6 +35,7 @@ const (
 	DefaultAbsoluteTimeout     = 8 * time.Hour
 	DefaultMaxPerUser          = 5
 	DefaultKeyRotationInterval = 720 * time.Hour
+	DefaultCodeValidFor        = 15 * time.Minute
 	DefaultInactiveAfter       = 2160 * time.Hour // 90 days
 	DefaultFailuresPerAddress  = 30               // in FailureWindow
 	DefaultMFARequired         = true
@@ -164,6 +165,10 @@ type SessionsConfig struct {
 	// KeyRotationInterval is how often the leader adds a key to the
 	// keyring (720h; 24h to 8760h).
 	KeyRotationInterval metav1.Duration `json:"keyRotationInterval"`
+	// CodeValidFor is how long a proof that the person has their app
+	// counts, before what lets somebody in or gives a right asks for a
+	// code again (15m; 15m to 1h).
+	CodeValidFor metav1.Duration `json:"codeValidFor"`
 }
 
 // UsersConfig is about users of every kind.

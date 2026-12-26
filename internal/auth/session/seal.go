@@ -41,7 +41,8 @@ var (
 	ErrSealedExpired = errors.New("the sealed cookie expired")
 )
 
-// Sealer seals and opens the login and step cookies: AES-256-GCM with a
+// Sealer seals and opens the login and step cookies, and the ticket of a
+// second factor proved again, which is in no cookie: AES-256-GCM with a
 // random nonce (cipher.NewGCMWithRandomNonce), with a subkey of the
 // keyring's signing key, the cookie's name as additional data, and the
 // time of sealing inside, which Open checks. The value is
@@ -63,14 +64,15 @@ func NewSealer(keys Keys, now func() time.Time) *Sealer {
 }
 
 func sealPurpose(p keyring.Purpose) error {
-	if p != keyring.LoginSeal && p != keyring.StepSeal {
+	if p != keyring.LoginSeal && p != keyring.StepSeal && p != keyring.FactorSeal {
 		return fmt.Errorf("session: %s is not a sealing purpose", p)
 	}
 	return nil
 }
 
 // Seal encodes v as JSON and seals it for the cookie name, with the
-// subkey for purpose (keyring.LoginSeal or keyring.StepSeal).
+// subkey for purpose (keyring.LoginSeal, keyring.StepSeal or
+// keyring.FactorSeal).
 // keyring.ErrUnavailable when there is no ring.
 func (s *Sealer) Seal(purpose keyring.Purpose, name string, v any) (string, error) {
 	if err := sealPurpose(purpose); err != nil {

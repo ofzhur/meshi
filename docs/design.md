@@ -2598,7 +2598,12 @@ no credential: the browser sends the session cookie. Only over http it
 keeps a second value for a local user's session in sessionStorage
 (`src/auth/page.ts`), sends it in `X-Meshi-Page`, and gives it to new tabs
 of the same origin over a `BroadcastChannel`
-([why](security.md#over-http-the-value-of-the-page)). Either way it adds
+([why](security.md#over-http-the-value-of-the-page)). The ticket of a
+[second factor](security.md#a-second-factor-again) is in memory only
+(`src/auth/factor.ts`), and new tabs get it in the same way; the client
+sends it with every change. A `403 second_factor_required` opens the dialog
+that asks for it, and the request goes again after the answer, so that no
+page has to know of it. Either way it adds
 `X-Meshi-CSRF: 1` to every request. The sign-in page shows the methods
 `GET /api/v1/auth/methods` lists (provider buttons, the local user's
 steps with TOTP set-up, the token field); the user menu has the
@@ -3261,6 +3266,14 @@ memory but the throttles and the activity it wrote last.
 - The keyring is one Secret; replicas reread it every 30 seconds when it
   changed, and at once for a key ID they do not know. A new key is used
   only 90 seconds after it was made.
+- The ticket of a second factor (`httpauth/factor.go`) is stored nowhere:
+  it is sealed under the keyring, so each replica can check what another
+  one gave. The routes that let somebody in or give a right ask for it with
+  `accessProof`, last of all, right before they write. `factorWay` is the
+  one place that says who can get a ticket and why somebody cannot; these go
+  on without one, except people who showed a second factor at a provider
+  that is gone from `auth.yaml`. The wrong codes of a session are counted in
+  the memory of each replica (`local/factor.go`), and no unlocking ends that.
 - Lockout counters and the last TOTP step are in the user's status,
   written with the API server's optimistic concurrency; used recovery
   codes are in the user's Secret, written with check-and-set on its

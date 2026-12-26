@@ -227,6 +227,12 @@ func (w *Watcher) use(ctx context.Context, cfg *Config, details map[string]strin
 	for _, b := range cfg.BelowFloor {
 		w.log.Info("WARNING auth setting below its floor: "+b.String(), "setting", b.Setting)
 	}
+	for _, rp := range cfg.Providers {
+		if rp.Preset != PresetGoogle && rp.MaxAuthAge > cfg.File.Sessions.CodeValidFor.Duration {
+			w.log.Info("WARNING: the maxAuthAge of an identity provider is longer than sessions.codeValidFor: when meshi asks its people for the second factor again, the provider may answer from a sign-in of maxAuthAge ago, without asking them",
+				"provider", rp.ID, "maxAuthAge", rp.MaxAuthAge.String(), "codeValidFor", cfg.File.Sessions.CodeValidFor.Duration.String())
+		}
+	}
 	if len(cfg.BelowFloor) > 0 {
 		parts := make([]string, len(cfg.BelowFloor))
 		for i, b := range cfg.BelowFloor {

@@ -286,6 +286,39 @@ func TestLeak(t *testing.T) {
 		t.Error("mona's seed did not change")
 	}
 
+	t.Log("mona lets somebody in: refused without a ticket and with a wrong one, a wrong code, a secret in the wrong field, then a code and its ticket")
+	alice.bind(b, "mona-user-admin", "user-admin", []string{"*"}, userSubject("mona"))
+	eventually(t, "mona's role on both replicas", 10*time.Second, func() error {
+		for _, r := range []*replica{a, b} {
+			if s := monaB.session(r); !s.hasRole("user-admin") {
+				return fmt.Errorf("replica %s: %+v", r.name, s.Roles)
+			}
+		}
+		return nil
+	})
+	for _, wrong := range []string{"", in.sentinel("wrong ticket of a second factor", "factor")} {
+		monaB.setFactor(wrong)
+		expectError(t, monaB.do(a, call{method: http.MethodPost, path: "/api/v1/users", body: map[string]string{"name": "rosa"}, oneTime: true}),
+			http.StatusForbidden, "second_factor_required", "code")
+	}
+	failed(t, monaB.post(a, "/api/v1/session/factor", map[string]string{"code": in.oneTimeCode("wrong code of mona", mona.wrongCode()), "for": "new-user"}))
+	for _, field := range []string{"code", "for", "host"} {
+		failed(t, monaB.post(b, "/api/v1/session/factor", map[string]string{field: in.sentinel("secret in the field "+field, "field")}))
+	}
+	code, step = mona.code()
+	expect(t, monaB.post(b, "/api/v1/session/factor", map[string]string{"code": in.oneTimeCode("code of mona", code), "for": "new-user", "host": "leak-inv/host-1"}), http.StatusOK)
+	mona.taken(step)
+	if monaB.factorTicket() == "" {
+		t.Fatal("no ticket for a code")
+	}
+	monaB.createUser(a, "rosa")
+	for _, outcome := range []string{audit.Success, audit.Failure} {
+		in.waitEvent("the code that mona typed for a new user, "+outcome, func(e audit.Event) bool {
+			return (e.Event == audit.MFASuccess || e.Event == audit.MFAFailure) && e.Outcome == outcome && e.Details["for"] == "new-user" &&
+				e.Actor.Name == "user:mona" && e.Actor.SessionID == monaB.sessionName()
+		})
+	}
+
 	t.Log("resets by a user-admin: nora's password, then her MFA")
 	nora := users["nora"]
 	in.browser("nora").localSignIn(a, nora)

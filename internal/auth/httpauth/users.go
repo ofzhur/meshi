@@ -247,7 +247,7 @@ func (s *Service) handleCreateUser(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	tp, err := ls.CreateUser(r.Context(), local.NewUserInput{
-		Caller: p, Name: in.Name, DisplayName: in.DisplayName, Email: in.Email, Origin: s.origin(r),
+		Caller: p, Name: in.Name, DisplayName: in.DisplayName, Email: in.Email, Origin: s.origin(r), Proof: s.proofOf(r, p),
 	})
 	if err != nil {
 		return err
@@ -278,10 +278,11 @@ const userAttempts = 3
 // handlePatchUser answers PATCH /api/v1/users/{name}: the display name,
 // a local user's email, and whether the user is disabled (with a
 // reason). Disabling the last enabled user with access.manage answers
-// 409 last_user_admin. A
-// disabled user's sessions are refused at once (user_disabled) and their
-// records cleaned up by the leader. It records user.updated with the
-// fields before and after, and user.disabled or user.enabled.
+// 409 last_user_admin; enabling a user wants the caller's second factor from
+// now (accessProof). A disabled user's sessions are refused at once
+// (user_disabled) and their records cleaned up by the leader. It records
+// user.updated with the fields before and after, and user.disabled or
+// user.enabled.
 func (s *Service) handlePatchUser(w http.ResponseWriter, r *http.Request) error {
 	p, err := caller(r)
 	if err != nil {
@@ -343,6 +344,11 @@ func (s *Service) handlePatchUser(w http.ResponseWriter, r *http.Request) error 
 		}
 		if disable && *in.Disabled {
 			if err := s.checkUsersChange(ctx, snap, before, func(u *authv1alpha1.MeshiUser) { u.Spec.Disabled = true }); err != nil {
+				return err
+			}
+		}
+		if disable && !*in.Disabled {
+			if err := s.accessProof(r, p); err != nil {
 				return err
 			}
 		}
@@ -438,7 +444,10 @@ func (s *Service) checkUsersChange(ctx context.Context, snap *authz.Snapshot, ta
 // user goes, with its credentials (local's finalizer). Deleting the last
 // enabled user with access.manage answers 409 last_user_admin. A user
 // that changes meanwhile is read and checked again, as for a change. Its
-// sessions are refused at once (user_deleted). It records user.deleted.
+// sessions are refused at once (user_deleted). Deleting a user of a provider
+// who is disabled or inactive wants the caller's second factor from now
+// (accessProof): the next sign-in makes the user anew when a binding matches
+// them, so it does what enabling them does. It records user.deleted.
 func (s *Service) handleDeleteUser(w http.ResponseWriter, r *http.Request) error {
 	p, err := caller(r)
 	if err != nil {
@@ -472,6 +481,11 @@ func (s *Service) handleDeleteUser(w http.ResponseWriter, r *http.Request) error
 		now := metav1.NewTime(s.now())
 		if err := s.checkUsersChange(ctx, snap, u, func(x *authv1alpha1.MeshiUser) { x.DeletionTimestamp = &now }); err != nil {
 			return err
+		}
+		if st := s.stateOf(ctx, u, snap, now.Time); u.Spec.Type == authv1alpha1.UserExternal && (st == authv1alpha1.UserDisabled || st == authv1alpha1.UserInactive) {
+			if err := s.accessProof(r, p); err != nil {
+				return err
+			}
 		}
 		if err = s.deleteMarked(ctx, u, p.Name); err == nil {
 			break
@@ -520,7 +534,7 @@ func (s *Service) handlePasswordReset(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 	tp, err := ls.ResetPassword(r.Context(), local.ResetInput{
-		Caller: p, Name: r.PathValue("name"), Reason: in.Reason, ResetMFA: in.ResetMFA, Origin: s.origin(r),
+		Caller: p, Name: r.PathValue("name"), Reason: in.Reason, ResetMFA: in.ResetMFA, Origin: s.origin(r), Proof: s.proofOf(r, p),
 	})
 	if err != nil {
 		return err
@@ -548,7 +562,9 @@ func (s *Service) handleMFAReset(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	tp, err := ls.ResetMFA(r.Context(), local.ResetInput{Caller: p, Name: r.PathValue("name"), Reason: in.Reason, Origin: s.origin(r)})
+	tp, err := ls.ResetMFA(r.Context(), local.ResetInput{
+		Caller: p, Name: r.PathValue("name"), Reason: in.Reason, Origin: s.origin(r), Proof: s.proofOf(r, p),
+	})
 	if err != nil {
 		return err
 	}
@@ -594,7 +610,9 @@ func (s *Service) handleReactivate(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	if _, err := ls.Reactivate(r.Context(), local.ReactivateInput{Caller: p, Name: r.PathValue("name"), Reason: in.Reason, Origin: s.origin(r)}); err != nil {
+	if _, err := ls.Reactivate(r.Context(), local.ReactivateInput{
+		Caller: p, Name: r.PathValue("name"), Reason: in.Reason, Origin: s.origin(r), Proof: s.proofOf(r, p),
+	}); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

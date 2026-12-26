@@ -12,6 +12,8 @@ import {
   ALL_NAMESPACES,
   PERMISSIONS,
   type AuthMethods,
+  type FactorProof,
+  type FactorTicket,
   type Permission,
   type PermissionMap,
   type PrincipalInfo,
@@ -102,6 +104,16 @@ export interface MockAuth {
   newAppTicket: string | null;
   /** Requests refused for the page value: the path, and the value sent ("" for none). */
   pageRefused: { path: string; value: string }[];
+  /**
+   * What lets somebody in or gives a right needs the ticket of a second factor
+   * (X-Meshi-Factor) of those who can prove one. Off in the tests that are about
+   * something else: as an older meshi.
+   */
+  asksAgain: boolean;
+  /** The tickets that hold, and the session each is of. */
+  tickets: Map<string, string>;
+  /** The codes and purposes POST /api/v1/session/factor was asked with. */
+  proofs: FactorProof[];
 }
 
 const grant = (role: Role, ...namespaces: string[]): RoleGrant => ({ role, namespaces, bindings: [`${role}-binding`] });
@@ -177,6 +189,9 @@ export function createMockAuth(): MockAuth {
     withoutCsrf: [],
     newAppTicket: null,
     pageRefused: [],
+    asksAgain: false,
+    tickets: new Map(),
+    proofs: [],
   };
 }
 
@@ -365,6 +380,31 @@ export function authenticate(auth: MockAuth, request: Request): Response | Calle
   );
 }
 
+let ticketCounter = 0;
+
+/** A ticket for a session, as the API gives one for a code or a sign-in. */
+export function newTicket(auth: MockAuth, s: MockSession): FactorTicket {
+  const ticket = `factor-ticket-${++ticketCounter}`;
+  auth.tickets.set(ticket, s.info.name);
+  return { ticket, validUntil: new Date(Date.now() + 15 * 60_000).toISOString() };
+}
+
+/** How the caller proves their second factor again; null for who cannot. */
+function factorWay(auth: MockAuth, c: Caller): 'code' | 'sign_in' | null {
+  if (c.principal.kind !== 'User') return null;
+  if (c.principal.method === 'local') return auth.users.find((u) => u.name === c.principal.user)?.totp ? 'code' : null;
+  return c.principal.method === 'oidc' && c.principal.mfa ? 'sign_in' : null;
+}
+
+/** The 403 of a change of access without the ticket it needs, or null. Whoever cannot get one goes on without. */
+export function factorProblem(auth: MockAuth, request: Request, c: Caller): Response | null {
+  const way = auth.asksAgain ? factorWay(auth, c) : null;
+  if (!way || auth.tickets.get(request.headers.get('X-Meshi-Factor') ?? '') === c.session?.info.name) return null;
+  const needs = way === 'code' ? 'a code from your authenticator app' : 'a sign-in with Google';
+  const message = `Nothing was changed. This needs ${needs} from the last 15 minutes. If the page does not ask for it, reload the page and try again.`;
+  return apiError(403, 'second_factor_required', message, { reason: way });
+}
+
 /** A 403 for a permission the caller lacks in namespace. */
 export function forbidden(c: Caller, perm: Permission, namespace: string) {
   return apiError(403, 'forbidden', `${c.principal.name} may not ${perm} in namespace ${namespace}`, {
@@ -388,6 +428,7 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
   const finish = (user: MockUser, recovered: boolean, extra: Record<string, unknown> = {}) => {
     auth.step = null;
     const s = signInAs(auth, user.name);
+    if (user.totp && !recovered) extra = { ...extra, factor: newTicket(auth, s) };
     auth.newAppTicket = recovered ? `new-app-ticket-${s.info.name}` : null;
     return HttpResponse.json({ next: 'done', ...extra, ...(recovered ? { newAppTicket: auth.newAppTicket } : {}) }, withPage(s.page));
   };
@@ -625,7 +666,31 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
       auth.newAppTicket = null;
       user.totp = TOTP_CODE;
       const s = signInAs(auth, user.name);
-      return HttpResponse.json({ recoveryCodes: newCodes(user, 'rc') }, withPage(s.page));
+      return HttpResponse.json({ recoveryCodes: newCodes(user, 'rc'), factor: newTicket(auth, s) }, withPage(s.page));
+    }),
+
+    http.post(`${API}/session/factor`, async ({ request }) => {
+      const { refused, body, caller } = await selfRoute(request);
+      if (!caller) return refused;
+      if (!auth.asksAgain) return apiError(404, 'not_found', 'no route');
+      const proof = (body ?? {}) as FactorProof;
+      auth.proofs.push(proof);
+      const way = factorWay(auth, caller);
+      if (!way && caller.principal.method === 'oidc') {
+        return apiError(403, 'second_factor_unavailable', 'Google did not tell meshi of a second factor at your sign-in.', { reason: 'not_shown' });
+      }
+      if (!way || !caller.session) return apiError(403, 'second_factor_unavailable', 'You have no authenticator app in meshi.', { reason: 'no_app' });
+      if (way === 'code' && proof.code !== TOTP_CODE) {
+        return apiError(
+          401,
+          'invalid_credentials',
+          'The code was not accepted. Type the one that your app shows now. After 10 failed attempts an account is locked for 30 minutes, and no code is accepted meanwhile.',
+        );
+      }
+      if (way === 'sign_in' && Date.now() - Date.parse(caller.session.info.createdAt) > 60_000) {
+        return apiError(403, 'second_factor_unavailable', 'Your sign-in is more than a minute ago. Sign in again with Google.', { reason: 'sign_in' });
+      }
+      return HttpResponse.json(newTicket(auth, caller.session));
     }),
 
     http.post(`${API}/session/mfa/recovery-codes`, async ({ request }) => {
