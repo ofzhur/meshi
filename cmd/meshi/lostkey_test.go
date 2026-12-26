@@ -262,7 +262,7 @@ local:
 	if out := s.must("", "user", "list"); !regexp.MustCompile(`(?m)^alice +NoCredentials +\S.*admin\(\*\)`).MatchString(out) {
 		t.Errorf("the users are\n%s", out)
 	}
-	s.refuses("there is no one-time password of a first administrator", "user", "initial-password")
+	s.refuses("there is no one-time password: alice has no password.*: meshi user reset-password alice --reason WHY", "user", "initial-password")
 	oneTime = strings.TrimSpace(s.must("", "user", "reset-password", "alice", "--yes", "--reason=the key of the database is lost"))
 	own = "Planted-Passphrase-4716"
 	s.secrets["alice's second password"], s.secrets["the second one-time password"] = own, oneTime

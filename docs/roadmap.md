@@ -29,6 +29,7 @@ wait for them:
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 23 of 27 [parts](#the-parts-in-order) done, the latest of them new servers that meshi moves into the rescue system by itself, accounts whose hosts are `Available` only while their servers wait in the rescue system, the clean shutdown of a server before it starts there, a server that waits there for its install, an install that starts from there, also one that keeps the data, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. PostgreSQL comes next |
+| [Two-factor sign-in from the start](#soon-two-factor-sign-in-from-the-start) | a new meshi asks for a person with a password and an app code instead of a shared token; can be turned off on purpose, and an update changes nobody's sign-in | in progress: what a sign-in with an app needs to be the default is built; the default is still the shared tokens |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -851,6 +852,32 @@ What follows, in this order:
 
 The same storage is what [one inventory for several management
 clusters](multi-cluster-inventory.md) would build on.
+
+## Soon: two-factor sign-in from the start
+
+Today a new meshi has two shared tokens, and people sign in as themselves
+once somebody has written the settings for it. A new installation is to
+ask for a person from its first start: a password, and a code of an
+authenticator app such as Google Authenticator. People of an identity
+provider need no code from meshi.
+
+**Built: fit to be the default.** Nobody locks themselves out, and nobody
+else gets in: the first administrator has role bindings of their own; a
+lost phone needs one recovery code, also the last one; a reset of the
+second factor gives a new password with it; the last person who can manage
+access never becomes inactive; `localhost` and `127.0.0.1` are one place;
+and over `http` a session's cookie alone opens nothing
+([authentication](authentication.md#two-factor-authentication),
+[security](security.md#over-http-the-value-of-the-page)).
+
+What follows, in this order:
+
+1. **The default without Kubernetes**: with a package, Docker Compose or
+   the binary. A setting turns it off, and an installation that is there
+   stays as it is.
+2. **The default with the chart and clusterctl.**
+3. **The UI says what an existing installation lacks.**
+4. **A code again** before changes of who may do what.
 
 <a id="next-secrets-in-vault"></a>
 

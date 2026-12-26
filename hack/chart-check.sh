@@ -291,6 +291,7 @@ grep -q '^NOTE: no maxAuthAge for the provider(s) keycloak:' "$work/notes" || fa
 grep -q '^NOTE: networkPolicy.egress is on' "$work/notes" || fail "NOTES auth-oidc: want the egress note"
 notes auth-local -f "$CHART/ci/auth-local-values.yaml"
 grep -q "get secret meshi-auth-bootstrap -o jsonpath='{.data.password}'" "$work/notes" || fail "NOTES auth-local: want the bootstrap command"
+has '     On a fresh installation meshi makes the first administrator admin.' "$work/notes" || fail "NOTES auth-local: want that only a fresh installation makes the first administrator"
 grep -q 'port-forward svc/meshi 8080:80$' "$work/notes" || fail "NOTES auth-local: want the port-forward to publicURL's port"
 grep -q '^  api.auth.local.password.composition=none, floor letters-and-digits' "$work/notes" || fail "NOTES auth-local: want the settings below their floor"
 if grep -q 'meshi-api-tokens' "$work/notes"; then fail "NOTES auth-local: want no token command (tokens are off)"; fi

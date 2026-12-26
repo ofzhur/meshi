@@ -105,12 +105,13 @@ type CheckOptions struct {
 //     session_ended, absolute or idle);
 //   - the user exists with the UID of the record, is enabled and active,
 //     and has the credential generation of the record (401 session_ended,
-//     user_deleted, user_disabled or credentials_changed); for a name
-//     under 60 seconds old, a user the cache lacks or holds as it was
-//     before the sign-in (another UID, a lower generation) is read on the
-//     API server, within the live-read limit; a token
-//     session's token has the fingerprint of the record (401
-//     session_ended, token_rotated).
+//     user_deleted, user_disabled or credentials_changed), and a local
+//     user's session began with a second factor when one is required
+//     (mfa_required); for a name under 60 seconds old, a user the cache
+//     lacks or holds as it was before the sign-in (another UID, a lower
+//     generation, inactive) is read on the API server, within the
+//     live-read limit; a token session's token has the fingerprint of the
+//     record (401 session_ended, token_rotated).
 //
 // Every error is an *authz.AuthError. What cannot be checked now (no
 // ring, a cache that does not answer, shared tokens that cannot be read) is
@@ -165,7 +166,7 @@ func (s *Store) Check(ctx context.Context, value string, opts CheckOptions) (*Se
 	if err != nil {
 		return nil, err
 	}
-	if reason := userReason(rec, user); reason != "" {
+	if reason := s.userReason(rec, user); reason != "" {
 		return nil, ended(reason, rec)
 	}
 	sess.User = user
@@ -226,10 +227,10 @@ func (s *Store) getSession(ctx context.Context, name string, live bool) (*authv1
 
 // getUser reads a session's user from the cache; when it is not there,
 // or is there as it was before the sign-in (another UID, a lower
-// credential generation: the sign-in on another replica made the user
-// or raised its generation a moment ago), and live, from the API server
-// within the live-read limit. A user that is gone is session_ended,
-// user_deleted.
+// credential generation, inactive: the sign-in on another replica made the
+// user, raised its generation or ended its inactivity a moment ago), and
+// live, from the API server within the live-read limit. A user that is gone
+// is session_ended, user_deleted.
 func (s *Store) getUser(ctx context.Context, rec *authv1alpha1.MeshiSession, live bool) (*authv1alpha1.MeshiUser, error) {
 	ref := rec.Spec.User
 	if ref == nil {
@@ -239,7 +240,7 @@ func (s *Store) getUser(ctx context.Context, rec *authv1alpha1.MeshiSession, liv
 	key := client.ObjectKey{Namespace: s.ns, Name: ref.Name}
 	err := s.client.Get(ctx, key, u)
 	if err == nil {
-		if !live || s.api == nil || (u.UID == ref.UID && u.Status.CredentialGeneration >= rec.Spec.CredentialGeneration) {
+		if !live || s.api == nil || (u.UID == ref.UID && u.Status.CredentialGeneration >= rec.Spec.CredentialGeneration && u.Status.State != authv1alpha1.UserInactive) {
 			return u, nil
 		}
 	} else if !apierrors.IsNotFound(err) {
@@ -265,8 +266,9 @@ func (s *Store) getUser(ctx context.Context, rec *authv1alpha1.MeshiSession, liv
 
 // userReason is why a user's session ends, "" when it does not: the user
 // is another one now (deleted and made again), being deleted, disabled
-// or inactive, or their credentials changed.
-func userReason(rec *authv1alpha1.MeshiSession, u *authv1alpha1.MeshiUser) string {
+// or inactive, their credentials changed, or a local user's session began
+// without the second factor that is required now.
+func (s *Store) userReason(rec *authv1alpha1.MeshiSession, u *authv1alpha1.MeshiUser) string {
 	switch {
 	case rec.Spec.User == nil || u.UID != rec.Spec.User.UID || u.DeletionTimestamp != nil:
 		return authz.ReasonUserDeleted
@@ -274,6 +276,8 @@ func userReason(rec *authv1alpha1.MeshiSession, u *authv1alpha1.MeshiUser) strin
 		return authz.ReasonUserDisabled
 	case u.Status.CredentialGeneration != rec.Spec.CredentialGeneration:
 		return authz.ReasonCredentialsChanged
+	case rec.Spec.Method == authv1alpha1.MethodLocal && !rec.Spec.MFA && s.Limits().MFARequired:
+		return authz.ReasonMFARequired
 	}
 	return ""
 }
@@ -362,6 +366,8 @@ func EndedMessage(reason string, rec *authv1alpha1.MeshiSession) string {
 		return "Your account was deleted."
 	case authz.ReasonCredentialsChanged:
 		return "Your credentials changed. Sign in again."
+	case authz.ReasonMFARequired:
+		return "Signing in now needs a second factor. Sign in again to set it up."
 	case authz.ReasonTokenRotated:
 		return "The token of your session was changed. Sign in again."
 	case authz.ReasonKeyRetired:

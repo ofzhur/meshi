@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -16,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/auth/config"
 )
 
 // maxHostInMessage is how much of a refused Host header the 421 answer
@@ -66,7 +68,8 @@ func newHostCheck(hosts []string, publicURL string, log logr.Logger) (*hostCheck
 // enabled says whether the check is on: --allowed-hosts lists a host.
 func (c *hostCheck) enabled() bool { return len(c.flag) > 0 }
 
-// setConfigHosts sets the hosts auth.yaml adds: the host of publicURL and
+// setConfigHosts sets the hosts auth.yaml adds: the host of publicURL, with
+// an http one every name of this machine (config.LoopbackNames), and
 // allowedHosts. They count only while --allowed-hosts lists a host. A
 // value that is no host is left out (auth.yaml's loader refuses them
 // first).
@@ -79,7 +82,7 @@ func (c *hostCheck) setConfigHosts(publicURL string, hosts []string) {
 			}
 		}
 	}
-	for _, h := range hosts {
+	for _, h := range slices.Concat(config.LoopbackNames(publicURL), hosts) {
 		if n, err := parseAllowedHost(h); err == nil {
 			m[n] = true
 		}

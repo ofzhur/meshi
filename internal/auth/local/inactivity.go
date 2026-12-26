@@ -34,10 +34,11 @@ func LastActive(u *authv1alpha1.MeshiUser) time.Time {
 	return t
 }
 
-// Inactive says whether u has not signed in for after (users.inactiveAfter),
+// Overdue says whether u has not signed in for after (users.inactiveAfter),
 // counted from LastActive. after 0 turns inactivity off. It holds for
-// local and provider users alike.
-func Inactive(u *authv1alpha1.MeshiUser, after time.Duration, now time.Time) bool {
+// local and provider users alike. Whoever is overdue is inactive, but for
+// the last person who can manage access (Settings.Inactive).
+func Overdue(u *authv1alpha1.MeshiUser, after time.Duration, now time.Time) bool {
 	if after <= 0 {
 		return false
 	}
@@ -56,7 +57,7 @@ func (s *Service) syncState(ctx context.Context, u *authv1alpha1.MeshiUser) (*au
 	var from authv1alpha1.UserState
 	done, err := s.writeStatus(ctx, u, func(n *authv1alpha1.MeshiUser) error {
 		from = n.Status.State
-		if s.stateOf(n, now) == from {
+		if s.stateOf(ctx, n, now) == from {
 			return errNoChange
 		}
 		return nil
@@ -85,7 +86,8 @@ func (s *Service) syncState(ctx context.Context, u *authv1alpha1.MeshiUser) (*au
 // CheckInactivity writes the state Inactive on every user who has not
 // signed in for users.inactiveAfter: one write per user that becomes
 // inactive. Sign-in checks inactivity too, so the state is for display
-// and for sessions.
+// and for sessions. The last person who can manage access stays active, and
+// the log says so.
 func (s *Service) CheckInactivity(ctx context.Context) error {
 	if s.Settings().InactiveAfter <= 0 {
 		return nil
@@ -100,11 +102,17 @@ func (s *Service) CheckInactivity(ctx context.Context) error {
 		if !u.DeletionTimestamp.IsZero() || u.Status.State == authv1alpha1.UserInactive {
 			continue
 		}
-		if !Inactive(u, s.Settings().InactiveAfter, s.now()) {
+		if !Overdue(u, s.Settings().InactiveAfter, s.now()) {
 			continue
 		}
-		if _, err := s.syncState(ctx, u); err != nil {
+		done, err := s.syncState(ctx, u)
+		if err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if done.Status.State != authv1alpha1.UserInactive && !done.Spec.Disabled && Overdue(done, s.Settings().InactiveAfter, s.now()) {
+			s.log.Info("a user has not signed in for users.inactiveAfter and stays active: nobody else can manage access", "user", done.Name,
+				"lastActive", LastActive(done).UTC().Format(time.RFC3339))
 		}
 	}
 	return errors.Join(errs...)

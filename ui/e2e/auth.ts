@@ -6,7 +6,7 @@
 // against the dev servers of e2e/env.ts.
 
 import { readFileSync } from 'node:fs';
-import { test as base, expect, type APIRequestContext, type APIResponse, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { test as base, expect, type APIResponse, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import {
   ALICE_PASSWORD,
   AUTH_PORT,
@@ -40,6 +40,32 @@ export const olivia = () => seeded('olivia', OLIVIA_PASSWORD);
 /** The header every unsafe request of a browser page sends (the UI's client does). */
 export const CSRF = { 'X-Meshi-CSRF': '1' } as const;
 
+/**
+ * The header with the page value: on an http address meshi answers a local
+ * user's session only with it, and each sign-in step with that of the step
+ * before. The page keeps it in PAGE_KEY of its sessionStorage.
+ */
+export const PAGE_HEADER = 'X-Meshi-Page';
+export const PAGE_KEY = 'meshi.page';
+
+/** The page value of a tab as a header, for requests of its context beside it; empty when it has none. */
+export async function pageHeader(page: Page): Promise<Record<string, string>> {
+  if (!page.url().startsWith('http')) return {};
+  const value = await page.evaluate((key) => window.sessionStorage.getItem(key), PAGE_KEY);
+  return value ? { [PAGE_HEADER]: value } : {};
+}
+
+/** Every page and request of the context has the page value, as a tab that signed in. */
+async function givePageValue(context: BrowserContext, server: string, value: string): Promise<void> {
+  await context.setExtraHTTPHeaders({ [PAGE_HEADER]: value });
+  await context.addInitScript(
+    ({ origin, key, value }) => {
+      if (window.location.origin === origin) window.sessionStorage.setItem(key, value);
+    },
+    { origin: new URL(server).origin, key: PAGE_KEY, value },
+  );
+}
+
 /** A name no earlier run or retry used: prefix-<browser>-<base36 time>. */
 export function uniqueName(prefix: string, browser: string): string {
   return `${prefix}-${browser}-${Date.now().toString(36)}`;
@@ -52,21 +78,31 @@ interface Step {
 
 /**
  * Signs a local user in through the API, as the sign-in page does: the
- * password, then a code. The session cookie lands in the request
- * context's cookie jar (a browser context's request shares the
- * browser's).
+ * password, then a code. The session cookie lands in the context's cookie
+ * jar, and its pages and requests have the page value, which it returns.
  */
-export async function apiSignIn(request: APIRequestContext, server: string, user: LocalUser): Promise<void> {
-  const pw = await request.post(`${server}/api/v1/auth/login/password`, { headers: CSRF, data: { username: user.name, password: user.password } });
+export async function apiSignIn(context: BrowserContext, server: string, user: LocalUser): Promise<string> {
+  const pw = await context.request.post(`${server}/api/v1/auth/login/password`, {
+    headers: CSRF,
+    data: { username: user.name, password: user.password },
+  });
   expect(pw.status(), `password step of ${user.name}`).toBe(200);
   let step = (await pw.json()) as Step;
+  let value = pw.headers()[PAGE_HEADER.toLowerCase()] ?? '';
   if (step.next === 'mfa') {
     if (!user.secret) throw new Error(`${user.name} has no TOTP secret`);
-    const mfa = await request.post(`${server}/api/v1/auth/login/mfa`, { headers: CSRF, data: { code: await freshCode(server, user.secret) } });
+    const mfa = await context.request.post(`${server}/api/v1/auth/login/mfa`, {
+      headers: { ...CSRF, [PAGE_HEADER]: value },
+      data: { code: await freshCode(server, user.secret) },
+    });
     expect(mfa.status(), `code step of ${user.name}`).toBe(200);
     step = (await mfa.json()) as Step;
+    value = mfa.headers()[PAGE_HEADER.toLowerCase()] ?? '';
   }
   expect(step.next, `sign-in of ${user.name}`).toBe('done');
+  expect(value, `page value of ${user.name}`).not.toBe('');
+  await givePageValue(context, server, value);
+  return value;
 }
 
 /** The local user form of the sign-in page. */
@@ -129,6 +165,37 @@ export async function firstSignIn(page: Page, user: LocalUser): Promise<{ user: 
   return { user: { name: user.name, password, secret }, codes };
 }
 
+/** The offer of a new authenticator app right after a sign-in with a recovery code. */
+export const newAppDialog = (page: Page) => page.getByRole('dialog', { name: 'Phone lost? Set up a new app now' });
+
+/** Says "Not now" to it, once it says how many codes are left. */
+export async function declineNewApp(page: Page, left: string): Promise<void> {
+  const dialog = newAppDialog(page);
+  await expect(dialog).toContainText(left);
+  await dialog.getByRole('button', { name: 'Not now' }).click();
+  await expect(dialog).toHaveCount(0);
+}
+
+/**
+ * Sets up a new authenticator app in the open dialog, which shows its QR code: the
+ * first code, then the recovery codes. Returns the secret and the codes.
+ */
+export async function setUpNewApp(page: Page): Promise<{ secret: string; codes: string[] }> {
+  const setup = page.getByRole('form', { name: 'Set up the authenticator app' });
+  await expect(setup.getByTestId('totp-qr')).toBeVisible();
+  const secret = ((await setup.getByTestId('totp-secret').textContent()) ?? '').replace(/\s+/g, '');
+  expect(secret).toMatch(/^[A-Z2-7]{32}$/);
+  await setup.getByLabel('Code', { exact: true }).fill(await freshCode(serverOf(page), secret));
+  await setup.getByRole('button', { name: 'Confirm' }).click();
+  const saved = page.getByRole('dialog', { name: 'Save your recovery codes' });
+  await expect(saved).toBeVisible();
+  const codes = (await saved.getByTestId('recovery-codes').getByRole('listitem').allTextContents()).map((c) => c.trim());
+  await saved.getByLabel('I have saved these codes').check();
+  await saved.getByRole('button', { name: 'Continue' }).click();
+  await expect(saved).toHaveCount(0);
+  return { secret, codes };
+}
+
 /** Opens the user menu (sessions only). */
 export async function openUserMenu(page: Page) {
   await page.getByTestId('user-menu').click();
@@ -164,9 +231,9 @@ export async function errorCode(r: APIResponse): Promise<string> {
   return body.error?.code ?? '';
 }
 
-/** The caller's session as GET /api/v1/session answers it; null on a 401. */
-export async function currentSession(request: APIRequestContext, server: string): Promise<{ name: string; principal: string } | null> {
-  const r = await request.get(`${server}/api/v1/session`);
+/** The session of a page as GET /api/v1/session answers it; null on a 401. */
+export async function currentSession(page: Page, server: string): Promise<{ name: string; principal: string } | null> {
+  const r = await page.request.get(`${server}/api/v1/session`, { headers: await pageHeader(page) });
   if (r.status() === 401) return null;
   expect(r.status()).toBe(200);
   const s = (await r.json()) as { principal: { name: string }; session?: { name: string } };
@@ -202,8 +269,8 @@ export async function freshContext(browser: Browser, baseURL: string = AUTH_URL)
 }
 
 interface AuthWorkerFixtures {
-  /** The cookies of a session of alice-<browser> at AUTH_URL, made once per worker. */
-  adminState: Awaited<ReturnType<BrowserContext['storageState']>>;
+  /** The cookies of a session of alice-<browser> at AUTH_URL and its page value, made once per worker. */
+  adminState: { storageState: Awaited<ReturnType<BrowserContext['storageState']>>; value: string };
 }
 
 interface AuthTestFixtures {
@@ -219,15 +286,16 @@ export const test = base.extend<AuthTestFixtures, AuthWorkerFixtures>({
   adminState: [
     async ({ browser, browserName }, use) => {
       const context = await browser.newContext({ baseURL: AUTH_URL });
-      await apiSignIn(context.request, AUTH_URL, aliceOf(browserName));
-      const state = await context.storageState();
+      const value = await apiSignIn(context, AUTH_URL, aliceOf(browserName));
+      const storageState = await context.storageState();
       await context.close();
-      await use(state);
+      await use({ storageState, value });
     },
     { scope: 'worker' },
   ],
   adminPage: async ({ browser, adminState }, use) => {
-    const context = await browser.newContext({ baseURL: AUTH_URL, storageState: adminState });
+    const context = await browser.newContext({ baseURL: AUTH_URL, storageState: adminState.storageState });
+    await givePageValue(context, AUTH_URL, adminState.value);
     const page = await context.newPage();
     await use(page);
     await context.close();

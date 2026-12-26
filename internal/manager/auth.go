@@ -567,14 +567,15 @@ func (g *configGate) view() *config.Config {
 	return withoutSessions(g.current)
 }
 
-// withoutSessions is c without publicURL, its host added to
-// allowedHosts.
+// withoutSessions is c without publicURL, its host and the other names of
+// the same place added to allowedHosts.
 func withoutSessions(c *config.Config) *config.Config {
 	out := *c
 	out.File.PublicURL = ""
 	out.File.AllowedHosts = slices.Clone(c.File.AllowedHosts)
 	if u, err := url.Parse(c.File.PublicURL); err == nil && u.Hostname() != "" {
 		out.File.AllowedHosts = append(out.File.AllowedHosts, u.Hostname())
+		out.File.AllowedHosts = append(out.File.AllowedHosts, config.LoopbackNames(c.File.PublicURL)...)
 	}
 	return &out
 }

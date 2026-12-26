@@ -105,18 +105,18 @@ kind: AuthConfig
 publicURL: http://127.0.0.1:8080
 local:
   enabled: true
-  bootstrap: {username: alice}
+  bootstrap: {username: admin}
 YAML
 settings --ump-storage=http://127.0.0.1:9 --auth-config=/etc/meshi/auth.yaml
 signs_in() {
 	systemctl reset-failed meshi && systemctl start meshi && password=$(sudo meshi user initial-password) &&
 		curl -fsS -m 20 -H 'Content-Type: application/json' -H 'X-Meshi-CSRF: 1' -o /dev/null \
-			-d "{\"username\":\"alice\",\"password\":\"$password\"}" http://127.0.0.1:8080/api/v1/auth/login/password
+			-d "{\"username\":\"admin\",\"password\":\"$password\"}" http://127.0.0.1:8080/api/v1/auth/login/password
 }
 ok "sign-in for people: the first one's password right after the start, and it works" signs_in
 knows_auth() {
 	systemctl stop meshi && users=$(sudo -u meshi meshi user list 2>&1) || return 1
-	case $users in *auth-config*) echo "$users"; return 1 ;; *alice*admin*) ;; *) echo "$users"; return 1 ;; esac
+	case $users in *auth-config*) echo "$users"; return 1 ;; *admin*user-admin*) ;; *) echo "$users"; return 1 ;; esac
 }
 ok "stopped: the commands take auth.yaml from the settings" knows_auth
 ok "start" systemctl start meshi

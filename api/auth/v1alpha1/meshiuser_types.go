@@ -27,6 +27,21 @@ const FinalizerCredentials = Group + "/credentials"
 // status.observedResetID and removes the annotation.
 const AnnotationCredentialReset = Group + "/credential-reset"
 
+// AnnotationFirstAdministrator marks the first administrator
+// (local.bootstrap.username) and the role bindings meshi made for them. On
+// the MeshiUser it holds the UIDs of these MeshiRoleBindings, separated by
+// commas: they were made, once, and meshi does not make them again, whatever
+// becomes of them. On such a MeshiRoleBinding it holds the UID of the
+// MeshiUser it was made for, and it goes with that user.
+const AnnotationFirstAdministrator = Group + "/first-administrator"
+
+// AnnotationSignInGroups on a MeshiUser of an identity provider holds those
+// groups of the user's last sign-in that a role binding names, as a JSON list.
+// They say whether the user can manage access through a group while no session
+// of theirs is there (users.inactiveAfter spares the last who can); they give
+// nothing.
+const AnnotationSignInGroups = Group + "/sign-in-groups"
+
 // Lengths of a reset's reason, in characters; the API asks the same of
 // resets by a user-admin.
 const (

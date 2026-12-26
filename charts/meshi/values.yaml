@@ -183,8 +183,9 @@ api:
         # -- Create this user as the first administrator (`user-admin` and
         # `admin` in all namespaces), with a one-time password in the Secret
         # `meshi-auth-bootstrap`, on a fresh installation (no local user,
-        # and no role binding that gives `access.manage`). Remove it once
-        # real role bindings exist.
+        # and no role binding that gives `access.manage`), such as `admin`.
+        # meshi gives the user role bindings of their own: after that the
+        # name does nothing, and removing or changing it takes no role away.
         username: ""
       mfa:
         # -- Require TOTP for local users (PCI DSS 8.4).

@@ -32,6 +32,9 @@ import {
 } from './auth-context';
 import { openSessionChannel, type SessionChannel } from './idle';
 import { LoginPage } from './LoginPage';
+import { storeNewApp } from './newApp';
+import { PageValues } from './page';
+import { tokenBecomesSession } from './signin';
 
 const UNAVAILABLE = 'meshi cannot check sign-ins right now; retrying';
 const SIGNED_OUT_ELSEWHERE = 'You signed out in another tab.';
@@ -66,7 +69,9 @@ export interface AuthProviderProps {
  * Without sign-in sessions (no publicURL, or another host) the tab keeps
  * a shared token in sessionStorage and sends it as a bearer token, as
  * before. With sessions the session cookie is the credential: a token
- * typed in is exchanged for a session and forgotten.
+ * typed in is exchanged for a session and forgotten, where the server takes
+ * it for one (tokenBecomesSession). On an http address a
+ * local user's session needs the page value too (page.ts).
  */
 export function AuthProvider({ children, openExternal = openInBrowser }: AuthProviderProps) {
   const queryClient = useQueryClient();
@@ -85,6 +90,14 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
   const sessionRef = useRef<Session | null>(null);
   const unavailableRef = useRef(false);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [page] = useState(() => new PageValues());
+  // With a page value from before a reload, or with https, no other tab is asked.
+  const [askTabs, setAskTabs] = useState(() => window.location.protocol === 'http:' && !page.has());
+
+  useEffect(() => {
+    page.open();
+    return () => page.close();
+  }, [page]);
 
   // The address keeps no signin_error: a reload would show it again.
   useEffect(() => {
@@ -114,6 +127,8 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
       credentialRef.current = null;
       sessionRef.current = null;
       storeToken(keepToken ? nextToken : null);
+      storeNewApp(null);
+      setAskTabs(false);
       clearUnavailable();
       queryClient.clear();
       setToken(nextToken);
@@ -125,6 +140,15 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
     [queryClient, clearUnavailable],
   );
 
+  /** Forgets this tab's credentials and shows the sign-in page, saying why. */
+  const leave = useCallback(
+    (why: string | null) => {
+      page.forget();
+      begin(null, why, false);
+    },
+    [page, begin],
+  );
+
   /** A 401 of a request that sign-in t, n made: signs out saying why, unless it is not the current one. */
   const endFor = useCallback(
     (t: string | null, n: number, why: unknown) => {
@@ -132,15 +156,15 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
       if (cur.signInNo !== n || cur.token !== t) return;
       const text = typeof why === 'string' ? why : null;
       if (t !== null) {
-        begin(null, text ?? TOKEN_REFUSED, false);
+        leave(text ?? TOKEN_REFUSED);
         return;
       }
       // Auth mode none has nothing to sign in with; a session that did not
       // show the app yet goes to the sign-in page anyway.
       if (credentialRef.current !== 'session' || !shown.current) return;
-      begin(null, text ?? sessionEndedNotice(why, idleMinutes(sessionRef.current)), false);
+      leave(text ?? sessionEndedNotice(why, idleMinutes(sessionRef.current)));
     },
-    [begin],
+    [leave],
   );
 
   const markUnavailable = useCallback(
@@ -174,11 +198,12 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
         onUnauthorized: (err) => endFor(token, signInNo, err),
         onUnavailable: (err) => markUnavailable(signInNo, err),
         onAnswer: () => markAnswered(signInNo),
+        page,
       }),
-    [token, signInNo, endFor, markUnavailable, markAnswered],
+    [token, signInNo, endFor, markUnavailable, markAnswered, page],
   );
   // The sign-in routes need no principal: no token, no callbacks.
-  const publicClient = useMemo(() => new ApiClient({ token: null }), []);
+  const publicClient = useMemo(() => new ApiClient({ token: null, page }), [page]);
 
   const methodsQuery = useQuery({
     queryKey: qk.authMethods,
@@ -187,11 +212,28 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
   });
   const methods = methodsQuery.data ?? null;
 
+  // A new tab on an http address has no page value, and the tab next to it
+  // may: this one asks for it before it asks the API who it is.
+  const methodsPending = methodsQuery.isPending && methodsQuery.failureCount === 0;
+  const pageWanted = askTabs && methods?.pageValue === true;
+  useEffect(() => {
+    if (!pageWanted) return;
+    let gone = false;
+    void page.another('/session', null).then(() => {
+      if (!gone) setAskTabs(false);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [pageWanted, page]);
+  const mayAsk = token !== null || !askTabs || (!methodsPending && !pageWanted);
+
   // Without a token this finds out whether a session cookie holds, or
   // whether the API needs no credentials (--auth-mode none).
   const infoQuery = useQuery({
     queryKey: qk.info(token, signInNo),
     queryFn: ({ signal }) => client.info(signal),
+    enabled: mayAsk,
     staleTime: 5 * 60_000,
     // One quick retry: the page says so when the API is away.
     retry: (count, err) => !isUnauthorized(err) && !isAuthUnavailable(err) && count < 1,
@@ -219,32 +261,32 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
   useEffect(() => {
     const ch = openSessionChannel((m) => {
       if (m.type !== 'signed-out') return;
-      if (credentialRef.current === 'session' && shown.current) begin(null, SIGNED_OUT_ELSEWHERE, false);
+      if (credentialRef.current === 'session' && shown.current) leave(SIGNED_OUT_ELSEWHERE);
     });
     channel.current = ch;
     return () => {
       channel.current = null;
       ch?.close();
     };
-  }, [begin]);
+  }, [leave]);
 
   const signOut = useCallback(() => {
     if (credentialRef.current !== 'session') {
-      begin(null, null, false);
+      leave(null);
       return;
     }
     // The session ends at the API first: until then this tab's cookie
     // would sign it in again.
     void publicClient.logout().then(
       (answer) => {
-        begin(null, null, false);
+        leave(null);
         channel.current?.post({ type: 'signed-out' });
         const url = answer?.providerLogoutURL;
         if (url && isWebAddress(url)) openExternal(url);
       },
-      () => begin(null, null, false),
+      () => leave(null),
     );
-  }, [begin, publicClient, openExternal]);
+  }, [leave, publicClient, openExternal]);
 
   const sessionEnded = useCallback(
     (why?: unknown) => endFor(current.current.token, current.current.signInNo, why),
@@ -297,10 +339,11 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
       signInError,
       client: publicClient,
       signInWithToken: async (t: string) => {
-        if (methods?.sessions) {
+        const exchange = tokenBecomesSession(methods);
+        if (exchange) {
           try {
             await publicClient.loginToken(t);
-            begin(null, null, false);
+            leave(null);
             return;
           } catch (err) {
             // A token meshi does not know stays refused. Without a session
@@ -310,12 +353,15 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
           }
         }
         const tokenInfo = await new ApiClient({ token: t }).info();
-        const n = begin(t, null, !methods?.sessions);
+        const n = begin(t, null, !exchange);
         queryClient.setQueryData(qk.info(t, n), tokenInfo);
       },
-      signedIn: () => void begin(null, null, false),
+      signedIn: (newApp) => {
+        begin(null, null, false);
+        storeNewApp(newApp ?? null);
+      },
     };
-  }, [methods, notice, signInError, publicClient, begin, queryClient, token, sessionRefused, sessionQuery.error, infoQuery.error]);
+  }, [methods, notice, signInError, publicClient, begin, leave, queryClient, token, sessionRefused, sessionQuery.error, infoQuery.error]);
 
   if (value) {
     return (

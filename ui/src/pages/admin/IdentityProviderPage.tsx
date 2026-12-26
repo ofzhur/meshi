@@ -13,8 +13,10 @@ import {
   type ProviderTestResult,
   type Subject,
 } from '../../api/admin';
+import { useAuthMethods } from '../../api/queries';
 import { ALL_NAMESPACES } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
+import { providersURL } from '../../auth/signin';
 import { CopyValue } from '../../components/CopyButton';
 import { Mascot } from '../../components/Mascot';
 import { RelativeTime } from '../../components/RelativeTime';
@@ -106,6 +108,7 @@ export function IdentityProviderPage() {
 
 function TestPanel({ provider, manage }: { provider: ProviderStatus; manage: boolean }) {
   const test = useProviderTest(provider.id, manage);
+  const at = providersURL(useAuthMethods().data);
   const [grant, setGrant] = useState<{ subject: Subject; context: ReactNode } | null>(null);
   const result = test.data ?? null;
 
@@ -118,7 +121,7 @@ function TestPanel({ provider, manage }: { provider: ProviderStatus; manage: boo
             <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} loading={test.isFetching} onClick={() => void test.refetch()} aria-label="Read the test result again">
               Refresh
             </Button>
-            {provider.ready ? (
+            {provider.ready && !at ? (
               <a
                 href={testSignInPath(provider.id)}
                 target="_blank"
@@ -129,7 +132,7 @@ function TestPanel({ provider, manage }: { provider: ProviderStatus; manage: boo
                 Test sign-in
               </a>
             ) : (
-              <Button size="sm" variant="primary" disabled title="The provider is not ready" icon={<ExternalLink className="size-3.5" />}>
+              <Button size="sm" variant="primary" disabled title={at ? 'Not at this address' : 'The provider is not ready'} icon={<ExternalLink className="size-3.5" />}>
                 Test sign-in
               </Button>
             )}
@@ -145,6 +148,15 @@ function TestPanel({ provider, manage }: { provider: ProviderStatus; manage: boo
             Sign in at {provider.displayName} as the person to check, in a new tab. meshi runs every check of a sign-in but
             makes no user and no session, and grants nothing. The result shows here for 15 minutes.
           </p>
+          {at && (
+            <p className="text-muted">
+              {provider.displayName} sends the browser back to one address only. Sign in at{' '}
+              <a href={at.href} className="font-medium text-accent-text hover:underline">
+                {at.href.replace(/\/$/, '')}
+              </a>{' '}
+              for a test sign-in.
+            </p>
+          )}
           {test.isPending ? (
             <Skeleton className="h-24 w-full" />
           ) : test.error ? (

@@ -37,6 +37,7 @@ import (
 	"github.com/ofzhur/meshi/internal/apiserver"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	authconfig "github.com/ofzhur/meshi/internal/auth/config"
+	"github.com/ofzhur/meshi/internal/auth/httpauth"
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/auth/local/totp"
 	"github.com/ofzhur/meshi/internal/hostdisks"
@@ -165,6 +166,10 @@ func TestRunFlags(t *testing.T) {
 	// The token is not checked in auth mode none.
 	if cfg, code := parseFlags([]string{"--auth=none", "--token="}, &errOut); code != -1 || cfg.auth != authNone {
 		t.Errorf("--auth=none without a token: %d %s", code, errOut.String())
+	}
+	// People sign in without one.
+	if _, code := parseFlags([]string{"--auth=all", "--token="}, &errOut); code != -1 {
+		t.Errorf("--auth=all without a token: %d %s", code, errOut.String())
 	}
 }
 
@@ -755,6 +760,8 @@ type browser struct {
 	c    *http.Client
 	// token is a shared token that every request carries; "": none.
 	token string
+	// page is the page value of the last answer that gave one.
+	page string
 }
 
 func newBrowser(t *testing.T, base string) *browser {
@@ -799,11 +806,17 @@ func (b *browser) do(method, target string, body any) (int, string, string) {
 	if b.token != "" {
 		req.Header.Set("Authorization", "Bearer "+b.token)
 	}
+	if b.page != "" && strings.HasPrefix(target, b.base) {
+		req.Header.Set(httpauth.PageHeader, b.page)
+	}
 	resp, err := b.c.Do(req)
 	if err != nil {
 		b.t.Fatalf("%s %s: %v", method, req.URL.Path, err)
 	}
 	defer resp.Body.Close()
+	if page := resp.Header.Get(httpauth.PageHeader); page != "" {
+		b.page = page
+	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		b.t.Fatal(err)
@@ -1160,7 +1173,8 @@ func TestServeAuthAll(t *testing.T) {
 		_ = resp.Body.Close()
 	}
 
-	// Nothing secret in meshi's log or audit log.
+	// Nothing secret in meshi's log or audit log, the page values neither.
+	secretValues = append(secretValues, alice.page, nb.page, ob.page)
 	auditLog, err := os.ReadFile(r.auditLog)
 	if err != nil || !strings.Contains(string(auditLog), "auth.login.success") {
 		t.Errorf("the audit log %s: %v", r.auditLog, err)

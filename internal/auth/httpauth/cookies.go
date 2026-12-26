@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -131,9 +132,40 @@ func onPublicHost(r *http.Request, c *config.Config) bool {
 }
 
 // sessionsHere says whether sign-in sessions are on and r is for
-// publicURL's host.
+// publicURL's host, or for another name of the same place.
 func sessionsHere(r *http.Request, c *config.Config) bool {
+	return c.SessionsEnabled() && (onPublicHost(r, c) || onOtherName(r, c))
+}
+
+// tokenSessionsHere says whether a shared token typed into the page becomes a
+// session on r: at publicURL's own host only. Its cookie needs no page value
+// (PageHeader), and a browser sends it to every program on that host name. At
+// the other names the page keeps the token for its tab, as at every address
+// without sessions.
+func tokenSessionsHere(r *http.Request, c *config.Config) bool {
 	return c.SessionsEnabled() && onPublicHost(r, c)
+}
+
+// onOtherName says whether r is for another name of an http publicURL, which
+// is of this machine: localhost, 127.0.0.1 and [::1] with publicURL's port are
+// one place. The browser keeps the cookies of each apart, so a person signs in
+// at each. A sign-in with an identity provider starts at publicURL's own name:
+// the provider knows one address to come back to.
+func onOtherName(r *http.Request, c *config.Config) bool {
+	names := config.LoopbackNames(c.File.PublicURL)
+	if !slices.Contains(names, normalizeHost(r.Host)) {
+		return false
+	}
+	u, err := url.Parse(c.File.PublicURL)
+	return err == nil && httpPort(r.Host) == httpPort(u.Host)
+}
+
+// httpPort is the port of a Host header or a URL's host over http.
+func httpPort(host string) string {
+	if _, p, err := net.SplitHostPort(strings.TrimSpace(host)); err == nil && p != "" {
+		return p
+	}
+	return "80"
 }
 
 // normalizeHost is a Host header's or URL's host without port, brackets

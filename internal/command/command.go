@@ -314,13 +314,15 @@ var Commands = []*Command{
 	{
 		Name: "user initial-password", needs: needsObjects, run: userInitialPassword, signIn: true,
 		Summary:    "print the first administrator's one-time password while it is valid",
+		Details:    "Once it was used or has run out, meshi user reset-password makes a new one.",
 		Kubernetes: `kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d`,
 	},
 	{
 		Name: "user reset-password", Args: []string{"NAME"}, needs: needsObjects, run: userResetPassword, signIn: true,
 		yes: true, resetMFA: true, reason: true, needsReason: true,
 		Summary: "give a local user a new one-time password and print it",
-		Details: "The user's sessions end, and a lockout too. Check that the person who asks is the user: meshi cannot.",
+		Details: "The user's sessions end, and a lockout too, and a user who was inactive can sign in again. " +
+			"Check that the person who asks is the user: meshi cannot.",
 		Kubernetes: `kubectl -n meshi-system annotate meshiuser NAME ` +
 			`auth.meshi.zhurko.de/credential-reset='{"id":"<a new one>","reason":"<why>"}'` + "\n  " +
 			`kubectl -n meshi-system get secret meshi-auth-resets-$(kubectl -n meshi-system get meshiuser NAME -o jsonpath='{.metadata.uid}') ` +

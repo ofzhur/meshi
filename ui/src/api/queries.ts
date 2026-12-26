@@ -88,6 +88,12 @@ export function useStartTotp() {
   });
 }
 
+/** useStartTotp with the ticket of a sign-in with a recovery code, in place of the password and a code. */
+export function useStartRecoveredTotp() {
+  const api = useApi();
+  return useMutation({ mutationFn: (ticket: string) => api.startRecoveredTotp(ticket) });
+}
+
 /** Confirms a new TOTP with a code; answers the recovery codes, shown once. */
 export function useConfirmTotp() {
   const api = useApi();

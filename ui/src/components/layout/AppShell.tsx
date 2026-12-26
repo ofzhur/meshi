@@ -12,7 +12,7 @@ import { useAuth } from '../../auth/auth-context';
 import { ChangePasswordDialog } from '../../auth/ChangePasswordDialog';
 import { OwnSessionsDialog } from '../../auth/OwnSessionsDialog';
 import { initials, methodLabel, principalName, rolesSummary, tokenRole } from '../../auth/principal';
-import { TwoFactorDialog } from '../../auth/TwoFactorDialog';
+import { NewAppDialog, TwoFactorDialog } from '../../auth/TwoFactorDialog';
 import { useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
 import { nextTheme, setThemePreference, useThemePreference, type ThemePreference } from '../../lib/theme';
 import { cn } from '../../lib/util';
@@ -93,6 +93,7 @@ export function AppShell() {
           <ProjectCredit version={info.version} />
         </div>
       </footer>
+      <NewAppDialog />
       <IdleDialog />
     </div>
   );

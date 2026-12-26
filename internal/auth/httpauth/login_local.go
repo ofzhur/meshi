@@ -18,7 +18,8 @@ import (
 // the password and the codes, keeps the step in the sealed step cookie,
 // and records the audit events of each step itself (auth.login.success
 // included); these handlers read and set the cookies, make the session
-// at the end and count the sign-ins.
+// at the end and count the sign-ins. With an http publicURL each step needs
+// the page value of the one before (PageHeader).
 
 // passwordLoginRequest is POST /api/v1/auth/login/password.
 type passwordLoginRequest struct {
@@ -47,6 +48,12 @@ type SignInStep struct {
 	// RecoveryCodes are new recovery codes after a TOTP enrolment, shown
 	// once.
 	RecoveryCodes []string `json:"recoveryCodes,omitempty"`
+	// NewAppTicket comes with done after a sign-in with a recovery code: for
+	// ten minutes this session can set up a new authenticator app with it,
+	// without the password and another code
+	// (POST /api/v1/session/mfa/totp/recovered). It is in no cookie: a
+	// session that is taken is not enough.
+	NewAppTicket string `json:"newAppTicket,omitempty"`
 }
 
 // handlePasswordLogin answers POST /api/v1/auth/login/password, the
@@ -75,8 +82,12 @@ func (s *Service) handleMFALogin(w http.ResponseWriter, r *http.Request) error {
 	if (in.Code == "") == (in.RecoveryCode == "") {
 		return errBadRequest("send either code or recoveryCode")
 	}
+	step, err := s.loginStep(r, s.config())
+	if err != nil {
+		return err
+	}
 	res, err := s.local.MFA(r.Context(), local.MFAInput{
-		Step: cookieValue(r, s.config(), session.StepCookie), Code: in.Code, RecoveryCode: in.RecoveryCode, Origin: s.origin(r),
+		Step: step, Code: in.Code, RecoveryCode: in.RecoveryCode, Origin: s.origin(r),
 	})
 	return s.answerStep(w, r, res, err)
 }
@@ -89,11 +100,17 @@ func (s *Service) handleEnrollmentStart(w http.ResponseWriter, r *http.Request) 
 		return err
 	}
 	c := s.config()
-	e, err := s.local.StartEnrollment(r.Context(), local.StepInput{Step: cookieValue(r, c, session.StepCookie), Origin: s.origin(r)})
+	step, err := s.loginStep(r, c)
 	if err != nil {
 		return err
 	}
-	setStepCookie(w, c, e.Step)
+	e, err := s.local.StartEnrollment(r.Context(), local.StepInput{Step: step, Origin: s.origin(r)})
+	if err != nil {
+		return err
+	}
+	if err := s.setLoginStep(w, r, c, e.Step); err != nil {
+		return err
+	}
 	writeJSON(w, http.StatusOK, TOTPEnrollment{Secret: e.Secret, OTPAuthURI: e.URI})
 	return nil
 }
@@ -109,8 +126,12 @@ func (s *Service) handleEnrollmentConfirm(w http.ResponseWriter, r *http.Request
 	if err := decodeBody(w, r, &in); err != nil {
 		return err
 	}
+	step, err := s.loginStep(r, s.config())
+	if err != nil {
+		return err
+	}
 	res, err := s.local.ConfirmEnrollment(r.Context(), local.CodeInput{
-		Step: cookieValue(r, s.config(), session.StepCookie), Code: in.Code, Origin: s.origin(r),
+		Step: step, Code: in.Code, Origin: s.origin(r),
 	})
 	return s.answerStep(w, r, res, err)
 }
@@ -126,8 +147,12 @@ func (s *Service) handlePasswordChangeLogin(w http.ResponseWriter, r *http.Reque
 	if err := decodeBody(w, r, &in); err != nil {
 		return err
 	}
+	step, err := s.loginStep(r, s.config())
+	if err != nil {
+		return err
+	}
 	res, err := s.local.ChangePassword(r.Context(), local.PasswordChangeInput{
-		Step: cookieValue(r, s.config(), session.StepCookie), NewPassword: in.NewPassword, Origin: s.origin(r),
+		Step: step, NewPassword: in.NewPassword, Origin: s.origin(r),
 	})
 	return s.answerStep(w, r, res, err)
 }
@@ -147,8 +172,8 @@ func (s *Service) answerStep(w http.ResponseWriter, r *http.Request, res *local.
 	out := SignInStep{Next: res.Next, RecoveryCodesLeft: res.RecoveryCodesLeft, RecoveryCodes: res.RecoveryCodes}
 	if res.Step == "" {
 		clearCookie(w, c, session.StepCookie)
-	} else {
-		setStepCookie(w, c, res.Step)
+	} else if err := s.setLoginStep(w, r, c, res.Step); err != nil {
+		return err
 	}
 	if res.Next != local.NextDone {
 		writeJSON(w, http.StatusOK, out)
@@ -167,6 +192,13 @@ func (s *Service) answerStep(w http.ResponseWriter, r *http.Request, res *local.
 	}
 	countSignIn(authz.MethodLocal, "", "")
 	o := s.origin(r)
+	if in.Recovered {
+		if out.NewAppTicket, err = s.local.NewAppTicket(in, sess.Name()); err != nil {
+			// The person is signed in, and the account menu has the way to a
+			// new app too.
+			s.log.Error(err, "no new authenticator app can be offered after a sign-in with a recovery code", "user", in.User.Name)
+		}
+	}
 	s.log.Info("signed in", "principal", authz.UserName(in.User.Name), "method", authz.MethodLocal, "session", sess.Name(), "address", o.Address, "requestID", o.RequestID)
 	writeJSON(w, http.StatusOK, out)
 	return nil

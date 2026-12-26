@@ -120,7 +120,9 @@ describe('sessionEndedNotice', () => {
     expect(sessionEndedNotice(ended('user_disabled'))).toBe('Your account was disabled.');
     expect(sessionEndedNotice(ended('credentials_changed'))).toMatch(/password or two-factor/);
     expect(sessionEndedNotice(ended('token_rotated'))).toMatch(/token was replaced/);
+    expect(sessionEndedNotice(ended('mfa_required'))).toBe('Signing in now needs a second factor. Sign in again to set it up.');
     expect(sessionEndedNotice(new ApiError(401, 'invalid_session', 'bad mac'))).toMatch(/not valid/);
+    expect(sessionEndedNotice(new ApiError(401, 'page_value_required', 'x'))).toMatch(/^On an http address/);
   });
 
   it('gives the idle limit in minutes when the session told it, else the API sentence', () => {

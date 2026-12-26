@@ -82,7 +82,9 @@ What the UI offers follows the permissions per namespace that
 `GET /api/v1/session` returns (`src/auth/auth-context.ts`, `can`). The
 API checks every request again: the UI only leaves out what would be
 refused. Every request carries `X-Meshi-CSRF: 1` (`src/api/client.ts`),
-which meshi asks of changes that come without a bearer token.
+which meshi asks of changes that come without a bearer token. On an http
+address a local user's requests also carry `X-Meshi-Page`, a value that the
+tabs of the page give each other (`src/auth/page.ts`).
 
 The API shows an operation request in a host's `lastOperation` only once
 the host controller takes it up. Until then the UI shows the operation
@@ -127,14 +129,14 @@ E2E_SUITE=all make -C .. ui-e2e                                    # both suites
 ```
 
 The `auth` suite runs `e2e/auth-*.spec.ts` (sessions of a token, local
-users with TOTP and recovery codes, the fake OIDC and GitHub providers,
-the idle sign-out, the administration pages, namespaces, CSRF, and auth
+users with TOTP and recovery codes, a lost phone, several tabs over
+http, the fake OIDC and GitHub providers, the idle sign-out, the administration pages, namespaces, CSRF, and auth
 mode none behind a proxy) against four servers that Playwright starts:
 
 | Port | Server |
 |---|---|
 | 18081 | `--auth=all`: sign-in sessions, local users, fake identity providers |
-| 18084 | `--auth=all --auth-idle-timeout 2m`, for the idle sign-out |
+| 18084 | `--auth=all --auth-idle-timeout 2m`, for the idle sign-out; without shared tokens |
 | 18083 | `--auth=none --proxy-user-header X-Forwarded-User --trusted-proxies 127.0.0.1/32` |
 | 18082 | `e2e/auth-proxy.mjs`, a proxy in front of 18083 that names the person |
 

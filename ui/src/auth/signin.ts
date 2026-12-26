@@ -69,9 +69,31 @@ export function forgetRememberedProvider(): void {
  * null.
  */
 export function otherHostURL(methods: AuthMethods | null): URL | null {
-  if (!methods || methods.sessions || !methods.publicURL) return null;
+  return methods && !methods.sessions ? httpURL(methods.publicURL) : null;
+}
+
+/**
+ * Where a sign-in with an identity provider starts, when this page is on
+ * another name of the same machine (localhost for 127.0.0.1): the provider
+ * sends the browser back to publicURL only. null when it starts here.
+ */
+export function providersURL(methods: AuthMethods | null | undefined): URL | null {
+  return methods?.sessions && methods.identityProviders.length > 0 ? httpURL(methods.identityProvidersAt) : null;
+}
+
+/**
+ * Whether a shared token typed into the page becomes a session here. Else the
+ * tab keeps it and sends it as a bearer token: without sessions, and at
+ * another name of the same machine than publicURL's.
+ */
+export function tokenBecomesSession(methods: AuthMethods | null | undefined): boolean {
+  return methods?.sessions === true && methods.tokenSessions !== false;
+}
+
+function httpURL(s: string | undefined): URL | null {
+  if (!s) return null;
   try {
-    const u = new URL(methods.publicURL);
+    const u = new URL(s);
     return u.protocol === 'https:' || u.protocol === 'http:' ? u : null;
   } catch {
     return null;

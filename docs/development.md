@@ -348,8 +348,10 @@ says how to sign in:
   a `kubectl` command for the `MeshiUser`, `MeshiRoleBinding` and
   `MeshiSession` objects.
 
-Other hosts, such as `localhost:8080` when `publicURL` is
-`127.0.0.1:8080`, get the shared tokens only, as an installation does.
+`localhost`, `127.0.0.1` and `[::1]` with `publicURL`'s port offer the
+same sign-in with a password, as in an installation, and a link to
+`publicURL` for the providers. `--token= --viewer-token=` runs it without
+shared tokens.
 
 ```console
 $ go run ./hack/devserver totp alice

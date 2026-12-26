@@ -1092,7 +1092,10 @@ export interface Info {
 }
 
 export interface InfoAuth {
-  /** Sign-in sessions are on for this host: publicURL is set, and this is its host. */
+  /**
+   * Sign-in sessions are on for this host: publicURL is set, and this is its
+   * host, or another name of this machine for an http publicURL.
+   */
   sessions: boolean;
   /** The sign-in methods that are on: token, local, oidc, github, none. */
   methods: string[];
@@ -1183,11 +1186,20 @@ export interface AuthMethods {
   sessions: boolean;
   /** Where sessions are served, when publicURL is set (also on another host). */
   publicURL?: string;
-  /** The token field is shown. */
+  /** The token field is shown: a shared token is set, and the page takes it. */
   tokens: boolean;
+  /**
+   * A token typed in becomes a session here; else this tab keeps it. Absent in an older meshi's
+   * answer: there sessions says it.
+   */
+  tokenSessions?: boolean;
+  /** A local user's session needs the value of its page here (http); absent in an older meshi's answer. */
+  pageValue?: boolean;
   /** Local users are on, with their password policy. */
   local?: LocalMethod;
   identityProviders: ProviderButton[];
+  /** Where a sign-in with these providers starts, when that is not this page's host (http, another name of this machine). */
+  identityProvidersAt?: string;
 }
 
 export interface LocalMethod {
@@ -1221,6 +1233,12 @@ export interface SignInStep {
    * Absent otherwise, and from servers that do not say.
    */
   recoveryCodesLeft?: number;
+  /**
+   * With done after a sign-in with a recovery code: sets up a new
+   * authenticator app in this session, for ten minutes. Absent otherwise,
+   * and from an older meshi.
+   */
+  newAppTicket?: string;
 }
 
 /** A code from the authenticator app, or a recovery code. */
@@ -1549,6 +1567,7 @@ export type ErrorCode =
   | 'invalid_token'
   | 'invalid_session'
   | 'session_ended'
+  | 'page_value_required'
   | 'invalid_credentials'
   | 'user_disabled'
   | 'user_inactive'
@@ -1581,7 +1600,8 @@ export type SessionEndedReason =
   | 'user_deleted'
   | 'credentials_changed'
   | 'token_rotated'
-  | 'key_retired';
+  | 'key_retired'
+  | 'mfa_required';
 
 export interface ErrorBody {
   /** code is one of ErrorCode (others may come). */

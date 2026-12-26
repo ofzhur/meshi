@@ -44,7 +44,7 @@ test('a shared token makes a session; a reload keeps it; sign-out ends it', asyn
   // A reload keeps the session.
   await page.reload();
   await expect(page.getByTestId('user-menu')).toBeVisible();
-  const before = await currentSession(page.request, baseURL!);
+  const before = await currentSession(page, baseURL!);
   expect(before?.principal).toBe('token:admin');
 
   // Sign-out ends it: the old cookie no longer works.

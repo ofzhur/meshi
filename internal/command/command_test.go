@@ -325,6 +325,9 @@ func TestUser(t *testing.T) {
 				u.Status.MFA = &authv1alpha1.MFAStatus{TOTP: true}
 			})
 			user(t, c, "dave", func(u *authv1alpha1.MeshiUser) { u.Spec.Disabled, u.Status.State = true, authv1alpha1.UserInactive })
+			user(t, c, "erin", func(u *authv1alpha1.MeshiUser) {
+				u.Status.LastSignIn, u.Status.State = &authv1alpha1.SignInRecord{Time: long, Method: "local"}, authv1alpha1.UserInactive
+			})
 			user(t, c, "corp-4711", func(u *authv1alpha1.MeshiUser) {
 				u.Spec.Type = authv1alpha1.UserExternal
 				u.Spec.External = &authv1alpha1.ExternalIdentity{Provider: "corp", Subject: "4711"}
@@ -335,8 +338,9 @@ func TestUser(t *testing.T) {
 			`alice +NoCredentials +admin\(\*\) +a password +never\n`+
 			`bob +Disabled +none +a password +20[^\n]+\n`+
 			`corp-4711 +Active +none +corp +never\n`+
-			`dave +Disabled +none +a password +never\n`, `^$`, "", "user", "list")
-		s.want(1, "", `^meshi user initial-password: there is no one-time password of a first administrator[^\n]*\n$`, "", "user", "initial-password")
+			`dave +Disabled +none +a password +never\n`+
+			`erin +(\S+) +none +a password +20[^\n]+\n`, `^$`, "", "user", "list")
+		s.want(1, "", `^meshi user initial-password: there is no one-time password: [^\n]*meshi user reset-password NAME --reason WHY\n$`, "", "user", "initial-password")
 
 		s.want(1, "", `^meshi user reset-password: nothing has changed\. With --yes, the password of alice stops working, and every session of alice ends\n$`, "", "user", "reset-password", "alice", "--reason=lost phone")
 		s.want(2, "", `^meshi user reset-password: say why with --reason, for the audit log, such as --reason "lost phone, ticket 123"\n$`, "", "user", "reset-password", "alice", "--yes")
@@ -349,6 +353,10 @@ func TestUser(t *testing.T) {
 		s.want(0, `.*alice +PendingPasswordChange +.*`, `^$`, "", "user", "list")
 		s.want(0, `\S{20,}\n`, `one-time password of bob, valid until .*The second factor stays.*bob is disabled.*meshi user enable bob && "reason":"ticket 124"`, "", "user", "reset-password", "bob", "--yes", "--reason=ticket 124")
 		s.want(0, `\S{20,}\n`, `The second factor and the recovery codes are gone\. && auth.mfa.reset`, "", "user", "reset-password", "bob", "--yes", "--reset-mfa", "--reason=ticket 124")
+		if out := s.want(0, `\S{20,}\n`, `erin was inactive after a long time without a sign-in, and can sign in again\. && "event":"user.reactivated","outcome":"success",`+byWhom,
+			"", "user", "reset-password", "erin", "--yes", "--reason=ticket 124"); strings.Contains(out, "inactive") {
+			t.Error("the output has more than the password")
+		}
 		s.want(1, "", `^meshi user reset-password: no user carol\n$`, "", "user", "reset-password", "carol", "--yes", "--reason=ticket 124")
 		s.want(1, "", `^meshi user reset-password: corp-4711 is a provider user`, "", "user", "reset-password", "corp-4711", "--yes", "--reason=ticket 124")
 		s.want(1, "", `^meshi user reset-password: a reason of 3 to 500 characters is required\n$`, "", "user", "reset-password", "alice", "--yes", "--reason=x")
@@ -358,6 +366,33 @@ func TestUser(t *testing.T) {
 		s.want(0, `bob is neither disabled nor inactive: nothing has changed\.\n`, `^$`, "", "user", "enable", "bob")
 		s.want(1, "", `^meshi user enable: no user carol\n$`, "", "user", "enable", "carol")
 	})
+}
+
+// TestInitialPasswordIsOver: the command says why the first administrator's
+// one-time password works no more, and names the one that makes another.
+func TestInitialPasswordIsOver(t *testing.T) {
+	for _, c := range []struct {
+		name, why string
+		password  authv1alpha1.PasswordStatus
+	}{
+		{"used", `admin has used it, and has a password of their own`, authv1alpha1.PasswordStatus{}},
+		{"ran out", `that of admin ran out at 20\S+Z, unused`, authv1alpha1.PasswordStatus{MustChange: true, ExpiresAt: &metav1.Time{Time: time.Now().Add(-time.Minute)}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			each(t, func(t *testing.T, s *site) {
+				s.store(func(cl client.Client) {
+					user(t, cl, "admin", func(u *authv1alpha1.MeshiUser) {
+						c.password.ChangedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+						u.Status.CreatedBy, u.Status.Password = "meshi", &c.password
+					})
+				})
+				defer s.as(t)()
+				s.want(1, "", `^meshi user initial-password: there is no one-time password: `+c.why+`\. This makes a new one: meshi user reset-password admin --reason WHY\n$`,
+					"", "user", "initial-password")
+				s.want(0, `\S{20,}\n`, `one-time password of admin`, "", "user", "reset-password", "admin", "--yes", "--reason=ticket 125")
+			})
+		})
+	}
 }
 
 func TestSecretSet(t *testing.T) {

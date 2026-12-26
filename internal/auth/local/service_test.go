@@ -360,7 +360,7 @@ func (e *testEnv) addUser(name string, s userSpec) *testUser {
 		u.Status.LockedUntil = &until
 	}
 	u.Status.CreatedBy = s.createdBy
-	u.Status.State = e.svc.stateOf(u, now)
+	u.Status.State = e.svc.stateOf(e.ctx, u, now)
 	if s.state != "" {
 		u.Status.State = s.state
 	}
@@ -1034,15 +1034,35 @@ func TestAdminResets(t *testing.T) {
 		t.Errorf("no auth.mfa.reset")
 	}
 
-	// MFA reset alone.
+	// The reset of the second factor gives a one-time password too: with the
+	// old password alone nobody sets up an app.
 	e.login(alice)
+	old := alice.password
 	gen = e.user("alice").Status.CredentialGeneration
-	u, err = e.svc.ResetMFA(e.ctx, ResetInput{Caller: admin, Name: "alice", Reason: "new phone"})
+	tp, err = e.svc.ResetMFA(e.ctx, ResetInput{Caller: admin, Name: "alice", Reason: "new phone"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.Status.MFA != nil || u.Status.CredentialGeneration != gen+1 || e.credentials(alice.uid)[totp.Key] != nil {
-		t.Errorf("after the MFA reset: %+v", u.Status)
+	e.secret(tp.Password)
+	if u := tp.User; u.Status.MFA != nil || u.Status.CredentialGeneration != gen+1 || !u.Status.Password.MustChange || e.credentials(alice.uid)[totp.Key] != nil {
+		t.Errorf("after the reset of the second factor: %+v", u.Status)
+	}
+	// As every wrong password, it leads to a code that nobody has.
+	res = e.mustPassword("alice", old)
+	if res.Next != NextMFA {
+		t.Errorf("with the old password: %s", res.Next)
+	}
+	if _, err = e.svc.StartEnrollment(e.ctx, StepInput{Step: res.Step, Origin: origin}); err == nil {
+		t.Error("the old password sets up an app")
+	}
+	alice.password = tp.Password
+	if res := e.mustPassword("alice", alice.password); res.Next != NextMFAEnrollment {
+		t.Errorf("with the one-time password: %s", res.Next)
+	}
+	for _, name := range []string{audit.MFAReset, audit.PasswordReset} {
+		if ev := e.rec.Named(name); ev[len(ev)-1].Reason != "new phone" || ev[len(ev)-1].Actor.Name != "user:admin" {
+			t.Errorf("%s: %+v", name, ev[len(ev)-1])
+		}
 	}
 }
 
@@ -1353,10 +1373,13 @@ func TestBootstrap(t *testing.T) {
 		t.Error("no bootstrap.created")
 	}
 
-	// A second replica gives the binding in its own authorizer, and makes
-	// nothing.
+	// A second replica takes the user and the bindings as they are, and
+	// makes nothing.
 	other := authz.NewBindingAuthorizer(testNS, e.clock.Now)
 	replica := e.newService(other)
+	if err := other.Sync(e.ctx, e.c); err != nil {
+		t.Fatal(err)
+	}
 	if err := replica.SyncBootstrap(e.ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1402,36 +1425,12 @@ func TestBootstrap(t *testing.T) {
 	if n := len(e.rec.Named(audit.BootstrapUsed)); n != 1 {
 		t.Errorf("%d bootstrap.used events", n)
 	}
-	// The binding stays while the name is set.
 	if err := e.svc.SyncBootstrap(e.ctx); err != nil || !canManage(e.authz, u.UID) {
 		t.Errorf("after the change: %v", err)
 	}
 	e.login(admin)
-
-	// Another binding that gives access.manage: a WARNING.
-	cfg := mustConfig(t, authYAML("bootstrap: {username: admin}\nmfa: {required: false}", adminBinding))
-	e.authz.SetConfiguration(cfg.Bindings(), cfg.ProviderRules())
-	if err := e.svc.SetConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.svc.SyncBootstrap(e.ctx); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(e.logs.String(), "WARNING: local.bootstrap.username is set while another binding gives access.manage") {
-		t.Error("no WARNING")
-	}
-
-	// The name removed: the binding goes.
-	cfg = mustConfig(t, authYAML("mfa: {required: false}", ""))
-	if err := e.svc.SetConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.svc.SyncBootstrap(e.ctx); err != nil {
-		t.Fatal(err)
-	}
-	e.authz.SetConfiguration(cfg.Bindings(), cfg.ProviderRules())
-	if canManage(e.authz, u.UID) {
-		t.Error("the bootstrap binding stays without local.bootstrap.username")
+	if s := e.logs.String(); strings.Contains(s, "WARNING") {
+		t.Errorf("a warning for a first administrator:\n%s", s)
 	}
 }
 

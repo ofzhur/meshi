@@ -63,10 +63,11 @@ ones these defences are for. People with Kubernetes rights in
 | Guessing local passwords | Argon2id; a lockout after 10 failures for 30 minutes; a throttle per client address; a list of 100,000 common passwords refused; TOTP required by default | Password spraying below the throttle, slowed by the hash and stopped by the second factor |
 | Locking out a known local user on purpose | Local user names are shown only to holders of `access.read`; a lockout does not end running sessions; provider sign-in is not affected; a user-admin or a Kubernetes reset unlocks; `auth.lockout` names the addresses | Anyone who knows a local user's name can keep it locked, 10 attempts every 30 minutes ([Known limits](#known-limits)) |
 | Learning which user names exist, or which factor was right | One answer for unknown names, wrong passwords, provider users and locked users; a dummy hash for those without a password; the password step answers no sooner than 300 ms; with TOTP required, a wrong password still leads to the code step, which then fails | Timing under heavy load |
+| A lost or stolen phone, a stolen password | A new app needs the password and a code of the app or a recovery code; a reset by somebody else gives a new password with it, so that the old one alone sets up no app | Whoever has the password **and one** recovery code can sign in and set up an app of their own: keep the codes apart from the password. A reset of the user ends it |
 | Guessing shared tokens | At least 32 characters; failures counted per client address, throttled and recorded | None in practice: the length makes guessing impractical |
 | A stolen session (cross-site scripting, a copied cookie, a shared machine) | An `HttpOnly`, `SameSite=Strict` cookie, `Secure` with the `__Host-` prefix on https; a strict CSP without inline scripts; 15 minutes idle, 8 hours absolute; sessions listed with address and times; revocation at once | A copied cookie works from anywhere until one of these ends it. meshi does not bind sessions to addresses, which change on mobile networks and behind proxies |
 | Cross-site request forgery | `http.CrossOriginProtection`; `X-Meshi-CSRF: 1` on every change without a bearer token, sign-in and sign-out included; JSON bodies only; no CORS | None known |
-| Forced sign-in, login CSRF, session fixation | The sign-in routes need the CSRF header; a provider sign-in started from another site is sent to the sign-in page instead; a new session name and secret at every sign-in; the session the browser had is ended; the login state is sealed and bound to `state` | On an `http` loopback `publicURL` (no `__Host-` prefix) any web server on the same machine can read and set meshi's cookies: browsers do not keep cookies apart by port |
+| Forced sign-in, login CSRF, session fixation | The sign-in routes need the CSRF header; a provider sign-in started from another site is sent to the sign-in page instead; a new session name and secret at every sign-in; the session the browser had is ended; the login state is sealed and bound to `state` | On an `http` loopback `publicURL` (no `__Host-` prefix) any web server on the same machine can read and set meshi's cookies: browsers do not keep cookies apart by port. The cookie of a local user then opens nothing [without its page's value](#over-http-the-value-of-the-page) |
 | A `Host` header for another name (DNS rebinding, cache poisoning) | `421 misdirected_host` for names not allowed; redirect URIs come from `publicURL`, never from `Host` | |
 | Open redirects after sign-in or sign-out | The return path must be a path on meshi; the logout target is the provider's `end_session_endpoint` with a fixed `post_logout_redirect_uri`; the sign-in page shows a fixed sentence per error code, never text from the query | |
 | Mix-up of identity providers, code injection | A redirect URI per provider; the provider in the sealed login state must be the callback's; the `iss` response parameter (RFC 9207) checked when the provider sends or announces it; PKCE with S256 and a `nonce` | |
@@ -193,9 +194,11 @@ says so in its log at startup.
   token is `admin` or `viewer` in every watched namespace.
 - Without `publicURL`, the UI keeps the token in the browser tab's
   `sessionStorage`: it survives a reload and is gone when the tab
-  closes. With `publicURL`, a token typed into the UI is exchanged for
+  closes. At `publicURL`, a token typed into the UI is exchanged for
   a session, and the UI forgets it; `api.auth.tokens.uiSignIn: false`
-  hides the token field. A bearer token never makes a cookie.
+  hides the token field there. At any other address, `localhost` beside a
+  `publicURL` of `http://127.0.0.1:8080` included, the token stays in the
+  tab as without `publicURL`. A bearer token never makes a cookie.
 - Tokens are compared in constant time; meshi keeps only their SHA-256.
 - `meshi_api_token_uses_total` counts each role's requests. Alert on
   uses of the admin token where it is break-glass only.
@@ -323,9 +326,56 @@ in `meshi-system`, and a cookie in the browser.
   authenticated data, so one cannot stand in for another, and the
   sealed time must be under 10 minutes old.
 - meshi reads cookies only on the host of `publicURL`. On any other
-  name, a port-forward for example, it neither sets nor reads them.
+  name, a port-forward for example, it neither sets nor reads them. With
+  an `http` `publicURL`, `localhost`, `127.0.0.1` and `[::1]` with its
+  port are one host: they are all this machine, and none of them can be
+  the name of another site. Provider sign-ins start at `publicURL` only,
+  and a shared token becomes a session there only: its cookie alone would
+  open meshi, and every program on this machine that serves on such a name
+  gets the cookie.
 - A sign-out removes the cookie and ends the session on the server. meshi
   sends no `Clear-Site-Data`.
+
+### Over http: the value of the page
+
+A browser keeps cookies apart by host name and not by port. So with an
+`http` `publicURL`, `http://localhost:8080`, every other program that
+serves on `localhost` gets meshi's cookies as soon as the browser opens
+it. For local users meshi therefore wants a second value beside the
+cookie:
+
+- **How it is made.** The value is an HMAC-SHA256 of the session's name
+  and its verifier, under a subkey of the [keyring](#the-keyring)
+  (`page-value`) of the key that signs the session. So it belongs to one
+  session, it is stored nowhere, every replica works it out by itself,
+  and it ends with the session and with the key. Whoever has the cookie,
+  or may read the `MeshiSession`, cannot make it.
+- **How the page gets it.** In the header `X-Meshi-Page` of the answer
+  that sets the cookie, and of the one that renews it after a change of
+  the password or the app. A page on another port cannot read that
+  answer: it is another origin, and meshi sends no CORS headers.
+- **Where the page keeps it.** In `sessionStorage`, which a browser keeps
+  apart by port, for this tab. A new tab asks the others of the same
+  address over a `BroadcastChannel`, which only pages of the same origin
+  hear; without an answer it shows the sign-in page.
+- **What meshi checks.** Each request with the cookie of a local user's
+  session needs the value in `X-Meshi-Page`, event streams included, which
+  are checked again while they run. It is compared in constant time.
+  Without it, or with a wrong one, the answer is `401
+  page_value_required`, recorded as `auth.session.failure`. A wrong value
+  counts toward the [throttle](#throttles-and-lockout) of the address,
+  once a minute for the same one. The step cookie between the steps of a
+  local sign-in needs a value of its own in the same way.
+- **What the cookie alone still does.** It ends its session: by a
+  sign-out, or by a new sign-in in the same browser. And it lets the
+  browser start a [test sign-in](authentication.md#test-sign-in), whose
+  result only the page sees. It reads and changes nothing else.
+- **What it does not cover.** Sessions of provider users and of shared
+  tokens go by the cookie alone, as before. And the value is no help
+  against a program that runs as you and reads the browser's own files.
+
+With `https` there is no value and no header: the cookie goes to meshi's
+own address only.
 
 ### The session record
 
@@ -359,13 +409,19 @@ when:
    not changed password or two-factor since (for a session made less
    than 60 seconds ago, a user the cache does not have yet, or has as
    they were before the sign-in, is read from the Kubernetes API, within
-   the same limit); for a token session, the token is still the same.
+   the same limit); for a token session, the token is still the same;
+6. a local user's session began with a second factor, where
+   `local.mfa.required` asks for one, also when it was turned on after the
+   sign-in;
+7. with an `http` `publicURL`, a local user's request brings
+   [the value of its page](#over-http-the-value-of-the-page).
 
 Otherwise the answer is `401`: `invalid_session` for a value that does
 not hold, `session_ended` with a reason (`revoked`, `key_retired`,
 `absolute`, `idle`, `user_deleted`, `user_disabled`,
-`credentials_changed`, `token_rotated`) for a session that ended.
-Failed cookies count toward the [throttle](#throttles-and-lockout) of
+`credentials_changed`, `mfa_required`, `token_rotated`) for a session
+that ended, and `page_value_required` for a cookie without its page's
+value. Failed cookies count toward the [throttle](#throttles-and-lockout) of
 the address, made-up names of recent sessions included.
 
 What cannot be checked (no keyring yet, a cache that does not answer)
@@ -417,6 +473,27 @@ the password change, so a reset that kept TOTP cannot skip it.
   code works once across replicas.
 - 10 recovery codes of 75 random bits each, stored as hashes, each
   usable once.
+- **A new app after a recovery code.** A sign-in with a recovery code
+  gives the page a ticket, with which it sets up a new app without the
+  password and another code, so that the last recovery code is enough.
+  The ticket is sealed like a step cookie, and bound to the user, to
+  their credentials as they are then, and to this one session. It works
+  for 10 minutes and until the credentials change, which the new app does
+  itself. It is only in the answer to the page, which keeps it in its
+  tab, and never in a cookie: a taken session cookie is not enough. A
+  used code cannot be used again, also not by a request that is sent
+  twice or to two replicas at once. **What this changes:** whoever has the
+  password and one recovery code can put an app of their own in place of
+  the user's. Without the ticket it took two codes. Every other session of
+  the user ends with it, the old app stops working, and the audit log has
+  `auth.recovery_code.used`, `auth.mfa.enrollment.started` and
+  `auth.mfa.enrolled` with `after: recovery_code`.
+- **An app that is replaced in the account menu** needs the password and
+  a code of the old app or a recovery code. Wrong ones count toward the
+  lockout, as at a sign-in.
+- **A reset of the second factor by somebody else** always gives a new
+  temporary password too. Otherwise the old password, which may be the
+  reason for the reset, would be enough to set up an app.
 - A dummy hash is checked for unknown names, provider users, locked
   users and users without a password, so they take as long as a wrong
   password.
@@ -522,8 +599,9 @@ The keyring is the Secret `meshi-auth-keyring` in `meshi-system`, key
 `keys`: at most three random keys of 32 bytes, named `k-<ULID>`. meshi
 derives a subkey per purpose from each key with HKDF-SHA256: the MACs of
 session records and of their activity, the sealed login and step
-cookies, the fingerprints of shared tokens in token sessions, and the
-hash of unknown names in the audit log.
+cookies, [the values of pages](#over-http-the-value-of-the-page), the
+fingerprints of shared tokens in token sessions, and the hash of unknown
+names in the audit log.
 
 - **Across replicas.** Every replica reads the keyring again every 30
   seconds when it changed, and at once (at most once a second) when it
@@ -573,7 +651,8 @@ administrators cannot change them.
 | `audit.started`, `audit.stopping` | meshi starts and stops |
 | `auth.login.success`, `auth.login.failure` | a sign-in, with method, provider and reason code |
 | `auth.mfa.success`, `auth.mfa.failure`, `auth.recovery_code.used` | the code step of a local sign-in |
-| `auth.mfa.enrolled`, `auth.mfa.reset`, `auth.recovery_codes.renewed`, `auth.password.changed`, `auth.password.reset` | credentials changed, with the reason a person gave |
+| `auth.mfa.enrollment.started` | a person began to set up a new app right after a sign-in with a recovery code (`after: recovery_code` in `details`), or was refused |
+| `auth.mfa.enrolled`, `auth.mfa.reset`, `auth.recovery_codes.renewed`, `auth.password.changed`, `auth.password.reset` | credentials changed, with the reason a person gave; `auth.mfa.enrolled` has `after: recovery_code` where the app was set up after one |
 | `auth.lockout`, `auth.unlock` | a local user locked and unlocked |
 | `auth.token.failure`, `auth.session.failure` | a bearer token or session cookie that failed: the first 10 per address and minute one by one, the rest with their count |
 | `auth.tokens.changed` | a token file appeared, changed, went away or was refused |
@@ -2150,7 +2229,12 @@ These are known and documented, not bugs:
 - **An `http` loopback `publicURL`** has no `__Host-` cookies, and
   browsers do not keep cookies apart by port: any program serving on
   the same machine gets meshi's session cookie when the browser opens
-  it, and can set meshi's cookies. Use it for a port-forward only.
+  it, and can set meshi's cookies. For a local user such a cookie can only
+  [end the session](#over-http-the-value-of-the-page); the session of a
+  provider user or of a shared token it opens. Use such an address for a
+  port-forward, or for a meshi on your own machine.
+- **A password and one recovery code** are enough to sign in and to set
+  up a new app. Do not keep them in one place.
 - **The Ingress controller's access log** holds the query of
   `/auth/callback/<provider>` (`code`, `state`). The code is single-use,
   short-lived and useless without the PKCE verifier in the browser's
@@ -2190,7 +2274,7 @@ v4.0.1, and which you can show as evidence. The rest stays with you:
 |---|---|---|
 | Unique IDs: PCI DSS 8.2.1, 8.2.2; ISO/IEC 27001 A.5.16 | a person per session, named in every event; shared tokens as break-glass | turn the viewer token off, keep the admin token in a vault, alert on its use (`meshi_api_token_uses_total`), document the exception |
 | Leavers: PCI DSS 8.2.5; ISO/IEC 27001 A.5.18 | disabling a user ends their sessions at once | disable the person at the provider and in meshi; disable rather than delete a provider user who still matches a `Group` binding |
-| Inactive users: PCI DSS 8.2.6 | users become inactive after `users.inactiveAfter` (90 days) | reactivate on request only |
+| Inactive users: PCI DSS 8.2.6 | users become inactive after `users.inactiveAfter` (90 days), except the last person who can manage access ([user states](authentication.md#user-states)) | have a second administrator who signs in; watch meshi's log for `stays active: nobody else can manage access`; reactivate on request only |
 | Access control and least privilege: PCI DSS 7.2.1, 7.2.2; ISO/IEC 27001 A.5.15, A.8.2, A.8.3 | roles per namespace; the binding rules; no escalation through the API | decide who gets which role where; limit Kubernetes rights in `meshi-system` |
 | Access reviews: PCI DSS 7.2.4; ISO/IEC 27001 A.5.18 | users, bindings and last sign-in in the UI and with kubectl | review them every six months |
 | System accounts: PCI DSS 7.2.5, 8.6.1–8.6.3 | long shared tokens, verifiers, rotation without a restart; `tokens.uiSignIn: false` keeps them out of the browser | no interactive use but break-glass, not in scripts in clear, rotated on a schedule |

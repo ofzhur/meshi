@@ -451,6 +451,9 @@ type browser struct {
 	cookies map[string]string
 	// header is sent with every request.
 	header http.Header
+	// page is the value of the page (PageHeader), which it keeps and sends
+	// as the UI does.
+	page string
 }
 
 func (h *harness) browser() *browser {
@@ -488,6 +491,9 @@ func (b *browser) do(method, target string, body any, mutate ...func(*http.Reque
 	for name, value := range b.cookies {
 		req.AddCookie(&http.Cookie{Name: name, Value: value})
 	}
+	if b.page != "" {
+		req.Header.Set(PageHeader, b.page)
+	}
 	for _, m := range mutate {
 		m(req)
 	}
@@ -500,6 +506,10 @@ func (b *browser) do(method, target string, body any, mutate ...func(*http.Reque
 		}
 		b.cookies[c.Name] = c.Value
 		b.h.secret(c.Value)
+	}
+	if v := rr.Header().Get(PageHeader); v != "" {
+		b.page = v
+		b.h.secret(v)
 	}
 	return rr
 }

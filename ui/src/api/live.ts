@@ -183,6 +183,7 @@ export class LiveConnection {
       const onStop = () => conn.abort();
       this.abort.signal.addEventListener('abort', onStop);
       let idle: ReturnType<typeof setTimeout> | null = null;
+      const headers = client.authHeaders('/events');
       const touch = () => {
         if (idle) clearTimeout(idle);
         idle = setTimeout(() => conn.abort(), this.opts.idleTimeoutMs ?? 60_000);
@@ -191,7 +192,7 @@ export class LiveConnection {
         touch();
         await readEventStream({
           url: `${client.baseUrl}/events`,
-          headers: client.authHeaders(),
+          headers,
           signal: conn.signal,
           fetchImpl: this.opts.fetchImpl,
           onActivity: touch,
@@ -201,6 +202,9 @@ export class LiveConnection {
           },
         });
       } catch (err) {
+        if (this.abort.signal.aborted) return;
+        // Another tab knows the page value: connect again with it.
+        if (await client.anotherPage(err, '/events', headers)) continue;
         if (this.abort.signal.aborted) return;
         if (isUnauthorized(err)) {
           this.opts.onUnauthorized(err as ApiError);

@@ -37,10 +37,12 @@ export interface TotpSetupProps {
   onCancel?: () => void;
   /** The form's accessible name. */
   label?: string;
+  /** How long the set-up holds, to say so. */
+  minutes?: number;
 }
 
 /** The QR code, the secret, and the field for the first code. */
-export function TotpSetup({ enrollment, onConfirm, onCancel, label = 'Set up two-factor authentication' }: TotpSetupProps) {
+export function TotpSetup({ enrollment, onConfirm, onCancel, label = 'Set up two-factor authentication', minutes }: TotpSetupProps) {
   const id = useId();
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +78,7 @@ export function TotpSetup({ enrollment, onConfirm, onCancel, label = 'Set up two
     >
       <ol className="list-decimal space-y-1 pl-5 text-sm text-muted">
         <li>Scan the QR code with your authenticator app, or type the secret into it.</li>
-        <li>Enter the 6-digit code the app shows.</li>
+        <li>Enter the 6-digit code the app shows{minutes ? `, within ${minutes} minutes` : ''}.</li>
       </ol>
       <div className="flex justify-center">
         <TotpQr uri={enrollment.otpauthURI} />

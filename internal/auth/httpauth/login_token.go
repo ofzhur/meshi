@@ -21,14 +21,17 @@ type tokenLoginRequest struct {
 
 // handleTokenLogin answers POST /api/v1/auth/login/token: a shared token
 // typed into the sign-in page becomes a session of its role, with the
-// limits of every session, and the UI forgets the token. 404 where
-// sessions are not served or tokens.uiSignIn is false (bearer tokens work
+// limits of every session, and the UI forgets the token. 404 on another
+// host than publicURL's or with tokens.uiSignIn false (bearer tokens work
 // either way). A wrong token is a 401 invalid_token that counts for the
 // address's throttle, as a wrong bearer token does.
 func (s *Service) handleTokenLogin(w http.ResponseWriter, r *http.Request) error {
 	c := s.config()
-	if !sessionsHere(r, c) {
+	switch {
+	case !sessionsHere(r, c):
 		return errSessionsOff
+	case !tokenSessionsHere(r, c):
+		return errNotFound("a shared token becomes a session at %s only; send it as a bearer token here", publicURLOf(c))
 	}
 	if !c.UISignIn() {
 		return errNotFound("signing in with a shared token is off (tokens.uiSignIn: false); send it as a bearer token")
