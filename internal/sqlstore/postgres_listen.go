@@ -294,7 +294,7 @@ func (l *lookout) look(ctx context.Context, conn *pgconn.PgConn) (err error) {
 	limited, cancel := context.WithTimeout(ctx, lookTimeout)
 	defer cancel()
 	ask := func(statement string) ([]*pgconn.Result, error) { return conn.Exec(limited, statement).ReadAll() }
-	results, err := ask(readMeta(before.last))
+	results, err := ask(readMeta(before))
 	if err != nil {
 		return l.d.unread(limited, err)
 	}

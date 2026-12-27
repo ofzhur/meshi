@@ -199,9 +199,10 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: meshi/ui/package-lock.json
-      # The service with the oldest systemd of these, the newest, and Debian's.
+      # The service with the oldest systemd of these, the newest, and Debian's; and
+      # two of them with the PostgreSQL server of Debian and of Ubuntu.
       - name: Build the packages, install, upgrade, run and remove them
-        run: make package-test SERVICE_TEST_IMAGES="rockylinux/rockylinux:9 debian:13 ubuntu:26.04"
+        run: make package-test SERVICE_TEST_IMAGES="rockylinux/rockylinux:9 debian:13 ubuntu:26.04" POSTGRES_TEST_IMAGES="debian:13 ubuntu:26.04"
 
   compose:
     name: Docker Compose

@@ -40,8 +40,9 @@ import (
 	"github.com/ofzhur/meshi/internal/testpostgres"
 )
 
-// The tests in this file run several meshis on one database on PostgreSQL,
-// which no flag selects yet: so they open it themselves.
+// The tests in this file run several meshis on one database on PostgreSQL in
+// one process, and open it themselves. Those of the whole program, with its
+// flags, are in program_test.go.
 
 // sharedDatabase is such a database with its key file.
 type sharedDatabase struct {
@@ -74,7 +75,7 @@ func (s *sharedDatabase) options(at testpostgres.Database, log logr.Logger) sqls
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	return sqlstore.Options{Postgres: (*sqlstore.Postgres)(&at), KeyFile: s.keys, CRDs: crds, Log: log}
+	return sqlstore.Options{Postgres: testenv.Server(at), KeyFile: s.keys, CRDs: crds, Log: log}
 }
 
 // open opens it as one more process does, until the test ends.
@@ -316,6 +317,7 @@ func TestPostgresFirstTokens(t *testing.T) {
 	opts.APIBindAddress, opts.HealthProbeBindAddress, opts.MetricsBindAddress = addr, health, "0"
 	opts.UmpStorage, opts.Logger, opts.AuditLog, opts.skipNameValidation = noStorage, logger, log, true
 	opts.makeTokens = true
+	opts.Database, opts.databaseFrom, opts.DatabaseKeyFile = s.url(), "$MESHI_DATABASE", s.keys
 
 	// The key file is one: whoever has it on two machines has copied it.
 	dbs := []*Database{s.open(s.at, logger), s.open(s.at, logger)}
@@ -359,7 +361,7 @@ func TestPostgresFirstTokens(t *testing.T) {
 		}
 		return nil
 	})
-	if want := "meshi is ready: open http://" + addr + " and sign in with the admin token; 'meshi token show admin' shows it"; !strings.Contains(log.String(), want) {
+	if want := "meshi is ready: open http://" + addr + " and sign in with the admin token; 'meshi token show admin --database-key-file " + s.keys + " --system-namespace " + opts.SystemNamespace + "' shows it"; !strings.Contains(log.String(), want) {
 		t.Errorf("the log lacks %q", want)
 	}
 	if code, body, err := get("http://"+addr+"/api/v1/info", admin); err != nil || code != http.StatusOK {

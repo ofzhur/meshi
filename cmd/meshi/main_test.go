@@ -13,6 +13,48 @@ import (
 	"github.com/ofzhur/meshi/internal/version"
 )
 
+// TestRunRepeatsNoPassword: whoever starts meshi with the URL of a database
+// where it does not belong hears what to do, and the journal has nothing of it.
+func TestRunRepeatsNoPassword(t *testing.T) {
+	t.Setenv("KUBECONFIG", "/dev/null")
+	before := settingsFile
+	settingsFile = filepath.Join(t.TempDir(), "meshi.env")
+	defer func() { settingsFile = before }()
+	const url, keys = "postgres://meshi:Planted-7@db.example.com/meshi", "--database-key-file=/k"
+	for _, tc := range []struct {
+		variable string
+		args     []string
+		want     string
+	}{
+		{"", []string{url}, "meshi: there is an argument that is no command (meshi help lists them). It is not repeated here, as a password may be in it. The URL of a database goes into $MESHI_DATABASE, or without the password right behind --database="},
+		{"", []string{keys, url}, "meshi: there is an argument that it does not take. It is not repeated here"},
+		{"", []string{keys, url, "token", "show", "admin"}, "meshi: there is an argument that it does not take. It is not repeated here"},
+		{"", []string{"--database", "postgres://meshi:x", "Planted-7@db.example.com/meshi", keys}, "meshi: there is an argument that it does not take. It is not repeated here"},
+		{"", []string{"--database=postgres://meshi@db.example.com/meshi", keys, "meshi:Planted-7@db.example.com/meshi"}, "meshi: there is an argument that it does not take. It is not repeated here"},
+		{"", []string{"---database=" + url}, "meshi: there is a flag, or a value of one, that it does not take. It is not repeated here"},
+		{"", []string{"-" + url + "?sslmode=disable"}, "meshi: there is a flag, or a value of one, that it does not take."},
+		{"", []string{"--leader-elect=" + url}, "meshi: there is a flag, or a value of one, that it does not take."},
+		{"", []string{"--default-sync-interval=" + url}, "meshi: there is a flag, or a value of one, that it does not take."},
+		{"", []string{"--database-key-file=" + url}, "meshi: --database-key-file has the URL of a database, which is not repeated here"},
+		{"", []string{"--auth-mode=" + url}, "meshi: --auth-mode has the URL of a database, which is not repeated here"},
+		{"", []string{"--database=" + url, keys}, "meshi: --database has a password in it"},
+		{"", []string{"--database=sqlite:" + url}, "meshi: --database has a URL behind sqlite:, which is for a file"},
+		{"sqlite:" + url, nil, "meshi: $MESHI_DATABASE has a URL behind sqlite:, which is for a file: for a database on a PostgreSQL server leave that word out"},
+		{"postgre://meshi:Planted-7@db.example.com/meshi", nil, "meshi: $MESHI_DATABASE must be sqlite:<file>"},
+		{"postgres://meshi@db.example.com/meshi", []string{keys, "--database-password-file=Planted-7"}, "--database-password-file names no file that is there: write its whole path"},
+	} {
+		t.Setenv("MESHI_DATABASE", tc.variable)
+		var stdout, stderr bytes.Buffer
+		code := run(tc.args, strings.NewReader(""), &stdout, &stderr)
+		if code == 0 || !strings.Contains(stderr.String(), tc.want) {
+			t.Errorf("%q %q: the code %d and\n%.600s\nwant\n%s", tc.variable, tc.args, code, &stderr, tc.want)
+		}
+		if strings.Contains(stdout.String()+stderr.String(), "Planted-7") {
+			t.Errorf("%q %q: the password comes out:\n%.600s", tc.variable, tc.args, &stderr)
+		}
+	}
+}
+
 func TestRunFlags(t *testing.T) {
 	// Should meshi take a flag here that it must refuse, it does not go on
 	// to the tester's own cluster or database, nor to the meshi that a
@@ -52,7 +94,10 @@ func TestRunFlags(t *testing.T) {
 		{"help explains sign-in", []string{"-h"}, 0, "", "when it sets\npublicURL, people also sign in"},
 		{"help names the database", []string{"-h"}, 0, "", "-database-key-file"},
 		{"help explains the database", []string{"-h"}, 0, "", "With --database sqlite:<file> it needs no Kubernetes"},
-		{"a database of another kind", []string{"--database=postgres://db.example.com/meshi"}, 2, "", "--database must be sqlite:<file>"},
+		{"help explains a server", []string{"-h"}, 0, "", "With --database postgres://<role>@<host>/<database> it keeps everything there"},
+		{"a database of another kind", []string{"--database=mysql://db.example.com/meshi"}, 2, "", "--database must be sqlite:<file>"},
+		{"a server without a key file", []string{"--database=postgres://db.example.com/meshi"}, 2, "", "a database on a PostgreSQL server needs --database-key-file"},
+		{"a server and leader election", []string{"--database=postgres://db.example.com/meshi", "--database-key-file=/k", "--leader-elect"}, 2, "", "--leader-elect and --leader-election-namespace do not go with this database"},
 		{"an empty database", []string{"--database="}, 2, "", "--database is empty"},
 		{"a database without a file", []string{"--database=sqlite:"}, 2, "", "--database names no file"},
 		{"a database and a kubeconfig", []string{"--database=sqlite:meshi.db", "--kubeconfig=/dev/null"}, 2, "", "--kubeconfig does not go with --database"},

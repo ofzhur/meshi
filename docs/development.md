@@ -490,8 +490,13 @@ $ cd ui && npm run dev
   (`SERVICE_TEST_IMAGES`, by default Debian 13 only) the service too: the
   first start and the token right after it, a backup and its restore, an
   upgrade of a meshi that runs and of one that is stopped, a crash, a wrong
-  flag, sign-in for people, removal (`packaging/test/service.sh`). The
-  containers have no network.
+  flag, sign-in for people, removal (`packaging/test/service.sh`). These
+  containers have no network. And on four machines with systemd
+  (`POSTGRES_TEST_IMAGES`, Debian or Ubuntu) two meshis with a PostgreSQL server
+  and a balancer (`packaging/test/postgres.sh`): it takes the lines to type and
+  the files from [the guide](install.md#with-postgresql) itself, from the role to
+  the restore and the update. So a change of the guide is tested too, and a
+  block more or less in it changes the numbers in the test.
 - **Docker Compose** (`make compose-test`, `deploy/compose/test.sh`):
   `compose.yaml` and `compose.https.yaml` with the image of this tree, on
   free ports, from the first start to a restored backup, and the sign-in
@@ -503,9 +508,8 @@ and remove the containers, volumes and images that they make.
 ### Three stores
 
 meshi keeps its objects in Kubernetes, or with `--database` in [a store
-in SQLite](design.md#the-store-in-sqlite). That store has a side for
-PostgreSQL too, which only the tests select so far. The tests that need a
-store run on each. `MESHI_TEST_STORE` selects it; only the tests read that
+in SQLite](design.md#the-store-in-sqlite) or on a PostgreSQL server. The tests
+that need a store run on each. `MESHI_TEST_STORE` selects it; only the tests read that
 variable:
 
 | `MESHI_TEST_STORE` | The store | Needs |
@@ -693,8 +697,8 @@ by side:
 | Packages | the deb and rpm packages, built, and tested on Debian 13 with the service |
 
 In Check each group of checks runs even when an earlier one failed, so
-one run reports every failure. The Go tests take longest, some ten
-minutes for a part. The workflow does not run:
+one run reports every failure. The Go tests take longest, 10 to 25 minutes
+for a part. The workflow does not run:
 
 - for a draft pull request; it runs once the draft is marked ready, so
   open one as a draft while you still push to it;
@@ -751,10 +755,9 @@ keep it (`persist-credentials: false`), so a later step cannot push with it.
 
 ### The parts of the Go tests
 
-Each store's tests run in jobs side by side, five of them, and seven for
-PostgreSQL. "Go tests (envtest)", "Go tests (sqlite)" and "Go tests
-(postgres)" test nothing themselves: each is green only when all parts of
-its store are. To run a part that failed on your machine:
+Each store's tests run in twelve jobs side by side. "Go tests (envtest)",
+"Go tests (sqlite)" and "Go tests (postgres)" test nothing themselves: each
+is green only when all parts of its store are. To run a part that failed on your machine:
 
 ```console
 $ make test-sqlite PART=2/5
@@ -772,7 +775,7 @@ before it. The script asks each package's test program for its list with
 else than names, or nothing: a `TestMain` prints nothing to the standard
 output and always calls `m.Run`.
 
-When a part takes more than ten minutes, add the next number to the list
+When a part gets near `TEST_TIMEOUT`, add the next number to the list
 `part:` of its store in `ci.yml`; how many parts there are follows from the
 list. `go test` ends a package after `TEST_TIMEOUT` (`Makefile`) and says
 which test hangs, and the jobs may take longer than that.

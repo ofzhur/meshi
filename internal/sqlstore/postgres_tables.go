@@ -112,6 +112,13 @@ const (
 	newestPostgres = 19
 )
 
+// ErrNoTables and errOldTables are for Options.AsItIs.
+var (
+	// ErrNoTables says that no meshi has made the tables yet.
+	ErrNoTables  = errors.New("it is empty, and only a meshi that starts makes the tables: start the service first, or name the right database")
+	errOldTables = errors.New("only a meshi that starts brings it up to date: start the service of this version first")
+)
+
 // errForeignSchema says that the tables are not those of this meshi.
 var errForeignSchema = errors.New("it is not a database for this meshi")
 
@@ -210,9 +217,10 @@ func (e *otherVersionError) Error() string {
 // programs of the database share: there is no table yet that it could lock.
 const firstStartLock = 0x6d65736869 // "meshi"
 
-// update brings the database to the tables and the objects of this meshi.
-// Several processes may do that at once: one does it, and the others find it
-// done. An update that fails leaves the database as it was.
+// update brings the database to the tables and the objects of this meshi,
+// unless it has to stay as it is. Several processes may do that at once: one
+// does it, and the others find it done. An update that fails leaves the
+// database as it was.
 func (d *postgresDialect) update(ctx context.Context) error {
 	want := d.knows()
 	var last error
@@ -228,6 +236,12 @@ func (d *postgresDialect) update(ctx context.Context) error {
 		if have == want {
 			return nil
 		}
+		if d.asItIs && have.tables == 0 {
+			return ErrNoTables
+		}
+		if d.asItIs {
+			return fmt.Errorf("it is that of an older meshi (%s): %w", writtenBy, errOldTables)
+		}
 		// The next round tells whether anything is left to do.
 		if last != nil {
 			if time.Now().After(end) {
@@ -242,6 +256,10 @@ func (d *postgresDialect) update(ctx context.Context) error {
 		}
 		if last = d.migrate(ctx, have); last != nil && !passes(last) {
 			return last
+		}
+		if last == nil && have.tables > 0 {
+			d.log.Info("brought the tables of the database up to date; every older meshi on it ends now, and needs this version too",
+				"was", fmt.Sprintf("%s (tables %d, objects %d)", writtenBy, have.tables, have.objects), "is", fmt.Sprintf("%s (tables %d, objects %d)", d.release, want.tables, want.objects))
 		}
 		if sqlState(last) == lockNotAvailable {
 			// A meshi that is frozen while the server sends it something would
@@ -317,6 +335,9 @@ func (d *postgresDialect) migrate(ctx context.Context, have versions) error {
 		return err
 	}
 	if have.tables == 0 {
+		if err := d.storeFirst(ctx, tx); err != nil {
+			return err
+		}
 		// Last, so that no key file is made for tables that cannot be. It is on
 		// the disk before the database names its key.
 		key, err := d.firstKey()
@@ -328,5 +349,33 @@ func (d *postgresDialect) migrate(ctx context.Context, have versions) error {
 		}
 	}
 	tx.over = true
-	return tx.finish(ctx, `COMMIT`)
+	err = tx.finish(ctx, `COMMIT`)
+	// Without an answer the next round finds out whether it is stored. If it is
+	// not, this comes here again.
+	var unanswered *noAnswerError
+	d.made = have.tables == 0 && (err == nil || errors.As(err, &unanswered))
+	return err
+}
+
+// storeFirst stores the objects that a new database begins with, in the
+// transaction that makes the tables: of several first starts at once, the
+// objects are those of the one whose tables they are.
+func (d *postgresDialect) storeFirst(ctx context.Context, tx *postgresTx) error {
+	if d.beginning == nil {
+		return nil
+	}
+	results, err := tx.send(ctx, lockMeta(sight{}))
+	if err != nil {
+		return err
+	}
+	m, err := scanMeta(results)
+	if err != nil {
+		return err
+	}
+	write := &postgresWrite{postgresTx: tx, d: d, meta: m, rev: m.rev}
+	if err := d.beginning(ctx, write); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE meta SET rev = ? WHERE id = 1`, write.rev)
+	return err
 }

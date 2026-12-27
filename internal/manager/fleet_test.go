@@ -40,6 +40,7 @@ import (
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/config/crd"
 	"github.com/ofzhur/meshi/internal/apiserver"
+	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/controller"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/hostdisks"
@@ -48,6 +49,7 @@ import (
 	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
 	"github.com/ofzhur/meshi/internal/sqlstore"
 	"github.com/ofzhur/meshi/internal/sshkey"
+	"github.com/ofzhur/meshi/internal/testenv"
 	"github.com/ofzhur/meshi/internal/testport"
 	"github.com/ofzhur/meshi/internal/testpostgres"
 	umpdisks "github.com/ofzhur/ump/pkg/disks"
@@ -113,7 +115,8 @@ func TestMeshiProcess(t *testing.T) {
 	log := opts.Logger.WithName("database")
 	var store *sqlstore.Store
 	for store == nil { // a service would start it again
-		if store, err = sqlstore.Open(ctx, sqlstore.Options{Postgres: (*sqlstore.Postgres)(&order.Database), KeyFile: order.KeyFile, CRDs: crds, Log: log}); err != nil {
+		if store, err = sqlstore.Open(ctx, sqlstore.Options{Postgres: testenv.Server(order.Database), KeyFile: order.KeyFile, CRDs: crds, Log: log,
+			Lost: recordLosses(audit.NewRecorder(opts.AuditLog, audit.RecorderOptions{}), order.Database.Database)}); err != nil {
 			log.Error(err, "opening the database")
 			select {
 			case <-ctx.Done():
@@ -160,8 +163,9 @@ type fleet struct {
 	db testpostgres.Database
 	// order is that of every meshi, but for what is its own.
 	order processOrder
-	// c is the test's own way into the database.
+	// c is the test's own way into the database, and audit is its audit log.
 	c       client.WithWatch
+	audit   syncBuffer
 	robot   *fakehetzner.Robot
 	machine *installtest.Machine
 
@@ -195,6 +199,9 @@ var postgres struct {
 
 func TestMain(m *testing.M) {
 	code := m.Run()
+	if program.dir != "" {
+		_ = os.RemoveAll(program.dir)
+	}
 	if postgres.own != nil {
 		if err := errors.Join(postgres.own.Remove(), os.RemoveAll(postgres.dir)); err != nil {
 			fmt.Fprintln(os.Stderr, "removing the PostgreSQL server:", err)
@@ -347,7 +354,8 @@ func (f *fleet) connect(db testpostgres.Database) client.WithWatch {
 	f.Helper()
 	crds, err := fs.Sub(crd.Bases, "bases")
 	must(f.T, err)
-	store, err := sqlstore.Open(f.Context(), sqlstore.Options{Postgres: (*sqlstore.Postgres)(&db), KeyFile: f.order.KeyFile, CRDs: crds})
+	store, err := sqlstore.Open(f.Context(), sqlstore.Options{Postgres: testenv.Server(db), KeyFile: f.order.KeyFile, CRDs: crds,
+		Lost: recordLosses(audit.NewRecorder(&f.audit, audit.RecorderOptions{}), db.Database)})
 	must(f.T, err)
 	f.Cleanup(func() { must(f.T, store.Close()) })
 	scheme, err := NewScheme()

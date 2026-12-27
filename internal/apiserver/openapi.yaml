@@ -1316,7 +1316,10 @@ paths:
         archived host, when the account is paused, for `accept` unless
         the host's acquisition is `waiting`, `failed` or `ruledOut` ('<host>
         needs no accept: ...'), and for `acquire-rescue` of a host the
-        account does not list (`Missing`); with 422 for `inspect` and `acquire` when meshi has nothing to log in
+        account does not list (`Missing`), and, with a database on a
+        PostgreSQL server, for an action that would take the place of a
+        request from before the database lost its last changes (`DELETE
+        .../actions/{id}` refuses to withdraw one, too); with 422 for `inspect` and `acquire` when meshi has nothing to log in
         with ('action: acquire needs something to log in with: the account
         has no inspection settings (a key or a password for SSH), and the
         host has no login of its own'),
@@ -1421,8 +1424,11 @@ paths:
         when the host has no request of that ID; 409 when that operation
         is cleaning up ('its cleanup cannot be cancelled') and when it is
         an operation of one step that is running ('<action> is running and
-        runs to its end'). The `api.write` audit event records the ID and
-        the action.
+        runs to its end'). With a database on a PostgreSQL server, 409 too
+        for a request from before the database lost its last changes ('the
+        database lost its last changes, and the reboot may have begun before
+        that: ...'): meshi finds out first how the server is. The `api.write`
+        audit event records the ID and the action.
 
         Removing the annotation with kubectl, or writing another request
         over it, does the same without meshi's permission checks.
@@ -3643,8 +3649,8 @@ components:
           description: The caller holds no permission that changes anything, in any namespace.
         storage:
           type: string
-          description: Where meshi keeps its objects, in Kubernetes or in an SQLite database of its own (--database).
-          enum: [kubernetes, sqlite]
+          description: Where meshi keeps its objects, in Kubernetes, or in a database of its own (--database), in an SQLite file or on a PostgreSQL server.
+          enum: [kubernetes, sqlite, postgres]
         acquisitionDefault:
           type: boolean
           description: |

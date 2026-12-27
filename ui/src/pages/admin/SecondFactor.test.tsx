@@ -24,7 +24,7 @@ function adminWith(...ways: SignInWay[]): MockAdmin {
 }
 
 /** GET /api/v1/info of a meshi that keeps its objects there. */
-const storedIn = (storage: 'kubernetes' | 'sqlite') =>
+const storedIn = (storage: 'kubernetes' | 'sqlite' | 'postgres') =>
   http.get('*/api/v1/info', () => HttpResponse.json({ ...info(), storage, role: 'admin', auth: { sessions: true, methods: ['local'] } }));
 
 describe('settings page: the second factor', () => {
@@ -72,6 +72,17 @@ describe('settings page: the second factor', () => {
     unmount();
     renderAdmin({ path: '/admin/settings', admin: adminWith(OFF.file), overrides: [storedIn('sqlite')] });
     expect(await screen.findByTestId('two-factor-local')).toHaveTextContent(/^off, in auth\.yaml \(local\.mfa\.required: false\)\.$/);
+  });
+
+  it('says whose settings they are where several meshis have a database together', async () => {
+    const { unmount } = renderAdmin({ path: '/admin/settings', overrides: [storedIn('postgres')] });
+    expect(await screen.findByTestId('own-settings')).toHaveTextContent(
+      'Every meshi on this database has these settings from its own flags or its own auth.yaml. These are those of the one that has answered.',
+    );
+    unmount();
+    renderAdmin({ path: '/admin/settings', overrides: [storedIn('sqlite')] });
+    await screen.findByTestId('two-factor-local');
+    expect(screen.queryByTestId('own-settings')).not.toBeInTheDocument();
   });
 
   it('has no row for local users where there are none', async () => {

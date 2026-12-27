@@ -147,6 +147,12 @@ export function SecondFactorSection() {
               })}
             </tbody>
           </AdminTable>
+          {info.storage === 'postgres' && (
+            <p className="max-w-3xl text-xs text-muted" data-testid="own-settings">
+              Every meshi on this database has these settings from its own flags or its own auth.yaml. These are those of the
+              one that has answered.
+            </p>
+          )}
         </>
       )}
     </section>

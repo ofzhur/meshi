@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ofzhur/meshi/internal/version"
@@ -50,6 +52,26 @@ func Given(args []string) bool {
 // Known says whether word begins the name of a command.
 func Known(word string) bool { return word == "help" || find(word) != nil || len(group(word)) > 0 }
 
+// withPassword is a URL with a password in it, also when a space or a quote has
+// made several arguments of it.
+var withPassword = regexp.MustCompile(`(?s)://[^/@]*:.*@`)
+
+// Repeatable says whether a message may repeat words from the arguments args.
+// The URL of a database with its password may be among them, or a part of it,
+// where somebody has forgotten the flag or written a space into it. And what a
+// service says ends in the journal.
+func Repeatable(args []string, words ...string) bool {
+	return !withPassword.MatchString(strings.Join(args, " ")) && !slices.ContainsFunc(words, func(w string) bool {
+		who, _, ok := strings.Cut(w, "@")
+		return strings.Contains(w, "://") || ok && strings.Contains(who, ":")
+	})
+}
+
+// NotRepeated is what a message says in place of words that are not
+// Repeatable.
+const NotRepeated = "It is not repeated here, as a password may be in it. The URL of a database goes into $MESHI_DATABASE, or without the password right behind --database=, " +
+	"and a space in it is %20 (docs/install.md, \"The URL of the database\")"
+
 // group are the commands whose first word is word.
 func group(word string) []*Command {
 	var out []*Command
@@ -77,7 +99,7 @@ func (m *Main) Run(ctx context.Context, args []string) int {
 		}
 	}
 	if cmd == nil {
-		return m.unknown(word, rest)
+		return m.unknown(word, rest, Repeatable(args, args...))
 	}
 	fs := flag.NewFlagSet("meshi "+cmd.Name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -90,6 +112,9 @@ func (m *Main) Run(ctx context.Context, args []string) int {
 				m.commandHelp(cmd, fs)
 				return exitDone
 			}
+			if !Repeatable(args, err.Error()) {
+				return m.fail(exitUsage, cmd, "there is a flag, or a value of one, that it does not take (its flags: meshi %s -h). %s", cmd.Name, NotRepeated)
+			}
 			return m.fail(exitUsage, cmd, "%v; its flags: meshi %s -h", err, cmd.Name)
 		}
 		if fs.NArg() == 0 {
@@ -97,8 +122,10 @@ func (m *Main) Run(ctx context.Context, args []string) int {
 		}
 		call.Args, rest = append(call.Args, fs.Arg(0)), fs.Args()[1:]
 	}
-	if err := cmd.validate(call.Args); err != nil {
+	if err := cmd.validate(call.Args); err != nil && Repeatable(args, call.Args...) {
 		return m.fail(exitUsage, cmd, "%v", err)
+	} else if err != nil || slices.ContainsFunc(call.Args, func(a string) bool { return strings.Contains(a, "://") }) {
+		return m.fail(exitUsage, cmd, "there is an argument that it does not take (how to use it: %s). %s", cmd.Usage(), NotRepeated)
 	}
 	if cmd.needs == needsNothing { // version
 		return m.print(Answer{Output: version.Version + "\n"})
@@ -256,9 +283,13 @@ func soon[T any](ctx context.Context, f func() (T, error)) (T, error) {
 	}
 }
 
-// unknown answers words that are no command.
-func (m *Main) unknown(word string, rest []string) int {
+// unknown answers words that are no command, and repeats them if it may.
+func (m *Main) unknown(word string, rest []string, repeat bool) int {
 	cmds := group(word)
+	if !repeat {
+		_, _ = fmt.Fprintf(m.Err, "meshi: there is an argument that is no command (meshi help lists them). %s\n", NotRepeated)
+		return exitUsage
+	}
 	if len(cmds) == 0 {
 		_, _ = fmt.Fprintf(m.Err, "meshi: unexpected arguments: %v. meshi has no command %s: meshi help lists them\n", append([]string{word}, rest...), word)
 		return exitUsage
@@ -292,7 +323,7 @@ func (m *Main) help(args []string) int {
 			m.list(m.Out, cmds)
 			return exitDone
 		}
-		return m.unknown(args[0], args[1:])
+		return m.unknown(args[0], args[1:], Repeatable(args, args...))
 	}
 	fs := flag.NewFlagSet("meshi "+cmd.Name, flag.ContinueOnError)
 	m.bind(fs, cmd, &Call{})
@@ -304,8 +335,9 @@ func (m *Main) help(args []string) int {
 const about = `The commands are for a meshi with a database of its own, which --database or
 $MESHI_DATABASE names, and work whether it runs or not. Without both they
 take the database of meshi's service, from ` + SettingsFile + `.
-Run them as the user who runs meshi, or as root while it runs. Where meshi
-runs on Kubernetes, kubectl does the same.
+Run them as the user who runs meshi, or as root while it runs; for a database
+on a PostgreSQL server, root can run them at any time. Where meshi runs on
+Kubernetes, kubectl does the same.
 `
 
 func (m *Main) list(w io.Writer, cmds []*Command) {

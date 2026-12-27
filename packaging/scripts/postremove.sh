@@ -15,7 +15,16 @@ if [ -d /run/systemd/system ]; then
 	systemctl daemon-reload || true
 fi
 rmdir /var/lib/meshi 2>/dev/null || true # when there is nothing in it
-if [ -d /var/lib/meshi ]; then
+if [ -e /var/lib/meshi/meshi.key ] && [ ! -e /var/lib/meshi/meshi.db ]; then
+	cat <<'TEXT'
+
+meshi is removed. The key of its database on a PostgreSQL server stays in
+/var/lib/meshi, unless /etc/meshi/meshi.env named another place. Nobody can read
+the credentials in that database without the key.
+  Delete it only when another machine with a meshi or a copy of yours has it:
+  sudo rm -r /var/lib/meshi
+TEXT
+elif [ -d /var/lib/meshi ]; then
 	cat <<'TEXT'
 
 meshi is removed. Its database stays in /var/lib/meshi, with everything that

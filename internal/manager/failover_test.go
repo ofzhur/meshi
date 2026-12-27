@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/leader"
 	"github.com/ofzhur/meshi/internal/testpostgres"
 	"github.com/ofzhur/ump/pkg/install/installtest"
@@ -483,6 +484,11 @@ func failoverWithoutTheReboot(t *testing.T, reached bool) {
 		t.Errorf("the reboot ended %s: %s", op.State, op.Message)
 	}
 	f.expectReboots(1)
+	// The first to notice the loss is one of them, or the test's own store.
+	logs := a.log.String() + b.log.String() + c.log.String() + f.audit.String()
+	if n := strings.Count(logs, `"event":"`+audit.DatabaseChangesLost+`"`); n != 1 {
+		t.Errorf("the audit logs have %d lines about the loss, want 1", n)
+	}
 	// An operation from more than a minute after the loss is one as any other.
 	// Nobody waits for that here (TestLostChanges).
 }

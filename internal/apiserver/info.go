@@ -28,6 +28,7 @@ import (
 const (
 	StorageKubernetes = "kubernetes"
 	StorageSQLite     = "sqlite"
+	StoragePostgres   = "postgres"
 )
 
 // Info is the answer of GET /api/v1/info: the server, and who asked.
@@ -53,8 +54,8 @@ type Info struct {
 	// ReadOnly says that the principal holds no permission that changes
 	// anything, in any namespace.
 	ReadOnly bool `json:"readOnly"`
-	// Storage is where meshi keeps its objects: StorageKubernetes or
-	// StorageSQLite.
+	// Storage is where meshi keeps its objects: StorageKubernetes,
+	// StorageSQLite or StoragePostgres.
 	Storage string `json:"storage"`
 	// AcquisitionDefault says whether an account created here without an
 	// acquisition setting has its hosts acquired before they are

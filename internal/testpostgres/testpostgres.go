@@ -34,7 +34,7 @@ import (
 const Variable = "MESHI_TEST_POSTGRES"
 
 // Database is a database and the role that owns it, which has no other
-// rights. Its fields are those of sqlstore.Postgres.
+// rights.
 type Database struct {
 	Host     string
 	Port     uint16
@@ -75,6 +75,8 @@ func Create() (db Database, drop func() error, err error) {
 	if err := Run(server,
 		`CREATE ROLE `+name+` LOGIN PASSWORD '`+db.Password+`'`,
 		`CREATE DATABASE `+name+` OWNER `+name+` TEMPLATE template0 ENCODING 'UTF8'`,
+		// As docs/install.md says.
+		`REVOKE CONNECT, TEMPORARY ON DATABASE `+name+` FROM PUBLIC`,
 		// So that no database but its own waits for the standby that a test
 		// makes the server wait for. A write that announces itself (NOTIFY)
 		// still waits for one of that database, as the server ends them one

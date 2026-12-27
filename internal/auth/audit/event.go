@@ -150,6 +150,12 @@ const (
 	DisksDecided         = "disks.decided"
 	DisksDecisionRemoved = "disks.decision-removed"
 
+	// DatabaseChangesLost is a database on a PostgreSQL server that may lack
+	// changes which were answered: another server has taken over, or a backup was
+	// put back. One process records it (actor meshi:database): why, and lostAt, by
+	// the clock of the database.
+	DatabaseChangesLost = "database.changes-lost"
+
 	// What meshi's commands change (internal/command), besides the events
 	// above that they share with the API.
 	//
@@ -187,6 +193,7 @@ var Events = []string{
 	OperationSucceeded, OperationFailed, OperationCancelled,
 	AccountKeyRegistered,
 	DisksDecided, DisksDecisionRemoved,
+	DatabaseChangesLost,
 	SecretSet, HostKeyForgotten, DatabaseRestored, DatabaseKeyRotated, DatabaseKeyForgotten,
 }
 

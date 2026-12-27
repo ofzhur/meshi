@@ -113,7 +113,7 @@ func TestPostgresForeignAnnouncement(t *testing.T) {
 	one, other := openTest(t, opts), openTest(t, opts)
 	w := hostWatch(t, newClient(t, other), "")
 	for i, text := range []string{"", "nonsense", "1 ", "99999999999999999999 secrets"} {
-		must(t, testpostgres.Run(testpostgres.Database(*opts.Postgres), `SELECT pg_notify('meshi', '`+text+`')`))
+		must(t, testpostgres.Run(databaseOf(opts.Postgres), `SELECT pg_notify('meshi', '`+text+`')`))
 		o := newHost(fmt.Sprintf("host-%d", i))
 		must(t, newClient(t, one).Create(t.Context(), o))
 		wantEvents(t, w, "ADDED "+o.Name)
@@ -393,7 +393,7 @@ func TestPostgresListenerBreaks(t *testing.T) {
 // waitsForLock says that a session of the database waits for a lock.
 func waitsForLock(t *testing.T, opts Options) bool {
 	t.Helper()
-	db, err := testpostgres.Open(testpostgres.Database(*opts.Postgres))
+	db, err := testpostgres.Open(databaseOf(opts.Postgres))
 	must(t, err)
 	defer func() { must(t, db.Close()) }()
 	var n int

@@ -77,9 +77,11 @@ admin` prints it, where there is one.
   the flag and the file it goes to, or the value of the Helm chart, or HTTPS
   and an `auth.yaml`. It goes by the address of the page too: at an `http`
   address of the network nobody could sign in afterwards, so it asks for
-  HTTPS first. Where people have accounts already, it says how the first
-  person gets in. **×** closes it for good in this browser. The badge `admin`
-  beside **Sign out** opens the same text.
+  HTTPS first. With a database on a PostgreSQL server it says that every
+  machine with a meshi on it needs the same. Where people have accounts
+  already, it says how the first person gets in. **×** closes it for good
+  in this browser. The badge `admin` beside **Sign out** opens the same
+  text.
 - For a token the API does not take, the form says `The API did not
   accept this token. Check that it is the admin or viewer token of
   this meshi.`
@@ -143,7 +145,9 @@ the lockout settings ([what a failure
 says](authentication.md#signing-in-and-what-a-failure-says)). Too many
 failures say `Too many failed sign-ins. Try again in 12 minutes.` A step
 left open too long, or started in another tab, says `The sign-in took
-too long or was started in another tab. Sign in again.`
+too long, was started in another tab, or the account was changed
+meanwhile. Sign in again.` The last is so when somebody resets your
+password in that minute, say.
 
 When a provider's sign-in fails, the page says why at the top, with a
 reference for the administrator when meshi has one. For example:
@@ -2226,6 +2230,9 @@ they are changed in the Helm values or `auth.yaml`, or come with meshi
     an open session of theirs is enough for it. For a provider with
     `maxAuthAge` it says how old a sign-in there may be when the provider
     answers without asking.
+  - Where several meshis have a database on a PostgreSQL server together, that
+    these are the settings of the one that has answered: each has its own flags
+    and its own `auth.yaml`.
 - **Below their floor**: the settings weaker than meshi's floor, with
   the value, the floor and its source ([settings below their
   floor](authentication.md#settings-below-their-floor)). meshi accepts

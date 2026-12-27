@@ -115,10 +115,16 @@
 //
 // # PostgreSQL
 //
-// Nothing outside the tests selects it yet (Options.Postgres). Several
-// processes may have the database open, each with watches of its own, and all
-// of them may write.
+// Options.Postgres selects it: the settings of a connection, which ParsePostgres
+// reads from a URL. Several processes may have the database open, each with
+// watches of its own, and all of them may write.
 //
+//   - ParsePostgres knows a few parameters of a URL and refuses every other one,
+//     with a sentence that repeats nothing of the URL, since a password may be
+//     anywhere in it. No environment variable and no file of libpq counts, and
+//     what is not checked (a way without TLS, or with any certificate) somebody
+//     has written out (Postgres.Unprotected). The password's file is read for
+//     each new connection (postgresPassword).
 //   - Every write begins with a lock on the row of meta, which has the
 //     counter. So writes run one after the other, whoever makes them, and
 //     their revisions are in the order of their commits. Nothing may wait for
@@ -138,7 +144,9 @@
 //     a transaction whose process is frozen or cut off after some 10 s
 //     (abandonedSettings), and what it does not end itself, the first write that
 //     has waited for 15 s does (postgresDialect.endAbandoned). Nothing of it is
-//     stored.
+//     stored. The other sessions of a machine that is gone it ends within a
+//     minute and a half (sessionSettings), as nobody can rename the database
+//     before.
 //   - The server is not in this process, and each statement takes the time of
 //     the way there and back. So what a write does to many objects goes in
 //     few messages (transaction.execAll).

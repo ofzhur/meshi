@@ -74,7 +74,7 @@ func TestPostgresChild(t *testing.T) {
 	var order childOrder
 	must(t, json.Unmarshal([]byte(text), &order))
 	log := &logLines{}
-	s := openTest(t, Options{Postgres: (*Postgres)(&order.Database), KeyFile: order.KeyFile, CRDs: meshiCRDs(t), Log: log.logger()})
+	s := openTest(t, Options{Postgres: onServer(order.Database), KeyFile: order.KeyFile, CRDs: meshiCRDs(t), Log: log.logger()})
 	p := &childProcess{T: t, store: s, api: newClient(t, s), name: order.Name, in: bufio.NewReader(os.Stdin)}
 	childWork[order.Work](p)
 	for line := range strings.Lines(log.String()) {
@@ -312,7 +312,7 @@ var here = place{
 // startMeshi starts a second process.
 func startMeshi(t *testing.T, opts Options, where place, name, work string) *otherMeshi {
 	t.Helper()
-	db := testpostgres.Database(*opts.Postgres)
+	db := databaseOf(opts.Postgres)
 	if where.server.IsValid() {
 		db.Host, db.Port = where.server.Addr().String(), where.server.Port()
 	}

@@ -31,7 +31,7 @@ Kubernetes, `kubectl get mhost` is the inventory, the UI and the [REST
 API](api.md) show and change the same objects, and Kubernetes RBAC and
 audit logging apply to all of it. [Without
 Kubernetes](install.md#without-kubernetes) the same objects are in an
-SQLite file, and the UI, the API and, for what needs kubectl otherwise,
+SQLite file or [on a PostgreSQL server](install.md#with-postgresql), and the UI, the API and, for what needs kubectl otherwise,
 [meshi's own commands](install.md#commands) are the way to them: what
 this page says of kubectl, Secrets and Kubernetes' rights does not apply
 there, and everything else does. [Installation](install.md) begins with

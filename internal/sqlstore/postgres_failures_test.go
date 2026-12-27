@@ -47,7 +47,7 @@ func eventually(t *testing.T, what string, ok func() bool) {
 // past its proxy.
 func newestRevision(t *testing.T, opts Options) (rev int64) {
 	t.Helper()
-	db, err := testpostgres.Open(testpostgres.Database(*opts.Postgres))
+	db, err := testpostgres.Open(databaseOf(opts.Postgres))
 	must(t, err)
 	defer func() { must(t, db.Close()) }()
 	must(t, db.QueryRowContext(t.Context(), `SELECT rev FROM meta WHERE id = 1`).Scan(&rev))
@@ -860,7 +860,7 @@ func TestPostgresRefuses(t *testing.T) {
 // Here it is two hours behind.
 func TestPostgresCompactionClock(t *testing.T) {
 	opts := postgresOptions(t)
-	must(t, testpostgres.Run(testpostgres.Database(*opts.Postgres),
+	must(t, testpostgres.Run(databaseOf(opts.Postgres),
 		`CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz LANGUAGE sql AS $$ SELECT pg_catalog.clock_timestamp() - interval '2 hours' $$`,
 		`ALTER ROLE `+opts.Postgres.User+` SET search_path = public, pg_catalog`))
 	s := openTest(t, opts)

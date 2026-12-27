@@ -23,6 +23,10 @@
 //
 //	meshi --database sqlite:/var/lib/meshi/meshi.db
 //
+// The database may be on a PostgreSQL server, too, for several meshis at once:
+//
+//	meshi --database postgres://meshi@db.example.com/meshi --database-password-file /etc/meshi/db-password --database-key-file /var/lib/meshi/meshi.key
+//
 // With a command in front of the flags, it does one thing on such a
 // database, whether the server runs or not (internal/command):
 //
@@ -81,6 +85,15 @@ from before --sign-in, and where meshi listens on an address in the network:
 http does not keep a password from there. --tokens-dir, --auth-config and
 --auth-mode none say how people sign in too. --kubeconfig and --leader-elect do
 not go with a database.
+
+With --database postgres://<role>@<host>/<database> it keeps everything there,
+on a PostgreSQL server, and several meshis can work on it: one acts, and all
+serve the API and the UI. Each needs the same key file, which the first start
+makes and --database-key-file has to name. --database-password-file names the
+file with the password, which is never written into --database. The first start
+makes the tables in the empty database, and with --sign-in=token the shared
+tokens there. The connection has TLS with a checked certificate, unless the URL
+says otherwise with ?sslmode=.
 `
 
 // commandUsage is the help's paragraph on the commands.
@@ -105,14 +118,25 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	// --kubeconfig, which ctrl.GetConfig reads.
 	config.RegisterFlags(fs)
-	fs.Usage = func() {
+	usage := func() {
 		fmt.Fprintf(stderr, "Usage: meshi [flags]\n       meshi <command> [arguments] [flags]\n\nmeshi %s: CAPSHI, the Cluster API infrastructure provider meshi (controllers, inventory API and web UI).\n\n%s\n%s\n%s\nFlags:\n", version.Version, databaseUsage, authUsage, commandUsage)
+		fs.SetOutput(stderr)
 		fs.PrintDefaults()
 	}
+	// The package writes its error itself otherwise, with whatever it is about.
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
+			usage()
 			return 0
 		}
+		if command.Repeatable(args, err.Error()) {
+			fmt.Fprintln(stderr, err)
+		} else {
+			fmt.Fprintf(stderr, "meshi: there is a flag, or a value of one, that it does not take. %s\n", command.NotRepeated)
+		}
+		usage()
 		return 2
 	}
 	if fs.NArg() > 0 {
@@ -120,7 +144,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if command.Known(fs.Arg(0)) {
 			hint = ". The flags go after the command, as in: meshi token show admin --database sqlite:<file>"
 		}
-		fmt.Fprintf(stderr, "meshi: unexpected arguments: %v%s\n", fs.Args(), hint)
+		if command.Repeatable(args, fs.Args()...) {
+			fmt.Fprintf(stderr, "meshi: unexpected arguments: %v%s\n", fs.Args(), hint)
+		} else {
+			fmt.Fprintf(stderr, "meshi: there is an argument that it does not take. %s%s\n", command.NotRepeated, hint)
+		}
 		return 2
 	}
 	if *showVersion {

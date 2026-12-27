@@ -774,9 +774,9 @@ Every event has `time` (UTC), `event`, `outcome`, `actor` (name, kind,
 method, provider, session), `source` (the client address), the
 `requestID` that error pages show, and where it applies `target` (kind,
 namespace, name), `reason` (a code, the reason a person gave, or a
-command's name) and `details`. Events that meshi's controllers record
-(`operation.*`, `account.key.registered`) have no `source` and no
-`requestID`: no request of a client made them. Collect the lines with
+command's name) and `details`. Events that meshi records by itself
+(`operation.*`, `account.key.registered`, `database.changes-lost`) have no
+`source` and no `requestID`: no request of a client made them. Collect the lines with
 your log pipeline (`logger` is `audit`) and keep them where meshi's
 administrators cannot change them.
 
@@ -808,6 +808,7 @@ administrators cannot change them.
 | `account.key.registered` | a sync [registered the public half of an account's key](#what-meshi-leaves-at-the-isp) at the ISP, with its name there and its fingerprint; the actor is `meshi:account-controller` |
 | `host.key.forgotten` | `meshi host forget-key` removed a server's recorded SSH host keys, with their fingerprints |
 | `database.key.rotated`, `database.key.forgotten`, `database.restored` | a new key for [meshi's database](#meshis-database), with key IDs only; the secrets of a lost key deleted, with how many and where the database until then is kept; a backup put in its place, with the same |
+| `database.changes-lost` | the database on a PostgreSQL server [may lack its last changes](install.md#when-another-server-takes-over): another server has taken over, or a backup was put back. One line for each loss, from the one process that noticed it first, with the actor `meshi:database`; `details` says when (`lostAt`) and why (`message`) |
 | `bootstrap.created`, `bootstrap.used`, `bootstrap.expired` | the first administrator's password |
 | `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
 | `disks.decided`, `disks.decision-removed` | a decision about a server's disks saved or taken back through the API, with the person as the actor, or by a release (`disks=free`, `disks=ask`), recorded by the host controller with the actor `meshi:host-controller`, `operationID` and `requestedBy` ([deciding about the disks](#deciding-about-the-disks)); or by the account's rule for [new servers](#new-servers-that-meshi-restarts), with that actor, `source` `Policy`, `requestedBy` `meshi` and the `reason` `new server` |
@@ -1236,6 +1237,59 @@ one machine take their place:
   old key: change the ISP credentials, the SSH keys and the client secrets
   then, and make a new keyring.
 
+### On a PostgreSQL server
+
+With `--database postgres://…` ([with PostgreSQL](install.md#with-postgresql))
+the database is in no file of meshi's, and other people come into play: those
+who run the server, and whoever has the password of meshi's role.
+
+| Who | Can |
+|---|---|
+| may write in meshi's tables: the role, the server's administrators, a role with `pg_write_all_data` | **is an administrator of meshi**: can give a role to anybody, say how people sign in, and ask for any operation on any server. meshi's audit log knows nothing of it |
+| may only read them, or has a backup, a standby's disk or the archive of the server's log | learns the inventory, the users and their emails, and which secrets there are, but not what is in them |
+| has the key file too | can open every secret, also those of old backups |
+
+- **Give meshi a role and a database of its own.** The role needs no right but
+  to own that database, and nobody else has to connect to it: who may, reads and
+  changes nothing, and can keep a meshi from starting (`REVOKE CONNECT`, in [the
+  guide](install.md#the-role-and-the-database)). `meshi database check` names what
+  the role has beyond that, and which roles can write in the tables, by a right on
+  a table or a column or as a member of another role. The server's superusers it
+  does not name: they always can.
+- **The password** is in a file with the mode `0600` for the user who runs
+  meshi. meshi logs a WARNING when others can read it. It is in no log, no
+  answer and no error of meshi's, and neither is the URL as you gave it, whatever
+  is wrong with it, and wherever on the command line it stands: messages name the
+  role, the server and the database only. But everybody on the machine sees the
+  command line itself.
+  What the server says of a failed statement goes into the log without its
+  details, as these can repeat what is in a row.
+- **The way there** is TLS, and meshi looks at the certificate and at the name in
+  it. It never goes on without on its own, not even when the server says that it
+  has none, as anybody between can say that too. With `sslmode=require` or
+  `disable`, which somebody has to write, there is a WARNING at each start. The
+  role's password never goes over such a way, nor what is left of it with MD5:
+  only SCRAM, from which the other side learns nothing that it could sign in with.
+  And with SCRAM the server has to show that it knows the password: one that lets
+  meshi in without asking, as whoever has taken its address would, is refused.
+  But who is between can still read and change everything else.
+- **The key file** is on each machine that runs meshi, and never in the
+  database. So who has the database has none of the credentials. A deleted or
+  changed secret is not overwritten there as in a file: old rows, the server's
+  log, standbys, archives and backups keep it for long, encrypted. After a leak
+  of the key only new credentials help.
+- **The shared tokens** are in the database, encrypted, where there are any. A
+  new one counts on every machine at once.
+- **A machine that is cut off** from the database alone goes on with what it has
+  read. Until the balancer sends nobody there any more, some seconds later, who
+  was signed in there still sees it, also with a token or a session that was
+  ended elsewhere meanwhile. Whoever can reach that machine past the balancer can
+  do so for longer. Nothing can be changed there.
+- **After a failover that lost changes, or a restore**, a right that was taken
+  away can be there again. The audit log is not in the database: it has the line
+  `database.changes-lost`, and before that what was changed ([what to look
+  at](install.md#what-is-there-again-after-a-loss)).
+
 ### The service
 
 The deb and rpm packages run meshi as a service of systemd, with little to
@@ -1249,8 +1303,9 @@ gain for who finds a hole in it:
   `root`.
 - **`/etc/meshi/meshi.env`** belongs to `root` and has the mode `0640`:
   the service can read it, and not change it. Put no secret into it. It
-  needs none: ISP credentials and client secrets go into the database, and
-  the key is in a file of its own. Who may write this file, or `auth.yaml`,
+  needs none: ISP credentials and client secrets go into the database, the
+  key is in a file of its own, and so is the password for a PostgreSQL server.
+  Who may write this file, or `auth.yaml`,
   is an administrator of meshi: the flags in it say how people sign in too.
 - **The unit takes away what meshi does not need.** It has no capability
   and cannot get one. It sees the file system read-only except
@@ -2359,7 +2414,8 @@ otherwise. With Docker Compose the first one listens in the container and
 is published on `127.0.0.1` of the machine only, and the others are not
 published.
 
-meshi connects out to the Kubernetes API (never with `--database`), to
+meshi connects out to the Kubernetes API (never with `--database`), to the
+PostgreSQL server that `--database` names, if it does (port 5432), to
 each account's ISP API (HTTPS), to ump's storage (HTTPS) for OS
 profiles, to hosts on the inspection port (SSH) when inspection is
 configured, to servers in the ISP's rescue system (SSH, port 22), every 10

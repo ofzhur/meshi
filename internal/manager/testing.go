@@ -42,9 +42,9 @@ type Testing struct {
 	Exit func(code int)
 }
 
-// TestDatabase is the Database of a store that is open already. PostgreSQL has
-// no flag yet, so only tests run meshi on it. The socket for the commands is
-// beside path, where nothing has to be.
+// TestDatabase is the Database of a store that is open already, for a test that
+// has several in one process. Unlike a database on a server that OpenDatabase
+// opens, it has a socket for the commands, beside path, where nothing has to be.
 func TestDatabase(store *sqlstore.Store, path string, log logr.Logger) *Database {
 	return &Database{store: store, log: log, path: path, keyFile: path + ".key", tokenFiles: map[string]fs.FileInfo{}}
 }

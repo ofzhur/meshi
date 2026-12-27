@@ -206,6 +206,41 @@ func TestAnotherReplicaMakesTheAdministrator(t *testing.T) {
 	e.signsInFirst("admin")
 }
 
+// TestAnotherReplicaIsFirst: of two replicas that find no first administrator in
+// the same moment, the one that comes second waits for the user of the first, and
+// does not say before that it has looked.
+func TestAnotherReplicaIsFirst(t *testing.T) {
+	e := newEnv(t, authYAML(namesAdmin, ""))
+	e.svc.client = overtaken{Client: e.c, first: func() {
+		if err := e.startKilled(100); err != nil {
+			t.Error(err)
+		}
+	}}
+	if waits, err := e.svc.syncBootstrap(e.ctx); err != nil || waits != waitsForUser {
+		t.Errorf("waits for %d (%v)", waits, err)
+	}
+	if waits, err := e.svc.syncBootstrap(e.ctx); err != nil || waits == waitsForUser {
+		t.Errorf("then waits for %d (%v)", waits, err)
+	}
+	if n := len(e.rec.Named(audit.BootstrapCreated)); n != 1 {
+		t.Errorf("the audit log has %d first administrators", n)
+	}
+	e.signsInFirst("admin")
+}
+
+// overtaken has another replica make the user right before it does.
+type overtaken struct {
+	client.Client
+	first func()
+}
+
+func (c overtaken) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if _, ok := obj.(*authv1alpha1.MeshiUser); ok {
+		c.first()
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
 func apiConflict(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "has not finished")
 }

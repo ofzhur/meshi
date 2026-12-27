@@ -23,8 +23,11 @@ import (
 
 // Site is a database with what belongs to it, as the flags name them.
 type Site struct {
-	// Database is the database's file.
+	// Database is the database's file, or the name of one on a server.
 	Database string
+	// Postgres is there for a database on a server. Open and Options are for
+	// a file.
+	Postgres *Postgres
 	// Files are the ones that the flags name. Those of a running meshi win:
 	// it may have other flags.
 	Files Files
@@ -63,6 +66,9 @@ type way struct {
 
 // reach finds the way for cmd, which is called with args.
 func (s *Site) reach(ctx context.Context, cmd *Command, args []string) (*way, error) {
+	if s.Postgres != nil {
+		return s.onServer(ctx, cmd, args)
+	}
 	owner, mine := s.owner()
 	if !mine && os.Geteuid() != 0 {
 		return nil, s.notMine(owner, os.Geteuid())
@@ -185,9 +191,12 @@ func (s *Site) here(ctx context.Context, cmd *Command, file *sqlstore.File, file
 // runs this command. Of a database in a directory that this user cannot
 // look into, it is the directory's. What cannot be found out counts as
 // this user's: using it fails with its own message.
-func (s *Site) owner() (uid int, mine bool) {
+func (s *Site) owner() (uid int, mine bool) { return ownerOf(s.Database) }
+
+// ownerOf is owner for any file.
+func ownerOf(file string) (uid int, mine bool) {
 	me := os.Geteuid()
-	name, err := filepath.Abs(s.Database)
+	name, err := filepath.Abs(file)
 	if err != nil {
 		return me, true
 	}
@@ -232,12 +241,21 @@ func (s *Site) safeForRoot(cmd *Command, args []string) error {
 			return fmt.Errorf("root does not make the key file %s: %w", s.Files.KeyFile, why)
 		}
 	}
+	return s.safeToken(cmd, args)
+}
+
+// safeToken is safeForRoot for the token alone.
+func (s *Site) safeToken(cmd *Command, args []string) error {
 	if cmd.needs != needsTokens || s.Files.TokensDir == "" {
 		return nil
 	}
 	file := tokenFile(s.Files, args)
 	if why := inOtherHands(file, 0); why != nil {
-		return fmt.Errorf("root does not use the token in %s while meshi is stopped: %w", file, why)
+		when := " while meshi is stopped"
+		if s.Postgres != nil {
+			when = ""
+		}
+		return fmt.Errorf("root does not use the token in %s%s: %w", file, when, why)
 	}
 	return nil
 }

@@ -68,6 +68,9 @@ func (d *postgresDialect) openKeys(ctx context.Context, file string) (Keys, erro
 	case len(lacks) > 0:
 		return nil, fmt.Errorf("the database has secrets under the key %s, which is not in the key file %s: %s", strings.Join(lacks, " and the key "), file, adviceKeyLine)
 	}
+	if d.asItIs { // nothing looks at the file later (followKeys)
+		d.session.set(keys.ids(), needed[0], "")
+	}
 	return keys, nil
 }
 
@@ -280,15 +283,18 @@ const silentAfter = time.Minute
 func machines(all []replica, is func(r replica) bool) string {
 	var out []string
 	for _, r := range all {
-		where := r.where
-		if r.silent >= silentAfter {
-			where += ", which the server has not heard of for " + r.silent.String()
-		}
-		if is(r) && !slices.Contains(out, where) {
+		if where := r.String(); is(r) && !slices.Contains(out, where) {
 			out = append(out, where)
 		}
 	}
 	return strings.Join(out, "; ")
+}
+
+func (r replica) String() string {
+	if r.silent >= silentAfter {
+		return r.where + ", which the server has not heard of for " + r.silent.String()
+	}
+	return r.where
 }
 
 // AddKey is the first half of a change of the key, for a database on a server.

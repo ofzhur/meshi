@@ -25,6 +25,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/keyring"
 	"github.com/ofzhur/meshi/internal/auth/local"
 	"github.com/ofzhur/meshi/internal/auth/session"
+	"github.com/ofzhur/meshi/internal/auth/token"
 	"github.com/ofzhur/meshi/internal/command"
 	"github.com/ofzhur/meshi/internal/secrets"
 	"github.com/ofzhur/meshi/internal/secrets/kubernetes"
@@ -35,9 +36,10 @@ import (
 // commandFlags are the flags of meshi that its commands take too, and what
 // they mean there.
 var commandFlags = []commandFlag{
-	{"database", "the database of meshi: sqlite:<file> (default: $" + DatabaseVariable + ", then that of meshi's service in " + command.SettingsFile + "). A running meshi is found with it, and knows its own other files"},
-	{"database-key-file", "the key file of the database (default: the database's file with .key after it)"},
-	{"tokens-dir", "directory of the token files admin and viewer (default: " + tokensName + ", beside the database)"},
+	{"database", "the database of meshi: sqlite:<file>, or " + formPostgres + " for one on a PostgreSQL server (default: $" + DatabaseVariable + ", then that of meshi's service in " + command.SettingsFile + "). A running meshi is found with the file, and knows its own other files; with a PostgreSQL server, give the same flags as meshi has"},
+	{"database-key-file", "the key file of the database (default: the database's file with .key after it; none with a PostgreSQL server)"},
+	{"database-password-file", "file with the password for a database on a PostgreSQL server"},
+	{"tokens-dir", "directory of the token files admin and viewer (default: " + tokensName + ", beside the database; with a PostgreSQL server the tokens are in the database)"},
 	{"auth-config", "path of the auth.yaml that meshi is started with, if it is"},
 	{"system-namespace", "meshi's own namespace (default: " + DatabaseSystemNamespace + ")"},
 }
@@ -65,18 +67,21 @@ func CommandSite(opts Options) (*command.Site, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := opts.databaseFile()
-	if err != nil {
-		return nil, err
-	}
-	files := opts.commandFiles(file)
-	files.DefaultTokensDir = opts.defaultTokens && opts.settingsFile == ""
 	rec := audit.NewRecorder(opts.auditLog(), audit.RecorderOptions{})
 	crds, err := fs.Sub(crd.Bases, "bases")
 	if err != nil {
 		return nil, err
 	}
 	store := sqlstore.Options{CRDs: crds, Log: opts.logger().WithName("database")}
+	if opts.onPostgres() {
+		return postgresSite(opts, store, rec)
+	}
+	file, err := opts.databaseFile()
+	if err != nil {
+		return nil, err
+	}
+	files := opts.commandFiles(file)
+	files.DefaultTokensDir = opts.defaultTokens && opts.settingsFile == ""
 	return &command.Site{
 		Database: file, Files: files, Settings: opts.settingsFile, Expected: opts.databaseFrom != "", Options: store, Audit: rec, Now: time.Now,
 		Open: func(ctx context.Context, f *sqlstore.File, files command.Files) (*command.Env, func() error, error) {
@@ -97,15 +102,25 @@ func (o Options) commandFiles(file string) command.Files {
 	return files
 }
 
+// authSettings are those in the auth.yaml that a command knows of, nil without
+// one.
+func (o Options) authSettings() (*config.Config, error) {
+	if o.AuthConfig == "" {
+		return nil, nil
+	}
+	settings, err := config.Load(o.AuthConfig)
+	if err != nil {
+		return nil, fmt.Errorf("reading --auth-config %s: %w", o.AuthConfig, err)
+	}
+	return settings, nil
+}
+
 // openForCommand opens the database of a meshi that does not run.
 func openForCommand(ctx context.Context, f *sqlstore.File, files command.Files, opts Options, with sqlstore.Options, rec audit.Recorder) (*command.Env, func() error, error) {
 	// Before the database: a newer meshi brings that up to date.
-	var settings *config.Config
-	if opts.AuthConfig != "" {
-		var err error
-		if settings, err = config.Load(opts.AuthConfig); err != nil {
-			return nil, nil, fmt.Errorf("reading --auth-config %s: %w", opts.AuthConfig, err)
-		}
+	settings, err := opts.authSettings()
+	if err != nil {
+		return nil, nil, err
 	}
 	// Each database that a meshi has opened has a key file: when there is
 	// none of this name, the name is wrong.
@@ -115,33 +130,91 @@ func openForCommand(ctx context.Context, f *sqlstore.File, files command.Files, 
 	if err != nil {
 		return nil, nil, err
 	}
-	env, err := func() (*command.Env, error) {
-		scheme, err := NewScheme()
-		if err != nil {
-			return nil, err
-		}
-		c, err := client.New(store.RESTConfig(filepath.Base(os.Args[0])), client.Options{Scheme: scheme})
-		if err != nil {
-			return nil, err
-		}
-		env, err := commandEnv(opts, c, c, rec, opts.logger())
-		if err != nil {
-			return nil, err
-		}
-		env.Files, env.Database, env.Store = files, f.Name(), store
-		env.NoAuthConfig = settings == nil && opts.settingsFile == ""
-		env.SignIn = command.SignInFile
-		if settings == nil {
-			if env.SignIn, settings, err = opts.signInForCommand(ctx, c); err != nil {
-				return nil, err
-			}
-		}
-		return env, env.Local.SetConfig(settings)
-	}()
+	env, err := opts.envOf(ctx, store, settings, rec)
 	if err != nil {
 		return nil, nil, errors.Join(err, store.Close())
 	}
+	env.Files, env.Database = files, f.Name()
 	return env, store.Close, nil
+}
+
+// envOf is what a command works on that has opened store itself. settings are
+// those in auth.yaml, nil without one.
+func (o Options) envOf(ctx context.Context, store *sqlstore.Store, settings *config.Config, rec audit.Recorder) (*command.Env, error) {
+	scheme, err := NewScheme()
+	if err != nil {
+		return nil, err
+	}
+	c, err := client.New(store.RESTConfig(filepath.Base(os.Args[0])), client.Options{Scheme: scheme})
+	if err != nil {
+		return nil, err
+	}
+	env, err := commandEnv(o, c, c, rec, o.logger())
+	if err != nil {
+		return nil, err
+	}
+	env.Store = store
+	env.NoAuthConfig = settings == nil && o.settingsFile == ""
+	env.SignIn = command.SignInFile
+	if settings == nil {
+		if env.SignIn, settings, err = o.signInForCommand(ctx, c); err != nil {
+			return nil, err
+		}
+	}
+	return env, env.Local.SetConfig(settings)
+}
+
+// postgresSite is CommandSite for a database on a server.
+func postgresSite(opts Options, with sqlstore.Options, rec audit.Recorder) (*command.Site, error) {
+	at, err := opts.postgres()
+	if err != nil {
+		return nil, err
+	}
+	files := opts.commandFiles("")
+	with.Postgres, with.KeyFile, with.AsItIs, with.Lost = at, files.KeyFile, true, recordLosses(rec, at.String())
+	site := &command.Site{Database: at.String(), Files: files, Settings: opts.settingsFile, Expected: opts.databaseFrom != "", Audit: rec, Now: time.Now}
+	p := &command.Postgres{At: *at}
+	check := sqlstore.ServerCheck{Postgres: *at, KeyFile: files.KeyFile, Log: with.Log}
+	if opts.tokenSecret && opts.AuthMode == apiserver.AuthModeToken {
+		p.Tokens = &token.Secret{Namespace: opts.SystemNamespace}
+		check.Tokens = p.Tokens.Key()
+	}
+	p.Open = func(ctx context.Context) (*command.Env, func() error, error) {
+		settings, err := opts.authSettings()
+		if err != nil {
+			return nil, nil, err
+		}
+		store, err := sqlstore.Open(ctx, with)
+		if err != nil {
+			return nil, nil, err
+		}
+		env, err := opts.envOf(ctx, store, settings, rec)
+		if err != nil {
+			return nil, nil, errors.Join(err, store.Close())
+		}
+		env.Files, env.Database, env.Postgres = files, at.String(), p
+		if p.Tokens != nil {
+			env.Tokens = &token.Secret{Reader: env.Reader, Namespace: p.Tokens.Namespace}
+		}
+		return env, store.Close, nil
+	}
+	p.Check = func(ctx context.Context) (*sqlstore.Report, error) { return sqlstore.CheckPostgres(ctx, check) }
+	p.Connected = func(ctx context.Context) ([]string, error) { return sqlstore.ConnectedMeshis(ctx, *at, with.Log) }
+	p.Line = func(database, words string) string {
+		if database == at.Database {
+			return opts.commandLine(words)
+		}
+		if at.Password != "" {
+			return fmt.Sprintf("meshi %s, with %s as the name of the database in the URL in $%s", words, database, DatabaseVariable)
+		}
+		o := opts
+		other := *at
+		other.Database = database
+		o.Database = other.URL()
+		return o.commandLine(words)
+	}
+	site.Postgres = p
+	return site, nil
 }
 
 // signInForCommand is how people sign in to a meshi that does not run and has

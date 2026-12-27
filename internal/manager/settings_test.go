@@ -142,22 +142,30 @@ func TestPackagedSettings(t *testing.T) {
 	if got := parseSettings(string(text)); !maps.Equal(got, want) {
 		t.Errorf("the settings are %q, want %q", got, want)
 	}
-	examples := 0
+	examples, server := 0, ""
 	for line := range strings.Lines(string(text)) {
-		example := parseSettings(strings.TrimPrefix(line, "#"))[argsVariable]
+		settings := parseSettings(strings.TrimPrefix(line, "#"))
+		if other := settings[DatabaseVariable]; other != "" && other != want[DatabaseVariable] {
+			server = other
+		}
+		example := settings[argsVariable]
 		if example == "" {
 			continue
 		}
 		examples++
-		if _, err := completed(t, want[DatabaseVariable], splitWords(example)...); err != nil {
+		database := want[DatabaseVariable]
+		if strings.Contains(example, "--database-password-file=") {
+			database = server
+		}
+		if _, err := completed(t, database, splitWords(example)...); err != nil {
 			t.Errorf("%s: %v", example, err)
 		}
 		if got := parseSettings(strings.Replace(string(text), line, strings.TrimPrefix(line, "#"), 1))[argsVariable]; got != example {
 			t.Errorf("without the # the flags are %q, want %q", got, example)
 		}
 	}
-	if examples != 3 {
-		t.Errorf("there are %d examples", examples)
+	if examples != 4 || server != examplePostgres {
+		t.Errorf("there are %d examples, and that of a server is %q", examples, server)
 	}
 	unit, err := os.ReadFile(filepath.Join("..", "..", "packaging", "meshi.service"))
 	if err != nil {
@@ -186,8 +194,9 @@ func commandOptions(t *testing.T, settingsFile, variable string, args ...string)
 func TestCommandSettingsRefused(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "meshi.env")
 	for text, want := range map[string]string{
-		"MESHI_DATABASE=postgres://meshi:planted@db.example.com/meshi":         "with the settings in " + file + ": $MESHI_DATABASE must be sqlite:<file>",
-		"MESHI_ARGS=--database=postgres://meshi:planted@db.example.com/meshi":  "with the settings in " + file + ": --database must be sqlite:<file>",
+		"MESHI_DATABASE=mysql://meshi:planted@db.example.com/meshi":            "with the settings in " + file + ": $MESHI_DATABASE must be sqlite:<file>",
+		"MESHI_DATABASE=postgres://meshi:planted@db.example.com/meshi?a=b":     "with the settings in " + file + ": $MESHI_DATABASE has a parameter",
+		"MESHI_ARGS=--database=postgres://meshi:planted@db.example.com/meshi":  "with the settings in " + file + ": --database has a password in it",
 		"MESHI_DATABASE=sqlite:/a.db\nMESHI_ARGS='--database-key-file= --x=y'": "with the settings in " + file + ": --database-key-file is empty",
 	} {
 		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {

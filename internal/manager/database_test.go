@@ -172,7 +172,7 @@ func TestDatabaseFlagsRefused(t *testing.T) {
 		args     []string
 		want     string
 	}{
-		{args: []string{"--database=postgres://meshi:" + "planted-password@db.example.com/meshi"}, want: "--database must be sqlite:<file>"},
+		{args: []string{"--database=postgres:/meshi:" + "planted-password@db.example.com/meshi"}, want: "--database must be sqlite:<file>, such as sqlite:/var/lib/meshi/meshi.db, or the URL of a database on a PostgreSQL server, such as postgres://"},
 		{variable: "mysql://meshi:planted-password@db.example.com/meshi", want: "$MESHI_DATABASE must be sqlite:<file>"},
 		{args: []string{"--database=/srv/meshi.db"}, want: "--database must be sqlite:<file>"},
 		{variable: "/srv/meshi.db", want: "$MESHI_DATABASE must be sqlite:<file>"},
@@ -183,6 +183,9 @@ func TestDatabaseFlagsRefused(t *testing.T) {
 		{variable: "sqlite:", want: "$MESHI_DATABASE names no file"},
 		{args: []string{"--database=sqlite:///srv/meshi.db"}, want: "--database is no URL"},
 		{args: []string{"--database-key-file=/k"}, want: "--database-key-file needs --database"},
+		{args: []string{"--database-password-file=/p"}, want: "--database-password-file needs --database with the URL"},
+		{args: []string{"--database=sqlite:m.db", "--database-password-file=/p"}, want: "--database-password-file does not go with --database: the database is a file"},
+		{variable: "sqlite:m.db", args: []string{"--database-password-file="}, want: "--database-password-file is empty: name a file"},
 		{args: []string{"--database=sqlite:m.db", "--database-key-file="}, want: "--database-key-file is empty: name a file"},
 		{args: []string{"--database=sqlite:m.db", "--kubeconfig=/k"}, want: "--kubeconfig does not go with --database"},
 		{variable: "sqlite:m.db", args: []string{"--kubeconfig=/k"}, want: "--kubeconfig does not go with $MESHI_DATABASE"},
@@ -214,7 +217,7 @@ func TestEveryFlagWithDatabase(t *testing.T) {
 		"trusted-proxies": "192.0.2.0/24", "proxy-user-header": "", "system-namespace": "a", "database-key-file": "/k",
 		"sign-in": "password",
 	}
-	refused := map[string]string{"kubeconfig": "/k", "leader-elect": "true", "leader-election-namespace": "a"}
+	refused := map[string]string{"kubeconfig": "/k", "leader-elect": "true", "leader-election-namespace": "a", "database-password-file": "/p"}
 	fs := flag.NewFlagSet("meshi", flag.ContinueOnError)
 	o := DefaultOptions()
 	o.BindFlags(fs)
@@ -235,6 +238,14 @@ func TestEveryFlagWithDatabase(t *testing.T) {
 		}
 		if no && (err == nil || !strings.Contains(err.Error(), "--"+f.Name)) {
 			t.Errorf("--%s=%s: %v", f.Name, bad, err)
+		}
+		// On a server the password is the only difference.
+		_, err = completed(t, "", "--database=postgres://meshi@db.example.com/meshi", "--database-key-file=/k", "--"+f.Name+"="+value+bad)
+		if (ok || f.Name == "database-password-file") && err != nil {
+			t.Errorf("on a server, --%s=%s: %v", f.Name, value+bad, err)
+		}
+		if no && f.Name != "database-password-file" && (err == nil || !strings.Contains(err.Error(), "--"+f.Name)) {
+			t.Errorf("on a server, --%s=%s: %v", f.Name, bad, err)
 		}
 	})
 }
@@ -630,7 +641,7 @@ func TestMetricsAddressTaken(t *testing.T) {
 
 // TestDatabaseOver: a newer meshi takes over the database while this one runs
 // on it. It stops as when somebody stops it, and Run says why. That is about
-// PostgreSQL, which no flag selects yet, so the store comes in here.
+// PostgreSQL alone. The test makes both of them, so the store comes in here.
 func TestDatabaseOver(t *testing.T) {
 	if testenv.Database() != testenv.Postgres {
 		t.Skip("only one process at a time has a database file open")
@@ -657,7 +668,7 @@ func TestDatabaseOver(t *testing.T) {
 		}
 	}()
 	keys := filepath.Join(dir, "meshi.key")
-	store, err := sqlstore.Open(t.Context(), sqlstore.Options{Postgres: (*sqlstore.Postgres)(&at), KeyFile: keys, CRDs: crds, Log: opts.Logger})
+	store, err := sqlstore.Open(t.Context(), sqlstore.Options{Postgres: testenv.Server(at), KeyFile: keys, CRDs: crds, Log: opts.Logger})
 	if err != nil {
 		t.Fatal(err)
 	}

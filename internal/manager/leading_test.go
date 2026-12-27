@@ -62,7 +62,7 @@ func openLeading(t *testing.T) *Database {
 		db, drop, err := testpostgres.Create()
 		must(t, err)
 		t.Cleanup(func() { must(t, drop()) })
-		opts.File, opts.Postgres = "", (*sqlstore.Postgres)(&db)
+		opts.File, opts.Postgres = "", testenv.Server(db)
 	}
 	store, err := sqlstore.Open(t.Context(), opts)
 	must(t, err)

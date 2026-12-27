@@ -196,10 +196,10 @@ jobs:
     name: Go test part ${{ matrix.part }} of ${{ strategy.job-total }} (envtest)
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    # A part takes 10 to 15 minutes, and longer on a slow machine. When one
+    # A part takes 10 to 25 minutes, by the machine that it gets. When one
     # gets near TEST_TIMEOUT (the Makefile), it is time for more parts. More
     # than one package may take there, so that go test says which test hangs.
-    timeout-minutes: 35
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -236,7 +236,7 @@ jobs:
     name: Go test part ${{ matrix.part }} of ${{ strategy.job-total }} (sqlite)
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -267,7 +267,7 @@ jobs:
     name: Go test part ${{ matrix.part }} of ${{ strategy.job-total }} (postgres)
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -311,7 +311,7 @@ jobs:
     name: Go tests of the store (PostgreSQL 15)
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     services:
       postgres:
         # As above, for oldestPostgres.
@@ -374,7 +374,7 @@ jobs:
     name: Packages
     if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -395,4 +395,4 @@ jobs:
           cache: npm
           cache-dependency-path: meshi/ui/package-lock.json
       - name: Build the packages, install, upgrade, run and remove them (Debian 13)
-        run: make package-test PACKAGE_TEST_IMAGES=debian:13 SERVICE_TEST_IMAGES=debian:13
+        run: make package-test PACKAGE_TEST_IMAGES=debian:13 SERVICE_TEST_IMAGES=debian:13 POSTGRES_TEST_IMAGES=debian:13

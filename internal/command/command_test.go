@@ -658,7 +658,7 @@ func TestKeyringRotate(t *testing.T) {
 		})
 		defer s.as(t)()
 		s.want(1, "", `nothing has changed\. With --yes, every session ends \(0 now\)`, "", "keyring", "rotate")
-		s.want(0, `The sessions have a new key, k-\w+, and none of the old ones\.\nEvery session has ended \(0\).*`, `"event":"keyring.replaced","outcome":"success",`+byWhom+`.*"reason":"meshi keyring rotate"`, "", "keyring", "rotate", "--yes")
+		s.want(0, `The sessions have a new key, k-\w+, and none of the old ones\.\nEvery session has ended \(0\)\. Everybody has to sign in again\.\n`, `"event":"keyring.replaced","outcome":"success",`+byWhom+`.*"reason":"meshi keyring rotate"`, "", "keyring", "rotate", "--yes")
 	})
 }
 
@@ -994,7 +994,7 @@ func TestUsage(t *testing.T) {
 		{"token show jane", 2, "", `"jane" has no shared token: name the role admin or viewer`},
 		{"user list alice", 2, "", `it needs no arguments`},
 		{"token show admin --reset-mfa", 2, "", `flag provided but not defined: -reset-mfa; its flags: meshi token show -h`},
-		{"token show admin --database=postgres://meshi:planted@db.example.com/meshi", 2, "", `--database must be sqlite:<file>`},
+		{"token show admin --database=mysql://meshi:planted@db.example.com/meshi", 2, "", `--database must be sqlite:<file>`},
 		{"token show admin --database=", 2, "", `--database is empty`},
 		{"version", 0, `\S+\n`, `^$`},
 		{"help", 0, `Usage: meshi <command> .*meshi database restore FILE\n.*`, `^$`},
@@ -1006,7 +1006,18 @@ func TestUsage(t *testing.T) {
 		{"user reset-password alice --yes", 2, "", `^meshi user reset-password: say why with --reason`},
 		{"help token rotate", 0, `Usage: meshi token rotate admin\|viewer \[flags\]\n.*On Kubernetes:\n  kubectl [^\n]*ROLE.*`, `^$`},
 		{"version -h", 0, `Usage: meshi version\n.*`, `^$`},
+		// The URL of a database where it does not belong, or in pieces.
+		{"%s", 2, "", `^meshi: there is an argument that is no command \(meshi help lists them\)\. It is not repeated here, as a password may be in it\. The URL of a database goes into \$MESHI_DATABASE`},
+		{"database %s", 2, "", `^meshi: there is an argument that is no command`},
+		{"help token %s", 2, "", `^meshi: there is an argument that is no command`},
+		{"token show %s", 2, "", `^meshi token show: there is an argument that it does not take \(how to use it: meshi token show admin\|viewer\)\. It is not repeated here`},
+		{"token show admin %s", 2, "", `^meshi token show: there is an argument that it does not take`},
+		{"token show admin --databse=%s", 2, "", `^meshi token show: there is a flag, or a value of one, that it does not take \(its flags: meshi token show -h\)\. It is not repeated here`},
+		{"token rotate admin --yes=%s", 2, "", `^meshi token rotate: there is a flag, or a value of one, that it does not take`},
+		{"token show --database postgres://meshi:x planted@db.example.com/meshi", 2, "", `^meshi token show: there is an argument that it does not take`},
+		{"token show meshi:planted@db.example.com/meshi", 2, "", `^meshi token show: there is an argument that it does not take`},
 	} {
+		c.args = strings.ReplaceAll(c.args, "%s", "postgres://meshi:planted@db.example.com/meshi")
 		var out, errs bytes.Buffer
 		code := s.main(strings.NewReader(""), &out, &errs, s.database()).Run(t.Context(), strings.Fields(c.args))
 		if code != c.code || !regexp.MustCompile("(?s)^(?:"+c.out+")$").MatchString(out.String()) || !regexp.MustCompile("(?s)"+c.errs).MatchString(errs.String()) {
