@@ -34,8 +34,8 @@ func TestLogIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !in.ByKey || in.HostKey != srv.HostKeyFingerprint() {
-		t.Errorf("by key: %t, host key %s", in.ByKey, in.HostKey)
+	if !in.ByKey || in.ByPassword || in.HostKey != srv.HostKeyFingerprint() {
+		t.Errorf("by key: %t, by password: %t, host key %s", in.ByKey, in.ByPassword, in.HostKey)
 	}
 	if err := run(in); err != nil {
 		t.Errorf("a command: %v", err)
@@ -53,8 +53,8 @@ func TestLogIn(t *testing.T) {
 	if in, err = LogIn(short, target, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if in.ByKey {
-		t.Error("the password let meshi in, and the login says it was the key")
+	if in.ByKey || !in.ByPassword {
+		t.Errorf("the password let meshi in, and the login says by key: %t, by password: %t", in.ByKey, in.ByPassword)
 	}
 	in.Release()
 	end()
@@ -69,10 +69,54 @@ func TestLogIn(t *testing.T) {
 	// and nothing goes to another host key
 	seen := len(srv.Attempts())
 	target.KnownHostKey = "SHA256:other"
-	if _, err := LogIn(context.Background(), target, time.Minute); !errors.Is(err, ErrHostKeyMismatch) {
-		t.Errorf("got %v", err)
+	_, err = LogIn(context.Background(), target, time.Minute)
+	var other *HostKeyError
+	if !errors.Is(err, ErrHostKeyMismatch) || !errors.As(err, &other) || other.Shown != srv.HostKeyFingerprint() || other.Known != "SHA256:other" {
+		t.Errorf("got %v (%+v)", err, other)
 	}
 	if n := len(srv.Attempts()); n != seen {
 		t.Errorf("%d attempts at a server with another host key", n-seen)
+	}
+}
+
+// TestTriedOf: a login that the server refused says what it brought, for whoever
+// tells a person in words of their own.
+func TestTriedOf(t *testing.T) {
+	const password = "Planted-Pw-7Qx"
+	other := startServer(t, inspecttest.AmpereArm64)
+	for _, tt := range []struct {
+		name     string
+		server   func(*inspecttest.Server)
+		key      bool
+		password string
+		want     Tried
+	}{
+		{"the key alone", nil, true, "", Tried{Key: true}},
+		{"the password alone", nil, false, "another", Tried{Password: true}},
+		{"both", nil, true, "another", Tried{Key: true, Password: true}},
+		{"a server that takes no key", func(s *inspecttest.Server) { s.SetMethods(inspecttest.MethodPassword) }, true, "another", Tried{Password: true}},
+		{"neither", func(s *inspecttest.Server) { s.SetMethods(inspecttest.MethodPassword) }, true, "", Tried{}},
+		{"a server that asks for more", func(s *inspecttest.Server) {
+			s.SetMethods(inspecttest.MethodKeyboardInteractive)
+			s.SetSecondFactor("New password: ")
+		}, false, password, Tried{Password: true, MoreAsked: true}},
+	} {
+		srv := startServer(t, inspecttest.AmpereArm64)
+		srv.SetPassword(password)
+		if tt.server != nil {
+			tt.server(srv)
+		}
+		target := Target{Address: srv.Host, Port: srv.Port, Password: tt.password, KnownHostKey: srv.HostKeyFingerprint()}
+		if tt.key {
+			// a key that is not on the server
+			target.Signer = other.ClientSigner
+		}
+		_, err := LogIn(context.Background(), target, time.Minute)
+		if got := TriedOf(err); !errors.Is(err, ErrLoginRefused) || got != tt.want {
+			t.Errorf("%s: %v, %+v, want %+v", tt.name, err, got, tt.want)
+		}
+	}
+	if got := TriedOf(errors.New("another error")); got != (Tried{}) {
+		t.Errorf("got %+v", got)
 	}
 }

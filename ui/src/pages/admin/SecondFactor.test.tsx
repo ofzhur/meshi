@@ -56,6 +56,39 @@ describe('settings page: the second factor', () => {
     expect(section).toHaveTextContent('The table says where it cannot.');
   });
 
+  it('says whether meshi gives terminals, and for how long', async () => {
+    const { unmount } = renderAdmin({ path: '/admin/settings' });
+    expect(await screen.findByTestId('terminal-settings')).toHaveTextContent(/^off \(terminal\.enabled\)$/);
+    unmount();
+
+    const admin = createMockAdmin();
+    admin.signIn = {
+      ...admin.signIn,
+      unaskedRefused: true,
+      terminal: { enabled: true, maxDuration: '2h', idleTimeout: '30m' },
+      ways: [
+        ...admin.signIn.ways,
+        { kind: 'provider', provider: 'sso', displayName: 'Example SSO', secondFactor: 'optional', maxAuthAge: '12h', answersUnasked: true, notAsked: 'long_max_auth_age' },
+      ],
+    };
+    renderAdmin({ path: '/admin/settings', admin });
+    const row = await screen.findByTestId('terminal-settings');
+    expect(row).toHaveTextContent('on (terminal.enabled): the role admin opens a shell on a server, with a second factor.');
+    expect(row).toHaveTextContent('One ends after 2h (terminal.maxDuration), unless the second factor is given again, and after 30m without a key (terminal.idleTimeout).');
+    // Whom meshi cannot ask is refused then, and the table says so of each.
+    const rows = screen.getAllByTestId('sign-in-way');
+    expect(rows[1]).toHaveTextContent('meshi cannot ask them: meshi refuses these changes to them.');
+    expect(rows[4]).toHaveTextContent('longer than the 15 minutes of codeValidFor: meshi refuses these changes to them.');
+  });
+
+  it('has no row for terminals with an API that knows none', async () => {
+    const admin = createMockAdmin();
+    admin.signIn = { ...admin.signIn, terminal: undefined };
+    renderAdmin({ path: '/admin/settings', admin });
+    expect(await screen.findByTestId('code-valid-for')).toBeInTheDocument();
+    expect(screen.queryByTestId('terminal-settings')).not.toBeInTheDocument();
+  });
+
   it('says where it was turned off: with the flag', async () => {
     renderAdmin({ path: '/admin/settings', admin: adminWith(OFF.flag), overrides: [storedIn('sqlite')] });
     const row = await screen.findByTestId('two-factor-local');

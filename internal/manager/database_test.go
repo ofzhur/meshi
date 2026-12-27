@@ -214,7 +214,7 @@ func TestEveryFlagWithDatabase(t *testing.T) {
 		"default-namespace": "a", "multi-namespace": "true", "default-sync-interval": "1h", "max-concurrent-operations": "2",
 		"max-automatic-operations-per-account": "1", "acquisition-for-new-accounts": "false", "ump-storage": "http://127.0.0.1:9", "ump-rescue-version": "2026.12.16",
 		"auth-mode": "none", "tokens-dir": "/t", "ui-dir": "/u", "auth-config": "/a/auth.yaml", "allowed-hosts": "meshi.example.com",
-		"trusted-proxies": "192.0.2.0/24", "proxy-user-header": "", "system-namespace": "a", "database-key-file": "/k",
+		"trusted-proxies": "192.0.2.0/24", "node-addresses": "192.0.2.8", "proxy-user-header": "", "system-namespace": "a", "database-key-file": "/k",
 		"sign-in": "password",
 	}
 	refused := map[string]string{"kubeconfig": "/k", "leader-elect": "true", "leader-election-namespace": "a", "database-password-file": "/p"}

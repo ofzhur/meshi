@@ -40,9 +40,9 @@ const (
 )
 
 // belowFloor lists the settings weaker than their floor. The policies of
-// local users count only with local.enabled, and those of sessions and
-// users only with publicURL: settings meshi does not use warn of
-// nothing.
+// local users count only with local.enabled, those of sessions and users
+// only with publicURL, and that of terminals only while they are on: settings
+// meshi does not use warn of nothing.
 func belowFloor(f *AuthConfig) []BelowFloor {
 	var out []BelowFloor
 	add := func(setting, value, floor, source string) {
@@ -83,6 +83,10 @@ func belowFloor(f *AuthConfig) []BelowFloor {
 		}
 		if d := f.Sessions.IdleTimeout.Duration; d > FloorIdleTimeout {
 			add("sessions.idleTimeout", formatDuration(d), formatDuration(FloorIdleTimeout), sourceIdle)
+		}
+		// a terminal that waits longer for a key keeps its session as long
+		if d := f.Terminal.IdleTimeout.Duration; f.Terminal.Enabled && d > FloorIdleTimeout {
+			add("terminal.idleTimeout", formatDuration(d), formatDuration(FloorIdleTimeout), sourceIdle)
 		}
 	}
 	return out

@@ -296,6 +296,24 @@ ends, the provider may sign people in again from its own session without
 asking anything. Set maxAuthAge (such as 15m) or extraAuthParams: {prompt: login}
 where idle sessions must end with a new sign-in (PCI DSS 8.2.8).
 {{- end }}
+{{- if (default dict $auth.terminal).enabled }}
+{{- $valid := float64 (include "meshi.seconds" (default "15m" $auth.sessions.codeValidFor)) }}
+{{- $unproved := list }}
+{{- range $auth.identityProviders }}
+{{- if or .github .google (not .maxAuthAge) }}
+{{- $unproved = append $unproved .id }}
+{{- else if gt (float64 (include "meshi.seconds" .maxAuthAge)) $valid }}
+{{- $unproved = append $unproved .id }}
+{{- end }}
+{{- end }}
+
+NOTE: terminals on hosts are on (api.auth.terminal.enabled): the role admin
+opens a shell on a server, with a second factor. Whoever cannot prove it again
+opens none, and cannot change any more who may sign in and what they may do.
+{{- if $unproved }}
+{{ wrap 74 (printf "So it is with the people of %s: meshi asks a provider again only with a maxAuthAge of at most api.auth.sessions.codeValidFor, and cannot ask Google and GitHub." (join ", " $unproved)) }}
+{{- end }}
+{{- end }}
 {{- if and $auth.identityProviders .Values.networkPolicy.enabled .Values.networkPolicy.egress.enabled }}
 
 NOTE: networkPolicy.egress is on: meshi must reach each identity provider

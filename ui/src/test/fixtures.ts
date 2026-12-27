@@ -65,6 +65,7 @@ export function info(role: 'admin' | 'viewer' = 'admin'): Info {
     multiNamespace: true,
     storage: 'kubernetes',
     acquisitionDefault: true,
+    terminal: false,
     readOnly: role === 'viewer',
   };
 }

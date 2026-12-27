@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -95,6 +96,10 @@ type installation struct {
 	// cfg is the store the replicas use, and client a client of it.
 	cfg    *rest.Config
 	client client.Client
+	// opens opens the database for one more replica, where each has a store of
+	// its own, as on a machine of its own; nil: they share cfg. The wire of such a
+	// replica leads nowhere.
+	opens func(name string) *manager.Database
 	// ns is meshi's own namespace; inv the namespaces it watches.
 	ns  string
 	inv []string
@@ -410,19 +415,26 @@ func (in *installation) startReplica(name string, edit func(*manager.Options), p
 	for _, p := range prepare {
 		p(r)
 	}
-	cfg := rest.CopyConfig(in.cfg)
-	cfg.Wrap(r.wire.wrap)
-
 	ctx, cancel := context.WithCancel(context.Background())
-	mgr, err := manager.New(ctx, cfg, opts)
-	if err != nil {
-		cancel()
-		t.Fatalf("replica %s: %v", name, err)
+	var run func(context.Context) error
+	if in.opens != nil {
+		db := in.opens(name)
+		opts.LeaderElect, opts.LeaderElectionNamespace = false, "" // there is an election in any case
+		run = func(ctx context.Context) error { return errors.Join(db.Run(ctx, opts), db.Close()) }
+	} else {
+		cfg := rest.CopyConfig(in.cfg)
+		cfg.Wrap(r.wire.wrap)
+		mgr, err := manager.New(ctx, cfg, opts)
+		if err != nil {
+			cancel()
+			t.Fatalf("replica %s: %v", name, err)
+		}
+		run = mgr.Start
 	}
 	done := make(chan struct{})
 	var stopped error // once done is closed
 	go func() {
-		stopped = mgr.Start(ctx)
+		stopped = run(ctx)
 		close(done)
 	}()
 	var once sync.Once

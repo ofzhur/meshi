@@ -50,6 +50,10 @@ var namespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 // cacheSyncTimeout is how long /readyz waits for the cache to sync.
 const cacheSyncTimeout = time.Second
 
+// terminalsEnd is how long a leader that has lost the lead waits for its open
+// terminals. It ends within a second, and the end of the audit log comes after them.
+const terminalsEnd = 500 * time.Millisecond
+
 // NewScheme returns the scheme meshi reads and writes: client-go's
 // types, meshi's own and those of its sign-in (auth.meshi.zhurko.de).
 func NewScheme() (*runtime.Scheme, error) {
@@ -160,11 +164,15 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 	rec := audit.NewRecorder(opts.auditLog(), audit.RecorderOptions{})
 	isp := ispclient.Options{Logger: log.WithName("ispclient"), DefaultURLs: opts.DevelopmentProviderURLs}
 	dial := opts.dial // of the controllers
+	var srv *apiserver.Server
 	// lead is this process in the election of a database that several have
 	// open. It is nil on every other one, and on Kubernetes.
 	var lead *leader.Leader
 	if opts.shared() {
-		if lead, err = opts.database.elect(&mopts, opts, func() { rec.End(context.Background()) }); err != nil {
+		if lead, err = opts.database.elect(&mopts, opts, func() {
+			srv.EndTerminals(terminalsEnd)
+			rec.End(context.Background())
+		}); err != nil {
 			return nil, err
 		}
 		isp.Check, dial = lead.Check, leadingDialer(opts.dial, lead)
@@ -258,6 +266,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		Storage:             storage,
 		People:              opts.peopleSetup(),
 		Dial:                opts.dial,
+		NodeAddresses:       opts.NodeAddresses,
 		Log:                 log.WithName("api"),
 
 		AcquisitionForNewAccounts: opts.AcquisitionForNewAccounts,
@@ -283,8 +292,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		apiOpts.AuthConfig = w
 		authReady = configLoaded(w)
 	}
-	srv, err := apiserver.New(apiOpts)
-	if err != nil {
+	if srv, err = apiserver.New(apiOpts); err != nil {
 		return nil, fmt.Errorf("setting up the API server: %w", err)
 	}
 	if err := mgr.Add(srv); err != nil {

@@ -1552,8 +1552,9 @@ neither button.
   red with its message), the systems installed (`Installed, asked by
   user:anna`), when its server came to wait in the rescue system and when
   it left that (`In the rescue system, asked by user:anna`, `Left the
-  rescue system`, and how), and when it was archived and restored. Ten
-  show; **Show all**
+  rescue system`, and how), who opened [a terminal](security.md#the-terminal)
+  on it (`Terminal opened by user:anna`), and when it was archived and
+  restored. Ten show; **Show all**
   shows up to 100.
 - **Archive**: **Archive…** asks for an optional reason (at most 1024
   characters) and archives the host
@@ -2230,6 +2231,12 @@ they are changed in the Helm values or `auth.yaml`, or come with meshi
     an open session of theirs is enough for it. For a provider with
     `maxAuthAge` it says how old a sign-in there may be when the provider
     answers without asking.
+  - **Terminals on hosts**: `off`, or `on` with how long one lasts and how long
+    it stays open without a key ([what they
+    are](security.md#the-terminal)). The UI has no page for them yet. While they
+    are on, the rows above say who cannot let anybody in or give a right any
+    more, as meshi [cannot ask them](authentication.md#terminals-on-hosts) for a
+    second factor.
   - Where several meshis have a database on a PostgreSQL server together, that
     these are the settings of the one that has answered: each has its own flags
     and its own `auth.yaml`.

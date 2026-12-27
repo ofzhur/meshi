@@ -56,6 +56,7 @@ export const PERMISSIONS = [
   'accounts.sync',
   'hosts.install',
   'hosts.force',
+  'hosts.shell',
   'hosts.delete',
   'accounts.write',
   'access.read',
@@ -297,7 +298,7 @@ export interface HostRescue {
 /** One event in a host's life; later releases add types. */
 export interface HistoryEntry {
   time: string | null;
-  /** Discovered, Phase, Missing, Listed, Operation, Archived, Restored, Installed, InRescue, LeftRescue, NewServer, or a later type. */
+  /** Discovered, Phase, Missing, Listed, Operation, Archived, Restored, Installed, InRescue, LeftRescue, NewServer, Terminal, or a later type. */
   type: string;
   /** The phase after it (Phase, Listed and Restored entries). */
   phase: string;
@@ -857,6 +858,8 @@ export interface HostDetail extends Host {
   inspectionConfigured: boolean;
   /** The login of the host's own, which goes before the account's SSH settings; null without one. */
   login: HostLogin | null;
+  /** Where a terminal on the host logs in; null for an archived host, absent in an older meshi's answer. */
+  ssh?: HostSSH | null;
   /** Whether the host's account is there: an archived host outlives it. */
   accountExists: boolean;
   /** The host's life, oldest first, at most 100 entries. */
@@ -878,6 +881,26 @@ export interface HostLogin {
   port: number;
   /** The fingerprint of the host key somebody confirmed for this login; "" when nobody did. */
   hostKey: string;
+}
+
+/** The login that a terminal on a host takes, and what stands in the way of one now. */
+export interface HostSSH {
+  user: string;
+  /** Its IPv4 address; "" when it has none. */
+  address: string;
+  port: number;
+  /** Whose login it is: the rescue system the server waits in, the host's own, the installed system's, or the account's. */
+  whose: 'rescue' | 'host' | 'installed' | 'account';
+  /** The host key that has to answer, "SHA256:…"; "" while meshi knows none. */
+  hostKey: string;
+  /** User, port and host key in one text, which opening a terminal sends back; "" without a host key. */
+  login: string;
+  /** An administrator confirmed this very login for a terminal before. */
+  lookedAt: boolean;
+  /** Why no terminal can open now; "" when nothing is known to stand in the way. */
+  terminalProblem: 'operation' | 'half-written' | 'no-ipv4' | 'no-ssh' | 'no-login' | '';
+  /** The problem in a sentence or two. */
+  terminalMessage: string;
 }
 
 /** PUT …/login: the whole login, the password or the key with it each time: what is left out is not kept. */
@@ -1084,6 +1107,12 @@ export interface Info {
   storage: 'kubernetes' | 'sqlite' | 'postgres';
   /** Whether a new account has acquisition on when its request does not say. */
   acquisitionDefault: boolean;
+  /**
+   * meshi gives terminals on hosts, and this is a signed-in person, who alone
+   * may have one; where, the permission hosts.shell says. Absent in an older
+   * meshi's answer.
+   */
+  terminal?: boolean;
   /** No permission that changes anything, in any namespace. */
   readOnly: boolean;
   /** Who asked; absent from servers without sign-in sessions. */

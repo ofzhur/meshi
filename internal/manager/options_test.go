@@ -208,14 +208,14 @@ func TestFlagsAuth(t *testing.T) {
 	authConfig := filepath.Join(t.TempDir(), "auth.yaml")
 	o, err := parse(t,
 		"--auth-config="+authConfig, "--tokens-dir=", "--system-namespace=meshi-system",
-		"--allowed-hosts=meshi.example.com, 192.0.2.7,meshi.example.com", "--trusted-proxies=10.0.0.0/8,192.0.2.1",
+		"--allowed-hosts=meshi.example.com, 192.0.2.7,meshi.example.com", "--trusted-proxies=10.0.0.0/8,192.0.2.1", "--node-addresses=192.0.2.8,2001:db8::8",
 	).Complete()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if o.AuthConfig != authConfig || o.TokensDir != "" || o.SystemNamespace != "meshi-system" ||
 		!reflect.DeepEqual(o.AllowedHosts, []string{"meshi.example.com", "192.0.2.7"}) ||
-		!reflect.DeepEqual(o.TrustedProxies, []string{"10.0.0.0/8", "192.0.2.1"}) {
+		!reflect.DeepEqual(o.TrustedProxies, []string{"10.0.0.0/8", "192.0.2.1"}) || !reflect.DeepEqual(o.NodeAddresses, []string{"192.0.2.8", "2001:db8::8"}) {
 		t.Errorf("flags: %+v", o)
 	}
 	if !o.signInPossible() {
@@ -292,6 +292,7 @@ func TestAuthOptionsRefused(t *testing.T) {
 		{[]string{"--auth-config=" + dir, "--system-namespace=meshi"}, "is a directory; name the file, as " + dir + "/auth.yaml"},
 		{[]string{"--allowed-hosts=https://meshi.example.com"}, `--allowed-hosts: allowed host "https://meshi.example.com" is not a host name or an IP address`},
 		{[]string{"--allowed-hosts=meshi.example.com:8443"}, "--allowed-hosts"},
+		{[]string{"--node-addresses=192.0.2.8,node-1"}, `--node-addresses: "node-1" is not an IP address`},
 		{[]string{"--trusted-proxies=10.0.0.0/33"}, `--trusted-proxies: trusted proxy "10.0.0.0/33" is not a CIDR`},
 		{[]string{"--proxy-user-header=X-Forwarded-User", "--trusted-proxies=10.0.0.1"}, "--proxy-user-header X-Forwarded-User needs --auth-mode none"},
 		{[]string{"--auth-mode=none", "--proxy-user-header=X-Forwarded-User"}, "needs the proxy's address in --trusted-proxies"},

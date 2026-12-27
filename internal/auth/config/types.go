@@ -50,6 +50,7 @@ const (
 	DefaultHashAlgorithm       = HashArgon2id
 	DefaultLogout              = LogoutLocal
 	DefaultUISignIn            = true
+	DefaultTerminalMaxDuration = time.Hour
 )
 
 // FailureWindow is the window of throttle.failuresPerAddress.
@@ -143,6 +144,7 @@ type AuthConfig struct {
 	Local             LocalConfig      `json:"local"`
 	IdentityProviders []ProviderConfig `json:"identityProviders,omitempty"`
 	RoleBindings      []StaticBinding  `json:"roleBindings,omitempty"`
+	Terminal          TerminalConfig   `json:"terminal"`
 	Audit             AuditConfig      `json:"audit"`
 }
 
@@ -422,6 +424,22 @@ type StaticBinding struct {
 type AuditConfig struct {
 	// Reads also records every read (api.read).
 	Reads bool `json:"reads,omitempty"`
+}
+
+// TerminalConfig is about the terminals on hosts. Without PublicURL nobody signs
+// in as a person, and it does nothing.
+type TerminalConfig struct {
+	// Enabled turns terminals on (false). With them, whoever cannot prove
+	// their second factor again lets nobody in and gives no right.
+	Enabled bool `json:"enabled"`
+	// MaxDuration is how long a terminal is open before the person has to
+	// prove their second factor again (1h; 5m to 24h). None outlives its
+	// session.
+	MaxDuration metav1.Duration `json:"maxDuration"`
+	// IdleTimeout ends a terminal in which nobody pressed a key for so long
+	// (sessions.idleTimeout; 1m to 8h). Where it is longer than that, the
+	// open terminal keeps the session.
+	IdleTimeout metav1.Duration `json:"idleTimeout"`
 }
 
 // Icons of sign-in buttons (ResolvedProvider.Icon).

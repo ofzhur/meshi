@@ -5,7 +5,8 @@
 # Local users only, through a port-forward on localhost: the first
 # administrator from local.bootstrap, no shared tokens, and a password
 # policy after NIST SP 800-63B (length alone), which NOTES lists below its
-# PCI DSS floor.
+# PCI DSS floor. Terminals on hosts are on, and wait for a key longer than
+# their floor.
 watchNamespaces:
   - infra
   - team-a
@@ -18,6 +19,10 @@ api:
     sessions:
       maxPerUser: 3
       codeValidFor: 1h
+    terminal:
+      enabled: true
+      maxDuration: 2h
+      idleTimeout: 30m
     users:
       inactiveAfter: 0s
     throttle:

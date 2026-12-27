@@ -49,6 +49,11 @@ describe('the words for a way to sign in', () => {
     const unasked = wayText({ ...corp, secondFactor: 'required', notAsked: 'no_max_auth_age' }, now);
     expect(unasked.again).toBe(`They are not asked, since the provider has no maxAuthAge: ${ENOUGH}`);
     expect(wayText({ ...corp, notAsked: 'no_max_auth_age' }, later).again).toContain(REFUSED);
+
+    // While meshi gives terminals, a long maxAuthAge counts as nobody asked.
+    expect(wayText({ ...corp, maxAuthAge: '12h', answersUnasked: true, notAsked: 'long_max_auth_age' }, later).again).toBe(
+      `They are not asked, since Example Corp could answer from a sign-in of up to 12h ago (maxAuthAge), longer than the 20 minutes of codeValidFor: ${REFUSED}`,
+    );
   });
 
   it('says that a shared token has no second factor, and cannot change access', () => {

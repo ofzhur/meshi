@@ -204,6 +204,7 @@ export function createMockAdmin(): MockAdmin {
     signIn: {
       codeValidForMinutes: 15,
       unaskedRefused: false,
+      terminal: { enabled: false, maxDuration: '1h', idleTimeout: '15m' },
       ways: [
         { kind: 'local', secondFactor: 'required', askedAgain: 'code' },
         { kind: 'provider', provider: 'google', displayName: 'Google', secondFactor: 'unseen', notAsked: 'provider' },

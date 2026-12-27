@@ -61,6 +61,10 @@ type Info struct {
 	// acquisition setting has its hosts acquired before they are
 	// Available (--acquisition-for-new-accounts).
 	AcquisitionDefault bool `json:"acquisitionDefault"`
+	// Terminal says that meshi gives terminals on hosts (terminal.enabled) and
+	// that a signed-in person asked: a shared token opens none. On which hosts
+	// the person may, their permission hosts.shell says.
+	Terminal bool `json:"terminal"`
 	// Principal is who asked.
 	Principal PrincipalInfo `json:"principal"`
 	// Auth says how people sign in here.
@@ -115,6 +119,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) error {
 		MultiNamespace:   s.multiNamespace(p, inUse),
 		ReadOnly:         readOnly,
 		Storage:          s.opts.Storage,
+		Terminal:         s.terminalFor(p),
 		Principal:        principalInfoOf(p),
 		Auth:             s.infoAuth(r, p),
 

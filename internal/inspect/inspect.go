@@ -330,6 +330,38 @@ var ErrLoginRefused = errors.New("the server refused the login")
 // one that took the key and asks for more.
 var ErrKeyRefused = fmt.Errorf("%w: it does not take the key", ErrLoginRefused)
 
+// HostKeyError is an ErrHostKeyMismatch with both keys, for whoever says it in
+// words of their own.
+type HostKeyError struct {
+	// Shown is the SHA256 fingerprint of the key that the server showed, and
+	// Known the one it had to be.
+	Shown, Known string
+
+	err error
+}
+
+func (e *HostKeyError) Error() string { return e.err.Error() }
+func (e *HostKeyError) Unwrap() error { return e.err }
+
+// Tried is what a login that the server refused brought (TriedOf).
+type Tried struct {
+	// Key says that the target's key was offered, Password that its password
+	// was sent.
+	Key, Password bool
+	// MoreAsked says that the server asked for something else after the
+	// password: a second factor, or a new password.
+	MoreAsked bool
+}
+
+// TriedOf is what the login of an ErrLoginRefused of LogIn brought.
+func TriedOf(err error) Tried {
+	var refused *refusedError
+	if !errors.As(err, &refused) {
+		return Tried{}
+	}
+	return refused.tried
+}
+
 // The SSH authentication methods (RFC 4252, RFC 4256).
 const (
 	methodPublicKey           = "publickey"
@@ -578,6 +610,8 @@ type Login struct {
 	// ByKey says that the target's key let meshi in: it was offered, and no
 	// password went to the server.
 	ByKey bool
+	// ByPassword says that the password went to the server.
+	ByPassword bool
 
 	conn       net.Conn
 	addr, user string
@@ -643,6 +677,7 @@ func LogIn(ctx context.Context, t Target, limit time.Duration) (*Login, error) {
 				mismatch = fmt.Errorf("inspecting %s: %w: the server answers with %s, the first inspection recorded %s; refusing to log in (if the server was reinstalled, make meshi forget the recorded key: with meshi host forget-key, or on Kubernetes by clearing hostKey and loginHostKey in status.inspection of its MeshiHost)",
 					addr, ErrHostKeyMismatch, seen, t.KnownHostKey)
 			}
+			mismatch = &HostKeyError{Shown: seen, Known: t.KnownHostKey, err: mismatch}
 			return mismatch
 		},
 	}
@@ -670,12 +705,15 @@ func LogIn(ctx context.Context, t Target, limit time.Duration) (*Login, error) {
 			return nil, fmt.Errorf("inspecting %s: no SSH handshake in time (an %s may take %s)", addr, t.Mode.name(), limit)
 		}
 		if logins.started {
-			return nil, &refusedError{msg: fmt.Sprintf("inspecting %s: logging in as %s: %s", addr, user, logins.refusal(err)), key: logins.keyRefused}
+			return nil, &refusedError{
+				msg: fmt.Sprintf("inspecting %s: logging in as %s: %s", addr, user, logins.refusal(err)), key: logins.keyRefused,
+				tried: Tried{Key: logins.keyTried, Password: logins.passwordSent, MoreAsked: logins.moreAsked},
+			}
 		}
 		return nil, logins.fail(addr, "logging in as "+user, err)
 	}
 	return &Login{
-		Client: ssh.NewClient(c, chans, reqs), HostKey: seen, ByKey: logins.keyTried && !logins.passwordSent,
+		Client: ssh.NewClient(c, chans, reqs), HostKey: seen, ByKey: logins.keyTried && !logins.passwordSent, ByPassword: logins.passwordSent,
 		conn: conn, addr: addr, user: user, logins: logins, stop: stop,
 	}, nil
 }
@@ -1096,10 +1134,11 @@ func (l *logins) refusal(err error) string {
 }
 
 // refusedError is ErrLoginRefused with its message; key says that the
-// server refused the key (ErrKeyRefused).
+// server refused the key (ErrKeyRefused), tried what the login brought.
 type refusedError struct {
-	msg string
-	key bool
+	msg   string
+	key   bool
+	tried Tried
 }
 
 func (e *refusedError) Error() string { return e.msg }

@@ -935,7 +935,9 @@ on a server, with the public key from the account's card:
 Add `restrict` and `from=` yourself: the public key meshi shows has
 neither. `restrict` turns off forwarding and terminals, which the
 inspection does not use; `from=` admits the key only from your
-cluster's egress address (`198.51.100.7` here). Give the user no sudo
+cluster's egress address (`198.51.100.7` here). Where you turned on [terminals on
+hosts](install.md#terminals-on-hosts) and want them on this server, write
+`restrict,pty`. Give the user no sudo
 rights: where `sudo` asks it for no password, meshi uses that to look at
 the disks, and whoever has the key is root as well. meshi starts `sh`
 and sends its scripts on the standard input, so the server needs `sh`,
@@ -1250,7 +1252,8 @@ account's, as for the key (`root` and `22` unless you set others).
 
 **What a password cannot do that a key can.** A key in
 `authorized_keys` can be held to meshi's addresses (`from=`) and to
-commands without forwarding or a terminal (`restrict`)
+commands without forwarding or a terminal (`restrict`; `restrict,pty` lets [a
+terminal](security.md#the-terminal) through)
 ([above](#2-authorize-it-on-the-servers)). A password has no such
 limits: whoever has it logs in from anywhere, with all the user may do.
 And one password per account opens every server that has it. Prefer a

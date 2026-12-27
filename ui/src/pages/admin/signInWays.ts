@@ -64,6 +64,8 @@ function providerSignIn(way: SignInWay, name: string): string {
 function providerAgain(way: SignInWay, name: string, age: string, session: string): string {
   if (!way.askedAgain) {
     if (way.notAsked === 'no_max_auth_age') return `They are not asked, since the provider has no maxAuthAge: ${session}`;
+    if (way.notAsked === 'long_max_auth_age')
+      return `They are not asked, since ${name} could answer from a sign-in of up to ${way.maxAuthAge} ago (maxAuthAge), longer than the ${age} of codeValidFor: ${session}`;
     return `meshi cannot ask them: ${session}`;
   }
   const parts = [`They sign in at ${name} again, when the last time is more than ${age} ago.`];

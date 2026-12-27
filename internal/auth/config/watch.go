@@ -227,9 +227,10 @@ func (w *Watcher) use(ctx context.Context, cfg *Config, details map[string]strin
 	for _, b := range cfg.BelowFloor {
 		w.log.Info("WARNING auth setting below its floor: "+b.String(), "setting", b.Setting)
 	}
+	w.logTerminals(w.current.Load(), cfg)
 	for i := range cfg.Providers {
 		if rp := &cfg.Providers[i]; cfg.AnswersUnasked(rp) {
-			w.log.Info("WARNING: the maxAuthAge of an identity provider is longer than sessions.codeValidFor: when meshi asks its people for the second factor again, the provider may answer from a sign-in of maxAuthAge ago, without asking them",
+			w.log.Info(cfg.unaskedWarning(),
 				"provider", rp.ID, "maxAuthAge", rp.MaxAuthAge.String(), "codeValidFor", cfg.File.Sessions.CodeValidFor.Duration.String())
 		}
 	}

@@ -9,8 +9,10 @@
 // Nothing here talks to an ISP: changes are changes to the custom
 // resources (an operation is a request annotation the host controller
 // runs), so the server runs in every replica, not only the leader. It
-// connects to a server of an ISP for one thing: to read the host key that a
-// person is to confirm, without logging in.
+// connects to a server of an ISP for two things: to read the host key that a
+// person is to confirm, without logging in, and, where auth.yaml turns
+// terminals on, to log in for the shell that an administrator opens
+// (terminal.go).
 package apiserver
 
 import (
@@ -41,6 +43,7 @@ import (
 
 // The API's needs of the Kubernetes API.
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiaccounts;meshihosts;meshiosprofiles,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshihosts/status,verbs=patch
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshihostdisks,verbs=get;create;patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;update;patch;delete
 
@@ -160,9 +163,17 @@ type Options struct {
 	// cache on ump's own storage.
 	Profiles *osprofile.Cache
 	// Dial opens the connection to a server whose host key a person is to
-	// confirm (POST .../login/host-key), as the host controller's Dial does
-	// for its logins; nil: a net.Dialer.
+	// confirm (POST .../login/host-key), or on which they open a terminal, as
+	// the host controller's Dial does for its logins; nil: a net.Dialer.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Sessions finds the session of a signed-in person for a terminal on a host
+	// (GET .../terminal). Nil: there are no terminals, whatever auth.yaml says.
+	Sessions authz.PersonSessions
+	// NodeAddresses are IP addresses of the machine that meshi runs on and does
+	// not see itself, in a container, and of others whose root can take any role. A
+	// terminal there needs hosts.shell in all namespaces, as at the addresses that
+	// meshi sees.
+	NodeAddresses []string
 	// Storage is where meshi keeps its objects, for GET /api/v1/info;
 	// empty: StorageKubernetes.
 	Storage string
@@ -276,6 +287,19 @@ type Server struct {
 	// hostKeyReads are the slots of the host keys being read
 	// (hostKeySlots).
 	hostKeyReads chan struct{}
+
+	// terminalPlaces counts the terminals of each session, and terminalsOpen all
+	// that have not ended, so that Start waits for them. terminalLimits are their
+	// times, and interfaceAddrs the addresses of this machine; tests replace
+	// both. addrsLog limits the line that says that they cannot be read. ending
+	// ends with EndTerminals.
+	terminalPlaces streamCounter
+	terminalsOpen  atomic.Int64
+	terminalLimits terminalLimits
+	interfaceAddrs func() ([]net.Addr, error)
+	addrsLog       ratelimit.LogLimiter
+	ending         context.Context
+	endAll         context.CancelFunc
 }
 
 // siteConfig is what the server takes from auth.yaml besides the hosts,
@@ -309,6 +333,9 @@ type route struct {
 	// cover (s.require). openapi.yaml names it as x-meshi-permission.
 	permission authz.Permission
 	handler    func(*Server) apiHandler
+	// own, when set, serves the route in place of handler, and does all of its
+	// checks itself.
+	own func(*Server) http.Handler
 }
 
 // apiRoute makes a route.
@@ -345,6 +372,7 @@ var apiRoutes = []route{
 	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/login/host-key", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleHostKey }),
 	apiRoute(http.MethodPut, "/api/v1/hosts/{namespace}/{name}/login", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleSetLogin }),
 	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}/login", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleRemoveLogin }),
+	{method: http.MethodGet, path: terminalPath, permission: authz.HostsShell, own: (*Server).serveTerminalRoute},
 	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/actions", authz.HostsOperate, func(s *Server) apiHandler { return s.handleAction }),
 	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}/actions/{id}", authz.HostsOperate, func(s *Server) apiHandler { return s.handleCancelOperation }),
 	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/archive", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleArchiveHost }),
@@ -435,7 +463,10 @@ func New(opts Options) (*Server, error) {
 		maxStreamsPerAddress: defaultMaxStreamsPerAddress,
 		streamWriteTimeout:   defaultStreamWriteTimeout,
 		hostKeyReads:         make(chan struct{}, hostKeySlots),
+		terminalLimits:       defaultTerminalLimits,
+		interfaceAddrs:       net.InterfaceAddrs,
 	}
+	s.ending, s.endAll = context.WithCancel(context.Background())
 	if s.reader == nil {
 		s.reader = opts.Client
 	}
@@ -497,8 +528,8 @@ func New(opts Options) (*Server, error) {
 // applyAuthConfig takes what the server needs of a new auth.yaml: the
 // host of publicURL and allowedHosts for the Host check, trustedProxies
 // for source addresses, the origin of publicURL for the CSRF check,
-// throttle.failuresPerAddress, HSTS for an https publicURL, and
-// audit.reads.
+// throttle.failuresPerAddress, HSTS for an https publicURL, audit.reads, and
+// whether there are terminals.
 func (s *Server) applyAuthConfig(c *config.Config) {
 	if c == nil {
 		c = config.Default()
@@ -530,6 +561,9 @@ func (s *Server) applyAuthConfig(c *config.Config) {
 		site.hstsHost = normalizeHost(u.Host)
 	}
 	old := s.site.Swap(site)
+	if s.terminalsOn() {
+		_, _ = s.machineAddrs() // whoever turned them on learns now what is missing
+	}
 	if s.started.Load() && publicURL != "" && (old == nil || old.publicURL == "") {
 		go s.warnSystemAccounts(context.Background())
 	}
@@ -603,6 +637,9 @@ func checkMountedRoute(rt Route) error {
 // runs the handler, answers its error, and records the request in the
 // audit log.
 func (s *Server) serveRoute(rt route) http.Handler {
+	if rt.own != nil {
+		return rt.own(s)
+	}
 	h := rt.handler(s)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if rt.permission == authz.Public {
@@ -708,6 +745,8 @@ func (s *Server) Start(ctx context.Context) error {
 	case <-ctx.Done():
 	}
 	s.stopping.Store(true)
+	// Go does not wait for connections that were taken over.
+	defer s.waitForTerminals()
 	sctx, cancel := context.WithTimeout(context.Background(), defaultShutdownGracePeriod)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil {
@@ -740,7 +779,11 @@ func (s *Server) handleNoRoute(w http.ResponseWriter, r *http.Request) {
 	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		probe := r.Clone(r.Context())
 		probe.Method = m
-		if _, pattern := s.mux.Handler(probe); pattern != "" && pattern != "/api/" && pattern != "/auth/" {
+		_, pattern := s.mux.Handler(probe)
+		if pattern == http.MethodGet+" "+terminalPath && !s.terminalsOn() {
+			continue
+		}
+		if pattern != "" && pattern != "/api/" && pattern != "/auth/" {
 			allowed = append(allowed, m)
 		}
 	}

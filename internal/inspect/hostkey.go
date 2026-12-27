@@ -23,11 +23,25 @@ const HostKeyTimeout = 10 * time.Second
 // the server.
 var ErrNoHostKey = errors.New("the server showed no SSH host key")
 
-// noHostKeyError is ErrNoHostKey with its message.
-type noHostKeyError struct{ msg string }
+// ErrNoAnswer is the error (errors.Is) of an ErrNoHostKey whose server did not
+// answer on the port at all: not one that refuses the connection.
+var ErrNoAnswer = fmt.Errorf("%w: it did not answer", ErrNoHostKey)
+
+// noHostKeyError is ErrNoHostKey with its message; silent says that it is
+// ErrNoAnswer.
+type noHostKeyError struct {
+	msg    string
+	silent bool
+}
 
 func (e *noHostKeyError) Error() string { return e.msg }
-func (e *noHostKeyError) Unwrap() error { return ErrNoHostKey }
+
+func (e *noHostKeyError) Unwrap() error {
+	if e.silent {
+		return ErrNoAnswer
+	}
+	return ErrNoHostKey
+}
 
 func noHostKey(format string, args ...any) error {
 	return &noHostKeyError{msg: fmt.Sprintf(format, args...)}
@@ -76,7 +90,7 @@ func hostKey(whole context.Context, address string, port int, dial func(ctx cont
 	if dial == nil {
 		dial = new(net.Dialer).DialContext
 	}
-	silent := noHostKey("nothing answered on port %d within %s", port, inWords(limit))
+	silent := &noHostKeyError{msg: fmt.Sprintf("nothing answered on port %d within %s", port, inWords(limit)), silent: true}
 	addr := net.JoinHostPort(address, strconv.Itoa(port))
 	conn, err := dial(ctx, "tcp", addr)
 	switch {

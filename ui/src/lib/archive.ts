@@ -96,6 +96,9 @@ export function describeEntry(e: HistoryEntry): { text: string; detail: string; 
     // The message says that meshi moves it by itself, or why it does not.
     case 'NewServer':
       return { text: 'New server', detail: e.message, failed: false };
+    // The message says as whom; when it ended is in the audit log.
+    case 'Terminal':
+      return { text: `Terminal opened${e.by ? ` by ${e.by}` : ''}`, detail: e.message, failed: false };
   }
   // A type of a later meshi.
   return { text: e.type, detail: e.message, failed: false };

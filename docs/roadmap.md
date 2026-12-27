@@ -30,6 +30,7 @@ wait for them:
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 23 of 27 [parts](#the-parts-in-order) done, the latest of them new servers that meshi moves into the rescue system by itself, accounts whose hosts are `Available` only while their servers wait in the rescue system, the clean shutdown of a server before it starts there, a server that waits there for its install, an install that starts from there, also one that keeps the data, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. Several meshis share a database on a PostgreSQL server, with the same commands, from v0.1.0-rc.6 on. What comes next is the chart with a database |
 | [Two-factor sign-in from the start](#soon-two-factor-sign-in-from-the-start) | a new meshi asks for a person with a password and an app code instead of a shared token; can be turned off on purpose, and an update changes nobody's sign-in | done, in releases from v0.1.0-rc.6 on: a new meshi starts with it, with the chart, with clusterctl and without Kubernetes, and asks for a code again before somebody is let in or gets a right; the UI says what an installation from before lacks |
+| [Terminals on hosts](#soon-terminals-on-hosts) | a shell on a server with one click in the UI, for administrators with a second factor; off until somebody turns it on | in progress: the server's part is done, the page in the UI comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -917,6 +918,33 @@ is off ([the UI](ui.md#roles-and-settings)).
 - "remember this device",
 - a date from which existing installations have to have a second factor,
 - a token for each person.
+
+## Soon: terminals on hosts
+
+In progress. A button on a host's page opens a shell on the server, without a
+key of one's own on it. For people whose role is `admin`, with [a second factor
+again](authentication.md#asking-again-for-the-second-factor) each time the last one
+is older than 15 minutes, and off until somebody turns it on.
+
+**Built: the server.** The settings, who may, the login to the known and confirmed
+host key, the limits of time and of idleness, the end of a terminal with everything
+that ends it, the audit log and the host's history ([the
+terminal](security.md#the-terminal), [the API](api.md#a-terminal-on-a-host), [turning it
+on](install.md#terminals-on-hosts)).
+
+**Next: the page.** The button and why it is grey, the terminal itself, what happens
+with a long paste, keys for a phone, and the `ssh` command to copy for whoever has a key
+of their own.
+
+**Left out**, for now or for good:
+
+- terminals for shared tokens and scripts, and a role of its own for terminals,
+- terminals for people of GitHub and Google, whom meshi cannot ask for a second factor,
+- a record of what was typed or shown, as it would hold passwords,
+- a list of the open terminals with a button to end somebody's: signing the person out
+  does it,
+- files, forwarded ports and agents, several people in one terminal, and coming back to a
+  shell after the connection broke.
 
 <a id="next-secrets-in-vault"></a>
 

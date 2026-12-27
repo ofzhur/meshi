@@ -85,6 +85,11 @@ type CheckOptions struct {
 	// Cached reads the cache only, without live reads: for event streams,
 	// which check their session before every write.
 	Cached bool
+	// Live reads the record and the user past the cache, whatever it holds: for
+	// what must not go on with a change that this replica has not seen, such as
+	// a terminal. The session was checked before, so that a forged cookie causes
+	// no live read; the live-read limit does not count these.
+	Live bool
 }
 
 // Check checks a session cookie's value, as every request with the
@@ -123,7 +128,7 @@ func (s *Store) Check(ctx context.Context, value string, opts CheckOptions) (*Se
 	}
 	now := s.now()
 	fresh := isFresh(c.Time(), now)
-	rec, err := s.getSession(ctx, c.Name, fresh && !opts.Cached)
+	rec, err := s.getSession(ctx, c.Name, opts.source(fresh))
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +167,7 @@ func (s *Store) Check(ctx context.Context, value string, opts CheckOptions) (*Se
 		}
 		return sess, nil
 	}
-	user, err := s.getUser(ctx, rec, fresh && !opts.Cached)
+	user, err := s.getUser(ctx, rec, opts.source(fresh))
 	if err != nil {
 		return nil, err
 	}
@@ -193,19 +198,45 @@ func isFresh(made, now time.Time) bool {
 	return age < LiveReadWindow && age > -LiveReadWindow
 }
 
+// source is where Check reads a record and its user.
+type source int
+
+const (
+	// fromCache: the cache alone.
+	fromCache source = iota
+	// fromBoth: the cache, and the API server for what it does not have yet.
+	fromBoth
+	// fromAPI: the API server alone.
+	fromAPI
+)
+
+// source is where the options have the record of a session read, which is
+// fresh when its name was made a moment ago.
+func (o CheckOptions) source(fresh bool) source {
+	switch {
+	case o.Live:
+		return fromAPI
+	case fresh && !o.Cached:
+		return fromBoth
+	}
+	return fromCache
+}
+
 // getSession reads a record from the cache; when it is not there and
-// live, from the API server within the live-read limit. Past the limit
+// from is both, from the API server within the live-read limit. Past the limit
 // it is 503 auth_unavailable, not 401: forged cookies with recent names
 // must not end the sessions other replicas just made.
-func (s *Store) getSession(ctx context.Context, name string, live bool) (*authv1alpha1.MeshiSession, error) {
+func (s *Store) getSession(ctx context.Context, name string, from source) (*authv1alpha1.MeshiSession, error) {
 	rec := &authv1alpha1.MeshiSession{}
 	key := client.ObjectKey{Namespace: s.ns, Name: name}
-	err := s.client.Get(ctx, key, rec)
+	live := from == fromBoth
+	first, where := s.first(from)
+	err := first.Get(ctx, key, rec)
 	if err == nil {
 		return rec, nil
 	}
 	if !apierrors.IsNotFound(err) {
-		s.log.Error(err, "cannot read a session from the cache", "session", name)
+		s.log.Error(err, "cannot read a session from "+where, "session", name)
 		return nil, unavailable()
 	}
 	if live && s.api != nil {
@@ -225,26 +256,36 @@ func (s *Store) getSession(ctx context.Context, name string, live bool) (*authv1
 	return nil, ended(authz.ReasonRevoked, nil)
 }
 
+// first is what a check with that source reads first, and its name for the log.
+func (s *Store) first(from source) (client.Reader, string) {
+	if from == fromAPI && s.api != nil {
+		return s.api, "the API server"
+	}
+	return s.client, "the cache"
+}
+
 // getUser reads a session's user from the cache; when it is not there,
 // or is there as it was before the sign-in (another UID, a lower
 // credential generation, inactive: the sign-in on another replica made the
 // user, raised its generation or ended its inactivity a moment ago), and
 // live, from the API server within the live-read limit. A user that is gone
 // is session_ended, user_deleted.
-func (s *Store) getUser(ctx context.Context, rec *authv1alpha1.MeshiSession, live bool) (*authv1alpha1.MeshiUser, error) {
+func (s *Store) getUser(ctx context.Context, rec *authv1alpha1.MeshiSession, from source) (*authv1alpha1.MeshiUser, error) {
 	ref := rec.Spec.User
 	if ref == nil {
 		return nil, invalidSession()
 	}
 	u := &authv1alpha1.MeshiUser{}
 	key := client.ObjectKey{Namespace: s.ns, Name: ref.Name}
-	err := s.client.Get(ctx, key, u)
+	live := from == fromBoth
+	first, where := s.first(from)
+	err := first.Get(ctx, key, u)
 	if err == nil {
 		if !live || s.api == nil || (u.UID == ref.UID && u.Status.CredentialGeneration >= rec.Spec.CredentialGeneration && u.Status.State != authv1alpha1.UserInactive) {
 			return u, nil
 		}
 	} else if !apierrors.IsNotFound(err) {
-		s.log.Error(err, "cannot read a user from the cache", "user", ref.Name)
+		s.log.Error(err, "cannot read a user from "+where, "user", ref.Name)
 		return nil, unavailable()
 	}
 	if live && s.api != nil {

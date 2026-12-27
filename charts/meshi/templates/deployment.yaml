@@ -11,6 +11,8 @@ replica). Flags: docs/design.md#flags-meshi.
 {{- $token := eq $auth.mode "token" }}
 {{- $tokens := $auth.tokens.enabled }}
 {{- $authConfig := include "meshi.authConfig" . }}
+{{- /* An auth.yaml of one's own may turn terminals on, which the chart does not see. */}}
+{{- $terminals := or (default dict $auth.terminal).enabled (and $token $auth.existingConfigMap) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -128,6 +130,11 @@ spec:
             # namespace file.
             - --system-namespace=$(POD_NAMESPACE)
             {{- end }}
+            {{- if $terminals }}
+            # The node, which meshi's container does not see: a terminal on it
+            # needs the role admin in all namespaces.
+            - --node-addresses=$(NODE_IP)
+            {{- end }}
             {{- range .Values.extraArgs }}
             - {{ . | quote }}
             {{- end }}
@@ -136,6 +143,12 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            {{- if $terminals }}
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

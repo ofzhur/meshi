@@ -159,7 +159,8 @@ record of the host's acquisitions, [below](#acquisition)), `waiting`
 `Listed`, `Described`, `Inspected`, `Acquired`, `DisksFree`, `InRescue`,
 and `history`
 (`HistoryEntry`, at most `MaxHistory` = 100, `AppendHistory` drops the
-oldest; written by the controllers only; the type is a pattern, not an
+oldest; written by the controllers, and by the API for
+[a terminal](#terminals-on-hosts); the type is a pattern, not an
 enum, so later types need no CRD change). The account's listings keep
 `power` and `provider.status` current, except while a power operation of
 the host has just read the power (it is newer); one recorded as
@@ -261,7 +262,7 @@ internal/osprofile/     OS profiles: ump's storage (cached), the profiles meshi 
 internal/inspect/       SSH hardware inspection: run read-only commands, parse; ump's look at the disks
 internal/hostdisks/     what is on a server's disks, between ump's survey and what meshi keeps of it
 internal/sshkey/        account SSH keys: generate, describe (public line, fingerprints), load from the Secret
-internal/sshlogin/      what meshi logs in to a server with: whose login, with which key or password
+internal/sshlogin/      what meshi logs in to a server with: whose login, with which key or password; the shell of a terminal
 internal/fakehetzner/   fake Hetzner Robot and Cloud APIs (tests, dev server)
 internal/apiserver/     REST API (docs/api.md), the request pipeline, permissions, live events, the UI's files
 internal/auth/          sign-in: principals and permissions, tokens, sessions, providers, local users, audit
@@ -2699,12 +2700,66 @@ Archiving and restoring write a JSON patch with a `test` of
 the owner reference and the end of the [host's own
 login](#a-hosts-own-login) are one write, or none.
 To a server the API connects only to read its host key for a login
-(`inspect.HostKey`), at the host's own address and four at once at most;
-the controllers do all else.
+(`inspect.HostKey`), at the host's own address and four at once at most,
+and for [a terminal](#terminals-on-hosts), where they are on; the
+controllers do all else.
 Every request goes through [the request
 pipeline](#the-request-pipeline); every route names the permission it
 needs. Serves the UI's files with an SPA fallback and strict security
 headers.
+
+### Terminals on hosts
+
+A shell on a server for a signed-in person, over a WebSocket
+([what it takes and when it ends](security.md#the-terminal), [the
+messages](api.md#a-terminal-on-a-host)). Off by default, and then the route
+answers as one that is not there. The UI has no page for it yet.
+
+- **Where it is.** `internal/apiserver/terminal.go` has the route, who may, the
+  `Origin`, the limit and which server is meshi's own; `terminal_open.go`
+  decides whether one opens; `terminal_run.go` carries it until it ends.
+  `internal/sshlogin/shell.go` has the login that a terminal takes
+  (`ShellOf`), its text that the person confirms (`Text`: user, port and the
+  fingerprint of the host key), and the shell. `github.com/coder/websocket`
+  speaks the protocol.
+- **Not a step of an operation.** It runs in the process that answered, leader or
+  not, in the API and beside the operations. It writes two things on the host: the
+  annotation `meshi.zhurko.de/terminal-login` with the login that somebody
+  confirmed, and a history entry `Terminal`. No operation reads either, and none
+  waits for a terminal: a terminal looks every 5 seconds whether one of several
+  steps began, and ends.
+- **One place that logs in.** The same `inspect.LogIn` as an inspection's, so
+  the host key is checked and a password kept out of every error in one place. But
+  a terminal takes the one login and the one host key that the person saw
+  (`ShellTarget`), and knows no key at first sight.
+- **Past the cache.** Right before the login, session, user, bindings and host are
+  read from the store itself (`CheckOptions.Live`, `authz.PersonSession`), as an
+  informer may not know yet that somebody was signed out. An open terminal looks
+  every 5 seconds in the cache and every minute past it, and ends when it cannot
+  look twice in a row.
+- **One end.** Whatever happens calls `end` with its reason, and the first one
+  counts. That ends the context, the connection to the server and the goroutines,
+  frees the place in the limit and writes `shell.closed`. It waits for the
+  goroutines a few seconds and no longer: `x/crypto/ssh` has one state that closing
+  the connection does not end, a rekey that the server never answers while it has
+  the library answer it 64 times more. A log line names the server then. When meshi
+  stops, the API waits up to 5 seconds for the terminals, so that each end is
+  recorded before the audit log goes. A [leader](#the-leader) that has lost the lead
+  gives them half a second (`Server.EndTerminals`).
+- **Bounds.** Output is read from the server only while less than 512 KiB of it is
+  not drawn yet. Beyond that SSH's window lets 2 MiB of text come, but
+  `x/crypto/ssh` keeps each packet by itself, and in packets of one byte that was
+  over 90 MiB. So `sshlogin.Line` counts the bytes of the connection and reads no
+  more of it while 3 MiB came ahead of the reader, or 1 MiB before anybody is logged
+  in. `sshlogin.Terminal` opens its own channel and reads every request in it: the
+  library's `Session` stops at an exit status that it cannot read, and then the whole
+  connection stands still. What is typed waits in at most 256 KiB. One ping every 25
+  seconds goes to each side; those to the server do not count as missed while `Line`
+  holds back what comes. None of the server's words is in a message, an event or a
+  log line.
+- **Settings.** `auth.yaml` has them (`terminal`), so a change is live and an open
+  terminal sees it. While they are on, `httpauth.Options.Terminals` has `accessProof`
+  refuse the changes of access by whoever cannot be asked for a second factor.
 
 ### UI
 
@@ -3110,11 +3165,13 @@ things to the election:
   lost the lead gives nothing back.
 
 A process ends here without an orderly stop, which would go on writing and
-calling for up to half a minute. It logs one line, writes the counts that the
-audit log still had and `audit.stopping`, waits a second at most for both, and
+calling for up to half a minute. It logs one line, ends its [terminals on
+hosts](#terminals-on-hosts), writes the counts that the audit log still had and
+`audit.stopping`, waits a second at most for all of it, and
 exits with 1. The service, or Kubernetes, starts it again. What such an end can
 lose: the answers that the API had not sent, whose writes are stored or not; the
-audit line of a write that was stored in that very moment; and Kubernetes events
+audit line of a write that was stored in that very moment; the end of a terminal
+whose page or server held it for longer than half a second; and Kubernetes events
 that were not stored yet.
 
 One thing nobody can take back: a request to an ISP, or a command on a server,
@@ -3146,8 +3203,10 @@ through its watch, whichever meshi the person asked. The place in a queue of
 moves is counted from the hosts. So nothing has to pass from one process to
 another. What each process has for itself is the same as for several replicas on
 Kubernetes: its caches, the throttles and the limits for passwords and plans, the
-profiles that it has read, the activity of sessions that it wrote last, and
-the metrics. A meshi waits only for its own cache after a write ([reads after
+profiles that it has read, the activity of sessions that it wrote last, the open
+terminals and their limit, and the metrics. Its `auth.yaml` and its flags are its own
+too, unlike there: a meshi that turns terminals on or off says in its log that the
+others need the same. A meshi waits only for its own cache after a write ([reads after
 writes](#reads-after-writes)); another one has it some milliseconds later, and
 after 5 seconds at most. The host key of a server is read by the meshi that is
 asked for it, as it changes nothing.
@@ -3859,6 +3918,7 @@ begins with a word is [a command](#the-commands), with flags of its own
 | `--auth-config` | | path of `auth.yaml` (publicURL, providers, local users, bindings); none: shared tokens only, or on a database as `--sign-in` says |
 | `--allowed-hosts` | | comma-separated host names and addresses the API answers for; others get `421`; none: the check is off (the chart always sets it) |
 | `--trusted-proxies` | | comma-separated CIDRs of proxies whose `X-Forwarded-For` names the client's address |
+| `--node-addresses` | | comma-separated IP addresses of the machine that the container runs on, and of others whose root can take any role, for [terminals on hosts](#terminals-on-hosts): there they take `hosts.shell` in all namespaces |
 | `--proxy-user-header` | | auth mode `none`: the header in which a trusted proxy names the person, for the audit log; gives no role |
 | `--system-namespace` | the pod's namespace; with a database `meshi` | meshi's own namespace: users, role bindings, sessions, sign-in Secrets |
 | `--ui-dir` | | serve the UI from a directory instead of the embedded files (development) |

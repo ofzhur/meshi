@@ -92,7 +92,7 @@ Each route needs a permission. Roles hold permissions per namespace
 |---|---|
 | `viewer` | `inventory.read` |
 | `operator` | `viewer`'s, `hosts.operate`, `hosts.update`, `accounts.sync`, `hosts.install` |
-| `admin` | `operator`'s, `hosts.force`, `hosts.delete`, `accounts.write` |
+| `admin` | `operator`'s, `hosts.force`, `hosts.shell`, `hosts.delete`, `accounts.write` |
 | `user-admin` | `access.read`, `access.manage`; in all namespaces only |
 
 - The shared token `admin` holds the role `admin` in every namespace,
@@ -108,6 +108,9 @@ Each route needs a permission. Roles hold permissions per namespace
   host as it is (`accept`) or leaves a server alone (`hold`),
   `hosts.install` for one that writes a new system to a server
   (`install`) or frees a held host (`release`).
+- `hosts.shell` alone opens [no terminal](#a-terminal-on-a-host): that is for a
+  signed-in person, and never for a shared token, though the token `admin`
+  holds the permission.
 - Lists, the summary and the event stream hold only the namespaces
   where the caller holds `inventory.read`. `?namespace=` of a namespace
   the caller cannot read finds nothing.
@@ -161,6 +164,7 @@ A `401` carries `WWW-Authenticate: Bearer realm="meshi"`; a `429` and a
 | 409 | `conflict` (already exists, an operation request is not done, a host is claimed or held (or, to release it, is not held), a host is archived (or, to restore it, is not), its account does not list the server any more, the account is paused or missing, the Secret is not meshi's, a stale `resourceVersion`, a binding of `auth.yaml`), `last_user_admin`, `code_used` |
 | 421 | `misdirected_host` |
 | 422 | `invalid` (validation: the message names the field), `unknown_user`, `password_policy` |
+| 426 | `bad_request` (a request to [a terminal's path](#a-terminal-on-a-host) that is not the handshake of a WebSocket) |
 | 429 | `too_many_failures`, `too_many_streams` |
 | 500 | `internal` |
 | 503 | `unavailable` (this server has no event stream; ump's storage cannot be read; meshi's own database cannot be read or written; nobody knows whether [an account](#accounts) was created; too much of one kind is asked for at once: `Retry-After` says when to try again), `auth_unavailable` |
@@ -473,6 +477,9 @@ session routes); unknown JSON fields are `400`.
   ],
   "accountCapabilities": ["inventory", "describe", "rename", "rdns", "power", "rescue", "hardware"],
   "inspectionConfigured": true,
+  "ssh": {"user": "root", "address": "192.0.2.17", "port": 22, "whose": "account",
+          "hostKey": "SHA256:...", "login": "root 22 SHA256:...", "lookedAt": false,
+          "terminalProblem": "", "terminalMessage": ""},
   "accountExists": true,
   "history": [
     {"time": "2026-12-01T09:00:00Z", "type": "Discovered", "phase": "", "action": "", "state": "",
@@ -508,6 +515,20 @@ says whether meshi has something to log in with: the host's own login, or
 else the `inspection` settings of its account. It is `false` too for a
 login with the account's key where the account has none.
 
+`ssh` is the login that [a terminal](#a-terminal-on-a-host) on the host takes,
+whether terminals are on or not, and the same for everybody who reads the host;
+`null` for an archived one. `whose` says whose login it is: `rescue` (the
+rescue system that the server waits in), `host` (the host's own), `installed`
+(the administrator of the system that meshi installed) or `account`. `hostKey`
+is the fingerprint that has to answer, and `login` the user, the port and that
+key in one text; both are `""` while meshi knows no host key. `lookedAt` says
+that an administrator confirmed this very login before. `terminalProblem` says
+why no terminal can open now, as far as meshi knows without asking the server,
+and `terminalMessage` says it in a sentence: `operation` (an operation of
+several steps has the server), `half-written` (an install did not finish),
+`no-ipv4`, `no-ssh` (meshi installed a system there that has none) or
+`no-login`; `""` when nothing is known.
+
 `acquisitionRecord` is `status.acquisition`
 ([HostAcquisition](reference.md#hostacquisition)): what the provider
 says the server has, the last acquisition and its checks, and who
@@ -523,8 +544,8 @@ address without one. `accountExists` is
 `false` when the host's account is gone: an archived host outlives it.
 `history` is `status.history`, oldest first, at most 100 entries; the
 [types](reference.md#historyentry) are `Discovered`, `Phase`,
-`Missing`, `Listed`, `Operation`, `Archived`, `Restored` and
-`Installed`, and later releases add more. `installs` is
+`Missing`, `Listed`, `Operation`, `Archived`, `Restored`,
+`Installed` and `Terminal`, and later releases add more. `installs` is
 `status.installs` ([HostInstall](reference.md#hostinstall)), oldest
 first, at most 10: the installs that reached the installer, with the
 profile, the versions, the decision's way and hash, who asked and how
@@ -741,7 +762,7 @@ Any principal.
 ```json
 {"version": "v0.1.0", "role": "admin", "authMode": "token",
  "defaultNamespace": "default", "namespaces": ["default"], "multiNamespace": false,
- "readOnly": false, "storage": "kubernetes", "acquisitionDefault": true,
+ "readOnly": false, "storage": "kubernetes", "acquisitionDefault": true, "terminal": false,
  "principal": {"name": "token:admin", "kind": "Token", "method": "token", "mfa": false},
  "auth": {"sessions": false, "methods": ["token"]}}
 ```
@@ -766,6 +787,9 @@ Any principal.
   ([without Kubernetes](install.md#without-kubernetes)).
 - `acquisitionDefault` is whether an account created without
   `acquisition` has it on (`--acquisition-for-new-accounts`).
+- `terminal` is true when meshi gives [terminals](#a-terminal-on-a-host) and
+  the caller is a signed-in person. On which hosts, the permission
+  `hosts.shell` says. For a shared token it is always false.
 - `principal` is who the caller is:
   - `name`: `user:<name>`, `token:<role>`, `proxy:<name>` or
     `anonymous`. Operations record it as `requestedBy`, and the audit
@@ -1216,6 +1240,7 @@ unavailable` when the storage cannot be read.
 | `POST /api/v1/hosts/{namespace}/{name}/login/host-key` | `hosts.update` | `{"port": 22}`, optional | [HostKeyAnswer](#a-login-for-one-server) |
 | `PUT /api/v1/hosts/{namespace}/{name}/login` | `hosts.update` | HostLoginInput | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}/login` | `hosts.update` | | HostDetail |
+| `GET /api/v1/hosts/{namespace}/{name}/terminal` | `hosts.shell`, a signed-in person | | [a WebSocket](#a-terminal-on-a-host); `404` while terminals are off |
 | `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and `hold`; `hosts.install` too for `install`, `release` and `inspect` with `folders`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
 | `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `install` and `release`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
 | `POST /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | `{"reason": "..."}`, optional | HostDetail |
@@ -1615,6 +1640,109 @@ of a `PUT` and a `DELETE` has in its `details` what it does to the `login`
 (`set`, `replaced`, `removed`), and for a `PUT` whose fields are right
 `loginAuth`, `loginUser`, `loginPort` and `hostKey`, whether it went
 through or not, and never the password or the key.
+
+#### A terminal on a host
+
+`GET /api/v1/hosts/{namespace}/{name}/terminal` opens a shell on the server,
+over a WebSocket. It is there only while `terminal.enabled` of `auth.yaml` is
+true; else the path answers `404 not_found`, as one that does not exist. [The
+terminal](security.md#the-terminal) says what it takes to get one, and what
+that is worth. meshi's UI has no page for it yet.
+
+**The handshake** is a `GET` with the session's cookie and an `Origin` that is
+the one of `publicURL` to the letter. Where `publicURL` is a name of this
+machine, it is the address that was asked (`http://localhost:9090` through a
+port-forward on that port). An `Authorization` header is not taken. The
+answers before the WebSocket:
+
+| HTTP | code | When |
+|---|---|---|
+| `401` | `unauthorized`, `invalid_session`, `session_ended` | there is no session, or it ended; or a wrong token in an `Authorization` header, which [counts as everywhere](#errors) |
+| `403` | `forbidden` | `hosts.shell` is missing in the namespace, the `Origin` is another one, or it is a shared token: in an `Authorization` header, or typed into the sign-in page |
+| `404` | `not_found` | terminals are off, or the caller does not read the namespace |
+| `426` | `bad_request` | this is not the handshake of a WebSocket, or a proxy took that out of it |
+| `503` | `auth_unavailable` | meshi cannot check the session now |
+
+A browser tells its page nothing about a refused handshake. So all that comes
+later is said in messages, a page's 11th terminal included.
+
+**Messages** are text frames with a JSON object, at most 64 KiB, and unknown
+fields are refused. The page begins, within 5 seconds:
+
+```json
+{"type": "open", "ticket": "<X-Meshi-Factor's value>", "login": "root 22 SHA256:...",
+ "looked": true, "confirm": "", "cols": 80, "rows": 24}
+```
+
+- `ticket` is [the proof of the second factor](#a-second-factor-again). While
+  terminals are on, `POST /api/v1/session/factor` gives none to people whom
+  meshi cannot ask, nor for a sign-in at a provider whose `maxAuthAge` is longer
+  than `sessions.codeValidFor`.
+- `login` is the text `ssh.login` of the host that the person saw. Another one
+  than the host's login now, and nothing logs in.
+- `looked` says that the person compared the host key and that it is the
+  server's. It is needed while `ssh.lookedAt` is `false`.
+- `confirm` is the host's name, typed, for a host that a cluster claimed.
+- `page` is the value of `X-Meshi-Page`, where the session has one (an `http`
+  `publicURL`): a browser sends no header of its own with a handshake.
+- `cols` and `rows` are 1 to 1000.
+
+meshi answers with one of these two:
+
+```json
+{"type": "opened", "id": "4f1c9a7e2b6d8035", "endsAt": "2026-12-12T11:00:00Z", "idleSeconds": 900}
+{"type": "ended", "reason": "not-opened", "problem": "no-ssh", "message": "This server does not accept SSH, ..."}
+```
+
+`id` is the terminal's in the audit log. After `opened`, binary frames are what
+is typed, and what the shell shows. The other messages:
+
+| From | Message | What it means |
+|---|---|---|
+| the page | `{"type": "resize", "cols": 100, "rows": 30}` | the new size |
+| the page | `{"type": "shown", "bytes": 4096}` | it has drawn so many bytes since it said so last. With 512 KiB not drawn meshi stops reading from the server |
+| the page | `{"type": "active"}` | a person pressed a key or used the mouse in the terminal; send it at most every 30 seconds. Nothing else counts against `terminal.idleTimeout`, and it counts as activity of the session |
+| the page | `{"type": "extend", "ticket": "..."}` | with a new proof the end moves to `terminal.maxDuration` from now, and `opened` comes again. Without one that counts comes `{"type": "not-extended", "factor": "code", "message": "..."}`, and the terminal goes on until the end it had |
+| meshi | `{"type": "typed", "bytes": 32768}` | so much more of what was typed went to the server; it comes with every 32 KiB. A page keeps at most 256 KiB on the way, or the terminal ends |
+| meshi | `{"type": "ended", ...}` | its last message; then it closes the connection |
+
+The `reason` of `ended`:
+
+| `reason` | When |
+|---|---|
+| `not-opened` | there is no terminal; `problem` says why, below |
+| `exited` | the shell ended |
+| `closed` | the page closed the connection, does not answer any more, or sent something that meshi does not know |
+| `server-gone` | the connection to the server broke, or it gave no sign of life three times in a row, 25 seconds apart |
+| `idle` | no `active` for `terminal.idleTimeout` |
+| `time-limit` | `terminal.maxDuration` is over |
+| `session-ended` | the session ended |
+| `not-allowed` | `hosts.shell` is gone; with the `problem` `own-server`, the host is meshi's own machine, or one of `--node-addresses`, and `hosts.shell` is not there in all namespaces |
+| `turned-off` | `terminal.enabled` is false now |
+| `host-changed` | an operation of several steps began on the server, the host was archived or deleted, or its address or login changed |
+| `not-checked` | meshi could not check the session: once while the terminal opens, twice in a row while it is open |
+| `stopping` | meshi stops or restarts, also with new values of the chart |
+
+The `problem` of `not-opened`, beside those of `ssh.terminalProblem` ([the
+host's detail](#host)):
+
+| `problem` | What stands in the way |
+|---|---|
+| `factor` | no ticket that counts; `factor` is `code` or `sign_in`, or why there is none, as in [a second factor again](#a-second-factor-again) |
+| `login-changed` | the host has another login than the page showed: read the host again |
+| `not-looked` | nobody has confirmed this host key yet |
+| `no-host-key` | meshi knows no host key: inspect the host first |
+| `host-key` | the server shows another key (`hostKey`) than the one meshi knows (`knownHostKey`) |
+| `confirm` | the host is claimed, and its name was not typed |
+| `no-ssh` | nothing takes SSH on that port now; `message` says whether meshi knows the server from before |
+| `no-answer` | nothing answers on that port in 20 seconds |
+| `refused`, `new-password` | the server refused the login; or it took the password and wants a new one or something else |
+| `no-terminal` | the server gives this key or this user no terminal |
+| `credentials` | the key or the password cannot be read |
+| `no-host` | the host is archived, deleted, or cannot be read |
+| `broken` | the connection ended before a shell started, or the server sent more than a login needs |
+| `too-many` | the session has 10 terminals open on this replica |
+| `message` | the page did not say in 5 seconds what to open, or said it wrong |
 
 #### Archive and restore
 
@@ -2198,10 +2326,14 @@ and nothing was changed. `reason` says how the person gets one:
 Everything else that would refuse the change is checked before: a request
 that gets this answer goes through with a ticket, unless something changed
 meanwhile. Who has no second factor that meshi can check is not asked, and
-the change goes through without. One of them is refused: who showed a second
-factor at a provider that is not in `auth.yaml` any more gets `403
-second_factor_unavailable` with the `reason` `provider_gone`, and signs in in
-another way.
+the change goes through without. Two are refused, with `403
+second_factor_unavailable`:
+
+- who showed a second factor at a provider that is not in `auth.yaml` any more:
+  the `reason` is `provider_gone`, and they sign in in another way;
+- while meshi gives [terminals](#a-terminal-on-a-host) (`terminal.enabled`),
+  everybody whom it cannot ask, with the `reason` below. `unaskedRefused` of
+  [`GET /api/v1/auth/settings`](#ways-to-sign-in) is `true` then.
 
 `POST /api/v1/session/factor` takes, all of them optional:
 
@@ -2209,11 +2341,11 @@ another way.
 - `for`: a word for the audit log, at most 40 lower-case letters, digits and
   `-`, which begins with a letter. The UI sends `role-binding`, `new-user`,
   `enable-user`, `reactivate-user`, `delete-user`, `password-reset` or
-  `factor-reset`.
+  `factor-reset`. For a terminal, send `terminal`.
 - `host`: a host as `namespace/name`, for the audit log too.
 
 `for` and `host` change nothing else, a ticket is good for each of the
-changes above. The answers beside `200`:
+changes above and for a terminal. The answers beside `200`:
 
 - `401 invalid_credentials`: a wrong code, or a locked user; the answer
   never says which. It counts toward the lockout.
@@ -2228,6 +2360,7 @@ changes above. The answers beside `200`:
   | `no_app` | a local user without an authenticator app |
   | `provider` | GitHub and Google do not tell of a second factor |
   | `no_max_auth_age` | the provider has no `maxAuthAge` in `auth.yaml` |
+  | `long_max_auth_age` | while meshi gives terminals: the provider's `maxAuthAge` is longer than `sessions.codeValidFor`, so it could answer without asking anybody |
   | `not_shown` | the provider showed no second factor at this sign-in |
   | `provider_gone` | the person showed a second factor at a provider that is not in `auth.yaml` any more: sign in in another way |
   | `sign_in` | the sign-in is more than 60 seconds ago: sign in again |
@@ -2388,7 +2521,8 @@ that is on:
     "askedAgain": "sign_in", "notAsked": "not_shown"},
    {"kind": "provider", "provider": "github", "displayName": "GitHub",
     "secondFactor": "unseen", "notAsked": "provider"},
-   {"kind": "token", "secondFactor": "none", "notAsked": "shared_token"}]}
+   {"kind": "token", "secondFactor": "none", "notAsked": "shared_token"}],
+ "terminal": {"enabled": false, "maxDuration": "1h", "idleTimeout": "15m"}}
 ```
 
 - `codeValidForMinutes` is `sessions.codeValidFor`.
@@ -2399,14 +2533,19 @@ that is on:
   `--sign-in=password`, `file` for `local.mfa.required: false` in
   `auth.yaml`, which the chart writes for `api.auth.signIn: password` too.
 - `maxAuthAge` is the provider's, and `answersUnasked` says that it is longer
-  than `codeValidFor`.
+  than `codeValidFor`. While `terminal.enabled` is true nobody there can prove a
+  second factor again: `askedAgain` is absent and `notAsked` is
+  `long_max_auth_age`.
 - `askedAgain` is how people prove [a second factor
   again](#a-second-factor-again): `code` or `sign_in`. Without it nobody who
   signs in this way can.
 - `notAsked` is the `reason` why people are not asked: all of them without
   `askedAgain`, else those of whom it is true. `unaskedRefused` says whether
   the changes that need the proof are refused to them; `false` says that
-  they go through, so that an open session of theirs is enough.
+  they go through, so that an open session of theirs is enough. It is `true`
+  while `terminal.enabled` is.
+- `terminal` has the three settings of [the
+  terminals](authentication.md#terminals-on-hosts), whether they are on or not.
 
 Of several meshis on one PostgreSQL server each has its own flags and its
 own `auth.yaml`, so these are the settings of the one that answers.

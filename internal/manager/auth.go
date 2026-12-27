@@ -92,9 +92,12 @@ type authStack struct {
 	summary    *controllers.AccessSummary
 	external   *controllers.ExternalChange
 	noTokens   bool
-	// builtIn says that there is no auth.yaml.
-	builtIn bool
+	// builtIn says that there is no auth.yaml, and shared that other meshis may
+	// have the database open, each with an auth.yaml of its own.
+	builtIn, shared bool
 
+	// terminals says that auth.yaml, as the gate gives it, turns terminals on.
+	terminals atomic.Bool
 	// settled is set once the start-up auth.yaml was read and, when it
 	// sets publicURL, sessions were tried once: the readiness check.
 	settled atomic.Bool
@@ -122,7 +125,7 @@ func authKinds() []client.Object {
 // log.
 func newAuthStack(mgr ctrl.Manager, opts Options, rec audit.Recorder, log logr.Logger) (*authStack, error) {
 	ns := opts.SystemNamespace
-	a := &authStack{mgr: mgr, ns: ns, log: log, retry: opts.authRetry, noTokens: opts.noTokens(), builtIn: opts.builtIn != nil}
+	a := &authStack{mgr: mgr, ns: ns, log: log, retry: opts.authRetry, noTokens: opts.noTokens(), builtIn: opts.builtIn != nil, shared: opts.shared()}
 	if a.retry <= 0 {
 		a.retry = authRetryInterval
 	}
@@ -176,7 +179,7 @@ func newAuthStack(mgr ctrl.Manager, opts Options, rec audit.Recorder, log logr.L
 	a.svc, err = httpauth.New(httpauth.Options{
 		Namespace: ns, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Sessions: a.sessions, Tokens: a.tokens,
 		Throttle: a.throttle, Bindings: a.authorizer, Providers: a.registry, Local: a.local, NameKey: a.ring,
-		Recorder: rec, Origin: apiserver.RequestOrigin, Log: log.WithName("signin"),
+		Recorder: rec, Origin: apiserver.RequestOrigin, Log: log.WithName("signin"), Terminals: a.terminals.Load,
 	})
 	if err != nil {
 		return nil, err
@@ -210,6 +213,10 @@ func (a *authStack) setConfig(c *config.Config) {
 		a.log.Error(err, "the settings of local users could not be applied; the last ones stay")
 	}
 	a.registry.SetProviders(c.Providers)
+	if on := c.TerminalsEnabled(); a.terminals.Swap(on) != on && a.shared {
+		a.log.Info("terminal.enabled is a setting of this meshi alone: every other one on the database needs the same in its own auth.yaml. "+
+			"Where terminals are off none opens, and whoever has no second factor that meshi can ask for still changes who may sign in", "enabled", on)
+	}
 	// SetConfig also gives the sessions their limits.
 	a.svc.SetConfig(c)
 }
@@ -220,6 +227,7 @@ func (a *authStack) apiOptions(o *apiserver.Options) {
 	o.Throttle = a.throttle
 	o.Authenticator = a.svc.Authenticator()
 	o.Authorizer = a.authorizer
+	o.Sessions = a.svc
 	o.AuthConfig = a.gate
 	o.SystemNamespace = a.ns
 	for _, r := range slices.Concat(a.svc.Routes(), a.svc.AdminRoutes()) {

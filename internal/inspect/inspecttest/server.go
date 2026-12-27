@@ -8,7 +8,7 @@
 // password login and by keyboard-interactive), and answers every command
 // with the recording it was given, but for a look at its disks, which has
 // recordings of its own (disks.go), and the question how old its system is
-// (age.go).
+// (age.go). SetShell has it give terminals too (shell.go).
 package inspecttest
 
 import (
@@ -24,6 +24,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -157,6 +158,12 @@ type Server struct {
 	age  *Age
 	ages int
 	log  SSHLog
+
+	// shell is how the server treats who asks for a terminal, shells has those
+	// that it started, and requests every request of a session but for a command.
+	shell    *Shell
+	shells   []ShellSeen
+	requests []string
 }
 
 // Start starts a server that answers with output.
@@ -332,6 +339,9 @@ func (s *Server) config() *ssh.ServerConfig {
 	known := func(c ssh.ConnMetadata) bool { return user == "" || c.User() == user }
 	refused := errors.New("refused")
 	cfg := &ssh.ServerConfig{}
+	if s.shell != nil {
+		cfg.PreAuthConnCallback = s.shell.Login
+	}
 	if s.offers(MethodPublicKey) {
 		cfg.PublicKeyCallback = func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			ok := known(c) && slices.ContainsFunc(allowed, func(k []byte) bool { return string(k) == string(key.Marshal()) })
@@ -385,6 +395,14 @@ func (s *Server) HostKeyFingerprint() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hostKey
+}
+
+// HostKeyLine is the server's host key as a line of known_hosts has it, without the
+// address.
+func (s *Server) HostKeyLine() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.hostSigner.PublicKey())))
 }
 
 // SetOutput changes what the server answers and the exit status it
@@ -457,7 +475,9 @@ func (s *Server) handle(conn net.Conn, cfg *ssh.ServerConfig) {
 	}
 	defer sconn.Close()
 	s.log.Meshi(time.Now())
-	go ssh.DiscardRequests(reqs)
+	if !s.answersNothing() {
+		go ssh.DiscardRequests(reqs)
+	}
 	sessions := 0
 	for nc := range chans {
 		if nc.ChannelType() != "session" {
@@ -472,13 +492,20 @@ func (s *Server) handle(conn net.Conn, cfg *ssh.ServerConfig) {
 		if err != nil {
 			continue
 		}
-		go s.session(ch, chReqs, func() { sconn.Close() })
+		go s.session(ch, chReqs, sconn)
 	}
 }
 
-func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request, hangUp func()) {
+func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request, conn ssh.Conn) {
 	defer ch.Close()
+	hangUp := func() { conn.Close() }
+	var seen ShellSeen
 	for req := range reqs {
+		if was, ended := s.terminal(ch, req, reqs, conn, &seen); ended {
+			return
+		} else if was {
+			continue
+		}
 		if req.Type != "exec" {
 			if req.WantReply {
 				_ = req.Reply(false, nil)

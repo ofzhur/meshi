@@ -170,13 +170,16 @@ func TestDefaults(t *testing.T) {
 		{"lockout.duration", d.Local.Lockout.Duration.Duration, DefaultLockoutDuration},
 		{"hash", d.Local.Hash.Algorithm, DefaultHashAlgorithm},
 		{"uiSignIn", *d.Tokens.UISignIn, DefaultUISignIn},
+		{"terminal.enabled", d.Terminal.Enabled, false},
+		{"terminal.maxDuration", d.Terminal.MaxDuration.Duration, DefaultTerminalMaxDuration},
+		{"terminal.idleTimeout", d.Terminal.IdleTimeout.Duration, DefaultIdleTimeout},
 	} {
 		if !reflect.DeepEqual(tc.got, tc.want) {
 			t.Errorf("default %s = %v, want %v", tc.name, tc.got, tc.want)
 		}
 	}
-	if Default().SessionsEnabled() || len(Default().BelowFloor) != 0 {
-		t.Error("Default turns sessions on, or warns")
+	if Default().SessionsEnabled() || Default().TerminalsEnabled() || c.TerminalsEnabled() || len(Default().BelowFloor) != 0 {
+		t.Error("Default turns sessions or terminals on, or warns")
 	}
 }
 
@@ -441,6 +444,8 @@ func TestRefusals(t *testing.T) {
 		{"local.password.temporaryLifetime", "59m", "169h"},
 		{"local.lockout.attempts", "0", "101"},
 		{"local.lockout.duration", "59s", "24h1m"},
+		{"terminal.maxDuration", "4m59s", "24h1s"},
+		{"terminal.idleTimeout", "59s", "8h1s"},
 	}
 	for _, r := range ranges {
 		for _, v := range []string{r.below, r.above} {
@@ -473,6 +478,8 @@ func TestRefusals(t *testing.T) {
 		{"local.password.temporaryLifetime", "1h", "168h"},
 		{"local.lockout.attempts", "1", "100"},
 		{"local.lockout.duration", "1m", "24h"},
+		{"terminal.maxDuration", "5m", "24h"},
+		{"terminal.idleTimeout", "1m", "8h"},
 	}
 	for _, e := range edges {
 		for _, v := range []string{e.min, e.max} {
@@ -691,6 +698,11 @@ func TestFloors(t *testing.T) {
 		{"sessions and users", minimalFile + "sessions: {idleTimeout: 1h30m}\nusers: {inactiveAfter: 0s}\n", []string{
 			"users.inactiveAfter=0s, floor 2160h (PCI DSS 8.2.6)", "sessions.idleTimeout=1h30m, floor 15m (PCI DSS 8.2.8)"}},
 		{"inactiveAfter too long", minimalFile + "users: {inactiveAfter: 4320h}\n", []string{"users.inactiveAfter=4320h, floor 2160h (PCI DSS 8.2.6)"}},
+		{"a long idle terminal", minimalFile + "terminal: {enabled: true, idleTimeout: 1h}\n", []string{"terminal.idleTimeout=1h, floor 15m (PCI DSS 8.2.8)"}},
+		{"a terminal as idle as its session", minimalFile + "sessions: {idleTimeout: 30m}\nterminal: {enabled: true}\n", []string{
+			"sessions.idleTimeout=30m, floor 15m (PCI DSS 8.2.8)", "terminal.idleTimeout=30m, floor 15m (PCI DSS 8.2.8)"}},
+		{"terminals that are off", minimalFile + "terminal: {idleTimeout: 1h}\n", nil},
+		{"terminals without people", header + "terminal: {enabled: true, idleTimeout: 1h}\n", nil},
 		{"stricter than the floors", local + "  lockout: {attempts: 5, duration: 1h}\n  password: {minLength: 16, history: 10}\nsessions: {idleTimeout: 5m}\nusers: {inactiveAfter: 720h}\n", nil},
 	} {
 		c := mustParse(t, tc.doc)

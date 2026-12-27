@@ -19,6 +19,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -122,6 +123,12 @@ type Options struct {
 	// TrustedProxies are the CIDRs of proxies whose X-Forwarded-For names
 	// the client's address (with auth.yaml's trustedProxies).
 	TrustedProxies []string
+	// NodeAddresses are the IP addresses of the machine that meshi runs on,
+	// where it cannot see them itself: of the node of its pod, or of the host of
+	// its container. And they are those of others whose root can take any role, such
+	// as the machines of the other meshis on a PostgreSQL server. A terminal on a
+	// host at one of them needs hosts.shell in all namespaces.
+	NodeAddresses []string
 	// ProxyUserHeader is the header a trusted proxy names the person in,
 	// for the audit log and requestedBy; auth mode none only. It gives no
 	// role.
@@ -244,6 +251,7 @@ func (o *Options) BindFlags(fs *flag.FlagSet) {
 	fs.StringVar(&o.SignIn, "sign-in", o.SignIn, "with --database, and without --auth-config, how people sign in: two-factor (a password and the code of an app), password (no second factor; a password then has 15 characters at least), or token (the shared tokens) (default: as the database has noted; two-factor for a new one, token for one from before this flag)")
 	fs.Var((*listFlag)(&o.AllowedHosts), "allowed-hosts", "comma-separated host names and addresses the API answers for; others get 421 (default: none, the check is off)")
 	fs.Var((*listFlag)(&o.TrustedProxies), "trusted-proxies", "comma-separated CIDRs of proxies whose X-Forwarded-For names the client's address")
+	fs.Var((*listFlag)(&o.NodeAddresses), "node-addresses", "comma-separated IP addresses of the machine that meshi's container runs on, which it cannot see itself, and of others whose root can take any role, such as those of the other meshis on a PostgreSQL server: a terminal on these servers needs the role admin in all namespaces")
 	fs.StringVar(&o.ProxyUserHeader, "proxy-user-header", o.ProxyUserHeader, "auth mode none: the header in which a trusted proxy names the person, for the audit log (it gives no role)")
 	fs.StringVar(&o.SystemNamespace, "system-namespace", o.SystemNamespace, "meshi's own namespace, with its users, role bindings, sessions and sign-in Secrets (default: the pod's namespace; with --database: "+DatabaseSystemNamespace+")")
 	fs.StringVar(&o.Database, "database", o.Database, "keep everything in a database of meshi's own instead of in Kubernetes: sqlite:<file>, or "+formPostgres+" for one on a PostgreSQL server, without the password (default: $"+DatabaseVariable+", else none: Kubernetes)")
@@ -408,6 +416,11 @@ func (o Options) validate() error {
 			errs = append(errs, fmt.Errorf("--auth-config %s is a directory; name the file, as %s/auth.yaml", o.AuthConfig, strings.TrimSuffix(o.AuthConfig, "/")))
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
 			errs = append(errs, fmt.Errorf("--auth-config: %w", err))
+		}
+	}
+	for _, a := range o.NodeAddresses {
+		if _, err := netip.ParseAddr(a); err != nil {
+			errs = append(errs, fmt.Errorf("--node-addresses: %q is not an IP address", a))
 		}
 	}
 	if _, err := apiserver.ParseAllowedHosts(o.AllowedHosts); err != nil {

@@ -489,6 +489,34 @@ func TestPostgresTokensAway(t *testing.T) {
 	}
 }
 
+// TestPostgresTerminals: a meshi that turns terminals on, or off, says that the others
+// on its database need the same.
+func TestPostgresTerminals(t *testing.T) {
+	s := newSharedDatabase(t)
+	t.Parallel()
+	db := s.open(s.at, logr.Discard())
+	with := func(enabled bool) string { return fmt.Sprintf("%sterminal: {enabled: %t}\n", sharedAuth, enabled) }
+	m := startAuthMeshi(t, db.Config(), with(false), func(o *Options) { o.database = db })
+	said := func(enabled bool, times int) {
+		t.Helper()
+		waitFor(t, "the line about the others", 30*time.Second, func() error {
+			line := regexp.MustCompile(fmt.Sprintf(`every other one on the database needs the same.*"enabled":%t`, enabled))
+			if n := len(line.FindAllString(m.logs.String(), -1)); n != times {
+				return fmt.Errorf("it is there %d times with enabled=%t, want %d", n, enabled, times)
+			}
+			return nil
+		})
+	}
+	m.waitSessions()
+	said(true, 0)
+	said(false, 0)
+	m.writeConfig(with(true))
+	said(true, 1)
+	m.writeConfig(with(false))
+	said(false, 1)
+	said(true, 1)
+}
+
 // openStream opens an event stream with a token, and closes the channel when
 // it ends.
 func openStream(t *testing.T, m *authMeshi, token string) <-chan struct{} {

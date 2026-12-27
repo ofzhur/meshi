@@ -186,6 +186,9 @@ func TestHostKeyProblems(t *testing.T) {
 		if key != nil || !errors.Is(err, ErrNoHostKey) || err.Error() != want {
 			t.Errorf("%s: %v, %v, want %q", tt.name, key, err, want)
 		}
+		if silent := errors.Is(err, ErrNoAnswer); silent != (tt.want == "nothing answered on port ") {
+			t.Errorf("%s: a server that did not answer: %t", tt.name, silent)
+		}
 	}
 
 	// whoever asked went away: that is no word about the server

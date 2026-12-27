@@ -123,6 +123,18 @@ const (
 	// APIRead is every read, with audit.reads only.
 	APIRead = "api.read"
 
+	// A terminal on a host (docs/security.md, "The terminal"). Nothing that was
+	// typed or shown is in them.
+	//
+	// ShellOpened is one that a person asked for, whether it opened or not: its
+	// id, the login, the host key and whether the person confirmed it now, meshi's
+	// own address of the connection, the proof of the second factor, and when it
+	// ends at the latest; or the reason why it did not open.
+	ShellOpened = "shell.opened"
+	// ShellClosed is the end of one that opened: the id, the reason, how long it
+	// was open and the bytes in each direction.
+	ShellClosed = "shell.closed"
+
 	// Operations on hosts that ended, recorded by the host controller
 	// (actor meshi:host-controller) when the host's history records
 	// them: action, operationID, requestedBy, reason, force, params, the message
@@ -195,6 +207,7 @@ var Events = []string{
 	KeyringCreated, KeyringRotated, KeyringReplaced,
 	BootstrapCreated, BootstrapUsed, BootstrapExpired,
 	AccessDenied, APIWrite, APIRead,
+	ShellOpened, ShellClosed,
 	OperationSucceeded, OperationFailed, OperationCancelled,
 	AccountKeyRegistered,
 	DisksDecided, DisksDecisionRemoved,

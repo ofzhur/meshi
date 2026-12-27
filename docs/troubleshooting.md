@@ -1787,6 +1787,79 @@ connection ends after a fixed time, the proxy's timeout cut it.
   and compression for `/api/v1/events`, and set the idle timeout above
   25 seconds.
 
+### No terminal opens
+
+[Terminals on hosts](install.md#terminals-on-hosts) have no page in the UI yet, so
+this is for a program that asks [the API](api.md#a-terminal-on-a-host) for one. Two
+kinds of answers say what is missing.
+
+**An HTTP status in place of the WebSocket:**
+
+| Answer | Why | What helps |
+|---|---|---|
+| `404` | terminals are off, or you do not read the host's namespace | `terminal.enabled: true` in `auth.yaml`; the log then says `terminals on hosts are on`. With several meshis on a PostgreSQL server, in [the file of each](install.md#terminals-on-hosts): a balancer leads to any of them |
+| `401` | nobody is signed in, or the session ended | sign in |
+| `403`, `Terminals are for people who signed in` | it was with a shared token | sign in with an account of your own |
+| `403`, `hosts.shell` | your role there is not `admin` | [a role binding](authentication.md#role-bindings) |
+| `403` about the `Origin` | the request names another address than `publicURL`, to the letter: `http` for `https`, another name or port | open meshi at its `publicURL` |
+| `426`, or a page of the proxy | a proxy took the WebSocket out of the request | [what the proxy needs](install.md#terminals-on-hosts) |
+
+To see whether it is the proxy, ask through it with the cookie of your session,
+which the browser's developer tools show. `$COOKIE` is its name, `=` and its value:
+
+```console
+$ curl -sS -i --http1.1 --max-time 10 -H "Cookie: $COOKIE" \
+    -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: bWVzaGktdGVybWluYWwtMQ==' \
+    -H 'Origin: https://meshi.example.com' \
+    https://meshi.example.com/api/v1/hosts/default/robot-main-2345678/terminal
+```
+
+`101 Switching Protocols` is the good answer, and after 5 seconds comes `The page did
+not say in 5 seconds what to open.` `426` says that the request did not come through
+whole. No terminal opens by this. The cookie opens your session: sign out
+afterwards.
+
+**A message in the WebSocket**, `ended` with the `reason` `not-opened`. Its text says
+what to do. The ones that are asked about most:
+
+- `You have no authenticator app in meshi.`, or that meshi cannot ask GitHub or Google
+  or a provider without `maxAuthAge`: [who gets no
+  terminal](authentication.md#terminals-on-hosts).
+- `Nobody has confirmed yet that this host key is the server's.` Compare the
+  fingerprint with the server's, on the server through a channel you trust (`for k in
+  /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$k"; done`), then say so (`looked`).
+- That meshi knows no host key yet: [inspect](hosts.md#hardware-facts) the host first.
+- `The server shows another key than the one meshi knows.` As at an inspection:
+  [the host key changed](#the-host-key-changed).
+- `This server does not accept SSH, so there is no terminal for it.` Nothing takes SSH
+  on that port, and meshi knows no host key of the server. On Talos that is so for
+  good, and `talosctl` is the way.
+- `Nothing takes SSH on port 22 now.` meshi knows the server, so it took SSH before. It
+  is restarting, or its sshd does not run or has another port by now ([its
+  login](hosts.md#a-server-with-a-login-of-its-own) names the port).
+- `The server refused root with the account's key.` The key is not in the
+  `authorized_keys` of that user, `from=` beside it names another address than meshi's,
+  or sshd does not let the user in at all (`PermitRootLogin no`). sshd's own log says
+  which (`journalctl -u ssh`, or `-u sshd`).
+- `The server lets this key open no terminal. Write restrict,pty in its
+  authorized_keys.` The key is held to commands (`restrict`, `no-pty`).
+- `No answer on port 22 ...` A firewall, or a server that is off.
+- That it is meshi's own server: a terminal there takes the role `admin` [in all
+  namespaces](security.md#meshis-own-server).
+
+**A terminal that ends by itself** says why, too: the time that the settings give, a
+session that ended, an operation that began on the server ([when it
+ends](security.md#when-it-ends)). One that ends without a word, always after the same
+time, was cut by a proxy. So was one that ends that way while meshi [is not
+ready](#readyz-says-not-ready): [a balancer](install.md#one-address-for-several-machines)
+cuts what leads there. In the audit log both are `shell.closed` with the reason `closed`.
+
+**`the server of a terminal that ended keeps a part of its connection in meshi's memory
+until meshi restarts`** in the log: the terminal is over, and that server did what no SSH
+server does by itself to hold on ([what it can
+cost](security.md#what-stands-against-whom)). Look at the server that the line names.
+
 ### /readyz says not ready
 
 `/readyz` on the port of the API has no reason in its answer, as anybody

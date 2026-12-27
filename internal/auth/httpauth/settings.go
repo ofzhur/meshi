@@ -6,7 +6,6 @@ package httpauth
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/ofzhur/meshi/internal/auth/config"
 )
@@ -26,6 +25,16 @@ type SignInSettings struct {
 	// Ways are the ways to sign in that are on: local users, the identity
 	// providers in auth.yaml's order, and the shared tokens.
 	Ways []SignInWay `json:"ways"`
+	// Terminal are the settings of the terminals on hosts.
+	Terminal TerminalSettings `json:"terminal"`
+}
+
+// TerminalSettings are terminal.enabled, maxDuration and idleTimeout of
+// auth.yaml, the durations as "1h" and "15m".
+type TerminalSettings struct {
+	Enabled     bool   `json:"enabled"`
+	MaxDuration string `json:"maxDuration"`
+	IdleTimeout string `json:"idleTimeout"`
 }
 
 // The kinds of SignInWay.
@@ -87,15 +96,20 @@ type SignInWay struct {
 func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) error {
 	c := s.config()
 	out := SignInSettings{
-		CodeValidForMinutes: int(c.File.Sessions.CodeValidFor.Duration / time.Minute),
+		CodeValidForMinutes: codeMinutes(c),
 		UnaskedRefused:      s.terminals(),
 		Ways:                []SignInWay{},
+		Terminal: TerminalSettings{
+			Enabled:     c.TerminalsEnabled(),
+			MaxDuration: durationText(c.File.Terminal.MaxDuration.Duration),
+			IdleTimeout: durationText(c.File.Terminal.IdleTimeout.Duration),
+		},
 	}
 	if c.File.Local.Enabled {
 		out.Ways = append(out.Ways, localWay(c))
 	}
 	for i := range c.Providers {
-		out.Ways = append(out.Ways, providerWay(c, &c.Providers[i]))
+		out.Ways = append(out.Ways, s.providerWay(c, &c.Providers[i]))
 	}
 	if s.anyToken(r.Context()) {
 		out.Ways = append(out.Ways, SignInWay{Kind: WayToken, SecondFactor: SecondFactorNone, NotAsked: FactorSharedToken})
@@ -117,12 +131,12 @@ func localWay(c *config.Config) SignInWay {
 }
 
 // providerWay is the way of rp's people.
-func providerWay(c *config.Config, rp *config.ResolvedProvider) SignInWay {
+func (s *Service) providerWay(c *config.Config, rp *config.ResolvedProvider) SignInWay {
 	way := SignInWay{Kind: WayProvider, Provider: rp.ID, DisplayName: rp.DisplayName, SecondFactor: SecondFactorOptional}
 	if rp.MaxAuthAge > 0 {
 		way.MaxAuthAge, way.AnswersUnasked = durationText(rp.MaxAuthAge), c.AnswersUnasked(rp)
 	}
-	way.AskedAgain, way.NotAsked = providerFactor(rp)
+	way.AskedAgain, way.NotAsked = s.providerFactor(c, rp)
 	switch {
 	case way.NotAsked == FactorProvider:
 		way.SecondFactor = SecondFactorUnseen

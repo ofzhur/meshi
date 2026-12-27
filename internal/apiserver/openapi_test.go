@@ -22,6 +22,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/local"
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/hostdisks"
+	"github.com/ofzhur/meshi/internal/sshlogin"
 )
 
 type openAPIDoc struct {
@@ -96,10 +97,13 @@ func servedRoutes(t *testing.T) ([]documentedRoute, []Route) {
 // wantSecurity is the security an operation states: public routes none
 // (and the CSRF header on unsafe ones), authenticated safe routes the
 // document's default (a bearer token or a session), and unsafe ones a
-// bearer token, or a session with the CSRF header.
-func wantSecurity(method string, permission authz.Permission) (any, bool) {
+// bearer token, or a session with the CSRF header. A terminal is for a session
+// alone.
+func wantSecurity(method, path string, permission authz.Permission) (any, bool) {
 	safe := method == http.MethodGet || method == http.MethodHead
 	switch {
+	case path == terminalPath:
+		return []any{map[string]any{"session": []any{}}}, true
 	case permission == authz.Public && safe:
 		return []any{}, true
 	case permission == authz.Public:
@@ -152,7 +156,7 @@ func TestOpenAPINamesEveryRoute(t *testing.T) {
 			t.Errorf("%s %s: x-meshi-permission %v, the route needs %q", rt.method, rt.path, got, rt.permission)
 		}
 		sec, hasSec := op["security"]
-		want, override := wantSecurity(rt.method, rt.permission)
+		want, override := wantSecurity(rt.method, rt.path, rt.permission)
 		switch {
 		case !override && hasSec:
 			t.Errorf("%s %s (%s) overrides security with %v; it takes the document's default", rt.method, rt.path, rt.permission, sec)
@@ -173,7 +177,7 @@ func TestOpenAPINamesEveryRoute(t *testing.T) {
 				t.Errorf("%s %s: x-meshi-permission %q is no permission", strings.ToUpper(m), path, perm)
 			}
 			sec, hasSec := op["security"]
-			if want, override := wantSecurity(strings.ToUpper(m), authz.Permission(perm)); override != hasSec || (override && !reflect.DeepEqual(sec, want)) {
+			if want, override := wantSecurity(strings.ToUpper(m), path, authz.Permission(perm)); override != hasSec || (override && !reflect.DeepEqual(sec, want)) {
 				t.Errorf("%s %s (%s): security %v, want %v", strings.ToUpper(m), path, perm, sec, want)
 			}
 			if registered[m+" "+path] {
@@ -247,7 +251,7 @@ func TestOpenAPINamesEveryCode(t *testing.T) {
 			authz.ReasonEvicted, authz.ReasonReplaced, authz.ReasonUserDisabled, authz.ReasonUserDeleted,
 			authz.ReasonCredentialsChanged, authz.ReasonMFARequired, authz.ReasonTokenRotated, authz.ReasonKeyRetired,
 			httpauth.FactorByCode, httpauth.FactorBySignIn, httpauth.FactorSharedToken, httpauth.FactorNotSignedIn,
-			httpauth.FactorNoApp, httpauth.FactorProvider, httpauth.FactorNoMaxAuthAge, httpauth.FactorNotShown,
+			httpauth.FactorNoApp, httpauth.FactorProvider, httpauth.FactorNoMaxAuthAge, httpauth.FactorLongMaxAuthAge, httpauth.FactorNotShown,
 			httpauth.FactorProviderGone, httpauth.FactorTooManyCodes, local.ReasonClock,
 		},
 	}, {
@@ -273,7 +277,28 @@ func TestOpenAPINamesEveryCode(t *testing.T) {
 	}, {
 		name: "who is not",
 		keys: []string{"components", "schemas", "SignInWay", "properties", "notAsked"},
-		want: []string{httpauth.FactorNoApp, httpauth.FactorProvider, httpauth.FactorNoMaxAuthAge, httpauth.FactorNotShown, httpauth.FactorSharedToken},
+		want: []string{httpauth.FactorNoApp, httpauth.FactorProvider, httpauth.FactorNoMaxAuthAge, httpauth.FactorLongMaxAuthAge, httpauth.FactorNotShown, httpauth.FactorSharedToken},
+	}, {
+		name: "whose login a terminal takes",
+		keys: []string{"components", "schemas", "HostSSH", "properties", "whose"},
+		want: []string{sshlogin.WhoseRescue, sshlogin.WhoseHost, sshlogin.WhoseInstalled, sshlogin.WhoseAccount},
+	}, {
+		name: "what is known to keep a terminal from opening",
+		keys: []string{"components", "schemas", "HostSSH", "properties", "terminalProblem"},
+		want: []string{"", problemOperation, problemHalfWritten, problemNoIPv4, problemNoSSH, problemNoLogin},
+	}, {
+		name: "ends of a terminal",
+		keys: []string{"components", "schemas", "TerminalEnded", "properties", "reason"},
+		want: []string{endExited, endClosed, endServerGone, endIdle, endTimeLimit, endSessionEnded, endNotAllowed, endTurnedOff, endHostChanged, endNotChecked, endStopping, endNotOpened},
+	}, {
+		name: "why a terminal did not open",
+		keys: []string{"components", "schemas", "TerminalEnded", "properties", "problem"},
+		want: []string{
+			problemOperation, problemHalfWritten, problemNoIPv4, problemNoSSH, problemNoLogin, problemNoHost, problemOwnServer,
+			problemNoAnswer, problemNoHostKey, problemFactor, problemLoginChanged, problemNotLooked, problemConfirm,
+			problemCredentials, problemHostKey, problemRefused, problemMoreAsked, problemNoTerminal, problemBroken,
+			problemTooMany, problemMessage,
+		},
 	}, {
 		name: "sign-in error codes",
 		keys: []string{"components", "schemas", "SignInErrorCode"},
@@ -414,6 +439,7 @@ func TestOpenAPISchemas(t *testing.T) {
 		"HostKeyAnswer":       HostKeyAnswer{},
 		"HostHold":            HostHold{},
 		"HostRescue":          HostRescue{},
+		"HostSSH":             HostSSH{},
 		"HostInstall":         HostInstall{},
 		"HostAcquisition":     HostAcquisition{},
 		"AcquisitionRecord":   AcquisitionRecord{},
@@ -504,6 +530,7 @@ func TestOpenAPISchemas(t *testing.T) {
 		"DiskWishKeep":    DiskWishKeep{},
 		"HostLoginInput":  loginRequest{},
 		"HostKeyRequest":  hostKeyRequest{},
+		"TerminalOpen":    terminalOpen{},
 
 		"AcquisitionInput": acquisitionInput{},
 		"RescueInput":      rescueInput{},
@@ -536,6 +563,9 @@ func TestOpenAPISchemas(t *testing.T) {
 		"ProviderStatus":     httpauth.ProviderStatus{},
 		"ProviderList":       httpauth.ProviderList{},
 		"SignInSettings":     httpauth.SignInSettings{},
+		"TerminalSettings":   httpauth.TerminalSettings{},
+		"TerminalOpened":     terminalOpened{},
+		"TerminalEnded":      terminalEnd{Problem: problemHostKey, Factor: "code", HostKey: "k", KnownHostKey: "k"},
 		"SignInWay":          httpauth.SignInWay{Provider: "p", DisplayName: "P", TurnedOff: "file", MaxAuthAge: "12h", AnswersUnasked: true, AskedAgain: "code", NotAsked: "no_app"},
 		"PeopleSetup":        PeopleSetup{Container: true, Replaces: "--sign-in=token", OwnNamespace: true},
 		"RoleList":           httpauth.RoleList{},
