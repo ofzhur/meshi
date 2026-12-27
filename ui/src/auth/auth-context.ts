@@ -219,7 +219,7 @@ const ENDED: Record<string, string> = {
   user_deleted: 'Your account was deleted.',
   credentials_changed: 'Your password or two-factor authentication was changed. Sign in again.',
   token_rotated: 'The API token was replaced. Sign in with the new one.',
-  key_retired: 'Your session is older than meshi keeps its keys. Sign in again.',
+  key_retired: 'You were signed out: the key of your session was retired. Sign in again.',
   mfa_required: 'Signing in now needs a second factor. Sign in again to set it up.',
 };
 

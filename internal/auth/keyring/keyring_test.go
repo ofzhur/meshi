@@ -641,6 +641,43 @@ func TestNewerKeyIDRereadsTheRingOnce(t *testing.T) {
 	}
 }
 
+// TestNewerKeyIDRightAfterARead: somebody deletes the ring, and another
+// replica makes the new one, right after this replica has read the old one.
+// Who signed in on the other one is known here at once all the same.
+func TestNewerKeyIDRightAfterARead(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv()
+	a, b := e.replica(), e.replica()
+	mustLoad(t, a)
+	mustLoad(t, b)
+	old := signingID(t, a)
+	e.clock.Add(DefaultReadInterval)
+	mustLoad(t, a)
+	if err := e.store.Destroy(ctx, ref, secrets.AuthOwner); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Add(RereadInterval / 10)
+	mustLoad(t, b)
+	fresh := signingID(t, b)
+
+	gets := e.calls(secrets.OpGet)
+	if _, err := a.Key(ctx, fresh, SessionMAC); err != nil {
+		t.Fatalf("Key(fresh) = %v", err)
+	}
+	if _, err := a.Key(ctx, old, SessionMAC); !errors.Is(err, ErrKeyRetired) {
+		t.Errorf("Key(old) = %v, want ErrKeyRetired", err)
+	}
+	// Keys that nobody has cost no more reads for it: one a second.
+	for range 3 {
+		if _, err := a.Key(ctx, futureID(t, e.clock.Now().Add(time.Hour)), SessionMAC); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("Key(unknown newer) = %v, want ErrUnavailable", err)
+		}
+	}
+	if got := e.calls(secrets.OpGet) - gets; got != 1 {
+		t.Errorf("%d reads within a second, want 1", got)
+	}
+}
+
 func TestRotationAcrossReplicas(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv()

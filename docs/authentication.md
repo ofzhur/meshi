@@ -653,6 +653,9 @@ An ended session opens nothing from that moment on. The record of one that
 ended with `credentials_changed` or `mfa_required` stays for about five
 minutes more, so that a page which is still open can say why;
 **Administration → Sessions** and the user's own list leave it out.
+The other records go at once or within a minute. A request with the cookie of
+a session without a record is answered with `revoked`, whatever ended the
+session; `session.ended` in the audit log has the reason.
 
 meshi's limits end meshi's session. A provider user then signs in again
 at the provider, which may answer at once from its own session without

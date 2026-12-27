@@ -106,7 +106,9 @@ const (
 	// three reading intervals.
 	ActivationDelay = 90 * time.Second
 	// RereadInterval is how often, at most, a key ID newer than the ring's
-	// newest makes a replica read the ring at once.
+	// newest makes a replica read the ring at once. Only these reads count:
+	// one of the ReadInterval may have come just before another replica wrote
+	// the new key.
 	RereadInterval = time.Second
 	// complainInterval is how often, at most, a failing read is logged as
 	// an ERROR line and recorded as auth.unavailable.
@@ -267,10 +269,10 @@ type Keyring struct {
 
 	// readMu lets one read of the store at a time change the ring; the
 	// fields below it are guarded by it.
-	readMu      sync.Mutex
-	lastAttempt time.Time
-	lastGood    time.Time
-	complained  time.Time
+	readMu     sync.Mutex
+	lastReread time.Time
+	lastGood   time.Time
+	complained time.Time
 }
 
 // New makes a keyring. It holds no ring until Load or Start reads one.
@@ -441,21 +443,22 @@ func (k *Keyring) Load(ctx context.Context) error {
 	return k.read(ctx)
 }
 
-// reread reads the ring unless a read began less than RereadInterval ago.
+// reread reads the ring for a key ID it does not hold, unless it did so less
+// than RereadInterval ago: a forged cookie can name any key.
 func (k *Keyring) reread(ctx context.Context) {
 	k.readMu.Lock()
 	defer k.readMu.Unlock()
 	now := k.now()
-	if !k.lastAttempt.IsZero() && !now.Before(k.lastAttempt) && now.Sub(k.lastAttempt) < RereadInterval {
+	if !k.lastReread.IsZero() && !now.Before(k.lastReread) && now.Sub(k.lastReread) < RereadInterval {
 		return
 	}
+	k.lastReread = now
 	_ = k.read(ctx)
 }
 
 // read is Load; the caller holds readMu.
 func (k *Keyring) read(ctx context.Context) error {
 	now := k.now()
-	k.lastAttempt = now
 	cur := k.ring.Load()
 	known := ""
 	if cur != nil {
