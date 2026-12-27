@@ -36,13 +36,14 @@ type Postgres struct {
 	// sqlstore.ConnectedMeshis for the database.
 	Check     func(ctx context.Context) (*sqlstore.Report, error)
 	Connected func(ctx context.Context) ([]string, error)
+	// Lost and Forget are sqlstore.LostOnServer and sqlstore.ForgetKeyOnServer
+	// for it.
+	Lost   func(ctx context.Context, newKey string, kinds ...string) (*sqlstore.Lost, error)
+	Forget func(ctx context.Context, lost *sqlstore.Lost, amendments ...sqlstore.Amendment) (*sqlstore.Forgotten, error)
 }
 
 // onServer finds the way for cmd to a database on a server.
 func (s *Site) onServer(ctx context.Context, cmd *Command, args []string) (*way, error) {
-	if cmd.later != "" {
-		return nil, errors.New(cmd.later)
-	}
 	if err := s.becomeOwner(cmd, args); err != nil {
 		return nil, err
 	}
@@ -129,10 +130,9 @@ func postgresBackup(e *Env, c Call, a *Answer) error {
 	}
 	p := e.Postgres
 	a.line("This writes a backup, also while meshi runs. pg_dump must not be older than the server:")
-	a.line("  pg_dump --format=custom --file=%s %s", shellQuoted(target), shellQuoted(p.At.ClientURL("")))
-	p.systemRoots(a)
+	p.dump(a, target)
 	a.line("The key of the secrets is not in it: it is in %s on every machine with a meshi. Keep a copy of that file, in another place than the backup: without it, nobody can read the secrets again.", e.KeyFile)
-	a.line("Which key a backup needs, and whether all is well: %s", p.Line(p.At.Database, "database check"))
+	a.line("Which key a backup needs, and whether all is well: %s", p.line("database check"))
 	return errPostgresTools
 }
 
@@ -170,6 +170,15 @@ func postgresRestore(ctx context.Context, e *Env, c Call, a *Answer) error {
 	a.line("     ALTER DATABASE %s RENAME TO %s;", sqlstore.Identifier(restored), sqlstore.Identifier(name))
 	a.line("6. Start meshi. Remove %s when you are sure that you do not need it.", sqlstore.Identifier(before))
 	return errPostgresTools
+}
+
+// line is one of meshi's commands for this database, with the flags that it needs.
+func (p *Postgres) line(words string) string { return p.Line(p.At.Database, words) }
+
+// dump is the line that writes a backup to the file target.
+func (p *Postgres) dump(a *Answer, target string) {
+	a.line("  pg_dump --format=custom --file=%s %s", shellQuoted(target), shellQuoted(p.At.ClientURL("")))
+	p.systemRoots(a)
 }
 
 // systemRoots is a line for those whose programs do not know the word in
@@ -231,7 +240,7 @@ func postgresCheck(ctx context.Context, e *Env, a *Answer) error {
 		}
 		a.line("Backups:   they need the key %s, which is not in them: keep a copy of the key file in another place", strings.Join(needed, " and the key "))
 	}
-	for _, text := range append(s.Notes, afterLoss(s)...) {
+	for _, text := range slices.Concat(changeNotes(s.Change), s.Notes, afterLoss(s)) {
 		a.line("Note:      %s", text)
 	}
 	for _, p := range r.Problems {
@@ -255,6 +264,9 @@ func afterLoss(s *sqlstore.ServerReport) []string {
 		what = "it may have lost its last changes on " + when(s.LostAt) + ", when another server took over or a backup was put back"
 	default:
 		return nil
+	}
+	if !s.LastWrite.IsZero() {
+		what += ". The last change that is there from before is of " + s.LastWrite.Local().Format("2006-01-02 15:04:05 MST") + ", by the clock of the server: what was changed after it is missing"
 	}
 	if !s.TokensWritten.IsZero() && (s.Moved || s.TokensWritten.Before(s.LostAt)) {
 		rotate = " A shared token whose replacement is lost works again: 'meshi token rotate admin' and 'meshi token rotate viewer' end both."

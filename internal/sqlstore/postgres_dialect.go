@@ -55,7 +55,7 @@ type postgresDialect struct {
 	made      bool
 	// asItIs is Options.AsItIs, and lost Options.Lost.
 	asItIs bool
-	lost   func(at time.Time, why string)
+	lost   func(at, last time.Time, why string)
 	// lockWait, listening and historyChanges are the metrics.
 	lockWait       prometheus.Histogram
 	listening      prometheus.Gauge

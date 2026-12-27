@@ -807,8 +807,8 @@ administrators cannot change them.
 | `secret.set` | `meshi secret set` wrote a value into a Secret of meshi's namespace: the Secret and the key, never the value |
 | `account.key.registered` | a sync [registered the public half of an account's key](#what-meshi-leaves-at-the-isp) at the ISP, with its name there and its fingerprint; the actor is `meshi:account-controller` |
 | `host.key.forgotten` | `meshi host forget-key` removed a server's recorded SSH host keys, with their fingerprints |
-| `database.key.rotated`, `database.key.forgotten`, `database.restored` | a new key for [meshi's database](#meshis-database), with key IDs only; the secrets of a lost key deleted, with how many and where the database until then is kept; a backup put in its place, with the same |
-| `database.changes-lost` | the database on a PostgreSQL server [may lack its last changes](install.md#when-another-server-takes-over): another server has taken over, or a backup was put back. One line for each loss, from the one process that noticed it first, with the actor `meshi:database`; `details` says when (`lostAt`) and why (`message`) |
+| `database.key.added`, `database.key.rotated`, `database.key.forgotten`, `database.restored` | on a PostgreSQL server, a new key that nothing uses yet; a new key for [meshi's database](#meshis-database), with key IDs only; the secrets of a lost key deleted, with how many and where the database until then is kept; a backup put in its place, with the same |
+| `database.changes-lost` | the database on a PostgreSQL server [may lack its last changes](install.md#when-another-server-takes-over): another server has taken over, or a backup was put back. One line for each loss, from the one process that noticed it first, with the actor `meshi:database`; `details` says when (`lostAt`), why (`message`) and, if the database knows it, when the last change was that is not lost (`lastChangeAt`) |
 | `bootstrap.created`, `bootstrap.used`, `bootstrap.expired` | the first administrator's password |
 | `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
 | `disks.decided`, `disks.decision-removed` | a decision about a server's disks saved or taken back through the API, with the person as the actor, or by a release (`disks=free`, `disks=ask`), recorded by the host controller with the actor `meshi:host-controller`, `operationID` and `requestedBy` ([deciding about the disks](#deciding-about-the-disks)); or by the account's rule for [new servers](#new-servers-that-meshi-restarts), with that actor, `source` `Policy`, `requestedBy` `meshi` and the `reason` `new server` |
@@ -1274,10 +1274,24 @@ who run the server, and whoever has the password of meshi's role.
   meshi in without asking, as whoever has taken its address would, is refused.
   But who is between can still read and change everything else.
 - **The key file** is on each machine that runs meshi, and never in the
-  database. So who has the database has none of the credentials. A deleted or
-  changed secret is not overwritten there as in a file: old rows, the server's
-  log, standbys, archives and backups keep it for long, encrypted. After a leak
-  of the key only new credentials help.
+  database. So who has the database has none of the credentials. No message, no
+  log and no name of a session on the server has a key, only the ID of one: the
+  first 8 digits of its SHA-256.
+- **After a leak of the key** a [new key](install.md#a-new-key-with-postgresql) is
+  not enough. A deleted or changed secret is not overwritten there as in a file:
+  old rows, the server's write-ahead log, standbys, archives and backups keep it
+  for long, encrypted with the old key. So whoever has that key and one of these
+  has the old secrets. Only new ones help: make new credentials at the ISP and
+  delete the old ones there, make new SSH keys, client secrets and passwords,
+  replace the shared tokens, and end every session with `meshi keyring rotate`. Do
+  it after the new key is in use.
+- **A lost key** is one that no machine and no backup has any more. `meshi database
+  forget-key` deletes what it had encrypted
+  ([how](install.md#when-the-key-is-lost-with-postgresql)). It refuses while a meshi
+  is connected, as that one has had the key when it started. A machine that is
+  switched off it cannot see, but for the one whose meshi has led last: look there
+  yourself. What is deleted stays in the places above, and the key opens it if it
+  turns up.
 - **The shared tokens** are in the database, encrypted, where there are any. A
   new one counts on every machine at once.
 - **A machine that is cut off** from the database alone goes on with what it has

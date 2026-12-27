@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -174,7 +175,7 @@ func postgresSite(opts Options, with sqlstore.Options, rec audit.Recorder) (*com
 	with.Postgres, with.KeyFile, with.AsItIs, with.Lost = at, files.KeyFile, true, recordLosses(rec, at.String())
 	site := &command.Site{Database: at.String(), Files: files, Settings: opts.settingsFile, Expected: opts.databaseFrom != "", Audit: rec, Now: time.Now}
 	p := &command.Postgres{At: *at}
-	check := sqlstore.ServerCheck{Postgres: *at, KeyFile: files.KeyFile, Log: with.Log}
+	check := sqlstore.ServerCheck{Postgres: *at, KeyFile: files.KeyFile, Lease: types.NamespacedName{Namespace: DatabaseSystemNamespace, Name: LeaderElectionID}, Log: with.Log}
 	if opts.tokenSecret && opts.AuthMode == apiserver.AuthModeToken {
 		p.Tokens = &token.Secret{Namespace: opts.SystemNamespace}
 		check.Tokens = p.Tokens.Key()
@@ -200,6 +201,12 @@ func postgresSite(opts Options, with sqlstore.Options, rec audit.Recorder) (*com
 	}
 	p.Check = func(ctx context.Context) (*sqlstore.Report, error) { return sqlstore.CheckPostgres(ctx, check) }
 	p.Connected = func(ctx context.Context) ([]string, error) { return sqlstore.ConnectedMeshis(ctx, *at, with.Log) }
+	p.Lost = func(ctx context.Context, newKey string, kinds ...string) (*sqlstore.Lost, error) {
+		return sqlstore.LostOnServer(ctx, check, newKey, kinds...)
+	}
+	p.Forget = func(ctx context.Context, lost *sqlstore.Lost, amendments ...sqlstore.Amendment) (*sqlstore.Forgotten, error) {
+		return sqlstore.ForgetKeyOnServer(ctx, with, lost, amendments...)
+	}
 	p.Line = func(database, words string) string {
 		if database == at.Database {
 			return opts.commandLine(words)

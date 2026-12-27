@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -260,6 +261,10 @@ func TestCheckPostgresMoved(t *testing.T) {
 	eventually(t, "the server has a follower", func() bool { return checkOf(t, opts).Server.Followers == 1 })
 	wantProblems(t, checkOf(t, opts.on(standby)), "this server is a standby, and takes no writes")
 	closeTest(t, s)
+	if _, err := lossNow(t, opts.on(standby), ""); err == nil || !strings.Contains(err.Error(), "this server is a standby, and takes no writes: name the one that does") {
+		t.Errorf("a lost key on a standby: %v", err)
+	}
+	last := query(t, databaseOf(opts.Postgres), `SELECT max(written)::text FROM commits`)
 	// With both in the URL the check finds the one that takes writes. When that is
 	// gone, and the other one is a standby still, the URL is right as it is.
 	both, second := *opts.Postgres, opts.on(standby).Postgres
@@ -274,14 +279,14 @@ func TestCheckPostgresMoved(t *testing.T) {
 	now := opts.on(standby)
 	r := checkOf(t, now)
 	wantProblems(t, r)
-	if !r.Server.Moved || !r.Server.LostAt.IsZero() || r.Server.TokensWritten.IsZero() {
+	if !r.Server.Moved || !r.Server.LostAt.IsZero() || r.Server.TokensWritten.IsZero() || strconv.FormatInt(r.Server.LastWrite.Unix(), 10) != last {
 		t.Errorf("the server is %+v", *r.Server)
 	}
 	s = openTest(t, now)
 	c = newClient(t, s)
 	must(t, c.Create(t.Context(), newHost("robot-main-1")))
 	r = checkOf(t, now)
-	if r.Server.Moved || r.Server.LostAt.IsZero() || !r.Server.TokensWritten.Before(r.Server.LostAt) {
+	if r.Server.Moved || r.Server.LostAt.IsZero() || !r.Server.TokensWritten.Before(r.Server.LostAt) || strconv.FormatInt(r.Server.LastWrite.Unix(), 10) != last {
 		t.Errorf("after a write the server is %+v", *r.Server)
 	}
 	time.Sleep(1100 * time.Millisecond) // the rows count whole seconds
@@ -291,5 +296,19 @@ func TestCheckPostgresMoved(t *testing.T) {
 	must(t, c.Update(t.Context(), &tokens))
 	if r := checkOf(t, now); !r.Server.TokensWritten.After(r.Server.LostAt) {
 		t.Errorf("with new tokens the server is %+v", *r.Server)
+	}
+
+	// The database keeps the times of its writes for an hour. Then nobody knows
+	// this one. A restart of the server begins a history, too, and loses nothing.
+	must(t, testpostgres.Run(databaseOf(now.Postgres), `DELETE FROM commits WHERE rev < (SELECT history_began FROM meta)`))
+	if r := checkOf(t, now); r.Server.LostAt.IsZero() || !r.Server.LastWrite.IsZero() {
+		t.Errorf("without the old times the server is %+v", *r.Server)
+	}
+	closeTest(t, s)
+	must(t, standby.Stop(false))
+	must(t, standby.Start())
+	must(t, newClient(t, openTest(t, now)).Create(t.Context(), newHost("robot-main-2")))
+	if r := checkOf(t, now); r.Server.LostAt.IsZero() || !r.Server.LastWrite.IsZero() {
+		t.Errorf("after a restart the server is %+v", *r.Server)
 	}
 }

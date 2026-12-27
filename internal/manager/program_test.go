@@ -319,7 +319,7 @@ func TestProgramOnPostgres(t *testing.T) {
 		`(?m)^Version:   \d+ of the tables and \d+ of the objects; `, `(?m)^Contents:  .*1 user`, `(?m)^Meshis:    \S`, `(?m)^Key file:  `+regexp.QuoteMeta(i.keys)+`$`,
 		`(?m)^Key:       \S+ encrypts \d+ secrets$`, `(?m)^Backups:   they need the key \S+, which is not in them`, `(?m)^It is in order\.$`)
 
-	// What PostgreSQL's own programs do is printed, and what comes later is said.
+	// What PostgreSQL's own programs do is printed.
 	code, out, errs = i.shell("meshi database backup meshi.dump "+strings.Join(i.flags(i.keys), " "), "")
 	if code != 1 || !strings.Contains(errs, "nothing has changed: a database on a PostgreSQL server is copied and put back with PostgreSQL's own programs") {
 		t.Errorf("database backup: the code %d and %s", code, errs)
@@ -332,11 +332,6 @@ func TestProgramOnPostgres(t *testing.T) {
 	}
 	wantLines(t, "database restore", out, `(?m)^1\. Stop every meshi on the database\. Connected now: .*`+regexp.QuoteMeta(strings.Split(host, ".")[0]), `(?m)^     ALTER DATABASE (\S+) RENAME TO \S+_before;$`,
 		`(?m)^     pg_restore --exit-on-error --single-transaction --no-owner --dbname='postgres://\S+_restored' '/\S+/meshi\.dump'$`, `(?m)^     meshi database check --database postgres://\S+_restored --database-password-file `)
-	for _, words := range []string{"database rotate-key --yes", "database forget-key --yes"} {
-		if code, _, errs := i.shell("meshi "+words+" "+strings.Join(i.flags(i.keys), " "), ""); code != 1 || !strings.Contains(errs, "a later version can. Nothing has changed") {
-			t.Errorf("%s: the code %d and %s", words, code, errs)
-		}
-	}
 	for _, p := range []*served{here, there} { // which read it by themselves
 		waitFor(t, "the new key of the sessions", 2*time.Minute, func() error {
 			if !strings.Contains(p.log.String(), "keyring changed") {
@@ -700,7 +695,7 @@ func TestProgramCheck(t *testing.T) {
 		wantLines(t, "database check", out, lines...)
 	}
 	missing := filepath.Join(i.dir, "missing.key")
-	check(missing, 1, `(?m)^Problem:   the database has secrets under the key \S+, and the key file `+regexp.QuoteMeta(missing)+` does not exist: copy the key file of a running meshi there`)
+	check(missing, 1, `(?m)^Problem:   the database has secrets under the key \S+, and the key file `+regexp.QuoteMeta(missing)+` does not exist: copy the key file of another meshi on this database there`)
 	if err := os.WriteFile(missing, []byte(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("k"), 32))+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -713,7 +708,7 @@ func TestProgramCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	i.wantLoss("its log before", p.log.String(), false)
-	check(i.keys, 0, `(?m)^Note:      it is on another server than when a meshi last wrote, or was put back from a backup\. .*'meshi token rotate admin'`, `(?m)^It is in order\.$`)
+	check(i.keys, 0, `(?m)^Note:      it is on another server than when a meshi last wrote, or was put back from a backup\. .*The last change that is there from before is of 20\d\d-\d\d-\d\d .*, by the clock of the server: what was changed after it is missing\..*'meshi token rotate admin'`, `(?m)^It is in order\.$`)
 	p = i.serve(append(i.flags(i.keys), "--sign-in=token")...)
 	p.ready()
 	waitFor(t, "the loss is noted", time.Minute, func() error {
@@ -769,8 +764,8 @@ func (i *installation) wantLoss(what, text string, there bool) {
 		i.t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	var lost int64
-	if err := db.QueryRowContext(i.t.Context(), `SELECT lost_at FROM meta`).Scan(&lost); err != nil {
+	var lost, last int64
+	if err := db.QueryRowContext(i.t.Context(), `SELECT lost_at, (SELECT max(written) FROM commits WHERE rev < history_began) FROM meta`).Scan(&lost, &last); err != nil {
 		i.t.Fatal(err)
 	}
 	e := found[0]
@@ -778,8 +773,9 @@ func (i *installation) wantLoss(what, text string, there bool) {
 		Time: e.Time, Event: audit.DatabaseChangesLost, Outcome: audit.Failure, Actor: audit.Actor{Name: "meshi:database", Kind: audit.KindSystem},
 		Target: &audit.Target{Kind: "Database", Name: testenv.Server(i.at).String()},
 		Details: map[string]string{
-			"lostAt":  time.UnixMicro(lost).UTC().Format(time.RFC3339),
-			"message": "another server has taken over, or the database is a copy, or was put back from a backup. Changes may be missing: all since the last one that is there",
+			"lostAt":       time.UnixMicro(lost).UTC().Format(time.RFC3339),
+			"lastChangeAt": time.Unix(last, 0).UTC().Format(time.RFC3339),
+			"message":      "another server has taken over, or the database is a copy, or was put back from a backup. Changes may be missing: all since the last one that is there",
 		},
 	}
 	if !reflect.DeepEqual(e, want) || strings.Contains(want.Target.Name, i.at.Password) {

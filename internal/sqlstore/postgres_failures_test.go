@@ -236,15 +236,21 @@ func TestPostgresCrash(t *testing.T) {
 	if os.Getenv(alone) == "" && onPostgres() {
 		t.Skip("this test lets the server crash, and other tests with it: it runs with " + alone + "=true")
 	}
+	// A change of the key waits for that long afterwards, and so do the tests of one.
+	t.Cleanup(func() { time.Sleep(returnTime) })
 	overrun(t, false, func(_ *testing.T, _ Options, server testpostgres.Database) (commit func()) {
-		return func() {
-			// The shell's parent is the process of this session.
-			err := testpostgres.Run(server, `COPY (SELECT 1) TO PROGRAM 'kill -9 $PPID'`)
-			if !broke(err) {
-				t.Errorf("the server did not crash: %v", err)
-			}
-		}
+		return func() { crash(t, server) }
 	}, cut)
+}
+
+// crash has the kernel end a process of the server, whose superuser is given. All
+// sessions end, and the server recovers by itself.
+func crash(t *testing.T, server testpostgres.Database) {
+	t.Helper()
+	// The shell's parent is the process of this session.
+	if err := testpostgres.Run(server, `COPY (SELECT 1) TO PROGRAM 'kill -9 $PPID'`); !broke(err) {
+		t.Errorf("the server did not crash: %v", err)
+	}
 }
 
 // overrun writes while something becomes of the server: prepare returns what

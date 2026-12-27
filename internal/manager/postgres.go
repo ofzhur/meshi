@@ -122,11 +122,14 @@ func openPostgres(ctx context.Context, opts Options) (*Database, error) {
 // recordLosses is what notes in the audit log that database may have lost changes
 // (sqlstore.Options.Lost). The lines before that one say what was changed. That may
 // go back for days, when a standby had been cut off.
-func recordLosses(rec audit.Recorder, database string) func(at time.Time, why string) {
-	return func(at time.Time, why string) {
+func recordLosses(rec audit.Recorder, database string) func(at, last time.Time, why string) {
+	return func(at, last time.Time, why string) {
+		details := map[string]string{"lostAt": at.UTC().Format(time.RFC3339), "message": why + ". Changes may be missing: all since the last one that is there"}
+		if !last.IsZero() {
+			details["lastChangeAt"] = last.UTC().Format(time.RFC3339)
+		}
 		rec.Record(context.Background(), audit.Event{
-			Event: audit.DatabaseChangesLost, Outcome: audit.Failure, Actor: audit.SystemActor("database"), Target: &audit.Target{Kind: "Database", Name: database},
-			Details: map[string]string{"lostAt": at.UTC().Format(time.RFC3339), "message": why + ". Changes may be missing: all since the last one that is there"},
+			Event: audit.DatabaseChangesLost, Outcome: audit.Failure, Actor: audit.SystemActor("database"), Target: &audit.Target{Kind: "Database", Name: database}, Details: details,
 		})
 	}
 }

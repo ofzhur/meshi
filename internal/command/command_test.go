@@ -64,9 +64,16 @@ type site struct {
 	signIn string
 	// audit is the audit log of a running meshi: nil while it is stopped.
 	audit *buffer
+	// server are the flags of a database on a server (newServerSite), which there
+	// is instead of the file.
+	server []string
+	// terminal has the commands ask, and typed, if it is not nil, is where they
+	// read the answers.
+	terminal bool
+	typed    io.Reader
 	// said is everything that the commands said on the standard error, and
-	// what was in the audit log.
-	said strings.Builder
+	// what was in the audit log. printed is their output.
+	said, printed strings.Builder
 }
 
 const authYAML = `apiVersion: auth.meshi.zhurko.de/v1alpha1
@@ -109,7 +116,9 @@ func (s *site) store(do func(c client.Client)) {
 	s.t.Helper()
 	opts := manager.DefaultOptions()
 	opts.Logger, opts.SignIn = logr.Discard(), s.signIn
-	if err := opts.CompleteFlags(flag.NewFlagSet("", flag.ContinueOnError), func(string) string { return s.database() }); err != nil {
+	fs := flag.NewFlagSet("", flag.ContinueOnError)
+	opts.BindCommandFlags(fs)
+	if err := errors.Join(fs.Parse(s.server), opts.CompleteFlags(fs, s.getenv)); err != nil {
 		s.t.Fatal(err)
 	}
 	opts.APIBindAddress = testport.Addr(s.t)
@@ -131,6 +140,14 @@ func (s *site) store(do func(c client.Client)) {
 		s.t.Fatal(err)
 	}
 	do(c)
+}
+
+// getenv names the database in the environment, unless a flag does.
+func (s *site) getenv(string) string {
+	if s.server != nil {
+		return ""
+	}
+	return s.database()
 }
 
 // main is meshi with a command, whose standard error gets the audit log
@@ -157,12 +174,20 @@ func (s *site) run(in string, args ...string) (code int, out, errs string) {
 	if s.signIn == manager.SignInToken {
 		args = append(args, "--auth-config="+s.file("auth.yaml"))
 	}
-	code = s.main(strings.NewReader(in), &o, &e, s.database()).Run(s.t.Context(), args)
+	m := s.main(strings.NewReader(in), &o, &e, s.getenv(""))
+	if s.terminal {
+		m.AtTerminal()
+	}
+	if s.typed != nil {
+		m.In = s.typed
+	}
+	code = m.Run(s.t.Context(), append(args, s.server...))
 	errs = e.String()
 	if s.audit != nil {
 		errs += s.audit.take()
 	}
 	s.said.WriteString(errs)
+	s.printed.WriteString(o.String())
 	return code, o.String(), errs
 }
 

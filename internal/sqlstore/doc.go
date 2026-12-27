@@ -189,13 +189,19 @@
 //     refuses another one, and a run that is cut off is finished by the next one,
 //     on any machine. The old keys stay in the files, so everybody can open every
 //     Secret all the time.
+//     Where a person adds the line of the key by hand, Store.UseKey names it as the
+//     next one. Store.KeyChange says how far a change is.
 //   - Who has which key, the names of the sessions say (sessionName), which
 //     pg_stat_activity shows. A process that is not connected at that moment is
 //     not seen. So SwitchKey also refuses to go on in the first 30 s of a
-//     history (returnTime): after a restart of the server, or when another one
-//     has taken over, the processes come back one after the other. One that comes
-//     back later without the key is as with any key that a file lacks: 503 for
-//     the Secrets, and it can store none.
+//     history, or after a crash of the server (returnTime): after that, after a
+//     restart, or when another one has taken over, the processes come back one
+//     after the other. One that comes back later without the key is as with any
+//     key that a file lacks: 503 for the Secrets, and it can store none.
+//   - A key that no file has any more is given up by ForgetKeyOnServer, in one
+//     transaction, and while no process is connected and no Lease lasts. The new
+//     key file is there before that is stored, and says for which lost key it
+//     was made: after an end that did not come, the next one goes on with it.
 //
 // # Servers and histories
 //

@@ -22,6 +22,12 @@ import (
 func (e *Env) database() *audit.Target { return &audit.Target{Kind: "Database", Name: e.Database} }
 
 func databaseRotateKey(ctx context.Context, e *Env, c Call, a *Answer) error {
+	if e.Postgres != nil {
+		return postgresRotateKey(ctx, e, c, a)
+	}
+	if c.NewKey != "" {
+		return errNewKeyHere
+	}
 	if !c.Yes {
 		return ask("the old key goes out of the key file %s, and backups of the database until now open with the old key only. Keep a copy of that file with them first", e.KeyFile)
 	}

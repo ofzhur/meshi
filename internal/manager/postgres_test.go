@@ -327,7 +327,7 @@ func TestPostgresOpenLater(t *testing.T) {
 		want string
 	}{
 		"no password file": {[]string{"--database-key-file=" + s.keys, "--database-password-file=" + s.keys + ".missing"}, "the password file " + s.keys + ".missing: no such file"},
-		"another key file": {[]string{"--database-key-file=" + s.keys + ".other"}, "copy the key file of a running meshi there"},
+		"another key file": {[]string{"--database-key-file=" + s.keys + ".other"}, "copy the key file of another meshi on this database there"},
 	} {
 		variable := urlOf(later, later.Password)
 		if what == "no password file" {

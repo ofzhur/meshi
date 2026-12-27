@@ -166,6 +166,9 @@ func (m *Main) bind(fs *flag.FlagSet, cmd *Command, call *Call) func() (*Site, e
 		}
 		fs.StringVar(&call.Reason, "reason", "", usage)
 	}
+	if cmd.newKey {
+		fs.StringVar(&call.NewKey, "new-key", "", "with a database on a PostgreSQL server: the `id` of a key whose line you have added to the key file yourself, to be the new one, where meshi cannot write that file")
+	}
 	if cmd.needs == needsNothing {
 		return nil
 	}
@@ -184,7 +187,7 @@ func (m *Main) carryOut(ctx context.Context, cmd *Command, where *Site, call Cal
 		}
 	}()
 	a, err := w.do(ctx, call)
-	if err == nil && a.Question != "" {
+	for err == nil && a.Question != "" {
 		_, _ = io.WriteString(m.Err, a.Notes)
 		if !m.isTerminal() {
 			return m.fail(exitFailed, cmd, "nothing has changed. With --yes, %s", a.Question)
@@ -192,7 +195,7 @@ func (m *Main) carryOut(ctx context.Context, cmd *Command, where *Site, call Cal
 		if !m.confirm(ctx, a.Question, a.Word) {
 			return m.fail(exitFailed, cmd, "nothing has changed")
 		}
-		call.Yes = true
+		call.Yes, call.Asked = true, a.Asks
 		a, err = w.do(ctx, call)
 	}
 	if err != nil {

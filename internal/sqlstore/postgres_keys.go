@@ -5,12 +5,14 @@
 package sqlstore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,7 +52,7 @@ func (d *postgresDialect) firstKey() (string, error) {
 }
 
 func (d *postgresDialect) openKeys(ctx context.Context, file string) (Keys, error) {
-	needed, err := d.neededKeys(ctx)
+	needed, next, err := d.neededKeys(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("opening the database %s: %w", d.at, err)
 	}
@@ -59,47 +61,60 @@ func (d *postgresDialect) openKeys(ctx context.Context, file string) (Keys, erro
 	}
 	keys, err := readKeys(file, d.log)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("the database's key file: %w", err)
+		return nil, fmt.Errorf("the database's key file: %w", cmp.Or(hiddenIn(file, needed), err))
 	}
-	lacks := slices.DeleteFunc(needed, keys.has)
+	lacks := slices.DeleteFunc(slices.Clone(needed), keys.has)
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("the database has secrets under the key %s, and the key file %s does not exist: %s", strings.Join(lacks, " and the key "), file, adviceKeyFile)
 	case len(lacks) > 0:
+		if err := hiddenIn(file, lacks); err != nil {
+			return nil, fmt.Errorf("the database's key file: %w", err)
+		}
 		return nil, fmt.Errorf("the database has secrets under the key %s, which is not in the key file %s: %s", strings.Join(lacks, " and the key "), file, adviceKeyLine)
 	}
 	if d.asItIs { // nothing looks at the file later (followKeys)
-		d.session.set(keys.ids(), needed[0], "")
+		d.session.set(keys.ids(), needed[0], next)
 	}
 	return keys, nil
 }
 
 const (
-	adviceKeyFile = "copy the key file of a running meshi there, or put it back from its backup"
+	adviceKeyFile = "copy the key file of another meshi on this database there, or put it back from its backup" + lostEverywhere
 	// adviceKeyLine is for a file that has other keys. After an older backup of
 	// the database was put back, they may be newer than that, and nowhere else.
-	adviceKeyLine = "add the line of that key, from the key file of a running meshi or from a backup, and keep the lines that are there"
+	adviceKeyLine = "add the line of that key, from the key file of another meshi on this database or from a backup, and keep the lines that are there" + lostEverywhere
+	// lostEverywhere is lostKeyAdvice for a database on a server.
+	lostEverywhere = ". Only when no machine and no backup has a copy of the key: see 'meshi help database forget-key'"
 )
 
 // neededKeys are the ids of the keys that the database needs: the one that
-// seals first, and then every other one that something is sealed with.
-func (d *postgresDialect) neededKeys(ctx context.Context) ([]string, error) {
+// seals first, and then every other one that something is sealed with. next is
+// the one that AddKey has added, which nothing needs yet, or "".
+func (d *postgresDialect) neededKeys(ctx context.Context) (needed []string, next string, err error) {
 	// READ COMMITTED: another level would see the state of before the wait.
 	tx, results, err := d.begin(ctx, d.readers, `BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; `+abandonedSettings+
 		`SET LOCAL lock_timeout = `+milliseconds(lockTimeout)+`; SET LOCAL statement_timeout = `+milliseconds(readLimit)+`; `+
-		`SELECT pg_advisory_xact_lock_shared(`+strconv.FormatInt(keysLock, 10)+`); SELECT seal_key FROM meta WHERE id = 1`)
+		`SELECT pg_advisory_xact_lock_shared(`+strconv.FormatInt(keysLock, 10)+`); SELECT seal_key, next_key FROM meta WHERE id = 1`)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var seals string
-	if err := scanRow(results, &seals); err != nil {
-		return nil, err
+	if err := scanRow(results, &seals, &next); err != nil {
+		return nil, "", err
 	}
-	used, err := usedKeys(ctx, tx, postgresKeyID)
+	needed, err = neededIn(ctx, tx, seals)
+	return needed, next, err
+}
+
+// neededIn is neededKeys for whoever knows that the key seals does.
+func neededIn(ctx context.Context, db querier, seals string) ([]string, error) {
+	used, err := usedKeys(ctx, db, postgresKeyID)
 	if err != nil {
 		return nil, err
 	}
+	slices.Sort(used)
 	return append([]string{seals}, slices.DeleteFunc(used, func(id string) bool { return id == seals })...), nil
 }
 
@@ -136,8 +151,10 @@ const (
 	nameSize = 63
 	// shownKeys is how many ids of keys the name has.
 	shownKeys = 2
-	// noKeys stands in for the ids until the key file is read.
-	noKeys = "-"
+	// noKeys stands in for the ids until the key file is read, and forgetsKey is
+	// there for a ForgetKeyOnServer, which lacks some.
+	noKeys     = "-"
+	forgetsKey = "forget-key"
 )
 
 func newSessionName(release string) sessionName {
@@ -204,10 +221,13 @@ func (d *postgresDialect) introduce(ctx context.Context, conn *pgconn.PgConn) er
 
 // replica is another process that has the database open.
 type replica struct {
-	// where names its machine for a person.
-	where string
-	// keys are the ids of its keys that its name shows.
+	// where names its machine for a person, and host is the name that the machine
+	// has for itself, as one word.
+	where, host string
+	// keys are the ids of its keys that its name shows, and more says that it has
+	// others.
 	keys []string
+	more bool
 	// silent is how long the server has heard nothing of it. A process that runs
 	// says something every few seconds (lookout).
 	silent time.Duration
@@ -245,7 +265,7 @@ func (d *postgresDialect) replicas(ctx context.Context, db querier) ([]replica, 
 			continue
 		}
 		changes, _ := strconv.Atoi(number)
-		shown, _, _ := strings.Cut(words[2], "+")
+		shown, _, more := strings.Cut(words[2], "+")
 		where := words[3]
 		if address != "" {
 			where = strings.TrimSpace(where + " (" + address + ")")
@@ -261,7 +281,7 @@ func (d *postgresDialect) replicas(ctx context.Context, db querier) ([]replica, 
 		}
 		p.silent = min(p.silent, time.Duration(silent)*time.Second)
 		if changes > p.changes {
-			p.changes, p.where, p.keys = changes, where, strings.Split(shown, ",")
+			p.changes, p.where, p.host, p.keys, p.more = changes, where, words[3], strings.Split(shown, ","), more
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -302,7 +322,23 @@ func (r replica) String() string {
 // SwitchKey, and before that each meshi on the database needs a copy of the
 // file, which it reads while it runs. When it has been called before, without a
 // SwitchKey since, it says again which key is the new one.
-func (s *Store) AddKey(ctx context.Context) (*Rotation, error) {
+func (s *Store) AddKey(ctx context.Context) (*Rotation, error) { return s.addNext(ctx, "") }
+
+// UseKey is AddKey for a key that a person has put into the key file: where
+// meshi cannot write that, or something else does. It is the one with the id, and
+// no other one, whatever the file has.
+func (s *Store) UseKey(ctx context.Context, id string) (*Rotation, error) {
+	if !isKeyID(id) {
+		return nil, errNoKeyID
+	}
+	return s.addNext(ctx, id)
+}
+
+// errNoKeyID does not repeat what it is about: that may be a key.
+var errNoKeyID = errors.New("that is no id of a key, which has 8 digits and small letters from a to f, such as 1a2b3c4d: 'meshi database check' lists those in the key file. " +
+	"If it was the key itself, take another one: the history of the shell and the list of the programs that run may have it now")
+
+func (s *Store) addNext(ctx context.Context, named string) (*Rotation, error) {
 	d, ok := s.db.(*postgresDialect)
 	if !ok {
 		return nil, errors.New("the key of a database that one meshi has for itself changes in one step")
@@ -314,7 +350,7 @@ func (s *Store) AddKey(ctx context.Context) (*Rotation, error) {
 	if err != nil {
 		return nil, err
 	}
-	var next string
+	var seals, next string
 	ctx, cancel := s.limited(ctx, accessWrite)
 	defer cancel()
 	// The key is in the file before the database names it. A process that is
@@ -326,13 +362,17 @@ func (s *Store) AddKey(ctx context.Context) (*Rotation, error) {
 		if err != nil {
 			return err
 		}
-		next = meta.nextKey
-		if next == meta.sealKey || len(needed) > 1 {
+		seals, next = meta.sealKey, meta.nextKey
+		if next == seals || len(needed) > 1 {
 			left := ""
 			if len(needed) > 1 {
 				left = ", and there are still secrets under the key " + strings.Join(needed[1:], " and the key ")
 			}
-			return fmt.Errorf("the last change of the key is not finished: the key %s seals%s. Do the second step of that change once more, on any machine: it goes on where it was", meta.sealKey, left)
+			return fmt.Errorf("the last change of the key is not finished: the key %s seals%s. Do the second step of that change once more, on any machine: it goes on where it was", seals, left)
+		}
+		if named != "" {
+			next = named
+			return tx.nextIs(ctx, d, lines.keys(), next)
 		}
 		if next != "" && lines.keys().has(next) {
 			return nil
@@ -350,18 +390,79 @@ func (s *Store) AddKey(ctx context.Context) (*Rotation, error) {
 		}
 		next = line.key.id
 		if !lines.keys().has(next) { // it has when the write begins again
-			if err := replaceKeyFile(file, append(lines, line)); err != nil {
-				return err
+			if err := appendKey(file, lines, line); err != nil {
+				return fmt.Errorf("%w. %s, and 'meshi database rotate-key --new-key=ID' begins the change with it", err, keyByHand)
 			}
 		}
-		_, err = tx.exec(ctx, `UPDATE meta SET next_key = ? WHERE id = 1`, next)
-		return err
+		return tx.nextIs(ctx, d, append(lines.keys(), *line.key), next)
 	})
+	s.keys.refresh(true)
 	if err != nil {
+		if named != "" {
+			return nil, fmt.Errorf("beginning a change of the key with the key %s: %w", named, err)
+		}
 		return nil, fmt.Errorf("adding a new key to the key file %s: %w", file, err)
 	}
-	s.keys.refresh(true)
+	d.session.set(s.keys.ids(), seals, next)
 	return &Rotation{KeyFile: file, New: next}, nil
+}
+
+// keyByHand is how a person makes a key where meshi cannot write its key file.
+const keyByHand = "Where a tool or a cluster provides the file, put a new key into it there, in a line of its own below the lines that are there ('openssl rand -base64 32' makes one), " +
+	"and bring the file to every machine with a meshi on the database. 'meshi database check' lists its id then"
+
+// nextIs has the database name next as the key that is to follow the one that
+// seals. here are the keys in the file of this machine.
+//
+// The name of this session says before the end of the transaction that this
+// process has the key: a second AddKey, on another machine, waits for that end,
+// and would else find nobody who has it, and begin with another one.
+func (tx *writeTx) nextIs(ctx context.Context, d *postgresDialect, here Keys, next string) error {
+	file, seals := d.keys.file, tx.sealsWith()
+	if err := (&KeyChange{KeyFile: file, Seals: seals, keys: here}).Takes(next); err != nil {
+		return err
+	}
+	if err := settle(file); err != nil {
+		return err
+	}
+	d.session.set(here.ids(), seals, next)
+	if err := tx.transaction.(*postgresWrite).raw(func(conn *pgconn.PgConn) error { return d.introduce(ctx, conn) }); err != nil {
+		return err
+	}
+	_, err := tx.exec(ctx, `UPDATE meta SET next_key = ? WHERE id = 1`, next)
+	return err
+}
+
+// appendKey adds line to the key file, which has lines. The file keeps its owner
+// and its rights: a tool or another user may have given it.
+func appendKey(file string, lines keyLines, line keyLine) error {
+	old, err := os.Stat(file)
+	if err != nil {
+		return err
+	}
+	return replaceKeyFileWith(file, append(slices.Clone(lines), line), func(f *os.File) error {
+		// What somebody has changed since it was read must not be lost.
+		if now, err := readKeyLines(file); err != nil || now.String() != lines.String() {
+			return errors.Join(errors.New("somebody changes the file at this moment: try again"), err)
+		}
+		return keepRights(f, old)
+	})
+}
+
+// settle puts the key file and its name on the disk, whoever has written it: with
+// a key that a power failure takes away, what it has sealed would be lost.
+func settle(file string) error {
+	file, err := filepath.EvalSymlinks(file)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	// Not every file system can do that, nor may every user open the directory.
+	_, _ = f.Sync(), syncDirectory(filepath.Dir(file))
+	return f.Close()
 }
 
 // resealAtOnce is how many Secrets SwitchKey seals in one transaction, for
@@ -373,7 +474,7 @@ const resealAtOnce = 100
 // again. It refuses that while a process runs that does not have the key. One
 // that does not run now it cannot see.
 //
-// It refuses it, too, for returnTime after a restart of the server, when a process
+// It refuses it, too, for returnTime after the server ended all sessions, when a process
 // that runs may not have its sessions back.
 //
 // Every process can open every Secret all the time, also when this one is cut
@@ -449,8 +550,8 @@ func secretsAre(n int) string {
 	return strconv.Itoa(n) + " secrets are"
 }
 
-// returnTime is how long after a restart of the server, or after another one has
-// taken over, SwitchKey counts on it that every meshi that runs has a session
+// returnTime is how long after a restart or a crash of the server, or after another
+// one has taken over, SwitchKey counts on it that every meshi that runs has a session
 // again. A connection may take some looks to find out that its server is gone. (A
 // variable for the tests.)
 var returnTime = 30 * time.Second
@@ -472,10 +573,14 @@ func (tx *writeTx) switchKey(ctx context.Context, d *postgresDialect) (string, e
 	case !lines.keys().has(next):
 		return "", fmt.Errorf("the key file %s lacks the new key %s: copy the file from the machine where the key was added", d.keys.file, next)
 	}
-	// Both begin a history, before any other write.
-	if ago := meta.clock.Sub(meta.begunAt).Abs(); ago < returnTime {
+	if err := settle(d.keys.file); err != nil {
+		return "", err
+	}
+	if left, err := early(ctx, tx, meta.begunAt); err != nil {
+		return "", err
+	} else if left > 0 {
 		return "", fmt.Errorf("the new key %s cannot seal yet: the server of the database was started again, or another one has taken over, and a meshi that runs may not be connected again yet. Try again in %s",
-			next, (returnTime-ago).Truncate(time.Second)+time.Second)
+			next, left)
 	}
 	if _, err := tx.exec(ctx, `SELECT pg_advisory_xact_lock(?)`, int64(keysLock)); err != nil {
 		return "", err
@@ -496,12 +601,9 @@ func (tx *writeTx) switchKey(ctx context.Context, d *postgresDialect) (string, e
 // database needs, the one that seals first. It refuses a file that lacks one of
 // them: whoever wrote it anew would write that loss down.
 func (tx *writeTx) keysHere(ctx context.Context) (lines keyLines, needed []string, err error) {
-	seals := tx.sealsWith()
-	used, err := usedKeys(ctx, tx, postgresKeyID)
-	if err != nil {
+	if needed, err = neededIn(ctx, tx, tx.sealsWith()); err != nil {
 		return nil, nil, err
 	}
-	needed = append([]string{seals}, slices.DeleteFunc(used, func(id string) bool { return id == seals })...)
 	file := tx.store.keys.file
 	if lines, err = readKeyLines(file); err != nil {
 		return nil, nil, err

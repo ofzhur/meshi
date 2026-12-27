@@ -5,6 +5,7 @@
 package sqlstore
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,12 +17,14 @@ type losses struct {
 	mu  sync.Mutex
 	at  []time.Time
 	why []string
+	// last is that of the last one.
+	last time.Time
 }
 
-func (l *losses) add(at time.Time, why string) {
+func (l *losses) add(at, last time.Time, why string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.at, l.why = append(l.at, at), append(l.why, why)
+	l.at, l.why, l.last = append(l.at, at), append(l.why, why), last
 }
 
 func (l *losses) count() int {
@@ -44,6 +47,9 @@ func (l *losses) want(t *testing.T, opts Options, n int, why string) {
 	}
 	if lost := readHistory(t, opts).lost; l.at[n-1].UnixMicro() != lost || !strings.Contains(l.why[n-1], why) {
 		t.Errorf("the loss was told with %d (%s), want %d (%s)", l.at[n-1].UnixMicro(), l.why[n-1], lost, why)
+	}
+	if last := query(t, databaseOf(opts.Postgres), `SELECT max(written) FROM commits WHERE rev < (SELECT history_began FROM meta)`); strconv.FormatInt(l.last.Unix(), 10) != last {
+		t.Errorf("the last write that is there was told with %d, want %s", l.last.Unix(), last)
 	}
 }
 

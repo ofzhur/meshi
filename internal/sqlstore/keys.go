@@ -294,7 +294,17 @@ func makeKeyFile(file string) (made bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	lines := keyLines{{text: "# The key of the secrets in meshi's database. Keep a copy apart from the database."}, line}
+	return makeKeyFileOf(file, line)
+}
+
+// makeKeyFileOf is makeKeyFile for the key in line, with more comments in the
+// file.
+func makeKeyFileOf(file string, line keyLine, comments ...string) (made bool, err error) {
+	lines := keyLines{{text: "# The key of the secrets in meshi's database. Keep a copy apart from the database."}}
+	for _, text := range comments {
+		lines = append(lines, keyLine{text: "# " + text})
+	}
+	lines = append(lines, line)
 	tmp, err := writeBeside(file, lines.String())
 	if err != nil {
 		return false, err

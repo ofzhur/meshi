@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // lostKeyAdvice follows what is to be tried first: the key file is most
@@ -44,9 +45,26 @@ type Lost struct {
 	Kinds map[string]int
 	// Objects are the objects of the kinds that were asked for.
 	Objects map[string][]*unstructured.Unstructured
+	// New is the key in KeyFile that seals from ForgetKeyOnServer on, where that
+	// makes none: a person has named it, or one that was cut off has made it. Else
+	// it is empty, and always for a file.
+	New string
+	// Forgotten are the lost keys in the place of which KeyFile has the key that
+	// seals. There is nothing left to do then, and Keys is empty.
+	Forgotten []string
+	// Led names the machine of the meshi that has led last, until LedAt, when that
+	// has not stopped in order since. It is empty else, and always for a file.
+	Led   string
+	LedAt time.Time
 
 	// versions are those of the database.
 	versions versions
+	// onServer says that the database is on a server, where other machines have
+	// copies of KeyFile. seals is the key that seals there, and named the one that
+	// a person has named for New. lease is that of the meshi that leads.
+	onServer     bool
+	seals, named string
+	lease        types.NamespacedName
 }
 
 // Lost says what is lost with the keys that keyFile does not have, and
@@ -96,21 +114,30 @@ func (l *Lost) read(ctx context.Context, db *sql.DB, name string, kinds []string
 	if err := l.compare(name, used); err != nil {
 		return err
 	}
+	if err := l.collect(ctx, tx, sqliteKeyID, kinds); err != nil {
+		return failed(err)
+	}
+	return nil
+}
+
+// collect reads what the lost keys have sealed, and the objects of kinds. keyID
+// is the dialect's.
+func (l *Lost) collect(ctx context.Context, tx querier, keyID string, kinds []string) (err error) {
 	r := Report{}
 	if err := r.count(ctx, tx); err != nil {
-		return failed(err)
+		return err
 	}
 	l.Kinds = r.Kinds
 	for _, id := range l.Keys {
-		found, err := objectsIn(ctx, tx, `sealed IS NOT NULL AND `+sqliteKeyID+` = ?`, id)
+		found, err := objectsIn(ctx, tx, `sealed IS NOT NULL AND `+keyID+` = ?`, id)
 		if err != nil {
-			return failed(err)
+			return err
 		}
 		l.Secrets = append(l.Secrets, found...)
 	}
 	for _, k := range kinds {
 		if l.Objects[k], err = objectsIn(ctx, tx, `kind = ?`, k); err != nil {
-			return failed(err)
+			return err
 		}
 	}
 	return nil
@@ -147,7 +174,13 @@ func (l *Lost) compare(database string, used []string) error {
 	ring := readKeyRing(l.KeyFile)
 	l.NoKeyFile = errors.Is(ring.err, fs.ErrNotExist)
 	needs := strings.Join(used, andKey)
+	if l.onServer {
+		if err := ring.lines.hidden(l.KeyFile, slices.DeleteFunc(slices.Clone(used), ring.lines.keys().has)); err != nil {
+			return fmt.Errorf("the key is not lost: the key file %w, and start meshi", err)
+		}
+	}
 	switch {
+	case l.NoKeyFile && l.onServer: // what is beside it comes first
 	case l.NoKeyFile:
 		if err := l.checkPlace(); err != nil {
 			return err
@@ -169,29 +202,50 @@ func (l *Lost) compare(database string, used []string) error {
 	switch {
 	case len(used) == 0:
 		return nil
+	case len(l.Keys) == 0 && l.onServer && len(ring.lines.madeFor(l.seals)) > 0:
+		l.Forgotten = ring.lines.madeFor(l.seals)
+		return nil
 	case len(l.Keys) == 0:
+		others := ""
+		if l.onServer {
+			others = ". If a meshi on another machine says so, copy the file there"
+		}
 		return fmt.Errorf("the key is not lost: the key file %s has every key that the database needs, the key %s. "+
-			"If meshi says that it is missing, meshi reads another file: start it with this one, --database-key-file=%s", l.KeyFile, needs, l.KeyFile)
+			"If meshi says that it is missing, meshi reads another file: start it with this one, --database-key-file=%s%s", l.KeyFile, needs, l.KeyFile, others)
 	}
-	if err := l.lookBeside(database, ring.err != nil); err != nil {
-		return err
+	var found error
+	if l.onServer {
+		found = l.lookAround(ring.err != nil)
+	} else {
+		found = l.lookBeside(database, ring.err != nil)
+	}
+	if found != nil {
+		return found
 	}
 	switch {
+	case l.NoKeyFile && l.onServer:
+		if err := l.checkPlace(); err != nil {
+			return err
+		}
+		return l.checkNew()
 	case l.NoKeyFile:
 	case ring.err != nil:
 		return fmt.Errorf("the database needs the key %s, and the key file cannot be read: %w. "+
 			"Only when no copy of the key is left: move that file away, and run this command again", needs, ring.err)
+	case l.onServer:
+		return l.replaced(ring, used)
 	case len(l.Keys) == len(used):
-		var has []string
-		for _, k := range ring.keys {
-			has = append(has, k.id)
-		}
-		return fmt.Errorf("the key file %s is not the one of this database: it has the key %s, and the database needs the key %s. "+
-			"Name the right file with --database-key-file, or put it back from its backup. "+
-			"Only when no copy of the key is left: move that file away, as another database may need it, and run this command again",
-			l.KeyFile, strings.Join(has, andKey), needs)
+		return l.another(ring.keys, needs, "or put it back from its backup")
 	}
 	return nil
+}
+
+// another is the error for a key file with other keys than those of the database.
+func (l *Lost) another(has Keys, needs, or string) error {
+	return fmt.Errorf("the key file %s is not the one of this database: it has the key %s, and the database needs the key %s. "+
+		"Name the right file with --database-key-file, %s. "+
+		"Only when no copy of the key is left: move that file away, as another database may need it, and run this command again",
+		l.KeyFile, strings.Join(has.ids(), andKey), needs, or)
 }
 
 const (
@@ -252,14 +306,19 @@ func mend(bad []int) string {
 // checkPlace looks at the place of a key file that is not there. A key on a
 // disk that is not mounted is not lost.
 func (l *Lost) checkPlace() error {
-	const mounted = ". If it is on a disk that is not mounted now, mount that: the key is not lost then"
 	if err := checkDirectory(l.KeyFile, "the database's key file"); err != nil {
-		return fmt.Errorf("%w%s", err, mounted)
+		return fmt.Errorf("%w%s", err, ifMounted)
 	}
 	if to, err := os.Readlink(l.KeyFile); err == nil {
-		return fmt.Errorf("the key file %s is a symbolic link to %s, which is not there%s. Else remove the link, and run this command again", l.KeyFile, to, mounted)
+		return deadLink("the key file "+l.KeyFile, to)
 	}
 	return nil
+}
+
+const ifMounted = ". If it is on a disk that is not mounted now, mount that: the key is not lost then"
+
+func deadLink(file, to string) error {
+	return fmt.Errorf("%s is a symbolic link to %s, which is not there%s. Else remove the link, and run this command again", file, to, ifMounted)
 }
 
 // maxKeyFile is the size up to which lookBeside looks into a file. A key
@@ -307,11 +366,17 @@ func (l *Lost) lookBeside(database string, damaged bool) (maybe error) {
 			}
 			l.Unread = append(l.Unread, err.Error())
 			if ours := strings.HasPrefix(name, keyFile) || strings.HasPrefix(name, databaseName) && named(name); ours && errors.Is(err, fs.ErrPermission) {
-				maybe = fmt.Errorf("the database needs the key %s, and the file %s may have it: %w. %s", strings.Join(l.Keys, andKey), file, advise(err), giveRights)
+				maybe = l.maybeIn(file, err)
 			}
 		}
 	}
 	return maybe
+}
+
+// maybeIn is the error for a file that may have the lost keys, and that this user
+// may not read: err says so.
+func (l *Lost) maybeIn(file string, err error) error {
+	return fmt.Errorf("the database needs the key %s, and the file %s may have it: %w. %s", strings.Join(l.Keys, andKey), file, advise(err), giveRights)
 }
 
 // foundIn is the error for the lost keys have, which are in file. bad are
@@ -320,7 +385,8 @@ func (l *Lost) foundIn(file string, have []string, bad []int, damaged bool) erro
 	advice := fmt.Sprintf("name it with --database-key-file, or add its key to the key file %s", l.KeyFile)
 	switch {
 	case l.NoKeyFile:
-		advice = fmt.Sprintf("put it back as %s, or name it with --database-key-file", l.KeyFile)
+		place := linked(l.KeyFile)
+		advice = fmt.Sprintf("put it back as %s, or name it with --database-key-file", place[len(place)-1])
 	case damaged:
 		advice = fmt.Sprintf("name it with --database-key-file, or move the key file %s away, which is damaged, and put it there", l.KeyFile)
 	}
@@ -355,6 +421,8 @@ type Forgotten struct {
 	// KeyFile has the keys, and New is the one that was made. It is empty
 	// when the file has other keys of the database, and stays as it is.
 	KeyFile, New string
+	// Seals is the key that seals now, for a database on a server.
+	Seals string
 }
 
 // ForgetKey deletes the Secrets that nobody can open any more, since their
@@ -452,30 +520,11 @@ func newKeyFile(file string) (id string, err error) {
 // many there were.
 func (s *Store) forget(ctx context.Context, ids []string, amendments []Amendment) (n int, err error) {
 	err = s.write(ctx, false, func(tx *writeTx) error {
-		for _, k := range s.kinds.sorted() {
-			if !k.sealed {
-				continue
-			}
-			for _, id := range ids {
-				// Without the sealed data, which could not be opened.
-				records, err := s.queryColumns(ctx, tx, k, `data, NULL`, `sealed IS NOT NULL AND `+s.db.keyID()+` = ?`, id)
-				if err != nil {
-					return err
-				}
-				for _, r := range records {
-					// Whatever its finalizers wait for, there is nothing left.
-					if err := tx.remove(ctx, r); err != nil {
-						return err
-					}
-				}
-				n += len(records)
-			}
+		gone, err := tx.forget(ctx, ids, amendments)
+		if err != nil {
+			return err
 		}
-		for _, a := range amendments {
-			if err := tx.amend(ctx, a); err != nil {
-				return err
-			}
-		}
+		n = len(gone)
 		used, err := usedKeys(ctx, tx, s.db.keyID())
 		if err != nil {
 			return err
@@ -483,6 +532,37 @@ func (s *Store) forget(ctx context.Context, ids []string, amendments []Amendment
 		return lacksKey(s.keys.file, *s.keys.Load(), used)
 	})
 	return n, err
+}
+
+// forget deletes the Secrets that the keys ids have sealed, and carries out the
+// amendments.
+func (tx *writeTx) forget(ctx context.Context, ids []string, amendments []Amendment) (gone []*record, err error) {
+	s := tx.store
+	for _, k := range s.kinds.sorted() {
+		if !k.sealed {
+			continue
+		}
+		for _, id := range ids {
+			// Without the sealed data, which could not be opened.
+			records, err := s.queryColumns(ctx, tx, k, `data, NULL`, `sealed IS NOT NULL AND `+s.db.keyID()+` = ?`, id)
+			if err != nil {
+				return nil, err
+			}
+			for _, r := range records {
+				// Whatever its finalizers wait for, there is nothing left.
+				if err := tx.remove(ctx, r); err != nil {
+					return nil, err
+				}
+			}
+			gone = append(gone, records...)
+		}
+	}
+	for _, a := range amendments {
+		if err := tx.amend(ctx, a); err != nil {
+			return nil, err
+		}
+	}
+	return gone, nil
 }
 
 // amend carries out one Amendment. The CRD does not check the objects
