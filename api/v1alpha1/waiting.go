@@ -203,6 +203,13 @@ func (w *HostWaiting) SeenReady(before *HostWaiting, from, at metav1.Time) {
 	}
 }
 
+// MayRunRescue says whether a server may still run a rescue system, as far as
+// status.waiting says: it waits there, or it is not there and nobody has seen
+// that another system runs (runs).
+func MayRunRescue(w *HostWaiting) bool {
+	return w != nil && (w.State == WaitingReady || w.State == WaitingNoAnswer || w.State == WaitingNotThere && w.Runs != "")
+}
+
 // WaitsInRescue says whether a server waits in the ISP's rescue system as
 // far as meshi knows: it was left there, and nothing says that it left.
 func WaitsInRescue(h *MeshiHost) bool {

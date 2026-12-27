@@ -28,6 +28,7 @@ import (
 	"github.com/ofzhur/meshi/internal/hostdisks"
 	"github.com/ofzhur/meshi/internal/inspect"
 	"github.com/ofzhur/meshi/internal/ispclient"
+	"github.com/ofzhur/meshi/internal/sshlogin"
 )
 
 // This file holds what an install does otherwise where its decision keeps
@@ -171,10 +172,10 @@ func (run *installRun) lookToKeep(ctx context.Context, use *diskUse) stepOutcome
 		return run.lookedToKeep(ctx, use, look, "")
 	}
 	var res *inspect.Result
-	target, err := r.ownSystem(s.host, s.account, inspect.ModeInspect)
+	target, err := r.logins().OwnSystem(s.host, s.account)
 	if err == nil {
 		target.Signer = run.signer
-		target.OtherPasswords, err = r.passwords(ctx, s.host, s.account)
+		target.OtherPasswords, err = r.logins().Passwords(ctx, s.host, s.account)
 	}
 	if err == nil {
 		res, err = r.Options.Inspect(ctx, target)
@@ -189,7 +190,7 @@ func (run *installRun) lookToKeep(ctx context.Context, use *diskUse) stepOutcome
 		// earlier install left, and ump's library looks at it before the
 		// reset
 		return next("no look before the restart: an earlier install wrote to the disks, which are looked at in the rescue system")
-	case errors.As(err, new(*unknownPassword)), errors.Is(err, inspect.ErrPasswordInAnswer):
+	case errors.As(err, new(*sshlogin.UnknownPassword)), errors.Is(err, inspect.ErrPasswordInAnswer):
 		return stepFailed(&endMessage{err: err, text: fmt.Sprintf(unseen, title, oneLine(err.Error()))})
 	case err != nil && !errors.Is(err, inspect.ErrLoginRefused) && startsNow(s.host, r.now()):
 		return again("its own system does not answer yet")

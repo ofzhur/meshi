@@ -568,15 +568,47 @@ func holdsText(v any, text string) bool {
 	return walk(doc)
 }
 
-// run is Run before it checks the facts for the passwords (run checks
-// the answer they come from).
-func run(whole context.Context, t Target) (*Result, error) {
+// Login is a login that went through (LogIn).
+type Login struct {
+	// Client runs what comes next on the server.
+	Client *ssh.Client
+	// HostKey is the SHA256 fingerprint of the host key that the server
+	// showed.
+	HostKey string
+	// ByKey says that the target's key let meshi in: it was offered, and no
+	// password went to the server.
+	ByKey bool
+
+	conn       net.Conn
+	addr, user string
+	logins     *logins
+	// stop ends the hold that the context of the login has on the connection.
+	stop func() bool
+}
+
+// Release has the connection outlive the context of the login and its
+// deadline.
+func (in *Login) Release() {
+	if in.stop() {
+		_ = in.conn.SetDeadline(time.Time{})
+	}
+}
+
+// Close ends the connection.
+func (in *Login) Close() {
+	in.stop()
+	in.Client.Close()
+}
+
+// LogIn logs in to a server: it dials the target, checks its host key before
+// anything is sent, and offers the target's key and then its password, as far
+// as that may go there. limit is what its context allows it, for its error.
+// The connection ends with ctx, unless it is released (Release). What Run says
+// of its errors holds of these.
+func LogIn(ctx context.Context, t Target, limit time.Duration) (*Login, error) {
 	if t.Signer == nil && t.Password == "" {
 		return nil, errors.New("inspect: no private key and no password to log in with")
 	}
-	limit := t.Mode.timeout()
-	ctx, cancel := context.WithTimeout(whole, limit)
-	defer cancel()
 	port, user := portOf(t), t.User
 	if user == "" {
 		user = "root"
@@ -624,12 +656,12 @@ func run(whole context.Context, t Target) (*Result, error) {
 		return nil, fmt.Errorf("inspecting %s: connecting: %w", addr, err)
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
 	if err != nil {
+		stop()
 		conn.Close()
 		if mismatch != nil {
 			return nil, mismatch
@@ -642,8 +674,24 @@ func run(whole context.Context, t Target) (*Result, error) {
 		}
 		return nil, logins.fail(addr, "logging in as "+user, err)
 	}
-	client := ssh.NewClient(c, chans, reqs)
-	defer client.Close()
+	return &Login{
+		Client: ssh.NewClient(c, chans, reqs), HostKey: seen, ByKey: logins.keyTried && !logins.passwordSent,
+		conn: conn, addr: addr, user: user, logins: logins, stop: stop,
+	}, nil
+}
+
+// run is Run before it checks the facts for the passwords (run checks
+// the answer they come from).
+func run(whole context.Context, t Target) (*Result, error) {
+	limit := t.Mode.timeout()
+	ctx, cancel := context.WithTimeout(whole, limit)
+	defer cancel()
+	in, err := LogIn(ctx, t, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer in.Close()
+	client, addr, user, logins := in.Client, in.addr, in.user, in.logins
 
 	session, err := client.NewSession()
 	if err != nil {
@@ -688,10 +736,8 @@ func run(whole context.Context, t Target) (*Result, error) {
 		return nil, fmt.Errorf("inspecting %s: %w", addr, ErrPasswordInAnswer)
 	}
 	// The look has its own time, whatever the hardware took of its own.
-	if stop() {
-		_ = conn.SetDeadline(time.Time{})
-	}
-	res := &Result{Hardware: *hw, HostKey: seen, Readings: readings, ByKey: logins.keyTried && !logins.passwordSent}
+	in.Release()
+	res := &Result{Hardware: *hw, HostKey: in.HostKey, Readings: readings, ByKey: in.ByKey}
 	res.Disks = LookAtDisks(whole, connection{client: client}, disks.Options{Folders: t.Folders}, t.passwords()...)
 	if t.Age {
 		now := t.Now
@@ -699,7 +745,7 @@ func run(whole context.Context, t Target) (*Result, error) {
 			now = time.Now
 		}
 		asked := now()
-		res.Age = askAge(whole, connection{client: client}, port, readings.InMemory)
+		res.Age = askAge(whole, connection{client: client}, portOf(t), readings.InMemory)
 		res.Age.Asked = asked
 	}
 	return res, nil

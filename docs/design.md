@@ -261,6 +261,7 @@ internal/osprofile/     OS profiles: ump's storage (cached), the profiles meshi 
 internal/inspect/       SSH hardware inspection: run read-only commands, parse; ump's look at the disks
 internal/hostdisks/     what is on a server's disks, between ump's survey and what meshi keeps of it
 internal/sshkey/        account SSH keys: generate, describe (public line, fingerprints), load from the Secret
+internal/sshlogin/      what meshi logs in to a server with: whose login, with which key or password
 internal/fakehetzner/   fake Hetzner Robot and Cloud APIs (tests, dev server)
 internal/apiserver/     REST API (docs/api.md), the request pipeline, permissions, live events, the UI's files
 internal/auth/          sign-in: principals and permissions, tokens, sessions, providers, local users, audit
@@ -776,7 +777,10 @@ the account's `inspection` ([hosts](hosts.md#a-server-with-a-login-of-its-own)).
 which port (`LoginUser`, `LoginPort`: the host's login, else the
 administrator of a system meshi installed, else the account's), which host
 key it must see (`KnownHostKey`), and whether there is anything to log in
-with (`NoLogin`).
+with (`NoLogin`). `internal/sshlogin` puts that together with the keys and
+passwords for a login (`Logins.Target`), and `inspect.LogIn` logs in with
+it: it refuses another host key before anything is sent, and leaves out of
+its errors what may hold a password.
 
 - **As a whole.** A login does not take its missing parts from the account.
   With the account's password and only a port or a host key of the host,
@@ -799,7 +803,7 @@ with (`NoLogin`).
   host's own the account's, and in the look before an install that keeps the
   data both. `inspect` then shows none of the server's words, and refuses an
   answer that holds one of them. One that cannot be read ends the login
-  before it begins (`unknownPassword`), since nothing the server says could
+  before it begins (`sshlogin.UnknownPassword`), since nothing the server says could
   be recorded.
 - **Which keys say what.** `HostKeys` are all the keys known of the
   server's own system: the confirmed one, `loginHostKey` and `hostKey`. A
@@ -2231,7 +2235,7 @@ record lists none. The key that the [host's own
 login](#a-hosts-own-login) saw is cleared, and the login itself goes. A
 host whose newest install succeeded with an administrator
 (`RunsInstalledSystem`) is logged in to as that user, on port 22, with the
-account's key only (`loginTarget`), and the rescue trip scans port 22 for
+account's key only (`sshlogin.Logins.Target`), and the rescue trip scans port 22 for
 its system. A login that somebody sets on such a host later goes before
 that.
 

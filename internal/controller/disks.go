@@ -283,7 +283,7 @@ func (r *HostReconciler) lookInRescue(ctx context.Context, p patcher, h *v1alpha
 // there is no look. What is left of the step's time is the look's, but for
 // storeAllowance.
 func (r *HostReconciler) surveyInRescue(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, session inspect.Session, folders bool) *inspect.Look {
-	passwords, err := r.passwords(ctx, h, acct)
+	passwords, err := r.logins().Passwords(ctx, h, acct)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "no look at the disks: a password of the server cannot be read")
 		return &inspect.Look{Reason: "the password could not be read, so meshi could not tell whether the answer holds it"}

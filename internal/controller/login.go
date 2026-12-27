@@ -6,8 +6,6 @@ package controller
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -15,69 +13,24 @@ import (
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/hostlogin"
 	"github.com/ofzhur/meshi/internal/inspect"
-	"github.com/ofzhur/meshi/internal/sshkey"
+	"github.com/ofzhur/meshi/internal/sshlogin"
 )
 
-// This file is a host's own login (spec.login, docs/hosts.md, "A server
-// with a login of its own"): what meshi logs in with there instead of the
-// account's SSH settings, and what removes it.
+// This file is what meshi logs in to a server with (internal/sshlogin), and
+// what becomes of a host's own login (spec.login, docs/hosts.md, "A server
+// with a login of its own").
 
-// ownSystem is the login to the system on a server's disks, without
-// anything to log in with: where it answers, who logs in, and the host key
-// it must show.
-func (r *HostReconciler) ownSystem(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode) (inspect.Target, error) {
-	address := h.Status.Addresses.IPv4
-	if address == "" {
-		return inspect.Target{}, errors.New("the host has no IPv4 address to inspect")
-	}
-	return inspect.Target{
-		Address: address, Port: v1alpha1.LoginPort(h, acct), User: v1alpha1.LoginUser(h, acct), Mode: mode, Dial: r.Options.Dial,
-		KnownHostKey: v1alpha1.KnownHostKey(h), Confirmed: h.Spec.Login != nil && h.Spec.Login.HostKey != "",
-	}, nil
+// logins chooses what meshi logs in to servers with.
+func (r *HostReconciler) logins() sshlogin.Logins {
+	return sshlogin.Logins{Accounts: r.Client, Secrets: r.APIReader, Dial: r.Options.Dial}
 }
 
-// hostTarget puts what the host's own login logs in with into target. Of the
-// account it takes the key at most: its password, and whether that may go to
-// a new host key, do not count here. A password goes to the host key that
-// somebody confirmed for it and to no other, and the account's key is tried
-// before it where there is one. The server may know the account's password
-// all the same, from an earlier login or since its owner uses it there. An
-// inspection looks for it in what the server says, and records nothing where
-// it cannot: so an account whose password cannot be read ends the login
-// before it begins.
-func (r *HostReconciler) hostTarget(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, target inspect.Target) (inspect.Target, error) {
-	if problem := v1alpha1.NoLogin(h, acct); problem != "" {
-		return inspect.Target{}, errors.New(problem)
-	}
-	auth := v1alpha1.LoginAuth(h.Spec.Login)
-	if auth == v1alpha1.LoginPassword && !target.Confirmed {
-		return inspect.Target{}, fmt.Errorf("%w: this host's login names none (spec.login.hostKey)", inspect.ErrPasswordNeedsHostKey)
-	}
-	signer, password, err := hostlogin.Load(ctx, r.APIReader, h)
-	if err != nil {
-		return inspect.Target{}, err
-	}
-	target.Signer, target.Password = signer, password
-	other, err := r.sshPassword(ctx, acct)
-	if err != nil {
-		return inspect.Target{}, &unknownPassword{whose: "the account's password", err: err}
-	}
-	target.OtherPasswords = []string{other}
-	if in := acct.Spec.Inspection; auth == v1alpha1.LoginKey || in == nil || in.SSHKeyRef == nil {
-		return target, nil
-	}
-	signer, _, err = sshkey.Load(ctx, r.APIReader, acct)
-	switch {
-	case err == nil:
-		target.Signer = signer
-	case auth == v1alpha1.LoginAccountKey:
-		return inspect.Target{}, err
-	default:
-		// this server has its password; what is wrong with the account's key
-		// is in the account's status
-		logf.FromContext(ctx).Info("the login goes without the account's key", "error", err.Error())
-	}
-	return target, nil
+// loginTarget is the login to the system a server runs, for an inspection or
+// an acquisition.
+func (r *HostReconciler) loginTarget(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode) (inspect.Target, error) {
+	target, err := r.logins().Target(ctx, h, acct)
+	target.Mode = mode
+	return target, err
 }
 
 // memoryNote ends the message of a login that a system let in which runs
@@ -103,44 +56,6 @@ const unsureNote = "; the server cannot tell whether it runs from memory, as a r
 // leftUnsureNote ends the message of such a login to a server that may run the
 // rescue system that it was left in: its host key is not recorded yet.
 const leftUnsureNote = "; the server cannot tell whether it runs from memory, as a rescue system does, and it was left in one: meshi keeps no host key of it yet"
-
-// hostPassword is the password of a host's own login; "" where that has
-// none.
-func (r *HostReconciler) hostPassword(ctx context.Context, h *v1alpha1.MeshiHost) (string, error) {
-	if h.Spec.Login == nil || v1alpha1.LoginAuth(h.Spec.Login) != v1alpha1.LoginPassword {
-		return "", nil
-	}
-	_, password, err := hostlogin.Load(ctx, r.APIReader, h)
-	return password, err
-}
-
-// passwords are those that a host's server may know, whichever of them meshi
-// logs in with, if any: the account's, and the one of the host's own login;
-// "" for one that is not there. What the server says is searched for both.
-func (r *HostReconciler) passwords(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) ([]string, error) {
-	password, err := r.sshPassword(ctx, acct)
-	if err != nil {
-		return nil, &unknownPassword{whose: "the account's password", err: err}
-	}
-	own, err := r.hostPassword(ctx, h)
-	if err != nil {
-		return nil, &unknownPassword{whose: "the password of the host's own login", err: err}
-	}
-	return []string{password, own}, nil
-}
-
-// unknownPassword is the error of a password that a server may know and that
-// meshi cannot read, so that nothing the server says could be kept.
-type unknownPassword struct {
-	whose string
-	err   error
-}
-
-func (e *unknownPassword) Error() string {
-	return e.whose + " could not be read, so meshi could not tell whether the server's answer holds it: " + e.err.Error()
-}
-
-func (e *unknownPassword) Unwrap() error { return e.err }
 
 // removeLogin removes a host's own login while when holds of the copy that
 // is written, and says whether it did. Its Secret is left to tidyLogin: an
