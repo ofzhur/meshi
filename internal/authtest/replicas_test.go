@@ -83,6 +83,36 @@ func (b *browser) burst(r *replica, n int, path string) map[string]int {
 	return counts
 }
 
+// keyRetired checks that the browser's session has ended on r because its key
+// left the keyring. r says so while the session has a record. The leader's
+// clean-up deletes that every minute (docs/design.md, "Sessions across
+// replicas"), and then the answer is revoked, whatever ended the session
+// (docs/reference.md, "Session end reasons"): that counts only when the record
+// is gone, and the audit log has the key as the reason, once.
+func (b *browser) keyRetired(r *replica) error {
+	b.t.Helper()
+	a := b.get(r, "/api/v1/session")
+	code, why := a.apiError()
+	if a.code != http.StatusUnauthorized || code != "session_ended" || (why != "key_retired" && why != "revoked") {
+		return fmt.Errorf("want 401 session_ended key_retired, got %v", a)
+	}
+	if why == "key_retired" {
+		return nil
+	}
+	name := b.sessionName()
+	if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: b.in.ns, Name: name}, &authv1alpha1.MeshiSession{}); !apierrors.IsNotFound(err) {
+		return fmt.Errorf("want 401 session_ended key_retired, as the session has its record (%v), got %v", err, a)
+	}
+	ended := func(e audit.Event) bool {
+		return e.Event == audit.SessionEnded && e.Reason == "key_retired" && e.Target != nil && e.Target.Name == name
+	}
+	b.in.waitEvent("session.ended key_retired of "+b.name, ended)
+	if n := b.in.countEvents(ended); n != 1 {
+		return fmt.Errorf("%d session.ended events, want 1", n)
+	}
+	return nil
+}
+
 // sessionsOf is the number of sessions of the MeshiUser name.
 func (in *installation) sessionsOf(name string) int {
 	in.t.Helper()
@@ -525,16 +555,16 @@ func TestReplicas(t *testing.T) {
 			t.Errorf("a session of the new ring: %v", err)
 		}
 	}
-	eventually(t, "the old sessions ended", 45*time.Second, func() error {
-		for _, br := range []*browser{oldA, oldB, ivy, admin, rita} {
-			for _, r := range all {
-				if err := br.ended(r, "key_retired"); err != nil {
-					return fmt.Errorf("%s: %w", br.name, err)
-				}
+	// Every replica has the new ring now, as it took a session of it: an old
+	// session opens nothing from here on. Waiting for that would hide one that
+	// works until the leader's clean-up deletes it.
+	for _, br := range []*browser{oldA, oldB, ivy, admin, rita} {
+		for _, r := range all {
+			if err := br.keyRetired(r); err != nil {
+				t.Errorf("%s: %v", br.name, err)
 			}
 		}
-		return nil
-	})
+	}
 	var ring corev1.Secret
 	if err := testClient.Get(ctx, client.ObjectKey{Namespace: in.ns, Name: secrets.KubernetesSecretName(secrets.ItemKeyring)}, &ring); err != nil {
 		t.Fatal(err)

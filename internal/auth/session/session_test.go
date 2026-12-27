@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1699,6 +1700,71 @@ func TestKeyRetiredEndsSessions(t *testing.T) {
 	}
 	if ev := e.rec.Named(audit.SessionEnded); len(ev) != 1 || ev[0].Reason != authz.ReasonKeyRetired || ev[0].Actor.Name != "meshi:sessions" {
 		t.Errorf("session.ended %+v", ev)
+	}
+}
+
+// TestNewRingDuringCleanup: the leader still has the ring that somebody
+// deleted, and its clean-up learns of the new one from a session of another
+// replica, when it has looked at some of the old sessions already. Those it
+// ends the next time; none of them opens anything meanwhile. While the record
+// is there the answer names the key, and without one it is revoked. The audit
+// log has the right reason for each.
+func TestNewRingDuringCleanup(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	alice := e.user(t, "alice")
+	_, before := e.userSession(t, alice)
+	_, after := e.userSession(t, alice)
+	if err := e.secrets.Destroy(ctx, secrets.SystemManagedRef(secrets.Kubernetes, secrets.ItemKeyring), secrets.AuthOwner); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Add(time.Second)
+	newRing := keyring.New(keyring.Options{Store: e.secrets, Now: e.clock.Now})
+	if err := newRing.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, fresh, err := e.replica(newRing).Create(ctx, NewSession{User: alice, Method: authv1alpha1.MethodLocal, MFA: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e.store = e.replica(e.ring)
+	order := []string{before.Name, fresh.Name, after.Name} // a cache lists in any order
+	e.store.client = interceptor.NewClient(e.store.client.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if err := c.List(ctx, list, opts...); err != nil {
+				return err
+			}
+			if l, ok := list.(*authv1alpha1.MeshiSessionList); ok {
+				slices.SortFunc(l.Items, func(a, b authv1alpha1.MeshiSession) int {
+					return slices.Index(order, a.Name) - slices.Index(order, b.Name)
+				})
+			}
+			return nil
+		},
+	})
+	cleanup := e.store.Cleanup(0)
+	for i, want := range []map[string]string{
+		{before.Name: authz.ReasonKeyRetired, after.Name: authz.ReasonRevoked},
+		{before.Name: authz.ReasonRevoked, after.Name: authz.ReasonRevoked},
+	} {
+		if n, err := cleanup.Run(ctx); err != nil || n != 1 {
+			t.Errorf("clean-up %d = %d, %v; want 1 ended", i, n, err)
+		}
+		for _, c := range []Cookie{before, after} {
+			_, err := e.check(c)
+			wantEnded(t, err, want[c.Name])
+		}
+		sess, err := e.check(fresh)
+		wantValid(t, sess, err)
+		e.clock.Add(DefaultCleanupInterval)
+	}
+	got := map[string]string{}
+	for _, ev := range e.rec.Named(audit.SessionEnded) {
+		got[ev.Target.Name] = ev.Reason
+	}
+	if len(got) != 2 || got[before.Name] != authz.ReasonKeyRetired || got[after.Name] != authz.ReasonKeyRetired {
+		t.Errorf("session.ended %v", got)
 	}
 }
 

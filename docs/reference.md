@@ -2772,6 +2772,11 @@ The `reason` of a `401 session_ended`, and of the audit event
 | `token_rotated` | the shared token of a token session changed or was turned off |
 | `key_retired` | the session's signing key left the keyring |
 
+A `401` has the other reasons only while the session has its record, which
+most keep for less than a minute ([Sessions](authentication.md#sessions)).
+Without one it says `revoked`, whatever ended the session; the audit event has
+the reason.
+
 ### Sign-in error codes
 
 A failed provider sign-in redirects to

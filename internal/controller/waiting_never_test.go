@@ -50,8 +50,19 @@ func (d *rescueHost) readable() {
 // request to the ISP, no connection and no write of its status more than it did
 // before a server could wait there. The numbers are those of that meshi, but for
 // an acquire-rescue, which has the server shut down first since: they are its own.
+//
+// Each run of a step logs in anew, and one whose wait runs out is followed by
+// another (docs/design.md, "OS installs": run-installer follows the installer for
+// 45 seconds, and looks again later). So the runs wait as long as meshi's do here:
+// with the short waits of the other tests, a machine that stands still for a tenth
+// of a second would add a login that is no fault of meshi's.
 func TestNeverWaiting(t *testing.T) {
 	s := needSuite(t)
+	inRescue, inInstall := rescueWaits, installWaits
+	t.Cleanup(func() { rescueWaits, installWaits = inRescue, inInstall })
+	rescueWaits.Rescue, rescueWaits.Down = hostWaits.Rescue, hostWaits.Down
+	installWaits = hostWaits
+	installWaits.Poll = inInstall.Poll
 	type cost struct{ requests, connections, writes int32 }
 	for _, tc := range []struct {
 		action string
