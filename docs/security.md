@@ -1687,8 +1687,19 @@ tell whether the answer holds it.
 forwarding, no agent and no terminal ([a terminal](#the-terminal) is
 another thing, and off by default), keeps at most 4 MiB of output
 (and 4096 bytes of error output, reading and dropping the rest), only
-parses it, and records at most 256 KiB of it. A hostile server can feed
-meshi wrong hardware facts, nothing more. Where its words go into a
+parses it, and records at most 256 KiB of it. It ends when its time is
+over, whatever the server does, also where the server breaks the SSH
+protocol on purpose, and meshi goes on to the next host. It takes at
+most 512 MiB from the server, and at most 3 MiB beside the output that
+it reads: a server that sends more waits until the time is over, and
+costs meshi up to 5 MiB of memory for that time. A server made for it
+can have up to 3 MiB of that stay in meshi's memory after each
+inspection, and up to 1 MiB after a login that it refuses, until meshi
+restarts: the SSH library cannot let go of it. meshi tries such a
+server again every hour where it inspects or acquires by itself, so
+[hold it](hosts.md#held-hosts-and-release). Beyond that, a hostile
+server can feed meshi wrong hardware facts, nothing more. Where its
+words go into a
 message (a condition, an operation, an acquisition's checks, the
 history, the audit log), control characters and line breaks become
 spaces: it cannot add a line to a list you print, nor send your terminal
@@ -1699,6 +1710,12 @@ password opens the account's other servers that have it. If a server that was se
 password is no longer trusted, change the password on the account's
 other servers and in the account's password Secret, and do not inspect
 that server with the account's password again.
+
+That it ends in time holds for an inspection and an acquisition in the system
+that the server runs. What meshi asks around a rescue system and during an install
+goes through ump's library, which cannot end every wait yet: a server that breaks
+the protocol on purpose there can hold its operation until meshi restarts, and with
+it one of the 4 steps that meshi runs at once (`--max-concurrent-operations`).
 
 **What the key can do.** One key logs in to every server of the
 account, and so does one password. If it leaks, whoever has it logs in
@@ -2067,7 +2084,7 @@ every server for its own.
 | A computer that somebody left open | 15 minutes: the code, the session and the terminal | These 15 minutes, or what you set instead |
 | Another site opens the WebSocket | The exact `Origin`, the `SameSite=Strict` cookie, the ticket | |
 | Somebody between meshi and the server, or somebody who changed the host's login | The key must be known, and an administrator looked at this very login | Whoever confirms without comparing; whoever may write the [host's status and annotations with kubectl](#what-rights-on-meshis-objects-mean) |
-| A server that floods, hangs or never stops | meshi reads no more than 512 KiB ahead of the page, and takes no more than 3 MiB from the server ahead of that, in whatever pieces it comes: about 5 MiB of memory. A login gets 1 MiB and 20 seconds; signs of life go every 25 seconds. A terminal ends in time whatever the server does | A server that was changed to cost memory takes up to 40 MiB per terminal while it is open. After 1 GiB of output (64 GiB with AES) it can keep what it holds then, and the TCP connection, until meshi restarts; the log names it. A login that it refuses can leave up to 1 MiB |
+| A server that floods, hangs or never stops | meshi reads no more than 512 KiB ahead of the page, and takes no more than 3 MiB from the server ahead of that, in whatever pieces it comes: about 5 MiB of memory. A login gets 1 MiB and 20 seconds; signs of life go every 25 seconds. A terminal ends in time whatever the server does | A server that was changed to cost memory takes up to 40 MiB per terminal while it is open. After 1 GiB of output (64 GiB with AES) it can keep what it holds then, and the TCP connection, until meshi restarts; the log names it. A server made for it can also have about 5 MiB stay after each terminal, which the log does not name, and up to 1 MiB after a login that it refuses |
 | A server that wants into meshi's log or messages | No message about a terminal holds a word of the server's | What the server shows goes to the person's terminal as it is: the program that draws it has to be one that holds it |
 | A right that is taken away | The terminal ends within seconds | What the person left on the server: a key, a user, a program. A shell is also a way to learn a password that meshi sends to that server. After a database on a PostgreSQL server has lost changes, or a backup was put back, [the right can be there again](install.md#what-is-there-again-after-a-loss) |
 

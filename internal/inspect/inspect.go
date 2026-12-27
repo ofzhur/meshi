@@ -637,8 +637,9 @@ func (in *Login) Close() {
 // LogIn logs in to a server: it dials the target, checks its host key before
 // anything is sent, and offers the target's key and then its password, as far
 // as that may go there. limit is what its context allows it, for its error.
-// The connection ends with ctx, unless it is released (Release). What Run says
-// of its errors holds of these.
+// It returns when ctx ends, whatever the server does, and the connection ends
+// with ctx, unless it is released (Release). What Run says of its errors holds
+// of these.
 func LogIn(ctx context.Context, t Target, limit time.Duration) (*Login, error) {
 	if t.Signer == nil && t.Password == "" {
 		return nil, errors.New("inspect: no private key and no password to log in with")
@@ -694,14 +695,22 @@ func LogIn(ctx context.Context, t Target, limit time.Duration) (*Login, error) {
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
-	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
-	if err != nil {
+	var client *ssh.Client
+	ended := ends(ctx, func() {
+		var c ssh.Conn
+		var chans <-chan ssh.NewChannel
+		var reqs <-chan *ssh.Request
+		if c, chans, reqs, err = ssh.NewClientConn(conn, addr, cfg); err == nil {
+			client = ssh.NewClient(c, chans, reqs)
+		}
+	})
+	if !ended || err != nil { // a login that did not end may still write what is asked below
 		stop()
 		conn.Close()
-		if mismatch != nil {
+		if ended && mismatch != nil {
 			return nil, mismatch
 		}
-		if timedOut(ctx, err) {
+		if !ended || timedOut(ctx, err) {
 			return nil, fmt.Errorf("inspecting %s: no SSH handshake in time (an %s may take %s)", addr, t.Mode.name(), limit)
 		}
 		if logins.started {
@@ -713,7 +722,7 @@ func LogIn(ctx context.Context, t Target, limit time.Duration) (*Login, error) {
 		return nil, logins.fail(addr, "logging in as "+user, err)
 	}
 	return &Login{
-		Client: ssh.NewClient(c, chans, reqs), HostKey: seen, ByKey: logins.keyTried && !logins.passwordSent, ByPassword: logins.passwordSent,
+		Client: client, HostKey: seen, ByKey: logins.keyTried && !logins.passwordSent, ByPassword: logins.passwordSent,
 		conn: conn, addr: addr, user: user, logins: logins, stop: stop,
 	}, nil
 }
@@ -724,22 +733,34 @@ func run(whole context.Context, t Target) (*Result, error) {
 	limit := t.Mode.timeout()
 	ctx, cancel := context.WithTimeout(whole, limit)
 	defer cancel()
+	dial := t.Dial
+	if dial == nil {
+		dial = new(net.Dialer).DialContext
+	}
+	var from *intake
+	t.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		from = newIntake(conn)
+		return from, nil
+	}
 	in, err := LogIn(ctx, t, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer in.Close()
-	client, addr, user, logins := in.Client, in.addr, in.user, in.logins
+	from.loggedIn()
+	server, addr, user, logins := connection{client: in.Client, from: from}, in.addr, in.user, in.logins
 
-	session, err := client.NewSession()
-	if err != nil {
-		return nil, logins.fail(addr, "opening a session", err)
-	}
-	defer session.Close()
 	said := ask(t.Mode, func(command string, stdin io.Reader, stdout, stderr io.Writer) error {
-		session.Stdin, session.Stdout, session.Stderr = stdin, stdout, stderr
-		return session.Run(command)
+		return server.run(ctx, command, stdin, stdout, stderr)
 	})
+	var notOpened *notOpenedError
+	if errors.As(said.err, &notOpened) {
+		return nil, logins.fail(addr, "opening a session", notOpened.err)
+	}
 	if timedOut(ctx, said.err) {
 		return nil, fmt.Errorf("inspecting %s: %w", addr, notInTime(t.Mode))
 	}
@@ -776,14 +797,14 @@ func run(whole context.Context, t Target) (*Result, error) {
 	// The look has its own time, whatever the hardware took of its own.
 	in.Release()
 	res := &Result{Hardware: *hw, HostKey: in.HostKey, Readings: readings, ByKey: in.ByKey}
-	res.Disks = LookAtDisks(whole, connection{client: client}, disks.Options{Folders: t.Folders}, t.passwords()...)
+	res.Disks = LookAtDisks(whole, server, disks.Options{Folders: t.Folders}, t.passwords()...)
 	if t.Age {
 		now := t.Now
 		if now == nil {
 			now = time.Now
 		}
 		asked := now()
-		res.Age = askAge(whole, connection{client: client}, portOf(t), readings.InMemory)
+		res.Age = askAge(whole, server, portOf(t), readings.InMemory)
 		res.Age.Asked = asked
 	}
 	return res, nil

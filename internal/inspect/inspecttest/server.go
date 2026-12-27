@@ -8,7 +8,8 @@
 // password login and by keyboard-interactive), and answers every command
 // with the recording it was given, but for a look at its disks, which has
 // recordings of its own (disks.go), and the question how old its system is
-// (age.go). SetShell has it give terminals too (shell.go).
+// (age.go). SetShell has it give terminals too (shell.go), and SetHostile do what
+// no SSH server does (hostile.go).
 package inspecttest
 
 import (
@@ -164,6 +165,9 @@ type Server struct {
 	shell    *Shell
 	shells   []ShellSeen
 	requests []string
+
+	// hostile is what the server does that no SSH server does.
+	hostile Hostile
 }
 
 // Start starts a server that answers with output.
@@ -517,8 +521,17 @@ func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request, conn ssh.Conn
 			_ = req.Reply(false, nil)
 			continue
 		}
+		s.mu.Lock()
+		hostile := s.hostile
+		s.mu.Unlock()
+		if hostile.Asked != nil {
+			hostile.Asked(exec.Command, ch, conn)
+		}
 		_ = req.Reply(true, nil)
 		stdin, _ := io.ReadAll(ch)
+		if hostile.Started != nil {
+			hostile.Started(exec.Command, ch, conn)
+		}
 		if exec.Command == LookCommand {
 			s.answerLook(ch, reqs, string(stdin), hangUp)
 			return
