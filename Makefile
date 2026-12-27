@@ -89,7 +89,7 @@ PART =
 
 # How long the tests of one package may take, before go test ends them and
 # says which one hangs. On CI's machines internal/controller, the longest,
-# needs about an hour as a whole, and about ten minutes for one of eight parts.
+# needs over an hour as a whole, and about ten minutes for one of twelve parts.
 TEST_TIMEOUT ?= $(if $(PART),25m,120m)
 
 GO_TEST = go test -race -count=1 -timeout=$(TEST_TIMEOUT) $(if $(PART),-exec '$(CURDIR)/hack/test-part.sh $(PART)')
