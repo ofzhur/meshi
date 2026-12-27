@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -41,14 +42,14 @@ type Secret struct {
 
 var _ Source = Secret{}
 
-// key is where the Secret is.
-func (s Secret) key() client.ObjectKey {
+// Key is where the Secret is.
+func (s Secret) Key() client.ObjectKey {
 	return client.ObjectKey{Namespace: s.Namespace, Name: secrets.KubernetesSecretName(secrets.ItemTokens)}
 }
 
 // Where implements Source.
 func (s Secret) Where(role authz.Role) string {
-	return "the key " + string(role) + " of the Secret " + s.key().String()
+	return "the key " + string(role) + " of the Secret " + s.Key().String()
 }
 
 // What implements Source.
@@ -63,12 +64,12 @@ func (s Secret) Read(ctx context.Context, role authz.Role, _ string) ([]byte, st
 	ctx, cancel := context.WithTimeout(ctx, secretTimeout)
 	defer cancel()
 	var sec corev1.Secret
-	err := s.Reader.Get(ctx, s.key(), &sec)
+	err := s.Reader.Get(ctx, s.Key(), &sec)
 	if apierrors.IsNotFound(err) {
-		return nil, "", fmt.Errorf("the Secret %s: %w", s.key(), fs.ErrNotExist)
+		return nil, "", fmt.Errorf("the Secret %s: %w", s.Key(), fs.ErrNotExist)
 	}
 	if err != nil {
-		return nil, "", away{fmt.Errorf("reading the Secret %s: %w", s.key(), err)}
+		return nil, "", away{fmt.Errorf("reading the Secret %s: %w", s.Key(), err)}
 	}
 	value, ok := sec.Data[string(role)]
 	switch {
@@ -108,12 +109,20 @@ const secretTokenLength = 48
 func (s Secret) Make(ctx context.Context, w client.Writer) (made bool, err error) {
 	// Not at once with the write, which a database that is only read refuses.
 	var there corev1.Secret
-	if err := s.Reader.Get(ctx, s.key(), &there); !apierrors.IsNotFound(err) {
+	if err := s.Reader.Get(ctx, s.Key(), &there); !apierrors.IsNotFound(err) {
 		return false, err
 	}
+	if err := w.Create(ctx, s.new(Roles...)); !apierrors.IsAlreadyExists(err) {
+		return err == nil, err
+	}
+	return false, nil
+}
+
+// new is the Secret with a new random token for each of roles.
+func (s Secret) new(roles ...authz.Role) *corev1.Secret {
 	sec := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: s.key().Namespace, Name: s.key().Name,
+			Namespace: s.Key().Namespace, Name: s.Key().Name,
 			// The marks of a Secret that meshi writes for itself. No account
 			// can be pointed at it.
 			Labels:      map[string]string{secrets.LabelSystemSecret: secrets.SystemSecretValue},
@@ -122,11 +131,74 @@ func (s Secret) Make(ctx context.Context, w client.Writer) (made bool, err error
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{},
 	}
-	for _, role := range Roles {
+	for _, role := range roles {
 		sec.Data[string(role)] = []byte((rand.Text() + rand.Text())[:secretTokenLength])
 	}
-	if err := w.Create(ctx, sec); !apierrors.IsAlreadyExists(err) {
-		return err == nil, err
+	return sec
+}
+
+// Has says whether there is anything for role that may be a token. When nobody
+// can open the Secret, the error is one of inprocess.IsUnreadable.
+func (s Secret) Has(ctx context.Context, role authz.Role) (bool, error) {
+	b, _, err := s.Read(ctx, role, "")
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
 	}
-	return false, nil
+	return strings.TrimSpace(string(b)) != "", err
+}
+
+// Show returns role's token, as Files.Show does.
+func (s Secret) Show(ctx context.Context, role authz.Role) (string, error) {
+	b, _, err := s.Read(ctx, role, "")
+	text := strings.TrimSpace(string(b))
+	switch {
+	case errors.Is(err, fs.ErrNotExist), err == nil && text == "":
+		return "", noToken(fmt.Sprintf("the role %s has no token: there is none in %s", role, s.Where(role)))
+	case err != nil:
+		return "", err
+	case strings.HasPrefix(strings.ToLower(text), VerifierPrefix):
+		return "", fmt.Errorf("%s holds only the SHA-256 of the token: the token itself is where somebody has kept it", s.Where(role))
+	case len(text) < MinLength:
+		return "", fmt.Errorf("%s holds %d characters, which is too short for a token: the role %s is off", s.Where(role), len(text), role)
+	}
+	return text, nil
+}
+
+// replaceAttempts is how often Replace tries, while others write the Secret.
+const replaceAttempts = 5
+
+// Replace gives role a new random token, and makes the Secret when there is
+// none. The other role keeps its token. Only when nobody can open the Secret any
+// more, another one takes its place, and the token of the other role is gone too.
+// had says whether role may have had a token until now.
+func (s Secret) Replace(ctx context.Context, w client.Writer, role authz.Role) (had bool, err error) {
+	for attempt := 1; ; attempt++ {
+		if had, err = s.replace(ctx, w, role); attempt == replaceAttempts ||
+			!apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err) && !apierrors.IsNotFound(err) {
+			return had, err
+		}
+	}
+}
+
+func (s Secret) replace(ctx context.Context, w client.Writer, role authz.Role) (had bool, err error) {
+	var there corev1.Secret
+	err = s.Reader.Get(ctx, s.Key(), &there)
+	fresh := s.new(role)
+	switch {
+	case inprocess.IsUnreadable(err):
+		if err := w.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.Key().Namespace, Name: s.Key().Name}}); err != nil {
+			return true, err
+		}
+		return true, w.Create(ctx, fresh)
+	case apierrors.IsNotFound(err):
+		return false, w.Create(ctx, fresh)
+	case err != nil:
+		return false, err
+	}
+	had = strings.TrimSpace(string(there.Data[string(role)])) != ""
+	if there.Data == nil {
+		there.Data = map[string][]byte{}
+	}
+	there.Data[string(role)] = fresh.Data[string(role)]
+	return had, w.Update(ctx, &there)
 }

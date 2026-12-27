@@ -37,7 +37,7 @@ import { freshCode } from './totp';
 test.describe.configure({ mode: 'serial' });
 
 const GENERIC_CODE_FAILURE = /^Sign-in failed\. Check your user name, password and code\. After \d+ failed attempts an account is locked for /;
-const STEP_EXPIRED = 'The sign-in took too long or was started in another tab. Sign in again.';
+const STEP_EXPIRED = 'The sign-in took too long, was started in another tab, or the account was changed meanwhile. Sign in again.';
 
 // meshi takes one password a second per user name (429 too_many_failures).
 const NAME_INTERVAL_MS = 1_100;

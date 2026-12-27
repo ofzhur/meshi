@@ -205,7 +205,8 @@ func (o *Own) Run(db Database, script string) (string, error) {
 func (o *Own) Create() (Database, error) {
 	name := "meshi_test_" + rand.String(10)
 	db := Database{Host: o.Superuser.Host, Port: o.Superuser.Port, User: name, Password: rand.String(20), Database: name}
-	return db, Run(o.Superuser, `CREATE ROLE `+name+` LOGIN PASSWORD '`+db.Password+`'`, `CREATE DATABASE `+name+` OWNER `+name)
+	return db, Run(o.Superuser, `CREATE ROLE `+name+` LOGIN PASSWORD '`+db.Password+`'`, `CREATE DATABASE `+name+` OWNER `+name,
+		`REVOKE CONNECT, TEMPORARY ON DATABASE `+name+` FROM PUBLIC`)
 }
 
 // On is db on another server that has it too, a standby say.

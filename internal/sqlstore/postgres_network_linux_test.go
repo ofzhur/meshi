@@ -43,13 +43,53 @@ func TestPostgresCutOff(t *testing.T) {
 				// The server finds out by itself, before anybody waits.
 				start := time.Now()
 				eventually(t, "the server ends the write", func() bool { return writesOf(t, opts) == 0 })
-				t.Logf("the server ended the write after %s", time.Since(start).Round(100*time.Millisecond))
+				took := time.Since(start).Round(100 * time.Millisecond)
+				t.Logf("the server ended the write after %s", took)
+				if took > 30*time.Second {
+					t.Errorf("it took the server %s, and the other writes wait meanwhile", took)
+				}
 			}, func(*otherMeshi) { mend() })
 			if inside.work == "stop reading" {
 				wantText(t, log, inside.endedBy)
 			}
 		})
 	}
+}
+
+// TestPostgresDeadMachine: a machine with a meshi loses its power, or its
+// network for good, while another meshi goes on to write. A restore renames the
+// database, which waits for every session, so the server has to find out before
+// long: also where it has just sent an announcement that nobody takes.
+func TestPostgresDeadMachine(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts processes")
+	}
+	opts := postgresOptions(t)
+	t.Parallel()
+	far, cut, _ := onCable(t, opts, len(insides))
+	s := openTest(t, opts)
+	c := newClient(t, s)
+	must(t, c.Create(t.Context(), newHost("begin")))
+	dead := startMeshi(t, opts, far, "dead", "write and watch")
+	dead.wait(1, "hosts: ADDED begin")
+	server, err := testpostgres.Server()
+	must(t, err)
+	sessions := func() string { // the connections of this process come from another address
+		return query(t, server, `SELECT count(*) FROM pg_stat_activity WHERE datname = '`+opts.Postgres.Database+`' AND client_addr <> inet_client_addr()`)
+	}
+	if sessions() == "0" {
+		t.Fatal("the server shows no session of the other machine")
+	}
+	cut()
+	start := time.Now()
+	for n := 0; sessions() != "0"; n++ {
+		if time.Since(start) > 2*time.Minute {
+			t.Fatalf("after two minutes the server still has %s sessions of a machine that is gone", sessions())
+		}
+		must(t, c.Create(t.Context(), newHost("host-"+strconv.Itoa(n))))
+		time.Sleep(time.Second)
+	}
+	t.Logf("the server ended the sessions of the other machine after %s", time.Since(start).Round(100*time.Millisecond))
 }
 
 // writesOf is how many sessions are in a write in the database.
@@ -130,7 +170,7 @@ func asRoot(args ...string) *exec.Cmd {
 // container publishes. It is no address for a server on a Unix socket.
 func serverAddress(t *testing.T, opts Options) netip.AddrPort {
 	t.Helper()
-	db, err := testpostgres.Open(testpostgres.Database(*opts.Postgres))
+	db, err := testpostgres.Open(databaseOf(opts.Postgres))
 	must(t, err)
 	defer func() { must(t, db.Close()) }()
 	var host string

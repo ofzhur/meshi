@@ -42,6 +42,9 @@ PACKAGING = go run ./packaging -version '$(VERSION)' -arch '$(DIST_ARCHS)' -nfpm
 # it also runs the service in, with systemd.
 PACKAGE_TEST_IMAGES ?= debian:12 debian:13 ubuntu:24.04 ubuntu:26.04 fedora:43 rockylinux/rockylinux:9 rockylinux/rockylinux:10
 SERVICE_TEST_IMAGES ?= debian:13
+# Those of the test with several machines and a PostgreSQL server: Debian or Ubuntu,
+# whose own server it takes.
+POSTGRES_TEST_IMAGES ?= debian:13
 # The sign-in of make dev: token (the shared tokens and two demo
 # accounts), all (sign-in sessions with local users and fake identity
 # providers, as make dev-auth) or none. DEV_FLAGS are further flags of
@@ -89,8 +92,9 @@ PART =
 
 # How long the tests of one package may take, before go test ends them and
 # says which one hangs. On CI's machines internal/controller, the longest,
-# needs over an hour as a whole, and about ten minutes for one of twelve parts.
-TEST_TIMEOUT ?= $(if $(PART),25m,120m)
+# needs over an hour as a whole, and about ten minutes for one of twelve
+# parts, or twice that while other packages run beside it.
+TEST_TIMEOUT ?= $(if $(PART),30m,120m)
 
 GO_TEST = go test -race -count=1 -timeout=$(TEST_TIMEOUT) $(if $(PART),-exec '$(CURDIR)/hack/test-part.sh $(PART)')
 
@@ -196,8 +200,8 @@ packages: ui-now ## Build the deb and rpm packages into dist/ (FORCE=1 for uncom
 	$(PACKAGING) -packages
 
 .PHONY: package-test
-package-test: ui-now ## Install, upgrade, run and remove the packages in containers (PACKAGE_TEST_IMAGES, SERVICE_TEST_IMAGES).
-	PACKAGE_TEST_IMAGES='$(PACKAGE_TEST_IMAGES)' SERVICE_TEST_IMAGES='$(SERVICE_TEST_IMAGES)' NFPM_VERSION='$(NFPM_VERSION)' packaging/test.sh
+package-test: ui-now ## Install, upgrade, run and remove the packages in containers (PACKAGE_TEST_IMAGES, SERVICE_TEST_IMAGES, POSTGRES_TEST_IMAGES).
+	PACKAGE_TEST_IMAGES='$(PACKAGE_TEST_IMAGES)' SERVICE_TEST_IMAGES='$(SERVICE_TEST_IMAGES)' POSTGRES_TEST_IMAGES='$(POSTGRES_TEST_IMAGES)' NFPM_VERSION='$(NFPM_VERSION)' packaging/test.sh
 
 .PHONY: compose-test
 compose-test: ## Build the image and run the Docker Compose files with it (deploy/compose/test.sh).

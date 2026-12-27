@@ -12,6 +12,7 @@ import (
 
 	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/auth/keyring"
 	"github.com/ofzhur/meshi/internal/auth/token"
 )
 
@@ -40,5 +41,8 @@ func keyringRotate(ctx context.Context, e *Env, c Call, a *Answer) error {
 		}
 	}
 	a.line("Every session has ended (%d). Everybody has to sign in again.", len(list.Items))
+	if e.Postgres != nil { // no meshi that runs has written it, so each has to read it
+		a.line("Each meshi on the database takes the new key within %.0f seconds. Until then a sign-in can fail, or its session can end again.", keyring.DefaultReadInterval.Seconds())
+	}
 	return nil
 }

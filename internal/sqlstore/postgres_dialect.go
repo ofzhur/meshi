@@ -37,6 +37,10 @@ type postgresDialect struct {
 	// which says which ones it has.
 	keys    *keyring
 	session sessionName
+	// password is that of the role, and key the key of its certificate, if it
+	// has one.
+	password postgresPassword
+	key      privateFile
 	// changes wakes the watches of this process, and end has the process end.
 	changes *hub
 	end     func(why error)
@@ -45,6 +49,13 @@ type postgresDialect struct {
 	steps   []postgresMigration
 	objects int
 	release string
+	// beginning stores what a new database begins with, if anything, and made
+	// says that this process has made the tables.
+	beginning func(ctx context.Context, tx transaction) error
+	made      bool
+	// asItIs is Options.AsItIs, and lost Options.Lost.
+	asItIs bool
+	lost   func(at time.Time, why string)
 	// lockWait, listening and historyChanges are the metrics.
 	lockWait       prometheus.Histogram
 	listening      prometheus.Gauge
@@ -66,8 +77,11 @@ type postgresDialect struct {
 var _ dialect = (*postgresDialect)(nil)
 
 func newPostgresDialect(at Postgres, keys *keyring, log logr.Logger, changes *hub, end func(why error)) *postgresDialect {
+	const danger = "can sign in to the database, and is the administrator of meshi there"
 	d := &postgresDialect{log: log, at: at, keys: keys, session: newSessionName(version.Version), changes: changes, end: end,
-		steps: postgresMigrations, objects: objectVersion, release: version.Version,
+		password: postgresPassword{given: at.Password, file: privateFile{log: log, name: at.PasswordFile, what: "the password file of the database", danger: danger}},
+		key:      privateFile{log: log, name: at.Key, what: "the key of the certificate for the database", danger: danger},
+		steps:    postgresMigrations, objects: objectVersion, release: version.Version,
 		lockWait: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "meshi_database_lock_wait_seconds",
 			Help:    "How long writes waited for those before them, of this and of other processes, before they had the lock of the writes. Those that gave up count too.",
@@ -167,9 +181,10 @@ func (*postgresDialect) keyID() string { return postgresKeyID }
 // middle of a message when the network is gone, where the first one does not
 // run. What they leave, a write that waits for the lock ends (endAbandoned).
 // They end with the transaction, as all settings here do: the session may go
-// on to other clients (pgbouncer).
+// on to other clients (pgbouncer). The tcp_user_timeout of the session is off
+// meanwhile: Linux would go by it, and not by the count of the keepalives.
 var abandonedSettings = `SET LOCAL idle_in_transaction_session_timeout = ` + milliseconds(idleTimeout) + `; ` +
-	`SET LOCAL tcp_keepalives_idle = 5; SET LOCAL tcp_keepalives_interval = 2; SET LOCAL tcp_keepalives_count = 3; `
+	`SET LOCAL tcp_keepalives_idle = 5; SET LOCAL tcp_keepalives_interval = 2; SET LOCAL tcp_keepalives_count = 3; SET LOCAL tcp_user_timeout = 0; `
 
 // milliseconds is d for a setting of the server, and never 0, which means
 // for ever.
@@ -184,7 +199,7 @@ func milliseconds(d time.Duration) string {
 func (d *postgresDialect) beginRead(ctx context.Context) (snapshot, error) {
 	before := d.seen.now()
 	tx, results, err := d.begin(ctx, d.readers, `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; `+abandonedSettings+
-		`SET LOCAL statement_timeout = `+milliseconds(readLimit)+`; `+readMeta(before.last))
+		`SET LOCAL statement_timeout = `+milliseconds(readLimit)+`; `+readMeta(before))
 	if err != nil {
 		return nil, d.unread(ctx, err)
 	}
@@ -252,7 +267,7 @@ func (d *postgresDialect) lock(ctx context.Context, before sight) (*postgresWrit
 			// With off, a crash of the server could lose a write that was answered.
 			// Whether a write waits for a standby is up to who runs the server.
 			`SELECT set_config('synchronous_commit', 'local', true) WHERE current_setting('synchronous_commit') = 'off'; ` +
-			lockMeta(before.last)
+			lockMeta(before)
 	})
 	if inVain := sqlState(err) == lockNotAvailable; err == nil || inVain || ctx.Err() != nil {
 		d.lockWait.Observe(time.Since(asked).Seconds())

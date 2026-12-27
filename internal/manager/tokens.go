@@ -42,15 +42,10 @@ func (d *Database) makeTokens(ctx context.Context, opts Options) error {
 	}
 	if made {
 		d.log.Info("made new tokens for the API and the UI, one for each role; they are in the database, encrypted, for every meshi on it",
-			"admin", showToken(authz.RoleAdmin), "viewer", showToken(authz.RoleViewer))
+			"admin", opts.commandLine("token show admin"), "viewer", opts.commandLine("token show viewer"))
 	}
 	return err
 }
-
-// showToken is the command that shows role's token when it is in the
-// database. The database is that of meshi's service, whose settings the
-// command reads.
-func showToken(role authz.Role) string { return "meshi token show " + string(role) }
 
 // makeTokens makes a new random token for each role in dir, and logs
 // where they are. A directory that has anything in it stays as it is: a

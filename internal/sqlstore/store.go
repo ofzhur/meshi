@@ -46,9 +46,20 @@ type Options struct {
 	CRDs fs.FS
 	// First are objects that a new database begins with. Open stores them in
 	// the transaction that makes the tables, so there is never a database of
-	// meshi's that has yet to get them: one without them was there before. It
-	// is for a file only so far.
+	// meshi's that has yet to get them: one without them was there before. When
+	// several processes open an empty one at once, it gets those of one of them.
 	First []*unstructured.Unstructured
+	// AsItIs is for a process that works beside the meshis on a database on
+	// PostgreSQL, and only for a while: a command. Open makes and changes no
+	// tables then, and fails with ErrNoTables when there are none. The Store
+	// does nothing by itself: it removes nothing that is old, and hears of the
+	// writes of others only as it reads.
+	AsItIs bool
+	// Lost, if any, hears that a database on PostgreSQL may have lost writes that
+	// were answered: at is the new Store.LostAt, and why how that is known. Of all
+	// processes on the database only the one that has noted it there is told, and
+	// once for each loss, even before Open returns.
+	Lost func(at time.Time, why string)
 	// Log gets what callers must not see: the causes of failures. The
 	// zero value logs nothing.
 	Log logr.Logger
@@ -100,25 +111,29 @@ func openWith(ctx context.Context, opts Options, lock *fileLock) (*Store, error)
 	if opts.Log.GetSink() == nil {
 		opts.Log = logr.Discard()
 	}
-	s := &Store{log: opts.Log, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
+	s := &Store{log: opts.Log, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(opts.Postgres != nil), stop: func() {}}
 	s.over, s.end = context.WithCancelCause(context.Background())
 	s.keys.log = opts.Log
-	if opts.Postgres != nil && len(opts.First) > 0 {
-		return nil, errors.New("a new database on PostgreSQL begins with no objects yet (Options.First)")
-	}
+	begin := func(ctx context.Context, tx transaction) error { return s.beginning(ctx, tx, opts.First) }
 	if opts.Postgres != nil {
 		s.keys.shared = true
-		s.db = newPostgresDialect(*opts.Postgres, &s.keys, opts.Log, &s.changes, s.end)
+		d := newPostgresDialect(*opts.Postgres, &s.keys, opts.Log, &s.changes, s.end)
+		d.asItIs, d.lost = opts.AsItIs, opts.Lost
+		if len(opts.First) > 0 {
+			d.beginning = begin
+		}
+		s.db = d
 	} else {
-		s.db = &sqliteDialect{log: opts.Log, file: opts.File, lock: lock, begin: func(ctx context.Context, tx transaction) error {
-			return s.beginning(ctx, tx, opts.First)
-		}}
+		s.db = &sqliteDialect{log: opts.Log, file: opts.File, lock: lock, begin: begin}
 	}
 	if err := s.open(ctx, opts); err != nil {
 		return nil, errors.Join(s.db.advise(err), s.Close())
 	}
 	background, stop := context.WithCancel(context.Background())
 	s.stop = stop
+	if opts.AsItIs {
+		return s, nil
+	}
 	s.done.Go(func() { s.compactRegularly(background) })
 	s.done.Go(func() { s.db.background(background) })
 	return s, nil
@@ -192,6 +207,13 @@ func (s *Store) Ping(ctx context.Context) error {
 	if err == nil {
 		err = s.db.together()
 	}
+	what := "the database cannot be read; meshi is not ready until it can"
+	switch missing := (*missingKeyError)(nil); {
+	case errors.As(err, &missing):
+		what = "the key file of this meshi lacks the key that seals the secrets in the database; meshi is not ready until it is there"
+	case errors.Is(err, errApart):
+		what = "meshi is not ready until all of its connections to the database are to one server; it makes them anew"
+	}
 	switch {
 	case err == nil:
 		if s.unreadable.Swap(false) {
@@ -201,7 +223,7 @@ func (s *Store) Ping(ctx context.Context) error {
 	default:
 		s.metrics.failed(accessRead)
 		if !s.unreadable.Swap(true) {
-			s.log.Error(err, "the database cannot be read; meshi is not ready until it can")
+			s.log.Error(err, what)
 		}
 	}
 	return err
@@ -219,6 +241,13 @@ func (s *Store) Over() context.Context { return s.over }
 func (s *Store) Shared() bool {
 	_, alone := s.db.(*sqliteDialect)
 	return !alone
+}
+
+// Made says that Open has made the tables: the database was empty. It is not
+// known for a file, where the name says it before.
+func (s *Store) Made() bool {
+	d, ok := s.db.(*postgresDialect)
+	return ok && d.made
 }
 
 // LostAt is when the database may have lost writes the last time that were

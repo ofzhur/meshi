@@ -2,15 +2,18 @@
 # Author: Oleg Zhurko <oleg@zhurko.de>
 # SPDX-License-Identifier: Apache-2.0
 
-# meshi with a database in a file, without Kubernetes. Its settings are in
-# /etc/meshi/meshi.env. systemctl edit meshi changes this unit.
+# meshi with a database of its own, in a file or on a PostgreSQL server, without
+# Kubernetes. Its settings are in /etc/meshi/meshi.env. systemctl edit meshi
+# changes this unit.
 
 [Unit]
 Description=meshi, the inventory of your ISP accounts' servers
 Documentation=https://github.com/ofzhur/meshi/blob/main/docs/install.md
 Wants=network-online.target
 After=network-online.target
-# A meshi that cannot start, as with a wrong flag, ends after ten tries.
+# A meshi that cannot start, as with a wrong flag, ends after ten tries. One
+# whose PostgreSQL server is away waits for it a minute each time, and so tries
+# on until it is back.
 StartLimitIntervalSec=120
 StartLimitBurst=10
 
@@ -21,10 +24,11 @@ ExecStart=/usr/bin/meshi $MESHI_ARGS
 User=meshi
 Group=meshi
 # /var/lib/meshi has the database, its key, and the shared tokens if there
-# are any.
+# are any. With a PostgreSQL server it has the key.
 StateDirectory=meshi
 StateDirectoryMode=0700
 UMask=0077
+# Also after the end of a meshi that has lost the lead among several.
 Restart=on-failure
 RestartSec=5
 # meshi says when it is ready. After an update it may have to change the whole

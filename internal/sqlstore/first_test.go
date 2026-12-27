@@ -34,7 +34,7 @@ func firstNote(word string) *unstructured.Unstructured {
 // TestFirst: a new database has the objects of Options.First from its first
 // moment on, as others that a client has made. One that is there gets none.
 func TestFirst(t *testing.T) {
-	opts := fileOptions(t)
+	opts := testOptions(t)
 	opts.First = []*unstructured.Unstructured{firstNote("new")}
 	s := openTest(t, opts)
 	c := newClient(t, s)
@@ -112,7 +112,7 @@ func TestFirstBeforeAnUpdate(t *testing.T) {
 // TestFirstWithTheTables: the tables are there with the objects or not at all.
 // When the objects cannot be stored, the database stays a new one.
 func TestFirstWithTheTables(t *testing.T) {
-	opts := fileOptions(t)
+	opts := testOptions(t)
 	unknown := firstNote("new")
 	unknown.SetKind("Nothing")
 	odd := firstNote("new")
@@ -134,14 +134,5 @@ func TestFirstWithTheTables(t *testing.T) {
 	must(t, newClient(t, s).Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "first"}, &got))
 	if got.Annotations["word"] != "whole" {
 		t.Errorf("a start that failed has left %v", got.Annotations)
-	}
-}
-
-// TestFirstOnPostgres: several meshis would make the tables there at once. It
-// is refused before anything is reached until somebody has thought of that.
-func TestFirstOnPostgres(t *testing.T) {
-	_, err := Open(t.Context(), Options{Postgres: &Postgres{}, First: []*unstructured.Unstructured{firstNote("new")}, CRDs: meshiCRDs(t), KeyFile: filepath.Join(t.TempDir(), "key")})
-	if err == nil || !strings.Contains(err.Error(), "Options.First") {
-		t.Errorf("the error is %v", err)
 	}
 }

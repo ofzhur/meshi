@@ -51,7 +51,7 @@ func open(t *testing.T) (*sqlstore.Store, testpostgres.Database) {
 		db, drop, err = testpostgres.Create()
 		must(t, err)
 		t.Cleanup(func() { must(t, drop()) })
-		opts.File, opts.Postgres = "", (*sqlstore.Postgres)(&db)
+		opts.File, opts.Postgres = "", testenv.Server(db)
 	}
 	s, err := sqlstore.Open(t.Context(), opts)
 	must(t, err)

@@ -51,14 +51,23 @@ function Doc({ to, children }: { to: string; children: ReactNode }) {
 export function HowPeopleSignIn({ people, at = window.location }: { people: PeopleSetup; at?: PageAddress }) {
   const { info } = useAuth();
   const kubernetes = info.storage === 'kubernetes';
+  // Several meshis, each with its own flags and its own auth.yaml.
+  const several = info.storage === 'postgres';
   switch (people.how) {
     case 'accounts':
       return (
         <div className="space-y-1">
-          <p>
-            People can sign in to this meshi with an account of their own. If you have one, use it, and leave this token to
-            scripts.
-          </p>
+          {info.auth?.sessions === false ? (
+            <p>
+              People can sign in to this meshi with an account of their own, but not at this address: the sign-in page says
+              where. If you have one, use it there, and leave this token to scripts.
+            </p>
+          ) : (
+            <p>
+              People can sign in to this meshi with an account of their own. If you have one, use it, and leave this token to
+              scripts.
+            </p>
+          )}
           <p>
             If nobody has signed in yet: where meshi has made a first administrator,{' '}
             {kubernetes ? (
@@ -76,15 +85,16 @@ export function HowPeopleSignIn({ people, at = window.location }: { people: Peop
         </div>
       );
     case 'flag':
-      return inTheClear(at) ? <OverHTTPS /> : <ByFlag people={people} />;
+      return inTheClear(at) ? <OverHTTPS several={several} /> : <ByFlag people={people} several={several} />;
     case 'https':
-      return <OverHTTPS />;
+      return <OverHTTPS several={several} />;
     case 'file':
       return (
         <div className="space-y-1">
           <p>
             Set up people: meshi reads from an <Code>auth.yaml</Code> how they sign in, and has nothing from there that lets
             them in. The file is missing, does not say it, or has a mistake, which meshi&apos;s log names.{' '}
+            {several && 'Every machine with a meshi on this database needs the same file. '}
             {!kubernetes && <Doc to="install.md#an-authyaml-of-your-own">What to write there</Doc>}
           </p>
           {kubernetes && (
@@ -114,13 +124,16 @@ export function HowPeopleSignIn({ people, at = window.location }: { people: Peop
 }
 
 /** Where a password would go over http: no flag of meshi helps there. */
-function OverHTTPS() {
+function OverHTTPS({ several }: { several: boolean }) {
   return (
     <p>
       Set up people: over <Code>http</Code> they sign in on meshi&apos;s own machine only, at <Code>127.0.0.1</Code> and a port
       that stays the same, so that no password goes through a network in the clear. Everywhere else it takes HTTPS in front of
-      meshi, and an <Code>auth.yaml</Code> that says how people sign in.{' '}
-      <Doc to="install.md#an-authyaml-of-your-own">How to do both</Doc>
+      meshi, and an <Code>auth.yaml</Code> that says how people sign in
+      {several && ', the same on every machine with a meshi on this database'}.{' '}
+      <Doc to={several ? 'install.md#one-address-for-several-machines' : 'install.md#an-authyaml-of-your-own'}>
+        How to do both
+      </Doc>
     </p>
   );
 }
@@ -173,7 +186,7 @@ function ByChart({ people, at }: { people: PeopleSetup; at: PageAddress }) {
   );
 }
 
-function ByFlag({ people }: { people: PeopleSetup }) {
+function ByFlag({ people, several }: { people: PeopleSetup; several: boolean }) {
   const instead = people.replaces ? (
     <>
       {' '}
@@ -201,6 +214,7 @@ function ByFlag({ people }: { people: PeopleSetup }) {
           <Line what="the command">sudo systemctl restart meshi</Line>.
         </p>
       )}
+      {several && <p>Then do the same on every other machine with a meshi on this database.</p>}
       <p>
         If meshi has no users yet, it then makes the first administrator, with a one-time password. This token goes on working
         for scripts. <Doc to="install.md#from-shared-tokens-to-people">How it goes on</Doc>

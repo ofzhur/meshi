@@ -93,7 +93,9 @@ start](#quick-start) begins with the choice.
   the inventory table, labels select hosts, GitOps creates accounts, RBAC
   and audit logs apply. There is no other database to run.
 - **Runs without Kubernetes as well.** Then meshi is one program that
-  keeps everything in one SQLite file, with the credentials encrypted.
+  keeps everything in one SQLite file, with the credentials encrypted. Or
+  several of them, on several machines, share a database [on a PostgreSQL
+  server](docs/install.md#with-postgresql), and nobody misses one that fails.
   Commands of its own do what `kubectl` does elsewhere: show a token,
   reset a password, back the database up.
 - **Has a UI.** A fast, simple web UI to search, filter and sort hosts,

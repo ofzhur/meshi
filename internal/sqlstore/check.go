@@ -19,6 +19,7 @@ import (
 // Report is what Check found in a database. It names no value of a Secret,
 // and keys by their ids.
 type Report struct {
+	// File is the file, or the name of the database on a server.
 	File string
 	// Size is the size of the file, and LogSize that of its write-ahead
 	// log.
@@ -35,6 +36,8 @@ type Report struct {
 	// Problems are what a person has to do something about, one sentence
 	// each. Without any, the database opens, and every Secret with it.
 	Problems []string
+	// Server is there for a database on a server only.
+	Server *ServerReport
 }
 
 // KeyUse is one key.
@@ -137,7 +140,7 @@ func (r *Report) integrity(ctx context.Context, tx *sql.Tx) error {
 }
 
 // count counts the objects.
-func (r *Report) count(ctx context.Context, tx *sql.Tx) error {
+func (r *Report) count(ctx context.Context, tx querier) error {
 	rows, err := tx.QueryContext(ctx, `SELECT kind, COUNT(*) FROM objects GROUP BY kind`)
 	if err != nil {
 		return err
@@ -190,22 +193,23 @@ func (r keyRing) with(before keyRing) keyRing {
 	return r
 }
 
-// secrets opens every Secret with the keys in ring, which are those of the
-// Report's KeyFile.
-func (r *Report) secrets(ctx context.Context, tx *sql.Tx, ring keyRing) error {
-	keys, keyErr := ring.keys, ring.err
-	used := map[string]int{}
-	var unreadable []string
+// openSecrets opens every Secret with the keys in ring, which are those of the
+// Report's KeyFile, and fills in Keys. used is how many there are of each key,
+// and lost are those keys that ring lacks. unreadable are the Secrets that do
+// not open with their key.
+func (r *Report) openSecrets(ctx context.Context, tx querier, ring keyRing) (used map[string]int, lost, unreadable []string, err error) {
+	keys := ring.keys
+	used = map[string]int{}
 	rows, err := tx.QueryContext(ctx, `SELECT kind, namespace, name, uid, sealed FROM objects WHERE sealed IS NOT NULL ORDER BY namespace, name`)
 	if err != nil {
-		return err
+		return nil, nil, nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var kind, namespace, name, uid string
 		var sealed sql.RawBytes
 		if err := rows.Scan(&kind, &namespace, &name, &uid, &sealed); err != nil {
-			return err
+			return nil, nil, nil, err
 		}
 		id := sealedWith(sealed)
 		used[id]++
@@ -217,17 +221,27 @@ func (r *Report) secrets(ctx context.Context, tx *sql.Tx, ring keyRing) error {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, nil, nil, err
 	}
 	for i, k := range keys {
 		if i < ring.now || used[k.id] > 0 {
 			r.Keys = append(r.Keys, KeyUse{ID: k.id, InFile: true, Secrets: used[k.id]})
 		}
 	}
-	lost := slices.DeleteFunc(slices.Sorted(maps.Keys(used)), keys.has)
+	lost = slices.DeleteFunc(slices.Sorted(maps.Keys(used)), keys.has)
 	for _, id := range lost {
 		r.Keys = append(r.Keys, KeyUse{ID: id, Secrets: used[id]})
 	}
+	return used, lost, unreadable, nil
+}
+
+// secrets is openSecrets for a file, with what is wrong.
+func (r *Report) secrets(ctx context.Context, tx querier, ring keyRing) error {
+	used, lost, unreadable, err := r.openSecrets(ctx, tx, ring)
+	if err != nil {
+		return err
+	}
+	keyErr := ring.err
 	switch {
 	case errors.Is(keyErr, fs.ErrNotExist) && len(used) == 0: // the next start makes one
 	case errors.Is(keyErr, fs.ErrNotExist):
@@ -239,15 +253,23 @@ func (r *Report) secrets(ctx context.Context, tx *sql.Tx, ring keyRing) error {
 		r.Problems = append(r.Problems, fmt.Sprintf("%d secrets are sealed with the key %s, which is not in the key file %s: "+
 			"add the key from the key file that belongs to this database%s", r.sealedWithout(), strings.Join(lost, " and the key "), r.KeyFile, lostKeyAdvice))
 	}
-	if n := len(unreadable); n > 0 {
-		more := ""
-		if n > maxProblems {
-			more = fmt.Sprintf(" and %d more", n-maxProblems)
-		}
-		r.Problems = append(r.Problems, fmt.Sprintf("%d secrets do not open with their key, as somebody has changed them in the file: %s%s. "+
-			"Restore a backup, or write them anew", n, strings.Join(unreadable[:min(n, maxProblems)], ", "), more))
-	}
+	r.unreadable(unreadable, "the file")
 	return nil
+}
+
+// unreadable adds the problem with the Secrets names, which somebody has changed
+// in where.
+func (r *Report) unreadable(names []string, where string) {
+	n := len(names)
+	if n == 0 {
+		return
+	}
+	more := ""
+	if n > maxProblems {
+		more = fmt.Sprintf(" and %d more", n-maxProblems)
+	}
+	r.Problems = append(r.Problems, fmt.Sprintf("%d secrets do not open with their key, as somebody has changed them in %s: %s%s. "+
+		"Restore a backup, or write them anew", n, where, strings.Join(names[:min(n, maxProblems)], ", "), more))
 }
 
 // sealedWithout is how many Secrets have a key that is not in the file.

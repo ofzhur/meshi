@@ -67,7 +67,7 @@ func keysOf(t *testing.T, opts Options) (seals, next string) {
 // the number of them.
 func sealers(t *testing.T, opts Options) string {
 	t.Helper()
-	return query(t, testpostgres.Database(*opts.Postgres),
+	return query(t, databaseOf(opts.Postgres),
 		`SELECT coalesce(string_agg(id || ':' || n, ' ' ORDER BY id), '') FROM (SELECT `+postgresKeyID+` AS id, count(*) AS n FROM objects WHERE sealed IS NOT NULL GROUP BY 1) s`)
 }
 
@@ -200,7 +200,7 @@ func TestPostgresNoKeyFile(t *testing.T) {
 	right := opts.KeyFile
 	opts.KeyFile = filepath.Join(filepath.Dir(right), "nowhere", "meshi.key")
 	wantText(t, refused(t, opts), "does not exist: make it, or name a file in another one")
-	if n := query(t, testpostgres.Database(*opts.Postgres), `SELECT count(*)::text FROM pg_tables WHERE schemaname = 'public'`); n != "0" {
+	if n := query(t, databaseOf(opts.Postgres), `SELECT count(*)::text FROM pg_tables WHERE schemaname = 'public'`); n != "0" {
 		t.Errorf("the refused starts have made %s tables", n)
 	}
 	opts.KeyFile = right
@@ -275,7 +275,7 @@ func TestPostgresRotation(t *testing.T) {
 	empty := newSecret("empty", "")
 	empty.Data = nil
 	must(t, c.Create(t.Context(), empty))
-	revision := query(t, testpostgres.Database(*here.Postgres), `SELECT rev::text FROM objects WHERE name = 'secret-100'`)
+	revision := query(t, databaseOf(here.Postgres), `SELECT rev::text FROM objects WHERE name = 'secret-100'`)
 	old, _ := keysOf(t, here)
 
 	stop := make(chan struct{})
@@ -342,7 +342,7 @@ func TestPostgresRotation(t *testing.T) {
 	if seals, next := keysOf(t, here); seals != added.New || next != "" {
 		t.Errorf("the database seals with %s, and the next key is %q", seals, next)
 	}
-	if now := query(t, testpostgres.Database(*here.Postgres), `SELECT rev::text FROM objects WHERE name = 'secret-100'`); now != revision {
+	if now := query(t, databaseOf(here.Postgres), `SELECT rev::text FROM objects WHERE name = 'secret-100'`); now != revision {
 		t.Error("sealing again gave the object a new revision")
 	}
 	if got := keyIDs(t, here); !slices.Equal(got, []string{old, added.New}) {
@@ -688,7 +688,7 @@ func TestPostgresUnknownKey(t *testing.T) {
 	defer secrets.Stop()
 	p.away(true)
 	eventually(t, "the sessions have ended", func() bool {
-		return query(t, testpostgres.Database(*direct.Postgres), `SELECT count(*)::text FROM pg_stat_activity WHERE datname = current_database() AND application_name LIKE 'meshi `+other.db.(*postgresDialect).session.process+`.%'`) == "0"
+		return query(t, databaseOf(direct.Postgres), `SELECT count(*)::text FROM pg_stat_activity WHERE datname = current_database() AND application_name LIKE 'meshi `+other.db.(*postgresDialect).session.process+`.%'`) == "0"
 	})
 	added, err := s.AddKey(t.Context())
 	must(t, err)
@@ -701,6 +701,7 @@ func TestPostgresUnknownKey(t *testing.T) {
 	// Nobody should send people here, who would hear only 503 for what needs a
 	// Secret.
 	wantText(t, fmt.Sprint(other.Ping(t.Context())), "the key "+added.New+" is not in the key file "+through.KeyFile)
+	wantText(t, log.String(), "the key file of this meshi lacks the key that seals the secrets in the database; meshi is not ready until it is there")
 
 	wantAwaited := func(what string, err error) {
 		t.Helper()

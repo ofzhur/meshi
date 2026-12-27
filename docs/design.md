@@ -2738,7 +2738,10 @@ may not do, and the API refuses it anyway.
 `internal/sqlstore` keeps meshi's objects in an SQLite file instead of
 in Kubernetes. `--database sqlite:<file>` runs meshi on it ([what that
 changes](#meshi-on-the-store)); [installation](install.md#without-kubernetes)
-is the guide for people. The tests run on each store
+is the guide for people. `--database postgres://…` has the same store in a
+database on a PostgreSQL server, for several meshis at once: what is different
+there stands with each part below, and [how meshi gets
+there](#to-a-postgresql-server) in one of its own. The tests run on each store
 ([testing](#testing)). What comes next is in the
 [roadmap](roadmap.md#soon-a-database-instead-of-kubernetes).
 
@@ -2757,7 +2760,8 @@ handler over it.
 `internal/manager/database.go` has what `--database` changes:
 
 - `Options.CompleteFlags` gives the addresses and `--tokens-dir` other
-  defaults and refuses the flags that mean nothing here. Without
+  defaults and refuses the flags that mean nothing here (`postgres.go` beside
+  it has what is about a server). Without
   `--database` (and `$MESHI_DATABASE`) it changes nothing.
 - `OpenDatabase` tries the address of the API first, with the lock of the
   database, as [how people sign in](#how-people-sign-in) depends on it: a start
@@ -2837,10 +2841,12 @@ does.
 
 With SQLite the start makes the token files `admin` and `viewer` beside the
 database, where they are the way to sign in and there are none. Several meshis on one database on PostgreSQL need the same tokens.
-So the first start is to make them in the database there: as the Secret
+So the first start makes them in the database there: as the Secret
 `meshi-api-tokens` in meshi's own namespace, with the name and the keys that the
-chart gives it in a cluster. Of two first starts at once, one makes it. Nothing
-turns that on yet, as with the rest of PostgreSQL.
+chart gives it in a cluster. Of two first starts at once, one makes it. With
+`--tokens-dir` they are files there too, which a person brings to each machine.
+`meshi token rotate` writes the Secret; one that nobody can open any more gives
+way to a new one, with a token for that role alone.
 
 Each meshi reads the Secret (`token.Secret`) every 5 seconds, whether somebody
 asks or not. (Files are read when a request needs them.) So a token that is
@@ -2958,8 +2964,7 @@ know nothing of the database. What only one database has is behind one
 interface, `dialect` in `internal/sqlstore`: opening it, transactions and
 their revisions, the tables and their updates, the write-ahead log, and what
 an error means. A test keeps each database's driver to the files of its side.
-There is a side for PostgreSQL too, on which the tests run; nothing selects
-it yet, and `--database` takes only SQLite. It has one more table, `commits`,
+The side for PostgreSQL has one more table, `commits`,
 with a row for each write of the last hour: when a connection breaks while a
 write ends, that row says whether it is stored. Several processes can work on
 one such database: each write takes a lock first, which gives all of them one
@@ -2984,10 +2989,59 @@ other key can be added before that. In the first 30 seconds after a restart of t
 server, or after another one has taken over, `SwitchKey` refuses: not every meshi
 may be connected again. A meshi that lacks a key answers `503` for the Secrets
 under it until its file has the key, and it is not ready while that is the key
-that seals. No command calls the two steps yet.
+that seals. No command calls the two steps yet: `meshi database rotate-key` says
+so.
 
 The comment of the package (`doc.go`) says what a second process sees, and when,
 and what nobody notices.
+
+### To a PostgreSQL server
+
+- **The URL** (`sqlstore.ParsePostgres`) has a parser of its own, which knows four
+  parameters. A password may have any character in it, and somebody forgets to
+  write one with a `%`. So whatever is wrong, the error quotes nothing of the
+  URL, and names a parameter only when it is one that PostgreSQL's clients know.
+  Neither the driver's parser nor that of Go sees the text: their errors quote it.
+  From then on a database is `postgres://user@host:port/database` everywhere.
+- **Nothing from elsewhere.** The driver would take its settings from the `PG*`
+  variables, a service file and `~/.pgpass` as well. A forgotten
+  `PGSSLMODE=disable` would turn TLS off without a word. So meshi gives it a value
+  for each of them (`neutral`).
+- **TLS is checked, or somebody has written that it is not.** `allow` and
+  `prefer` go on without when the other side says that it has none, and are
+  refused. For the way inside one machine there is none by default. `require` and
+  `disable` get a WARNING at each start, and what the other side can ask of the
+  password there is only SCRAM (`Postgres.authentication`). It has to ask: a
+  server that lets meshi in without a question, although meshi has a password, has
+  not shown that it knows it, and may be anybody's. `verify-ca` needs a CA of the
+  person's own, as anybody can have a certificate from the others.
+- **The password file** is read for each new connection, and a connection lives 30
+  minutes at most, so a new password needs no restart. The CA's file is read once.
+- **A start waits for the server** (`openWaiting`), 60 seconds, when it does not
+  answer, refuses the password, or has no such database: the machine may start at
+  the same moment, or somebody is about to mend it. `sqlstore.MayPass` tells that
+  from what stays wrong, such as foreign tables or no key file, which ends the
+  start at once. One round is longer than a tenth of the time in which systemd
+  counts ten starts. So the service goes on trying for as long as it takes.
+- **What is noted at the first start is in the transaction of the tables**
+  (`Options.First`): how people sign in. Of several first starts at once, one
+  makes the tables, and the others open them.
+- **An empty database beside a key file that was there** opens, with a WARNING.
+  Tools that set machines up bring the key first, so it cannot be refused; but
+  most often a person has written another name into the URL.
+- **The commands** ([below](#the-commands)) open the database by themselves, beside
+  the meshis that run, with `Options.AsItIs`: it makes and changes no tables. root
+  becomes the owner of the key file before it opens anything (`become`): group
+  first, then user. So neither a file nor a connection is root's.
+- **A check** (`sqlstore.CheckPostgres`) is one connection that names itself
+  `meshi-check`, so that nobody takes it for a meshi. It goes to a standby too, to
+  say that it is one. It reads each row and opens each Secret in one state of the
+  database, and looks at what the server has set for the safety of writes, at the
+  role's rights and at who is connected.
+- **Backup and restore are PostgreSQL's.** `pg_dump` is not in the image, and has
+  to fit the server. The commands print the lines, in an order in which nothing is
+  lost when one of them fails: the backup goes into a new database, which gets the
+  name at the end. `packaging/test/postgres.sh` runs the lines of the guide.
 
 ### The leader
 
@@ -3202,8 +3256,8 @@ there:
 disks, or that the account does not have its servers wait any more. So meshi moves no
 server back by itself for 24 hours after a loss (`longAgo`), and the host says why. An
 install names the decision that it was asked for with, so none goes by an older one
-without a person asking for it. The hosts that somebody changed in the last minutes
-before the loss need a look.
+without a person asking for it. The hosts that somebody changed since the last change
+that is there need a look.
 
 **A [new server](#new-servers)** proves by its login that nobody uses it. It cannot prove
 that nobody wanted it left alone, or turned the setting off right before the loss. So the
@@ -3250,10 +3304,17 @@ meshi cannot tell:
   again, and the new ones do not work.
 - A [keyring that was replaced](authentication.md#rotating-the-keyring), as after a leak, is
   the old one again, with the sessions that this had ended.
+- What the database notes of how people sign in is the old word. Where `--sign-in=two-factor`
+  had just taken it from the shared tokens to people, a start without the flag goes back to the
+  tokens.
 
 Each of these changes has a line in the [audit log](#audit), which is not in the database.
 (Only the line of a write in the very moment in which a leader [ended without an orderly
-stop](#the-leader) can be missing.) So whoever runs meshi goes through its last
+stop](#the-leader) can be missing.) The loss has one too, `database.changes-lost`: from the
+one process that began the new history, a meshi or a command, once that is stored
+(`sqlstore.Options.Lost`). When the answer to that COMMIT is missing, the next look finds
+out. Only a process that dies in between leaves no line, and `meshi database check` still
+says when it was. So whoever runs meshi goes through its last
 lines from before the loss, and does them again: `keyring.replaced`, `auth.token.rotated`
 and `auth.tokens.changed`, `user.deleted`, `user.disabled`, `binding.deleted`,
 `binding.updated`, `auth.password.changed`, `auth.password.reset`, `auth.mfa.enrolled`,
@@ -3336,7 +3397,8 @@ commands of the program, for a meshi with a database only. Each is one
 function that gets what it works with (`Env`: a client on the store, the
 sign-in's parts, the files' names, the audit log, the clock) and what was
 typed (`Call`), and returns an `Answer`. It prints nothing and asks
-nothing itself. Two ways lead to it:
+nothing itself. Two ways lead to it with a database in a file ([with PostgreSQL](#to-a-postgresql-server)
+there is neither a lock nor a socket):
 
 - **meshi runs.** The store is open in one process only, and the watches
   and the key live in its memory, so that process does the work.
@@ -3442,6 +3504,11 @@ follows no link in the place of one of its files.
 - **A start that cannot work ends.** meshi starts again after a crash,
   after 5 seconds. After 10 starts in 2 minutes systemd gives up. The exit
   code does not decide: a panic of Go ends with 2 as a wrong flag does.
+- **An older meshi beside a newer one gives up like that**, when the newer one,
+  on another machine, has updated a PostgreSQL database. It was meant to run. So
+  the update of its package starts it again, where `/etc/meshi/meshi.env` names
+  such a database (`packaging/scripts/postinstall.sh`); any other service that has
+  failed stays as it is.
 - **The package starts nothing and deletes nothing.** An update restarts
   a meshi that runs. Its removal, also `apt purge`, leaves the database:
   only a person knows whether it is needed.
@@ -3454,7 +3521,9 @@ follows no link in the place of one of its files.
 The database says which tables and which objects it holds. A meshi that
 knows less than that refuses to open it, instead of dropping fields it
 does not know; one that knows more brings it up to date when it opens
-it, in one transaction, and makes a copy of it first.
+it, in one transaction, and makes a copy of it first. (On a PostgreSQL server
+there is no copy: whoever runs it has backups. The tables have versions of their
+own there, and the objects the same ones.)
 
 - **The version of the tables** is the number of migrations
   (`version.go`). Change a table by adding a migration at the end. One
@@ -3739,8 +3808,9 @@ begins with a word is [a command](#the-commands), with flags of its own
 
 | Flag | Default | |
 |---|---|---|
-| `--database` | `$MESHI_DATABASE`, else none | `sqlite:<file>`: keep everything in this database, without Kubernetes |
-| `--database-key-file` | with a database: `<file>.key` | the key of the secrets in the database |
+| `--database` | `$MESHI_DATABASE`, else none | `sqlite:<file>` or `postgres://<role>@<host>/<database>`: keep everything in this database, without Kubernetes |
+| `--database-password-file` | none | the password for a PostgreSQL server |
+| `--database-key-file` | with SQLite: `<file>.key`; with PostgreSQL needed | the key of the secrets in the database |
 | `--api-bind-address` | `:8080`; with a database `127.0.0.1:8080` | API and UI |
 | `--health-probe-bind-address` | `:8081`; with a database `127.0.0.1:8081` | `/healthz`, `/readyz`; `0` turns off |
 | `--metrics-bind-address` | `:8082`; with a database `127.0.0.1:8082` | Prometheus metrics; `0` turns off |
@@ -3757,7 +3827,7 @@ begins with a word is [a command](#the-commands), with flags of its own
 | `--ump-rescue-version` | `2026.12.16` (`DefaultRescueVersion`) | the version of ump's rescue image an install loads; letters, digits, dots, hyphens and underscores, at most 64; its installer must run detached |
 | `--auth-mode` | `token` | `token` or `none` |
 | `--sign-in` | what the database has noted; a new one: `two-factor` | `two-factor`, `password` or `token`: [how people sign in](#how-people-sign-in) with a database and without `--auth-config` |
-| `--tokens-dir` | `/etc/meshi/tokens`; with a database `tokens` beside it | files `admin` and `viewer`; may be empty with `--auth-config`, or where people have accounts: no shared tokens |
+| `--tokens-dir` | `/etc/meshi/tokens`; with SQLite `tokens` beside the database; with PostgreSQL none, as they are in the database | files `admin` and `viewer`; may be empty with `--auth-config`, or where people have accounts: no shared tokens |
 | `--auth-config` | | path of `auth.yaml` (publicURL, providers, local users, bindings); none: shared tokens only, or on a database as `--sign-in` says |
 | `--allowed-hosts` | | comma-separated host names and addresses the API answers for; others get `421`; none: the check is off (the chart always sets it) |
 | `--trusted-proxies` | | comma-separated CIDRs of proxies whose `X-Forwarded-For` names the client's address |

@@ -859,7 +859,7 @@ func TestStartErrors(t *testing.T) {
 		code int
 		want string
 	}{
-		{[]string{"--database="}, 2, `^meshi: --database is empty: write sqlite:<file>, or leave the flag out`},
+		{[]string{"--database="}, 2, `^meshi: --database is empty: write sqlite:<file> or postgres://<role>@<host>/<database>, or leave the flag out`},
 		{[]string{"--database=sqlite:" + filepath.Join(dir, "missing", "meshi.db")}, 1, `^meshi: the directory \S+/missing of the database does not exist: make it, `},
 		{[]string{"--database=sqlite:" + dir}, 1, `^meshi: opening the database \S+: it is a directory: name a file in it`},
 		{[]string{"--database=sqlite:" + letter, here}, 1, `^meshi: opening the database \S+/letter: .*not a database.*: name the database of a meshi, or a file that does not exist yet`},

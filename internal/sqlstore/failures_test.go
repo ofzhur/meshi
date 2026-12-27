@@ -776,7 +776,7 @@ func TestSlowWatcher(t *testing.T) {
 // TestUnknownErrors: what is no error of SQLite says nothing either.
 func TestUnknownErrors(t *testing.T) {
 	log := &logLines{}
-	s := &Store{log: log.logger(), metrics: newStoreMetrics()}
+	s := &Store{log: log.logger(), metrics: newStoreMetrics(false)}
 	st := s.status(accessRead, fmt.Errorf("reading /secret/path: %w", context.Canceled))
 	if st.Code != http.StatusServiceUnavailable || strings.Contains(st.Message, "path") {
 		t.Errorf("a cancelled request: %+v", st)

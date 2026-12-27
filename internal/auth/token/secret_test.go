@@ -112,7 +112,7 @@ func (e *secretEnv) change(fn func(data map[string][]byte)) {
 func (e *secretEnv) secret() *corev1.Secret {
 	e.t.Helper()
 	sec := &corev1.Secret{}
-	if err := e.client.Get(context.Background(), e.source.key(), sec); err != nil {
+	if err := e.client.Get(context.Background(), e.source.Key(), sec); err != nil {
 		e.t.Fatal(err)
 	}
 	return sec
@@ -631,5 +631,104 @@ func TestSecretChangedElsewhere(t *testing.T) {
 	}
 	if n := e.reads - before; n != 1 {
 		t.Errorf("without the database, wrong tokens made meshi read %d times", n)
+	}
+}
+
+// TestSecretCommands: what the commands show and replace. The other role keeps
+// its token, and no error has one in it.
+func TestSecretCommands(t *testing.T) {
+	ctx := context.Background()
+	verifier := VerifierPrefix + strings.Repeat("0a", 32)
+	for _, c := range []struct {
+		name   string
+		data   map[string]string
+		before func(context.Context) error
+		has    bool
+		shown  string // or a part of the error
+		had    bool
+	}{
+		{name: "no Secret", shown: "the role admin has no token: there is none in the key admin of the Secret meshi/meshi-api-tokens"},
+		{name: "no key", data: map[string]string{"viewer": viewerToken}, shown: "the role admin has no token"},
+		{name: "an empty one", data: map[string]string{"admin": " \n", "viewer": viewerToken}, shown: "the role admin has no token"},
+		{name: "too short", data: map[string]string{"admin": "tiny!", "viewer": viewerToken}, has: true, had: true, shown: "holds 5 characters, which is too short for a token: the role admin is off"},
+		{name: "a digest", data: map[string]string{"admin": verifier, "viewer": viewerToken}, has: true, had: true, shown: "holds only the SHA-256 of the token"},
+		{name: "a token", data: map[string]string{"admin": adminToken + "\n", "viewer": viewerToken}, has: true, had: true, shown: adminToken},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newSecretEnv(t, c.data)
+			if has, err := e.source.Has(ctx, authz.RoleAdmin); has != c.has || err != nil {
+				t.Errorf("Has: %t, %v", has, err)
+			}
+			shown, err := e.source.Show(ctx, authz.RoleAdmin)
+			if err != nil {
+				if shown != "" || strings.Contains(err.Error(), verifier) || strings.Contains(err.Error(), "tiny!") {
+					t.Errorf("Show: %q, %v", shown, err)
+				}
+				shown = err.Error()
+			}
+			if !strings.Contains(shown, c.shown) || err == nil && shown != c.shown {
+				t.Errorf("Show: %q, want %q", shown, c.shown)
+			}
+			had, err := e.source.Replace(ctx, e.client, authz.RoleAdmin)
+			if had != c.had || err != nil {
+				t.Fatalf("Replace: %t, %v", had, err)
+			}
+			next, err := e.source.Show(ctx, authz.RoleAdmin)
+			if err != nil || len(next) != secretTokenLength || next == c.shown {
+				t.Errorf("after Replace: %d characters, %v", len(next), err)
+			}
+			if got := string(e.secret().Data["viewer"]); got != c.data["viewer"] {
+				t.Error("the other role has another token")
+			}
+			if again, err := e.source.Replace(ctx, e.client, authz.RoleAdmin); !again || err != nil {
+				t.Errorf("another Replace: %t, %v", again, err)
+			}
+		})
+	}
+}
+
+// TestSecretReplaceBeside: a write of another meshi between the look and the
+// write costs no token, a Secret that nobody can open makes room for a new one,
+// and a database that is away keeps everything.
+func TestSecretReplaceBeside(t *testing.T) {
+	ctx := context.Background()
+	const newer = "newer-viewer-token-for-tests-0123456789abcdef"
+	e := newSecretEnv(t, map[string]string{"admin": adminToken, "viewer": viewerToken})
+	writes := 0
+	beside := interceptor.NewClient(e.client, interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if writes++; writes == 1 {
+				e.change(func(data map[string][]byte) { data["viewer"] = []byte(newer) })
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+	if had, err := e.source.Replace(ctx, beside, authz.RoleAdmin); !had || err != nil || writes != 2 {
+		t.Fatalf("beside another write: %t, %v, %d writes", had, err, writes)
+	}
+	if sec := e.secret(); string(sec.Data["viewer"]) != newer || string(sec.Data["admin"]) == adminToken {
+		t.Error("the write of the other meshi is lost, or that of this one")
+	}
+
+	before := e.secret().ResourceVersion
+	e.away(down)
+	if _, err := e.source.Replace(ctx, e.client, authz.RoleAdmin); !apierrors.IsServiceUnavailable(err) {
+		t.Errorf("without the database: %v", err)
+	}
+	if _, err := e.source.Has(ctx, authz.RoleAdmin); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("Has without the database: %v", err)
+	}
+	e.away(nil)
+	if after := e.secret().ResourceVersion; after != before {
+		t.Error("without the database something has changed")
+	}
+
+	e.away(sealedAway)
+	if had, err := e.source.Replace(ctx, e.client, authz.RoleAdmin); !had || err != nil {
+		t.Errorf("with a Secret that cannot be opened: %t, %v", had, err)
+	}
+	e.away(nil)
+	if sec := e.secret(); len(sec.Data) != 1 || len(sec.Data["admin"]) != secretTokenLength {
+		t.Errorf("the new Secret has %d keys", len(sec.Data))
 	}
 }

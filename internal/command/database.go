@@ -55,6 +55,9 @@ func had(n int, one string) string {
 }
 
 func databaseBackup(ctx context.Context, e *Env, c Call, a *Answer) error {
+	if e.Postgres != nil {
+		return postgresBackup(e, c, a)
+	}
 	target, err := filepath.Abs(c.Args[0])
 	if err != nil {
 		return err
@@ -100,6 +103,9 @@ func keyOfBackup(file string, need *sqlstore.KeyNeed, a *Answer) error {
 }
 
 func databaseRestore(ctx context.Context, e *Env, c Call, a *Answer) error {
+	if e.Postgres != nil {
+		return postgresRestore(ctx, e, c, a)
+	}
 	from, err := filepath.Abs(c.Args[0])
 	if err != nil {
 		return err
@@ -136,6 +142,9 @@ func databaseRestore(ctx context.Context, e *Env, c Call, a *Answer) error {
 }
 
 func databaseCheck(ctx context.Context, e *Env, _ Call, a *Answer) error {
+	if e.Postgres != nil {
+		return postgresCheck(ctx, e, a)
+	}
 	r, err := e.File.Check(ctx, e.KeyFile)
 	if err != nil {
 		return err

@@ -2087,6 +2087,10 @@ Without Kubernetes one command does both, and is recorded as
 $ meshi keyring rotate
 ```
 
+With a database on a PostgreSQL server each meshi takes the new keyring within 30
+seconds. Until then a sign-in can fail, or its session can end again: sign in after
+that.
+
 ### Revoking a user everywhere
 
 - **Disable the user**: **Administration → Users → Disable…** with a
@@ -2149,7 +2153,7 @@ line "provider sign-in refused" with the failed check and its message.
 |---|---|---|
 | `401 unauthorized` | no credentials | sign in, or send a token |
 | `401 invalid_token` | a bearer token that is no shared token | the token; one shorter than 32 characters turns its role off |
-| `401 invalid_session` | a session cookie that is malformed or fails its check, or an expired sign-in step | sign in again; a session record changed outside meshi is recorded as `session.mac_invalid` |
+| `401 invalid_session` | a session cookie that is malformed or fails its check, or a sign-in step that is expired, or whose person got another password or app meanwhile | sign in again; a session record changed outside meshi is recorded as `session.mac_invalid` |
 | `401 session_ended` | the session ended, with a reason ([Sessions](#sessions)) | sign in again |
 | `401 page_value_required` | over `http`, the cookie of a local user came without the value of its page ([Sign-in over http](#sign-in-over-http)) | reload the page and sign in again; a script sends `X-Meshi-Page` |
 | `401 invalid_credentials` | a local sign-in failed | the sentence says what to check; the lockout counts it |

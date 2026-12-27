@@ -110,7 +110,7 @@ func TestPostgresForeign(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			opts := postgresOptions(t)
-			must(t, testpostgres.Run(testpostgres.Database(*opts.Postgres), test.change...))
+			must(t, testpostgres.Run(databaseOf(opts.Postgres), test.change...))
 			tables := func() (n int) {
 				t.Helper()
 				must(t, elsewhere(t, opts).QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pg_class WHERE relnamespace::regnamespace::text NOT LIKE 'pg\_%'
@@ -138,7 +138,7 @@ func TestPostgresForeign(t *testing.T) {
 	})
 	t.Run("the search path", func(t *testing.T) {
 		opts := postgresOptions(t)
-		must(t, testpostgres.Run(testpostgres.Database(*opts.Postgres), `CREATE SCHEMA mine`, `ALTER ROLE `+opts.Postgres.User+` SET search_path = mine`))
+		must(t, testpostgres.Run(databaseOf(opts.Postgres), `CREATE SCHEMA mine`, `ALTER ROLE `+opts.Postgres.User+` SET search_path = mine`))
 		must(t, newClient(t, openTest(t, opts)).Create(t.Context(), newHost("robot-main-1")))
 		wantText(t, schemaOf(t, opts), "mine.objects.name")
 	})
@@ -518,11 +518,17 @@ func TestPostgresTwoReleases(t *testing.T) {
 
 // TestPostgresOlderDatabase: the backup of an older meshi is put back while a
 // newer one runs. That one writes nothing which the older one would not
-// understand, and ends too: at its next start it updates the database.
+// understand, and ends too: at its next start it updates the database, and says
+// so in the log.
 func TestPostgresOlderDatabase(t *testing.T) {
 	shorter(t, &lookInterval, time.Hour)
-	opts := postgresOptions(t)
+	opts, log := postgresOptions(t), &logLines{}
+	opts.Log = log.logger()
+	const updated = "brought the tables of the database up to date; every older meshi on it ends now, and needs this version too"
 	closeTest(t, openTest(t, opts))
+	if strings.Contains(log.String(), updated) {
+		t.Errorf("a first start says that it has updated something:\n%s", log)
+	}
 	s := settledRelease(t, opts, "v0.2.0", postgresMigrations, objectVersion+1)
 	changeUnopened(t, opts, fmt.Sprintf(`UPDATE meta SET object_version = %d, written_by = 'v0.1.0'`, objectVersion))
 	if err := newClient(t, s).Create(t.Context(), newHost("robot-main-1")); !isOver(err) {
@@ -530,7 +536,12 @@ func TestPostgresOlderDatabase(t *testing.T) {
 	}
 	wantText(t, over(t, s), "the database is that of an older meshi (v0.1.0) now", "start this one again")
 	closeTest(t, s)
+	before := strings.Count(log.String(), updated)
 	must(t, newClient(t, openRelease(t, opts, "v0.2.0", postgresMigrations, objectVersion+1)).Create(t.Context(), newHost("robot-main-1")))
+	if n := strings.Count(log.String(), updated); n != before+1 {
+		t.Errorf("the log tells of the update %d times, want once", n-before)
+	}
+	wantText(t, log.String(), fmt.Sprintf("v0.1.0 (tables %d, objects %d)", len(postgresMigrations), objectVersion), fmt.Sprintf("v0.2.0 (tables %d, objects %d)", len(postgresMigrations), objectVersion+1))
 }
 
 // TestPostgresUpdateDeadlock: an update that alters meta comes beside two
@@ -600,7 +611,7 @@ func TestPostgresUpdateDeadlock(t *testing.T) {
 // database.
 func waitsForTables(t *testing.T, opts Options) string {
 	t.Helper()
-	return query(t, testpostgres.Database(*opts.Postgres), `SELECT count(DISTINCT pid)::text FROM pg_locks WHERE NOT granted AND locktype = 'relation'
+	return query(t, databaseOf(opts.Postgres), `SELECT count(DISTINCT pid)::text FROM pg_locks WHERE NOT granted AND locktype = 'relation'
 		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)
 }
 
@@ -675,7 +686,7 @@ func TestPostgresUpdateAddsTable(t *testing.T) {
 	must(t, catchUpPostgres(t, d, later(func(context.Context, *postgresTx) error { return nil }, addPostgresColumn("a")), objectVersion))
 
 	// The tables of an older meshi in another schema are still a meshi's.
-	must(t, testpostgres.Run(testpostgres.Database(*opts.Postgres), `CREATE SCHEMA mine`, `ALTER ROLE `+opts.Postgres.User+` SET search_path = mine`,
+	must(t, testpostgres.Run(databaseOf(opts.Postgres), `CREATE SCHEMA mine`, `ALTER ROLE `+opts.Postgres.User+` SET search_path = mine`,
 		`DROP TABLE public.extras`))
 	wantText(t, refused(t, opts), "the schema public has the tables of another meshi")
 }
@@ -687,7 +698,7 @@ func TestPostgresUpdateUnfinished(t *testing.T) {
 	shorter(t, &updateLimit, 100*time.Millisecond)
 	opts := postgresOptions(t)
 	closeTest(t, openTest(t, opts))
-	owner := testpostgres.Database(*opts.Postgres)
+	owner := databaseOf(opts.Postgres)
 	must(t, testpostgres.Run(owner, `ALTER TABLE objects DROP CONSTRAINT objects_pkey`))
 	before := schemaOf(t, opts)
 	log := &logLines{}
@@ -734,7 +745,7 @@ func TestPostgresOtherColumns(t *testing.T) {
 			}
 			opts := postgresOptions(t)
 			s := settledRelease(t, opts, "v0.2.0", later(addPostgresColumn("a")), objectVersion)
-			must(t, testpostgres.Run(testpostgres.Database(*opts.Postgres), `BEGIN; ALTER TABLE meta DROP COLUMN ended; `+test.change+`; COMMIT`))
+			must(t, testpostgres.Run(databaseOf(opts.Postgres), `BEGIN; ALTER TABLE meta DROP COLUMN ended; `+test.change+`; COMMIT`))
 			if test.ask != nil {
 				if err := test.ask(s); !isOver(err) {
 					t.Errorf("error %v", err)
@@ -748,7 +759,7 @@ func TestPostgresOtherColumns(t *testing.T) {
 		opts := postgresOptions(t)
 		opts.Log = log.logger()
 		s := openTest(t, opts)
-		must(t, testpostgres.Run(testpostgres.Database(*opts.Postgres), `ALTER TABLE meta DROP COLUMN ended`))
+		must(t, testpostgres.Run(databaseOf(opts.Postgres), `ALTER TABLE meta DROP COLUMN ended`))
 		checkFailure(t, newClient(t, s).List(t.Context(), &v1alpha1.MeshiHostList{}), opts, log, http.StatusInternalServerError, "the database failed", "SQLSTATE "+undefinedColumn)
 		if s.Over().Err() != nil {
 			t.Errorf("it ends for %v", context.Cause(s.Over()))

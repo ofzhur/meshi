@@ -205,7 +205,7 @@ func (e *Environment) startDatabase() error {
 		if e.postgres, e.drop, err = testpostgres.Create(); err != nil {
 			return err
 		}
-		opts.Postgres = (*sqlstore.Postgres)(&e.postgres)
+		opts.Postgres = Server(e.postgres)
 	} else {
 		opts.File = filepath.Join(e.dir, "meshi.db")
 	}
@@ -216,6 +216,12 @@ func (e *Environment) startDatabase() error {
 	// program.
 	e.Config = e.db.RESTConfig(filepath.Base(os.Args[0]))
 	return nil
+}
+
+// Server is db for sqlstore. The tests have no certificates, wherever their
+// server is.
+func Server(db testpostgres.Database) *sqlstore.Postgres {
+	return &sqlstore.Postgres{Host: db.Host, Port: db.Port, User: db.User, Password: db.Password, Database: db.Database, TLS: "disable"}
 }
 
 // databaseLog writes the database's errors to w, and nothing else. Their

@@ -101,11 +101,13 @@ func (s *servers) left(use connectionUse) bool {
 	return known && server != s.current
 }
 
+var errApart = errors.New("the connections to the database are to different servers")
+
 // together fails while the process would not write, read and listen on the same
 // server. The reads are on the current one, as those that are not are refused.
 func (d *postgresDialect) together() error {
 	if d.servers.left(usedToWrite) || d.servers.left(usedToListen) {
-		return errors.New("the connections to the database are to different servers")
+		return errApart
 	}
 	return nil
 }

@@ -7,7 +7,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import type { PeopleSetup } from '../api/types';
+import type { InfoAuth, PeopleSetup } from '../api/types';
 import { ToastProvider } from '../components/ui/Toast';
 import { info } from '../test/fixtures';
 import { ADMIN_TOKEN, createMockState, mutations, VIEWER_TOKEN } from '../test/mockApi';
@@ -99,7 +99,7 @@ describe('the note on the hosts page', () => {
   it('is gone for good once it is closed', async () => {
     const { user, unmount, state } = withPeople({ how: 'accounts' });
     const note = await screen.findByTestId('token-note');
-    expect(note).toHaveTextContent('People can sign in to this meshi with an account of their own.');
+    expect(note).toHaveTextContent('People can sign in to this meshi with an account of their own');
     await user.click(within(note).getByRole('button', { name: 'Close, and do not show it again' }));
     expect(screen.queryByTestId('token-note')).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Hosts', level: 1 })).toHaveFocus();
@@ -124,9 +124,9 @@ describe('the note on the hosts page', () => {
 
 describe('how people get accounts, at the address of the page', () => {
   const NETWORK = 'http://meshi.example.com';
-  function textAt(origin: string, people: PeopleSetup, storage = 'sqlite') {
+  function textAt(origin: string, people: PeopleSetup, storage = 'sqlite', auth?: InfoAuth) {
     const { protocol, hostname } = new URL(origin);
-    const value = { info: { ...info(), storage } } as unknown as AuthValue;
+    const value = { info: { ...info(), storage, auth } } as unknown as AuthValue;
     const { container } = render(
       <AuthContext.Provider value={value}>
         <ToastProvider>
@@ -189,6 +189,41 @@ describe('how people get accounts, at the address of the page', () => {
       `If nobody has signed in yet: where meshi has made a first administrator, ${text}`,
     );
     expect(screen.getByRole('link')).toHaveAttribute('href', expect.stringMatching(link));
+  });
+
+  it.each([
+    [true, 'an account of their own. If you have one, use it, and'],
+    [false, 'an account of their own, but not at this address: the sign-in page says where. If you have one, use it there, and'],
+  ])('sends nobody to an account that does not work at this address: %s', (sessions, text) => {
+    const auth = { sessions, methods: ['token'] };
+    expect(textAt('https://meshi.example.com', { how: 'accounts' }, 'sqlite', auth)).toHaveTextContent(
+      `People can sign in to this meshi with ${text} leave this token to scripts.`,
+    );
+  });
+
+  describe('with several meshis on one database', () => {
+    const SAME = 'on every other machine with a meshi on this database';
+
+    it.each([undefined, true])('wants the flag on every machine, in a container: %s', (container) => {
+      expect(textAt('http://127.0.0.1:8080', { how: 'flag', container }, 'postgres')).toHaveTextContent(`Then do the same ${SAME}.`);
+    });
+
+    it('does not, with one', () => {
+      expect(textAt('http://127.0.0.1:8080', { how: 'flag' })).not.toHaveTextContent(SAME);
+    });
+
+    it('leads to the one address for all of them, and wants the same auth.yaml everywhere', () => {
+      expect(textAt('https://meshi.example.com', { how: 'https' }, 'postgres')).toHaveTextContent(
+        'an auth.yaml that says how people sign in, the same on every machine with a meshi on this database. How to do both',
+      );
+      expect(screen.getByRole('link')).toHaveAttribute('href', expect.stringMatching(/install\.md#one-address-for-several-machines$/));
+    });
+
+    it('wants the file on every machine where one of them lacks it', () => {
+      expect(textAt('https://meshi.example.com', { how: 'file' }, 'postgres')).toHaveTextContent(
+        'Every machine with a meshi on this database needs the same file.',
+      );
+    });
   });
 });
 

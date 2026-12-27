@@ -22,7 +22,7 @@ export interface SignInErrorText {
 
 export const GENERIC_SIGN_IN_FAILURE = 'Sign-in failed. Try again, or ask an administrator.';
 export const AUTH_UNAVAILABLE = 'Sign-in is not available right now. Try again in a minute.';
-export const STEP_EXPIRED = 'The sign-in took too long or was started in another tab. Sign in again.';
+export const STEP_EXPIRED = 'The sign-in took too long, was started in another tab, or the account was changed meanwhile. Sign in again.';
 export const TOKEN_NOT_ACCEPTED = 'The API did not accept this token. Check that it is the admin or viewer token of this meshi.';
 const INACTIVE = 'Your account was deactivated after a long time without sign-in. Ask an administrator to reactivate it.';
 

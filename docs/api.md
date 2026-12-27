@@ -761,9 +761,9 @@ Any principal.
   allows ([one namespace or several](install.md#one-namespace-or-several)).
 - `readOnly` is true when the caller holds no permission that changes
   anything, in any namespace (a viewer).
-- `storage` is where meshi keeps its objects: `kubernetes`, or `sqlite`
-  for a database of its own ([without
-  Kubernetes](install.md#without-kubernetes)).
+- `storage` is where meshi keeps its objects: `kubernetes`, or `sqlite` or
+  `postgres` for a database of its own, in a file or on a PostgreSQL server
+  ([without Kubernetes](install.md#without-kubernetes)).
 - `acquisitionDefault` is whether an account created without
   `acquisition` has it on (`--acquisition-for-new-accounts`).
 - `principal` is who the caller is:
@@ -1930,8 +1930,14 @@ several steps stops after the step under way and runs its cleanup, then
 ends `Failed`. It answers `202` with the operation as it stood; `404`
 when the host has no request of that ID; `409` when that operation is
 cleaning up (`... its cleanup cannot be cancelled`), or is an operation
-of one step that runs (`<action> is running and runs to its end`). Its
-`api.write` audit event has the `id` and the `action`. Removing the
+of one step that runs (`<action> is running and runs to its end`). With a
+database on a PostgreSQL server it is `409` too for a request from before the
+database lost its last changes, as with a standby that took over: `<host>: the
+database lost its last changes, and the <action> may have begun before that:
+meshi finds out how the server is, so wait for that, and try again if there is
+still a reason to`. A new request that would take the place of such a one gets
+the same answer. It passes by itself, once meshi has looked at the server. The
+`api.write` audit event of a cancellation has the `id` and the `action`. Removing the
 annotation with kubectl does the same without meshi's permission checks.
 
 Deleting a host, or its account, is `409` while an operation of
@@ -2401,6 +2407,9 @@ that is on:
   `askedAgain`, else those of whom it is true. `unaskedRefused` says whether
   the changes that need the proof are refused to them; `false` says that
   they go through, so that an open session of theirs is enough.
+
+Of several meshis on one PostgreSQL server each has its own flags and its
+own `auth.yaml`, so these are the settings of the one that answers.
 
 Where sign-in sessions are off, as with shared tokens alone, it is `404`:
 nobody there could read it.

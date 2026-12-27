@@ -1927,6 +1927,80 @@ password ([the first sign-in](install.md#the-first-sign-in)).
 | The log says `the first administrator was left half made, ... meshi makes them again` | meshi ended while it made the user, as when the power goes. | Nothing. Ask for the password again. |
 | After an update or a restore there is a page for a token in the place of accounts, or the other way round | The database decides: it notes how people sign in, and one from before `--sign-in` has tokens. | [What it notes](install.md#sign-in-for-people). |
 
+### It does not open the PostgreSQL database
+
+For a meshi [with PostgreSQL](install.md#with-postgresql). While the server does
+not answer, or does not let meshi in, a start tries again for a minute, and says
+so once for each reason: `the database does not open yet; trying again`. Then it
+ends with `after 60 seconds of waiting: ...`, and the service starts it again. So
+what you mend on the server works by itself. What is wrong in meshi's own
+settings ends the start at once.
+
+| The message says | Why | What to do |
+|---|---|---|
+| `connection refused`, `no route to host`, `i/o timeout`, `no such host` | The server does not run, does not listen on that address, a firewall is between, or the name in the URL is wrong. | On the server: `listen_addresses` in `postgresql.conf`, which holds only after a restart of PostgreSQL, and `sudo ss -ltnp`. |
+| `password authentication failed for user ...` | The password in the file is another one, or the role does not exist. | `sudoedit /etc/meshi/db-password`, or `\password meshi` in psql on the server. meshi reads the file again at each attempt. |
+| `no pg_hba.conf entry for host ...` | The server lets this role in from another address only, or not with TLS, or not to this database. | [The line](install.md#the-role-and-the-database) in `pg_hba.conf`, and `SELECT pg_reload_conf();`. |
+| `database "..." does not exist` | It has not been made yet, or has another name, as [during a restore](install.md#back-up-and-restore-with-postgresql). | Make it, or look at the name in the URL. meshi makes only the tables. |
+| `this machine does not trust the server's certificate` | It is from a CA of your own, signed by itself, or has expired. | `?sslrootcert=/etc/meshi/db-ca.pem` behind the URL, with the CA's certificate in that file, which the user `meshi` may read. Restart meshi after a change of the file. |
+| `the server's certificate has no name in the subjectAltName, and that in the CN does not count` | The certificate was made in an old way. | Make a new one with the `subjectAltName` that the message names. |
+| `the server's certificate is for another name` | The URL has a name or an address that is not in the certificate. | Write the name that is in it into the URL. |
+| `the server has no TLS, and meshi does not go on without` | `ssl` is off on the server. | Turn it on there. |
+| `the server asks for the password in a way that anybody could read on the way or use again` | The certificate is not checked (`sslmode=require` or `disable`), and the server has the password as MD5 or wants it in clear. | Check the certificate, or [renew the password](install.md#the-url-of-the-database). |
+| `the server lets the role in without asking for the password, so nobody knows whether it is the right one` | meshi has a password, no certificate says who the server is, and `pg_hba.conf` has `trust` or `peer` for the role. The address may be somebody else's by now. | Write `scram-sha-256` into the line for the role. Or [give meshi no password](install.md#the-url-of-the-database) when that is meant so. |
+| `there is a flag, or a value of one, that it does not take`, or `there is an argument that it does not take`, and `It is not repeated here, as a password may be in it` | The URL of the database is not right behind `--database=`, or has a space or a quote in it. | Write it into `$MESHI_DATABASE`, or without the password right behind `--database=`. Whatever has started meshi so may have the password in its own log: [give the role another one](install.md#a-new-password-for-the-role). |
+| `the database has secrets under the key ..., and the key file ... does not exist`, or `which is not in the key file` | This machine has no copy of the key file, or that of another database. | Copy `/var/lib/meshi/meshi.key` from a machine whose meshi runs, for the user `meshi`, with the mode `0600`. |
+| `it is not a database for this meshi` | Another program has its tables there, or a second meshi, in another schema. meshi has changed nothing. | Name a database that is empty, or meshi's own. |
+| `the role of meshi needs a database that it owns` | The database belongs to somebody else, or its tables do, as after a restore without `--no-owner` or as another role. | `ALTER DATABASE meshi OWNER TO meshi;`, or restore as [the steps](install.md#back-up-and-restore-with-postgresql) say. |
+| `the tables of the database have no keys yet: a backup is being put back, or that was broken off` | `pg_restore` works on this database, or was stopped, and ran without `--single-transaction`. | Let it end. Otherwise begin the restore again, into a new database. |
+| `its server is PostgreSQL ..., and meshi needs 15 or newer`, `its encoding is ..., and meshi needs UTF8` | | Another server, or a database made with `ENCODING 'UTF8' TEMPLATE template0`. |
+| `the server does not say which one it is` | The provider does not let the role call `pg_control_system()` or `pg_walfile_name()`. | Have the administrator allow it. Otherwise meshi [cannot use this server](install.md#with-postgresql). |
+| `a newer meshi (...) has taken it over ...: update this one` | A meshi of a later version on another machine has updated the tables. | Install the same version here, and start it. |
+| `these sessions use its tables, which no update can wait for longer: ...` | The first start after an update has to change the tables, and somebody else is in a transaction on them, such as a long `pg_dump`. | Let it end, or end the session that the message names. The service tries again by itself. |
+| `the password file ...: ...`, or in an answer of the API `the password for the database cannot be read` | The file is not there, belongs to somebody else, is empty, or has more than one line. | One line with the password, for the user who runs meshi. |
+| `a database on a PostgreSQL server needs --database-key-file` | With PostgreSQL there is no file to put the key beside. | `--database-key-file=/var/lib/meshi/meshi.key`. |
+
+A `WARNING: the database was empty, and the key file was there before` in the log
+means that the URL most likely names the wrong database, when this machine has
+worked with another one before. Stop meshi, and look at the name.
+
+`sudo meshi database check` says the same things from the side: which server
+answers, whether it takes writes, which meshis are connected, and what is wrong.
+
+### meshi ends and starts again by itself
+
+`meshi ends at once, for it has lost the lead; its service starts it again` in
+the log, with exit code 1, is no fault of meshi's. Of several meshis on one
+PostgreSQL database one leads. It ends when it could not reach the database for
+75 seconds, was cut off or stood still, or when the database [has lost
+changes](install.md#when-another-server-takes-over). So no second one works
+beside it. The `error` in the same line says which of these it was. When it comes
+again and again, look at the network to the server and at what the server logs.
+
+Errors about the lock `meshi/meshi.zhurko.de` every few seconds, for up to a minute
+and a half after another server has taken over, end by themselves: nobody leads
+until then.
+
+### A host says that the database lost its last changes
+
+With a PostgreSQL server that a standby has taken over from, or with a backup that
+was put back, meshi cannot know what it had done in the changes that are missing.
+A host then says so in one of these, with the time:
+
+| The host says | What it means | What to do |
+|---|---|---|
+| `interrupted: the database lost its last changes at ... UTC; the ... may have reached the provider before that` | An operation of one step, such as a reboot, was asked for before, and meshi does not send it a second time. | Look at the server. Ask again if there is still a reason to. |
+| `interrupted: the database lost its last changes at ... UTC, and the ... may have gone further before that than its record says` | The same for an operation of several steps, such as an install. Its cleanup finds out what runs on the server. | Wait for its end, and read what it says then. |
+| `... and with them perhaps that meshi had begun to move this server: look which system it runs` | meshi may have begun to move a new server into the rescue system. Every account says so of a server that the first sync after that finds anew: whether it moved new servers by itself may be lost too. | Look at the server, and move it yourself if it is to wait there. |
+| `... and with them perhaps what somebody decided about this server` | The server has left the rescue system, and is not moved back by itself for 24 hours: somebody may have wanted it out. | Look at the server, and ask for the move if it is to wait there. |
+| the account: `... and with them perhaps that it was not to do so any more; it does so again 24 hours after that` | The account moves new servers into the rescue system by itself, and somebody may have turned that off in the lost minutes. | Look at the account's setting. New servers of these 24 hours are left to you, and say `... and with them perhaps that meshi was not to move the account's new servers any more`: move those that are to wait. |
+
+A `409` with `the database lost its last changes, and the ... may have begun before
+that` answers who wants to withdraw such a request, or to put another one in its
+place. meshi finds out how the server is, in some minutes. Then try again.
+[When another server takes over](install.md#when-another-server-takes-over) has the
+rest.
+
 ### The port is taken
 
 `bind: address already in use` in the log means that another program has
@@ -1982,6 +2056,17 @@ Each says why in one line:
 
 `meshi database check` says whether the database is in order.
 
+With a [PostgreSQL server](install.md#commands-with-postgresql) a command opens the
+database by itself, so many of these do not come, and these do:
+
+| The message says | Why | What to do |
+|---|---|---|
+| `the key file ... belongs to ..., who runs meshi: run this command with sudo` | The commands are for that user, and for root. | `sudo meshi ...`. |
+| `only a meshi that starts makes the tables`, or `only a meshi that starts brings it up to date` | The database is empty or an older one, or the URL has another name than you think. A command changes no tables. | Start the service, or name the right database. |
+| `nothing has changed: a database on a PostgreSQL server is copied and put back with PostgreSQL's own programs, as above` | `database backup` and `database restore` only print what to type. | Do [what the lines say](install.md#back-up-and-restore-with-postgresql). |
+| `this meshi cannot ... yet; a later version can` | `database rotate-key` and `database forget-key` are for a database in a file so far. | Keep the key file and its copy. |
+| `the database has secrets under the key ..., and the key file ... does not exist: copy the key file ...`, or `a database on a PostgreSQL server needs --database-key-file` | The command has other settings than the service, or this machine has no copy. | `sudo meshi ...` takes those of `/etc/meshi/meshi.env`. Elsewhere, add the flags of the server. |
+
 ### The API answers 503 unavailable
 
 The UI and the API say `meshi's database does not answer, or cannot store
@@ -2004,6 +2089,16 @@ be read`, and `the database can be read again` when it is over. So `ok`
 does not mean that the disk has room. Two [metrics](reference.md#metrics)
 tell you of that:
 `meshi_database_errors_total` and `meshi_database_size_bytes`.
+
+With PostgreSQL the log says what the server lacks. Most often it is one of
+these: `the server of the database cannot be reached`; `the disk of the database
+is full`, which is [seldom meshi's doing](install.md#what-to-watch-with-postgresql);
+`the server of the database takes no writes`, as it is a standby; `the write before
+this one does not end`, as a transaction of somebody else holds meshi's tables, or
+the server waits for a standby that is gone. Unless the database is away for longer
+than `sessions.idleTimeout`, 15 minutes, nobody is signed out. [What people see
+meanwhile](install.md#when-another-server-takes-over) depends on the meshi they are
+on.
 
 ## Asking for help
 

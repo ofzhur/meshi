@@ -296,7 +296,7 @@ func TestPostgresCommitElsewhere(t *testing.T) {
 	if after := newestRevision(t, other); after != before+1 {
 		t.Errorf("the revision %d became %d", before, after)
 	}
-	if n := query(t, testpostgres.Database(*direct.Postgres), `SELECT count(*)::text FROM objects`); n != "0" {
+	if n := query(t, databaseOf(direct.Postgres), `SELECT count(*)::text FROM objects`); n != "0" {
 		t.Errorf("the write was made again on the other server: %s hosts", n)
 	}
 }

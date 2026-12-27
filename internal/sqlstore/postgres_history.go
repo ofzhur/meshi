@@ -7,6 +7,7 @@ package sqlstore
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"k8s.io/apimachinery/pkg/util/uuid"
 )
 
 // A server can go back to an older state without a word to its clients. A
@@ -60,29 +62,31 @@ const (
 		`(SELECT oid FROM pg_database WHERE datname = current_database()))`
 )
 
-// readMeta and lockMeta are how all transactions and looks begin. last is the
-// history that this process was in last (sight).
+// readMeta and lockMeta are how all transactions and looks begin. before is what
+// this process has seen until then.
 //
 // readMeta waits for an update of the tables before it takes the moment whose
 // state it sees. The statement alone would do that the other way round, and a
 // table that the update has written anew has no rows for such a moment.
-func readMeta(last string) string {
-	return `LOCK TABLE meta IN ACCESS SHARE MODE; ` + metaOf(`SELECT *, tableoid::bigint AS the_table FROM meta WHERE id = 1`, last)
+func readMeta(before sight) string {
+	return `LOCK TABLE meta IN ACCESS SHARE MODE; ` + metaOf(`SELECT *, tableoid::bigint AS the_table FROM meta WHERE id = 1`, before)
 }
 
 // lockMeta takes the lock of the writes.
-func lockMeta(last string) string {
-	return metaOf(`SELECT *, tableoid::bigint AS the_table FROM meta WHERE id = 1 FOR UPDATE`, last)
+func lockMeta(before sight) string {
+	return metaOf(`SELECT *, tableoid::bigint AS the_table FROM meta WHERE id = 1 FOR UPDATE`, before)
 }
 
 // metaOf is the SQL for a postgresMeta, whose row the SQL row reads. What is not
 // in the row is read after it, and so with the lock. The table is a part of the
 // origin, for it is another one after a dump was put back into the same
 // database.
-func metaOf(row, last string) string {
+func metaOf(row string, before sight) string {
+	last, begun := before.last, before.untold.history
 	return `SELECT rev, history, history_began, history_at, coalesce(lost_at, 0), schema_version, object_version, written_by, seal_key, next_key, server_start, origin, ` +
 		serverStart + `, ` + serverOrigin + ` || ' ' || the_table, (extract(epoch FROM clock_timestamp()) * 1000000)::bigint, ` +
-		`CASE WHEN history::text = '` + last + `' THEN rev ELSE coalesce((ended ->> '` + last + `')::bigint, 0) END FROM (` + row + `) m`
+		`CASE WHEN history::text = '` + last + `' THEN rev ELSE coalesce((ended ->> '` + last + `')::bigint, 0) END, ` +
+		`CASE WHEN history::text = '` + begun + `' OR ended ->> '` + begun + `' IS NOT NULL THEN 1 ELSE 0 END FROM (` + row + `) m`
 }
 
 // postgresMeta is the row of meta, and what the server says about itself.
@@ -104,6 +108,9 @@ type postgresMeta struct {
 	// holds is the revision up to which the database has the history that this
 	// process was in last, or 0 when it has never had it.
 	holds int64
+	// begun is 1 when it has the history that this process began after a loss, and
+	// did not hear the end of (sight.untold).
+	begun int
 	// why says why the database needs a new history, or "" when it needs none,
 	// and lost that writes may be missing then (turned).
 	why  string
@@ -113,7 +120,7 @@ type postgresMeta struct {
 // scanMeta reads the answer to readMeta or lockMeta.
 func scanMeta(results []*pgconn.Result) (m postgresMeta, err error) {
 	var begun, lost, clock int64
-	err = scanRow(results, &m.rev, &m.history, &m.began, &begun, &lost, &m.tables, &m.objects, &m.writtenBy, &m.sealKey, &m.nextKey, &m.start, &m.origin, &m.isStart, &m.isOrigin, &clock, &m.holds)
+	err = scanRow(results, &m.rev, &m.history, &m.began, &begun, &lost, &m.tables, &m.objects, &m.writtenBy, &m.sealKey, &m.nextKey, &m.start, &m.origin, &m.isStart, &m.isOrigin, &clock, &m.holds, &m.begun)
 	m.seals, m.begunAt = m.sealKey, time.UnixMicro(begun)
 	if lost != 0 {
 		m.lostAt = time.UnixMicro(lost)
@@ -145,6 +152,9 @@ func (d *postgresDialect) meets(before sight, results []*pgconn.Result, ask func
 	if d.seen.add(m.history, m.rev) {
 		d.historyChanges.Inc()
 		d.log.Info("the database has a new history; the watches begin again")
+	}
+	if m.begun == 1 {
+		d.tell(before.untold)
 	}
 	if m.why, m.lost = m.turned(before); m.why == "" {
 		d.seen.goOn(before, m)
@@ -215,26 +225,63 @@ func (m postgresMeta) jump() int64 {
 // transaction. before is what this process had seen before it asked for the
 // row of meta.
 //
-// Writes were lost before now, but the clock of a server that has taken over may
-// be behind. So lost_at is later than every write that is there from before, and
-// than what the database and this process knew of it.
+// Whoever has begun the history after a loss tells it (Options.Lost), once, and
+// nobody else does. A COMMIT without an answer is no end of that: the next look or
+// write sees whether it is stored (meets).
 func (tx *postgresWrite) beginHistory(ctx context.Context, before sight) error {
 	m := tx.meta
-	rev := strconv.FormatInt(m.jump(), 10)
-	lostAt := ``
+	history, rev := string(uuid.NewUUID()), strconv.FormatInt(m.jump(), 10)
+	found, lostAt := loss{}, ``
 	if m.lost {
-		least := max(m.clock.UnixMicro(), before.lostAt.UnixMicro()+1)
-		lostAt = `, lost_at = greatest(` + strconv.FormatInt(least, 10) + `, lost_at + 1, (SELECT max(written) + 1 FROM commits) * 1000000)`
+		at, err := tx.lossAt(ctx, before)
+		if err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("beginning a new history of the database: %w", err)
+		}
+		found, lostAt = loss{history: history, at: time.UnixMicro(at), why: m.why}, `, lost_at = `+strconv.FormatInt(at, 10)
+		tx.d.seen.finds(found)
 	}
 	tx.over = true
-	if err := tx.finish(ctx, `UPDATE meta SET history = gen_random_uuid(), history_began = `+rev+`, rev = `+rev+`, history_at = `+strconv.FormatInt(m.clock.UnixMicro(), 10)+
+	if err := tx.finish(ctx, `UPDATE meta SET history = '`+history+`', history_began = `+rev+`, rev = `+rev+`, history_at = `+strconv.FormatInt(m.clock.UnixMicro(), 10)+
 		`, ended = ended || jsonb_build_object(history::text, rev), server_start = `+m.isStart+`, origin = '`+m.isOrigin+`'`+lostAt+
 		` WHERE id = 1; `+announceAll(rev)+`COMMIT`); err != nil {
+		if unknown := (*noAnswerError)(nil); !errors.As(err, &unknown) {
+			tx.d.seen.tells(found) // for there is no such history
+		}
 		return fmt.Errorf("beginning a new history of the database: %w", err)
 	}
+	tx.d.tell(found) // first: a leader's process ends as soon as it sees the loss
 	tx.d.log.Info("began a new history of the database", "why", m.why, "writesMayBeLost", m.lost)
 	tx.d.changes.wakeAll()
 	return nil
+}
+
+// loss is one of writes that were answered: the history that this process has
+// begun after it, its Store.LostAt, and why it is one. The zero value is none.
+type loss struct {
+	history string
+	at      time.Time
+	why     string
+}
+
+// lossAt is the lost_at of a loss that is found now. Writes were lost before now,
+// but the clock of a server that has taken over may be behind. So it is later than
+// every write that is there from before, and than what the database and this
+// process knew of it.
+func (tx *postgresWrite) lossAt(ctx context.Context, before sight) (at int64, err error) {
+	least := max(tx.meta.clock.UnixMicro(), before.lostAt.UnixMicro()+1)
+	results, err := tx.send(ctx, `SELECT greatest(`+strconv.FormatInt(least, 10)+`, lost_at + 1, (SELECT max(written) + 1 FROM commits) * 1000000) FROM meta WHERE id = 1`)
+	if err != nil {
+		return 0, err
+	}
+	return at, scanRow(results, &at)
+}
+
+// tell hands on a loss whose history the database has stored, once.
+func (d *postgresDialect) tell(l loss) {
+	if d.seen.tells(l) && d.lost != nil {
+		d.lost(l.at, l.why)
+	}
 }
 
 // sight is what a process has seen of the database until one moment.
@@ -247,6 +294,9 @@ type sight struct {
 	// missing, and lostAt what the database said there of lost writes.
 	last   string
 	lostAt time.Time
+	// untold is a loss that it is about to tell: it does not know yet that the
+	// database has stored the history that it began after it.
+	untold loss
 }
 
 // histories is the sight that this process has now.
@@ -277,6 +327,24 @@ func (h *histories) goOn(before sight, m postgresMeta) {
 	if h.last == before.last {
 		h.last, h.lostAt = m.history, m.lostAt
 	}
+}
+
+// finds notes a loss that is to be told.
+func (h *histories) finds(l loss) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.untold = l
+}
+
+// tells notes that a loss is told now, and says whether it was not before.
+func (h *histories) tells(l loss) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if l.history == "" || h.untold.history != l.history {
+		return false
+	}
+	h.untold = loss{}
+	return true
 }
 
 // now is what was seen until now. Take it before asking the database: of two

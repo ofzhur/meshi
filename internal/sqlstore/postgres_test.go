@@ -5,6 +5,7 @@
 package sqlstore
 
 import (
+	"crypto/tls"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
@@ -32,7 +33,7 @@ import (
 // one.
 func elsewhere(t *testing.T, opts Options) *sql.DB {
 	t.Helper()
-	db, err := testpostgres.Open(testpostgres.Database(*opts.Postgres))
+	db, err := testpostgres.Open(databaseOf(opts.Postgres))
 	must(t, err)
 	t.Cleanup(func() { must(t, db.Close()) })
 	return db
@@ -73,13 +74,27 @@ func misledPostgres(t *testing.T) {
 	}
 }
 
+// tlsOf says how c is checked: the certificate and its name, only the
+// certificate, or nothing.
+func tlsOf(c *tls.Config) string {
+	switch {
+	case c == nil:
+		return "none"
+	case !c.InsecureSkipVerify:
+		return "checked for " + c.ServerName
+	case c.VerifyPeerCertificate != nil || c.VerifyConnection != nil:
+		return "checked for any name"
+	}
+	return "unchecked"
+}
+
 // configFields are what the driver is told, by the names of its fields,
 // without functions.
 func configFields(c *pgx.ConnConfig) map[string]string {
-	out := map[string]string{"passes on fatal errors": fmt.Sprint(c.OnPgError(nil, &pgconn.PgError{SeverityUnlocalized: "FATAL"}))}
+	out := map[string]string{"TLSConfig": tlsOf(c.TLSConfig), "passes on fatal errors": fmt.Sprint(c.OnPgError(nil, &pgconn.PgError{SeverityUnlocalized: "FATAL"}))}
 	for _, v := range []reflect.Value{reflect.ValueOf(c.Config), reflect.ValueOf(*c)} {
 		for i := range v.NumField() {
-			if f := v.Type().Field(i); f.IsExported() && f.Type.Kind() != reflect.Func && !f.Anonymous {
+			if f := v.Type().Field(i); f.IsExported() && f.Type.Kind() != reflect.Func && !f.Anonymous && f.Name != "TLSConfig" {
 				out[f.Name] = fmt.Sprintf("%v", v.Field(i))
 			}
 		}
@@ -108,9 +123,9 @@ func TestPostgresEnvironment(t *testing.T) {
 		t.Errorf("the driver is told\n%v\nand without the variables\n%v", got, want)
 	}
 	for field, value := range map[string]string{
-		"Host": "db.example.com", "Port": "5433", "User": "meshi", "Password": "", "Database": "fleet", "TLSConfig": "<nil>", "Fallbacks": "[]",
+		"Host": "db.example.com", "Port": "5433", "User": "meshi", "Password": "", "Database": "fleet", "TLSConfig": "checked for db.example.com", "Fallbacks": "[]",
 		"RuntimeParams": "map[client_encoding:UTF8]", "ConnectTimeout": connectTimeout.String(),
-		"RequireAuth": "scram-sha-256,none",
+		"RequireAuth": "scram-sha-256,none,password,md5",
 	} {
 		if got, ok := want[field]; !ok || got != value {
 			t.Errorf("%s is %q, want %q", field, got, value)
@@ -200,8 +215,8 @@ func TestPostgresPassword(t *testing.T) {
 // neither the password nor something to guess it from, whatever he asks for.
 func TestPostgresPasswordAsked(t *testing.T) {
 	for what, asks := range map[string]string{
-		"clear text": "R\x00\x00\x00\x08\x00\x00\x00\x03",
-		"MD5":        "R\x00\x00\x00\x0c\x00\x00\x00\x05salt",
+		"clear text": asksClearText,
+		"MD5":        asksMD5,
 	} {
 		t.Run(what, func(t *testing.T) {
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -241,7 +256,7 @@ func TestPostgresNoSecret(t *testing.T) {
 	c := newClient(t, s)
 	tables := func() string {
 		t.Helper()
-		text, err := testpostgres.Dump(testpostgres.Database(*opts.Postgres))
+		text, err := testpostgres.Dump(databaseOf(opts.Postgres))
 		must(t, err)
 		checkNotPlanted(t, "the tables", text)
 		return text
@@ -354,7 +369,7 @@ func settings(t *testing.T, db querier) map[string]string {
 // nothing of that stays on the connection, which another one may get.
 func TestPostgresSettings(t *testing.T) {
 	opts := postgresOptions(t)
-	must(t, testpostgres.Run(testpostgres.Database(*opts.Postgres), `ALTER ROLE `+opts.Postgres.User+` SET synchronous_commit = off`))
+	must(t, testpostgres.Run(databaseOf(opts.Postgres), `ALTER ROLE `+opts.Postgres.User+` SET synchronous_commit = off`))
 	server, err := testpostgres.Server()
 	must(t, err)
 	must(t, testpostgres.Run(server, `ALTER DATABASE `+opts.Postgres.Database+` RESET synchronous_commit`))

@@ -16,9 +16,19 @@ esac
 if [ ! -e /var/lib/meshi ] && [ ! -L /var/lib/meshi ]; then
 	install -d -o meshi -g meshi -m 0700 /var/lib/meshi
 fi
+# on_server: the settings name a database on a PostgreSQL server.
+on_server() { grep -Eqs '^[[:space:]]*MESHI_(DATABASE|ARGS)=.*postgres(ql)?://' /etc/meshi/meshi.env; }
 if [ -d /run/systemd/system ]; then
 	systemctl daemon-reload || true
-	if ! systemctl try-restart meshi.service; then
+	job=try-restart
+	if on_server; then
+		# An older meshi ends, tries again and gives up when a newer one, on
+		# another machine, has brought their database up to date. It was meant to
+		# run, and its last tries do not count for this one.
+		if systemctl is-failed -q meshi.service; then job=start; fi
+		systemctl reset-failed meshi.service || true
+	fi
+	if ! systemctl "$job" meshi.service; then
 		echo "meshi did not start again: sudo journalctl -u meshi says why." >&2
 		exit 0
 	fi
@@ -26,7 +36,7 @@ if [ -d /run/systemd/system ]; then
 		exit 0
 	fi
 fi
-if [ -e /var/lib/meshi/meshi.db ]; then
+if [ -e /var/lib/meshi/meshi.db ] || on_server; then
 	cat <<'TEXT'
 
 meshi is installed, and does not run. Its database is there already, so people

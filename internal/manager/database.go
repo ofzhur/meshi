@@ -69,11 +69,14 @@ func (o Options) databaseFile() (string, error) {
 	file, ok := strings.CutPrefix(o.Database, databasePrefix)
 	switch {
 	case !ok:
-		return "", fmt.Errorf("%s must be %s<file>, such as %s/var/lib/meshi/meshi.db; meshi knows no other database", o.databaseName(), databasePrefix, databasePrefix)
+		return "", fmt.Errorf("%s must be %s<file>, such as %s/var/lib/meshi/meshi.db, or the URL of a database on a PostgreSQL server, such as %s; meshi knows no other database",
+			o.databaseName(), databasePrefix, databasePrefix, examplePostgres)
 	case file == "":
 		return "", fmt.Errorf("%s names no file: write it right after the colon, as in %s/var/lib/meshi/meshi.db", o.databaseName(), databasePrefix)
 	case strings.HasPrefix(file, "//"):
 		return "", fmt.Errorf("%s is no URL: write the file right after the colon, as in %s/var/lib/meshi/meshi.db", o.databaseName(), databasePrefix)
+	case strings.Contains(file, "://"):
+		return "", fmt.Errorf("%s has a URL behind %s, which is for a file: for a database on a PostgreSQL server leave that word out, as in %s", o.databaseName(), databasePrefix, examplePostgres)
 	}
 	return file, nil
 }
@@ -91,15 +94,28 @@ func (o Options) databaseKeyFile(file string) string {
 // the flag was not given, and with a database it gives the addresses and
 // --tokens-dir other defaults, asks getenv whether this is a container, and
 // refuses --kubeconfig, which is no flag of BindFlags. Without a database it
-// changes nothing. A --database, --database-key-file or --sign-in that is
-// given and empty is refused, as from a script whose variable is not set: who
-// writes the flag wants neither a cluster, nor the key beside the database,
-// nor another way to sign in than the one they wrote down.
+// changes nothing. A --database, --database-key-file,
+// --database-password-file or --sign-in that is given and empty is refused, as
+// from a script whose variable is not set: who writes the flag wants neither a
+// cluster, nor the key beside the database, nor a server that asks for no
+// password, nor another way to sign in than the one they wrote down. The URL of
+// a database in any other flag is refused before something repeats it.
 func (o *Options) CompleteFlags(fs *flag.FlagSet, getenv func(string) string) error {
-	given := map[string]bool{}
-	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	given, elsewhere := map[string]bool{}, ""
+	fs.Visit(func(f *flag.Flag) {
+		given[f.Name] = true
+		if f.Name != "database" && strings.Contains(strings.ToLower(f.Value.String()), "postgre") && strings.Contains(f.Value.String(), "://") {
+			elsewhere = f.Name
+		}
+	})
+	if elsewhere != "" {
+		return fmt.Errorf("--%s has the URL of a database, which is not repeated here, as a password may be in it: write it into $%s, or without the password behind --database=", elsewhere, DatabaseVariable)
+	}
 	if given["database-key-file"] && o.DatabaseKeyFile == "" {
 		return errors.New("--database-key-file is empty: name a file, or leave the flag out to have the key beside the database")
+	}
+	if given["database-password-file"] && o.DatabasePasswordFile == "" {
+		return errors.New("--database-password-file is empty: name a file, or leave the flag out when the server asks for no password")
 	}
 	if given["sign-in"] && o.SignIn == "" {
 		return errors.New("--sign-in is empty: use " + signInValues + ", or leave the flag out")
@@ -112,12 +128,18 @@ func (o *Options) CompleteFlags(fs *flag.FlagSet, getenv func(string) string) er
 		o.databaseFrom = "$" + DatabaseVariable
 	}
 	if o.Database == "" {
-		return fmt.Errorf("--database is empty: write %s<file>, or leave the flag out to keep everything in Kubernetes", databasePrefix)
+		return fmt.Errorf("--database is empty: write %s<file> or %s, or leave the flag out to keep everything in Kubernetes", databasePrefix, formPostgres)
 	}
 	if given["kubeconfig"] {
 		return fmt.Errorf("--kubeconfig does not go with %s: meshi keeps everything in the database, and reaches no cluster. Leave one of them out", o.databaseName())
 	}
-	file, err := o.databaseFile()
+	var file string
+	var err error
+	if o.onPostgres() {
+		_, err = o.postgres()
+	} else {
+		file, err = o.databaseFile()
+	}
 	if err != nil {
 		return err
 	}
@@ -131,7 +153,12 @@ func (o *Options) CompleteFlags(fs *flag.FlagSet, getenv func(string) string) er
 	o.container = getenv(ContainerVariable) != ""
 	if !given["tokens-dir"] {
 		o.defaultTokens = true
-		o.TokensDir = filepath.Join(filepath.Dir(absolute(file)), tokensName)
+		if o.onPostgres() {
+			// In the database: every meshi on it needs the same ones.
+			o.TokensDir, o.tokenSecret = "", true
+		} else {
+			o.TokensDir = filepath.Join(filepath.Dir(absolute(file)), tokensName)
+		}
 		o.makeTokens = o.AuthMode != apiserver.AuthModeNone && o.AuthConfig == ""
 	}
 	return nil
@@ -140,21 +167,24 @@ func (o *Options) CompleteFlags(fs *flag.FlagSet, getenv func(string) string) er
 // validateDatabase checks the options of a database, and refuses those
 // that mean nothing with one.
 func (o Options) validateDatabase() []error {
-	if o.shared() {
-		if o.LeaderElect || o.LeaderElectionNamespace != "" {
-			return []error{errors.New("--leader-elect and --leader-election-namespace do not go with this database: every meshi on it takes part in an election in any case, and the Lease is in the database. Leave them out")}
-		}
-		return nil
-	}
-	if o.Database == "" {
-		if o.DatabaseKeyFile != "" {
-			return []error{errors.New("--database-key-file needs --database: without it there is nothing to encrypt")}
-		}
-		return nil
+	if o.onPostgres() || o.shared() {
+		return o.validatePostgres()
 	}
 	var errs []error
+	if o.Database == "" {
+		if o.DatabaseKeyFile != "" {
+			errs = append(errs, errors.New("--database-key-file needs --database: without it there is nothing to encrypt"))
+		}
+		if o.DatabasePasswordFile != "" {
+			errs = append(errs, errors.New("--database-password-file needs --database with the URL of a database on a PostgreSQL server, such as "+examplePostgres))
+		}
+		return errs
+	}
 	if _, err := o.databaseFile(); err != nil {
 		errs = append(errs, err)
+	}
+	if o.DatabasePasswordFile != "" {
+		errs = append(errs, fmt.Errorf("--database-password-file does not go with %s: the database is a file, which has no password. Leave it out", o.databaseName()))
 	}
 	if o.LeaderElect {
 		errs = append(errs, fmt.Errorf("--leader-elect does not go with %s: only one meshi at a time has a database open, so there is nobody to elect. Leave it out", o.databaseName()))
@@ -169,9 +199,12 @@ func (o Options) validateDatabase() []error {
 type Database struct {
 	store *sqlstore.Store
 	log   logr.Logger
-	// path is the file with symbolic links resolved, and keyFile the one
-	// with its keys.
-	path, keyFile string
+	// path is the file with symbolic links resolved, beside which the socket
+	// for the commands is. It is empty for a database on a server: a command
+	// opens that itself.
+	path string
+	// keyFile is the file with the keys.
+	keyFile string
 	// signIn is how people sign in (settleSignIn).
 	signIn signIn
 	// tokenFiles are the token files as they were when checkTokenFile last
@@ -179,9 +212,10 @@ type Database struct {
 	tokenFiles map[string]fs.FileInfo
 }
 
-// OpenDatabase opens the database of opts and makes what is missing: the
-// database, its key file, and with CompleteFlags' default of --tokens-dir
-// the token files, where they are the way to sign in (settleSignIn). It makes
+// OpenDatabase opens the database of opts and makes what is missing: the file,
+// or the tables in an empty database on a server, the key file, and with
+// CompleteFlags' default of --tokens-dir the shared tokens, where they are the
+// way to sign in (settleSignIn). It makes
 // none of them when meshi cannot listen at its address: that decides how
 // people sign in, and a wrong one would decide for good. Its errors are for
 // the person who starts meshi.
@@ -189,6 +223,9 @@ func OpenDatabase(ctx context.Context, opts Options) (*Database, error) {
 	opts, err := opts.Complete()
 	if err != nil {
 		return nil, err
+	}
+	if opts.onPostgres() {
+		return openPostgres(ctx, opts)
 	}
 	file, err := opts.databaseFile()
 	if err != nil {
@@ -211,32 +248,41 @@ func OpenDatabase(ctx context.Context, opts Options) (*Database, error) {
 	if db.path, err = sqlstore.Path(file); err != nil {
 		return nil, errors.Join(err, store.Close())
 	}
-	if err := metrics.Registry.Register(store.Metrics()); err != nil {
-		return nil, errors.Join(fmt.Errorf("the metrics of the database: %w", err), store.Close())
+	if err := db.begin(ctx, opts, append(directories(file), directories(keyFile)...)); err != nil {
+		return nil, err
 	}
-	if err := db.settleSignIn(ctx, opts); err != nil {
-		return nil, errors.Join(err, db.Close())
+	return db, nil
+}
+
+// begin does what every start does with its open database. dirs are the
+// directories of meshi's own files. After an error the database is closed.
+func (d *Database) begin(ctx context.Context, opts Options, dirs []string) error {
+	if err := metrics.Registry.Register(d.store.Metrics()); err != nil {
+		return errors.Join(fmt.Errorf("the metrics of the database: %w", err), d.store.Close())
+	}
+	if err := d.settleSignIn(ctx, opts); err != nil {
+		return errors.Join(err, d.Close())
 	}
 	// With the lock of the database, so that two starts at once do not both
-	// make them. Where people have accounts of their own, nobody has asked for
-	// a token that opens everything, and it might stay unknown.
-	if opts.makeTokens && db.signIn.word == SignInToken {
-		if err := db.makeTokens(ctx, opts); err != nil {
+	// make them; on a server the Secret can be made once. Where people have
+	// accounts of their own, nobody has asked for a token that opens
+	// everything, and it might stay unknown.
+	if opts.makeTokens && d.signIn.word == SignInToken {
+		if err := d.makeTokens(ctx, opts); err != nil {
 			if errors.Is(err, fs.ErrPermission) {
 				err = fmt.Errorf("%w: the user who runs meshi needs the right to make files there; or name a directory with tokens of your own with --tokens-dir", err)
 			}
-			return nil, errors.Join(fmt.Errorf("making the tokens: %w", err), db.Close())
+			return errors.Join(fmt.Errorf("making the tokens: %w", err), d.Close())
 		}
 	}
-	dirs := append(directories(file), directories(keyFile)...)
 	if opts.AuthMode == apiserver.AuthModeToken && opts.TokensDir != "" {
 		for _, role := range token.Roles {
-			db.checkTokenFile(opts.TokensDir, role)
+			d.checkTokenFile(opts.TokensDir, role)
 		}
 		dirs = append(dirs, absolute(opts.TokensDir))
 	}
-	checkDirectories(dirs, log)
-	return db, nil
+	checkDirectories(dirs, d.log)
+	return nil
 }
 
 // lockWait is how long a start waits for another process that has the
@@ -334,20 +380,23 @@ func absolute(file string) string {
 }
 
 // addDatabase adds to mgr what meshi has with a database only: the
-// readiness check, the socket for its commands, and the message that says
-// that meshi is ready.
+// readiness check, the socket for its commands where the database is a file,
+// and the message that says that meshi is ready.
 func addDatabase(mgr ctrl.Manager, opts Options, ready *readiness, srv *apiserver.Server, stack *authStack, rec audit.Recorder, log logr.Logger) error {
 	if err := ready.add("database", opts.database.ready); err != nil {
 		return err
 	}
-	commands, err := opts.database.commands(mgr, opts, stack, rec, log.WithName("commands"))
-	if err != nil {
-		return fmt.Errorf("setting up the commands: %w", err)
+	checks := []healthz.Checker{apiListening(srv)}
+	if opts.database.path != "" {
+		commands, err := opts.database.commands(mgr, opts, stack, rec, log.WithName("commands"))
+		if err != nil {
+			return fmt.Errorf("setting up the commands: %w", err)
+		}
+		if err := mgr.Add(commands); err != nil {
+			return fmt.Errorf("adding the commands to the manager: %w", err)
+		}
+		checks = append(checks, commands.Settled)
 	}
-	if err := mgr.Add(commands); err != nil {
-		return fmt.Errorf("adding the commands to the manager: %w", err)
-	}
-	checks := []healthz.Checker{apiListening(srv), commands.Settled}
 	if stack != nil {
 		checks = append(checks, stack.started) // the text names the command that shows the one-time password
 	}
@@ -427,7 +476,7 @@ func (w *welcome) text(ctx context.Context) string {
 	}
 	admin, where := adminToken(w.opts.TokensDir)
 	if w.opts.tokenSecret {
-		admin, where = adminSecret(ctx, w.opts.tokenSource(w.reader))
+		admin, where = adminSecret(ctx, w.opts.tokenSource(w.reader), w.command("token show admin"))
 	}
 	if w.opts.builtIn != nil {
 		text := w.accounts(ctx, w.opts.builtIn.File.PublicURL, sessions)
@@ -469,6 +518,9 @@ func (w *welcome) accounts(ctx context.Context, url string, sessions bool) strin
 
 // command is one of meshi's commands for this database, to copy.
 func (w *welcome) command(words string) string {
+	if w.opts.onPostgres() {
+		return "'" + w.opts.commandLine(words) + "'"
+	}
 	return fmt.Sprintf("'meshi %s --database %s%s'", words, databasePrefix, w.opts.database.path)
 }
 
@@ -489,13 +541,14 @@ func adminToken(dir string) (ok bool, where string) {
 	return true, "it is in the file " + file
 }
 
-// adminSecret is adminToken for tokens that are in the database.
-func adminSecret(ctx context.Context, src token.Source) (ok bool, where string) {
+// adminSecret is adminToken for tokens that are in the database, which show
+// shows.
+func adminSecret(ctx context.Context, src token.Source, show string) (ok bool, where string) {
 	switch token.NewStore(token.Options{Source: src}).State(ctx, authz.RoleAdmin) {
 	case token.StateVerifier:
 		return true, "only its hash is in the database"
 	case token.StateOK, token.StateUnread: // the command says if there is none
-		return true, "'" + showToken(authz.RoleAdmin) + "' shows it"
+		return true, show + " shows it"
 	}
 	return false, ""
 }

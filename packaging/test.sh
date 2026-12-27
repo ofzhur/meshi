@@ -14,11 +14,14 @@
 #                              with data in the database, removal and purge
 #   packaging/test/service.sh  in containers that run systemd: the service's
 #                              life, from its first start to its removal
+#   packaging/test/postgres.sh on four machines with systemd: two meshis on one
+#                              PostgreSQL server, as docs/install.md has it line
+#                              by line, with a balancer, a restore and an update
 #
-#   PACKAGE_TEST_IMAGES="debian:13" SERVICE_TEST_IMAGES="" packaging/test.sh
+#   PACKAGE_TEST_IMAGES="debian:13" SERVICE_TEST_IMAGES="" POSTGRES_TEST_IMAGES="" packaging/test.sh
 #
 # The packages are for the architecture that Docker runs. The containers
-# have no network, so nothing in them reaches an ISP. The image that each
+# have no network, or one that leads nowhere, so nothing in them reaches an ISP. The image that each
 # one needs is built first, and removed at the end with the container.
 
 set -euo pipefail
@@ -26,6 +29,7 @@ cd "$(dirname "$0")/.."
 
 read -ra files_images <<<"${PACKAGE_TEST_IMAGES-debian:13}"
 read -ra service_images <<<"${SERVICE_TEST_IMAGES-debian:13}"
+read -ra postgres_images <<<"${POSTGRES_TEST_IMAGES-debian:13}"
 : "${NFPM_VERSION:?the version of nfpm, as make package-test has it}"
 
 case $(docker version --format '{{.Server.Arch}}') in
@@ -104,5 +108,12 @@ for from in ${service_images[@]+"${service_images[@]}"}; do
 	docker run -d --name "$name" --hostname localhost --network none --privileged --cgroupns=private \
 		--tmpfs /run --tmpfs /run/lock -e container=docker "${mounts[@]}" "$name" /sbin/init >/dev/null
 	docker exec "$name" sh /test/service.sh
+done
+for from in ${postgres_images[@]+"${postgres_images[@]}"}; do
+	echo "==> two of $from with a PostgreSQL server"
+	name=$prefix-postgres-${from//[^a-z0-9]/-}
+	# shellcheck disable=SC2046 # words
+	image "$name" "$from" $(tools "$from") systemd systemd-sysv postgresql haproxy openssl ca-certificates iproute2
+	packaging/test/postgres.sh "$name" "$name" "$work"
 done
 echo "==> the packages passed"

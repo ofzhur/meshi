@@ -298,8 +298,18 @@ func notedSignIn(ctx context.Context, c client.Reader, ns string) (string, error
 	return n.Annotations[signInAnnotation], nil
 }
 
-// noteSignIn writes the note, over the one that is there.
+// noteSignIn writes the note, over the one that is there. Another meshi on the
+// database may do the same at once.
 func noteSignIn(ctx context.Context, c client.Client, ns, word string) error {
+	for attempt := 1; ; attempt++ {
+		err := writeSignIn(ctx, c, ns, word)
+		if attempt == 5 || !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err) {
+			return err
+		}
+	}
+}
+
+func writeSignIn(ctx context.Context, c client.Client, ns, word string) error {
 	var n coordinationv1.Lease
 	err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: signInNote}, &n)
 	if apierrors.IsNotFound(err) {
@@ -330,19 +340,24 @@ func (d *Database) settleSignIn(ctx context.Context, opts Options) error {
 	if d.signIn.word == SignInToken && opts.noTokens() {
 		return errors.New("--tokens-dir is empty, and the shared tokens are the way to sign in to this database, so nobody could: leave --tokens-dir out, or add --sign-in=two-factor for accounts with a password and a second factor")
 	}
+	https := "put HTTPS in front of meshi, and say in an auth.yaml how people sign in (--auth-config; docs/install.md, \"Sign-in for people\")"
+	others := ""
+	if opts.onPostgres() {
+		https += ". Every meshi on the database needs the same file"
+		others = ". The other meshis on the database do the same once they are started again without a --sign-in of their own"
+	}
 	if opts.people() && (noted == "" || noted == SignInToken) {
 		if err := noteSignIn(ctx, c, opts.SystemNamespace, SignInTwoFactor); err != nil {
 			// As with a full disk. It holds as long as the flag is there.
 			d.log.Error(err, "the database could not note that people sign in with accounts of their own: it holds only while --sign-in is there, and the next start tries again")
 		} else {
-			d.log.Info("people sign in with accounts of their own from now on, also without --sign-in: the database notes it. The shared tokens that are there go on working")
+			d.log.Info("people sign in with accounts of their own from now on, also without --sign-in: the database notes it. The shared tokens that are there go on working" + others)
 		}
 	}
-	const https = "put HTTPS in front of meshi, and say in an auth.yaml how people sign in (--auth-config; docs/install.md, \"Sign-in for people\")"
 	if d.signIn.why != "" {
 		how := https
 		if d.signIn.here {
-			how = "start meshi once with --sign-in=two-factor; the tokens go on working. If you want the tokens, --sign-in=token says so, and ends this warning"
+			how = "start meshi once with --sign-in=two-factor; the tokens go on working" + others + ". If you want the tokens, --sign-in=token says so, and ends this warning"
 		}
 		d.log.Info("WARNING: no second factor: the shared tokens are the way to sign in, because " + d.signIn.why + ". For accounts with a second factor, " + how)
 	}

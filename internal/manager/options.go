@@ -49,7 +49,7 @@ const (
 	DefaultTokensDir              = "/etc/meshi/tokens"
 )
 
-// Options configure Run. The exported fields up to DatabaseKeyFile are
+// Options configure Run. The exported fields up to DatabasePasswordFile are
 // meshi's flags (BindFlags); the rest are for programs that embed the
 // manager.
 type Options struct {
@@ -132,11 +132,15 @@ type Options struct {
 	// DatabaseSystemNamespace.
 	SystemNamespace string
 	// Database is where meshi keeps everything when it is not Kubernetes:
-	// sqlite:<file> (OpenDatabase). Empty: Kubernetes.
+	// sqlite:<file>, or the URL of a database on a PostgreSQL server
+	// (OpenDatabase). Empty: Kubernetes.
 	Database string
 	// DatabaseKeyFile holds the key that the Secrets in Database are
-	// encrypted with; empty: <file>.key.
+	// encrypted with; empty: <file>.key. A database on a server needs it.
 	DatabaseKeyFile string
+	// DatabasePasswordFile holds the password for a database on a server; it
+	// is read for each new connection.
+	DatabasePasswordFile string
 
 	// Logger is the manager's logger; the zero value: controller-runtime's
 	// (ctrl.Log, set with ctrl.SetLogger).
@@ -242,8 +246,9 @@ func (o *Options) BindFlags(fs *flag.FlagSet) {
 	fs.Var((*listFlag)(&o.TrustedProxies), "trusted-proxies", "comma-separated CIDRs of proxies whose X-Forwarded-For names the client's address")
 	fs.StringVar(&o.ProxyUserHeader, "proxy-user-header", o.ProxyUserHeader, "auth mode none: the header in which a trusted proxy names the person, for the audit log (it gives no role)")
 	fs.StringVar(&o.SystemNamespace, "system-namespace", o.SystemNamespace, "meshi's own namespace, with its users, role bindings, sessions and sign-in Secrets (default: the pod's namespace; with --database: "+DatabaseSystemNamespace+")")
-	fs.StringVar(&o.Database, "database", o.Database, "keep everything in a database of meshi's own instead of in Kubernetes: sqlite:<file> (default: $"+DatabaseVariable+", else none: Kubernetes)")
-	fs.StringVar(&o.DatabaseKeyFile, "database-key-file", o.DatabaseKeyFile, "file with the key that the credentials in --database are encrypted with; made at the first start (default: the database's file with .key after it)")
+	fs.StringVar(&o.Database, "database", o.Database, "keep everything in a database of meshi's own instead of in Kubernetes: sqlite:<file>, or "+formPostgres+" for one on a PostgreSQL server, without the password (default: $"+DatabaseVariable+", else none: Kubernetes)")
+	fs.StringVar(&o.DatabaseKeyFile, "database-key-file", o.DatabaseKeyFile, "file with the key that the credentials in --database are encrypted with; made at the first start. Needed with a PostgreSQL server, and every meshi on its database needs a copy (default: the database's file with .key after it)")
+	fs.StringVar(&o.DatabasePasswordFile, "database-password-file", o.DatabasePasswordFile, "file with the password for --database on a PostgreSQL server; read for each new connection")
 }
 
 // listFlag is a flag of comma-separated values: blanks trimmed, empty

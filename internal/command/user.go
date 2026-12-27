@@ -29,8 +29,8 @@ func userList(ctx context.Context, e *Env, _ Call, a *Answer) error {
 	case e.NoAuthConfig && e.SignIn == SignInAccounts:
 		a.note("If meshi is started with --auth-config, name the file here too: the roles that it gives are missing here.")
 	case e.NoAuthConfig:
-		a.note("meshi is stopped, and nobody has named its auth.yaml (--auth-config). Without it, the roles that the file gives are missing here, and users count as inactive after %d days without a sign-in.",
-			int(e.Local.Settings().InactiveAfter.Hours()/24))
+		a.note("%s, and nobody has named its auth.yaml (--auth-config). Without it, the roles that the file gives are missing here, and users count as inactive after %d days without a sign-in.",
+			e.notAsked(), int(e.Local.Settings().InactiveAfter.Hours()/24))
 	}
 	if len(users) == 0 {
 		a.note("There are no users.")
@@ -96,7 +96,7 @@ func userResetPassword(ctx context.Context, e *Env, c Call, a *Answer) error {
 	case e.SignIn == SignInTokens:
 		return errors.New(tokensHere("there is no password to reset"))
 	case e.SignIn == SignInUnknown:
-		return errors.New("the rules for passwords are in auth.yaml, and meshi is stopped: name the file with --auth-config")
+		return fmt.Errorf("the rules for passwords are in auth.yaml, and %s: name the file with --auth-config", e.notAsked())
 	case !e.Local.Settings().Enabled:
 		return errors.New("local users are off in auth.yaml (local.enabled), so there is no password to reset")
 	}
@@ -154,7 +154,7 @@ func validUntil(t time.Time) string {
 
 func userEnable(ctx context.Context, e *Env, c Call, a *Answer) error {
 	if e.SignIn == SignInUnknown {
-		return errors.New("auth.yaml says when a user is inactive (users.inactiveAfter), and meshi is stopped: name the file with --auth-config")
+		return fmt.Errorf("auth.yaml says when a user is inactive (users.inactiveAfter), and %s: name the file with --auth-config", e.notAsked())
 	}
 	name := c.Args[0]
 	was, now, err := e.Local.OperatorEnable(ctx, local.OperatorChange{Name: name, Reason: c.reason(), Actor: c.actor()})

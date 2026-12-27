@@ -14,6 +14,9 @@
 // of the database, opens it and does the same (Site.Run). Each command is
 // one function on an Env, which does not know who calls it.
 //
+// A database on a PostgreSQL server is open in several processes anyway, so
+// there the command's own process always opens it (Postgres).
+//
 // Whoever can run a command can read every secret that meshi has, as
 // whoever can read the database and its key file can. Those are the user
 // who runs meshi, and root.
@@ -34,6 +37,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/keyring"
 	"github.com/ofzhur/meshi/internal/auth/local"
 	"github.com/ofzhur/meshi/internal/auth/session"
+	"github.com/ofzhur/meshi/internal/auth/token"
 	"github.com/ofzhur/meshi/internal/sqlstore"
 )
 
@@ -55,8 +59,13 @@ type Files struct {
 // command needs (need).
 type Env struct {
 	Files
-	// Database is the absolute path of the database.
+	// Database is the absolute path of the database, or the name of one on a
+	// server.
 	Database string
+	// Postgres is there for a database on a server.
+	Postgres *Postgres
+	// Tokens are the shared tokens, when they are in the database.
+	Tokens *token.Secret
 	// Audit gets the changes.
 	Audit audit.Recorder
 	// Now is the clock.
@@ -86,6 +95,14 @@ type Env struct {
 	NoAuthConfig bool
 	// SignIn is how people sign in, for what the commands say.
 	SignIn SignIn
+}
+
+// notAsked says why a command does not know what meshi is started with.
+func (e *Env) notAsked() string {
+	if e.Postgres != nil {
+		return "this command does not ask the meshis that run"
+	}
+	return "meshi is stopped"
 }
 
 // SignIn is how people sign in to a meshi.
@@ -216,6 +233,8 @@ type Command struct {
 	// input says that it reads its standard input, and what from there.
 	input string
 	needs need
+	// later says that it cannot work on a database on a server yet, if so.
+	later string
 	// stopped says of a command with needsStopped why a meshi with these
 	// files may not run meanwhile.
 	stopped func(files Files) string
@@ -380,29 +399,33 @@ var Commands = []*Command{
 	{
 		Name: "database backup", Args: []string{"FILE"}, needs: needsFile, run: databaseBackup,
 		Summary:    "write a copy of the database to a new file, also while meshi runs",
-		Details:    "The key of the secrets in it is not in the copy: keep the key file too, in another place.",
+		Details:    "The key of the secrets in it is not in the copy: keep the key file too, in another place. With a database on a PostgreSQL server, it prints the line for pg_dump instead.",
 		Kubernetes: noDatabase,
 	},
 	{
 		Name: "database restore", Args: []string{"FILE"}, needs: needsStopped, run: databaseRestore, yes: true, makesDatabase: true,
 		stopped:    func(Files) string { return "this puts another database in its place" },
 		Summary:    "put a backup in the place of the database, while meshi is stopped",
-		Details:    "It checks the backup and its key first, and keeps the database until now beside it.",
+		Details:    "It checks the backup and its key first, and keeps the database until now beside it. With a database on a PostgreSQL server, it prints the steps with pg_restore instead.",
 		Kubernetes: noDatabase,
 	},
 	{
 		Name: "database rotate-key", needs: needsObjects, run: databaseRotateKey, yes: true,
 		Summary:    "encrypt the secrets with a new key, and remove the old one",
-		Details:    "Backups from before need the old key: keep a copy of the key file with them first.",
+		Details:    "Backups from before need the old key: keep a copy of the key file with them first. It does not work with a database on a PostgreSQL server yet.",
+		later:      "this meshi cannot change the key of a database on a PostgreSQL server yet; a later version can. Nothing has changed",
 		Kubernetes: noDatabase,
 	},
 	{
 		Name: "database forget-key", needs: needsStopped, run: databaseForgetKey, yes: true, makesKey: true, stopped: usesKey,
+		later: "this meshi cannot give up the lost key of a database on a PostgreSQL server yet; a later version can. Nothing has changed. " +
+			"Look for the key: every machine with a meshi on the database has a copy of the file, and your backups may have one",
 		Summary: "delete what only a lost key can open, and take a new key, while meshi is stopped",
 		Details: "For a key file that is gone, with every copy of it: meshi does not start then. Accounts, hosts, notes, prices, history and users stay. " +
 			"What the key has encrypted goes, and has to be entered anew: ISP credentials, SSH keys and passwords, the passwords and second factors of users, client secrets. " +
 			"The command lists it by name first, and refuses when the key file has the key, or belongs to another database. " +
-			"A copy of the database until now is kept beside it. For a backup without its key, put a copy of the backup in the place of the database yourself.",
+			"A copy of the database until now is kept beside it. For a backup without its key, put a copy of the backup in the place of the database yourself. " +
+			"It does not work with a database on a PostgreSQL server yet.",
 		Kubernetes: noDatabase,
 	},
 	{

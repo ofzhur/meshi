@@ -126,7 +126,7 @@ describe('the sign-in page with sessions', () => {
     state.auth.step = null; // the step cookie expired
     await typeCode(user, TOTP_CODE);
     expect(await screen.findByRole('form', { name: 'Sign in' })).toHaveTextContent(
-      'The sign-in took too long or was started in another tab. Sign in again.',
+      'The sign-in took too long, was started in another tab, or the account was changed meanwhile. Sign in again.',
     );
   });
 

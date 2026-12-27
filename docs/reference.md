@@ -2364,7 +2364,8 @@ it ([a user that cannot be deleted](authentication.md#a-user-that-cannot-be-dele
 The `meshi` binary's command line. The chart sets most of them from its
 values ([the chart](helm.md#the-deployment)); `extraArgs` adds more.
 
-`--database` runs meshi [without Kubernetes](install.md#without-kubernetes).
+`--database` runs meshi [without Kubernetes](install.md#without-kubernetes), with
+a file or [with PostgreSQL](install.md#with-postgresql).
 It changes some defaults, as the table says, and refuses three flags that
 mean nothing there: `--kubeconfig`, `--leader-elect` and
 `--leader-election-namespace`. Every other flag works the same on both.
@@ -2374,12 +2375,13 @@ meshi is the server.
 
 | Flag | Default | What it does |
 |---|---|---|
-| `--database` | `$MESHI_DATABASE`, else none | `sqlite:<file>`: keep everything in this SQLite database, and reach no Kubernetes. The file is made when it does not exist, its directory is not. None: meshi keeps everything in Kubernetes. The flag with an empty value is refused; an empty variable counts as none |
-| `--database-key-file` | the database's name with `.key` after it | the file with the key that encrypts the secrets in the database; made when it does not exist. Keep a copy of it, apart from the backups of the database ([when it is lost](install.md#when-the-key-is-lost)). Refused without `--database`, and with an empty value |
+| `--database` | `$MESHI_DATABASE`, else none | `sqlite:<file>`: keep everything in this SQLite database, and reach no Kubernetes. The file is made when it does not exist, its directory is not. `postgres://<role>@<host>/<database>`: the same in a database on a PostgreSQL server ([the URL](install.md#the-url-of-the-database)), which has to be there; meshi makes the tables in it. With a password in the URL the flag is refused, and the variable is not. None: meshi keeps everything in Kubernetes. The flag with an empty value is refused; an empty variable counts as none |
+| `--database-password-file` | none | the file with the password of the role on a PostgreSQL server: one line. meshi reads it for every new connection. Refused with SQLite, and beside a password in `$MESHI_DATABASE` |
+| `--database-key-file` | the database's name with `.key` after it; none with PostgreSQL, where it has to be given | the file with the key that encrypts the secrets in the database; made when it does not exist, with PostgreSQL only for an empty database. Every meshi on one PostgreSQL database needs a copy of the same file. Keep a copy of it, apart from the backups of the database ([when it is lost](install.md#when-the-key-is-lost)). Refused without `--database`, and with an empty value |
 | `--api-bind-address` | `:8080`; with `--database` `127.0.0.1:8080` | the address of the API and the UI, with its port. With `--database` meshi tries it before it makes or changes the database |
 | `--health-probe-bind-address` | `:8081`; with `--database` `127.0.0.1:8081` | the address of the [health checks](#health-checks) with their details; `0` turns this port off, and `/healthz` and `/readyz` stay on the port of the API |
 | `--metrics-bind-address` | `:8082`; with `--database` `127.0.0.1:8082` | the address of the Prometheus metrics; `0` turns them off |
-| `--leader-elect` | `false` | elect a leader among the replicas; only the leader runs the controllers (the chart turns it on). Refused with `--database`: only one meshi at a time has a database open |
+| `--leader-elect` | `false` | elect a leader among the replicas; only the leader runs the controllers (the chart turns it on). Refused with `--database`: only one meshi at a time has a file open, and on a PostgreSQL server there is always an election |
 | `--leader-election-namespace` | the pod's namespace | the namespace of the leader election Lease. Refused with `--database` |
 | `--watch-namespaces` | all | comma-separated namespaces to watch for accounts, hosts and OS profiles |
 | `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts, hosts and OS profiles: new accounts and profiles that name none go there |
@@ -2391,8 +2393,8 @@ meshi is the server.
 | `--ump-storage` | `https://ump.zhurko.de/dl` | the base URL of ump's storage, where meshi reads the published [OS profiles](profiles.md#the-storage) and the entries profiles name: `http` or `https`, with a host, and without an `@` (a user or a password), `?` or `#`. meshi starts without it; it is read at the first use: a look at the published profiles, or the check of a profile of your own |
 | `--ump-rescue-version` | `2026.12.16` | the version of ump's rescue image an [install](hosts.md#installing-an-operating-system) loads from that storage: letters, digits, dots, hyphens and underscores, at most 64. Its installer must run detached (its manifest lists `install-run`); an image without that is refused before anything is written |
 | `--auth-mode` | `token` | `token`, or `none` (every request is an admin's; only behind an authenticating proxy) |
-| `--sign-in` | what the database has noted: `two-factor` for a new one, `token` for one from before this flag | how people sign in [without Kubernetes](install.md#sign-in-for-people): `two-factor`, with a password and the code of an app; `password`, without a second factor, and a password then has at least 15 characters; `token`, with the shared tokens. `two-factor` holds from then on, `password` while the flag is there, and `token` too where people have accounts already. A new database notes `token` when other machines may reach meshi without HTTPS. Refused without `--database`, with `--auth-config`, with `--auth-mode none` and with an empty value; `two-factor` and `password` also where a browser on the same machine cannot reach meshi at `localhost`, `127.0.0.1` or `[::1]` |
-| `--tokens-dir` | `/etc/meshi/tokens`; with `--database` the directory `tokens` beside the database | the directory of the shared token files `admin` and `viewer` (auth mode `token`); may be empty with `--auth-config`, or on a database whose people have accounts, which a new one begins with then: no shared tokens. With `--database` meshi makes both files at a start that finds none, where the tokens are the way to sign in, and only in the directory beside the database |
+| `--sign-in` | what the database has noted: `two-factor` for a new one, `token` for one from before this flag | how people sign in [without Kubernetes](install.md#sign-in-for-people): `two-factor`, with a password and the code of an app; `password`, without a second factor, and a password then has at least 15 characters; `token`, with the shared tokens. Several meshis on one PostgreSQL database read the same note. `two-factor` holds from then on, `password` while the flag is there, and `token` too where people have accounts already. A new database notes `token` when other machines may reach meshi without HTTPS. Refused without `--database`, with `--auth-config`, with `--auth-mode none` and with an empty value; `two-factor` and `password` also where a browser on the same machine cannot reach meshi at `localhost`, `127.0.0.1` or `[::1]` |
+| `--tokens-dir` | `/etc/meshi/tokens`; with `--database` the directory `tokens` beside the database; with PostgreSQL none, as the tokens are in the database | the directory of the shared token files `admin` and `viewer` (auth mode `token`); may be empty with `--auth-config`, or on a database whose people have accounts, which a new one begins with then: no shared tokens. With `--database` meshi makes both files at a start that finds none, where the tokens are the way to sign in, and only in the directory beside the database. With PostgreSQL it makes them in the database; a directory that is named takes the place of these, and needs the same files on every machine |
 | `--auth-config` | none | the path of [`auth.yaml`](#authyaml); none: shared tokens only, and with `--database` what `--sign-in` says. A directory is refused; a missing file means shared tokens only, as far as there are any, until it appears |
 | `--allowed-hosts` | none | comma-separated host names and addresses the API answers for; others get `421`. None: the check is off (the chart always sets it) |
 | `--trusted-proxies` | none | comma-separated CIDRs or addresses of proxies whose `X-Forwarded-For` names the client's address |
@@ -2419,7 +2421,15 @@ too.
 
 `meshi -h` prints the flags. A flag meshi cannot use stops it at start with
 exit code 2 and a message that names the flag. A database it cannot open
-stops it with exit code 1 and one line that says why and what to do.
+stops it with exit code 1 and one line that says why and what to do. When a
+PostgreSQL server does not answer, or does not let meshi in, a start tries again
+for a minute before that.
+
+One end with the code 1 is as it should be: with PostgreSQL, a leader that could
+not renew its Lease for 75 seconds, or finds that the database has lost changes,
+ends at once, so that no other one leads beside it. Its last lines say `meshi ends
+at once, for it has lost the lead; its service starts it again`. Let whatever runs
+meshi start it again after every end, as the unit of the packages does.
 Accounts sync two at once; there is no flag for it.
 
 `--zap-log-level` 8 and above make client-go log the bodies of its
@@ -2432,7 +2442,8 @@ the level.
 
 `meshi <command> [arguments] [flags]` does one thing on the database of a
 meshi [without Kubernetes](install.md#commands), whether that meshi runs
-or not. Where meshi runs on Kubernetes, a command refuses and prints the
+or not. The table is about a database in a file; [below it](#commands-on-a-postgresql-server)
+is what differs on a PostgreSQL server. Where meshi runs on Kubernetes, a command refuses and prints the
 `kubectl` line that does the same.
 
 | Command | What it does | `--yes` |
@@ -2461,8 +2472,9 @@ terminal it changes nothing, says what it would do, and ends with 1;
 
 | Flag | What it does |
 |---|---|
-| `--database` | the database, as for the server: `sqlite:<file>`, else `$MESHI_DATABASE`, else the `MESHI_DATABASE` in `/etc/meshi/meshi.env`, the settings of the packaged service |
-| `--database-key-file`, `--tokens-dir`, `--auth-config`, `--system-namespace` | what the server was started with, where it is not the default. With the database from `/etc/meshi/meshi.env` they come from `MESHI_ARGS` there, unless you give them. Needed only while meshi is stopped: one that runs uses its own. Without `--auth-config`, a database that has noted `two-factor` ([`--sign-in`](#flags)) is taken for one without an `auth.yaml`, and the commands say so; with any other, `user reset-password` and `user enable` are refused then, and `user list` takes the default of 90 days for `users.inactiveAfter`. `user list` leaves out the roles that `auth.yaml` gives. Without `--tokens-dir` the token commands use the directory `tokens` beside the database, and `token rotate` says so. A command makes no key file: where there is none of that name, it is refused. Only `database forget-key` makes one |
+| `--database` | the database, as for the server: `sqlite:<file>` or `postgres://<role>@<host>/<database>`, else `$MESHI_DATABASE`, else the `MESHI_DATABASE` in `/etc/meshi/meshi.env`, the settings of the packaged service |
+| `--database-password-file` | as for the server, for a PostgreSQL server |
+| `--database-key-file`, `--tokens-dir`, `--auth-config`, `--system-namespace` | what the server was started with, where it is not the default. With the database from `/etc/meshi/meshi.env` they come from `MESHI_ARGS` there, unless you give them. Needed only while meshi is stopped, as one that runs uses its own; with PostgreSQL always. Without `--auth-config`, a database that has noted `two-factor` ([`--sign-in`](#flags)) is taken for one without an `auth.yaml`, and the commands say so; with any other, `user reset-password` and `user enable` are refused then, and `user list` takes the default of 90 days for `users.inactiveAfter`. `user list` leaves out the roles that `auth.yaml` gives. Without `--tokens-dir` the token commands use the directory `tokens` beside the database, and `token rotate` says so. A command makes no key file: where there is none of that name, it is refused. Only `database forget-key` makes one |
 | `--yes` | do what cannot be undone without asking |
 | `--reset-mfa` | `user reset-password`: also remove the second factor |
 | `--reason` | why, 3 to 500 characters, for the audit log. `user reset-password` needs it, `user enable` takes it |
@@ -2472,6 +2484,20 @@ the standard error, so that `TOKEN=$(meshi token show admin)` gets the
 token only. The exit code is 0 when it is done, also when there was
 nothing to change; 1 when it failed, or needed a yes and got none; and 2
 when it cannot be meant as typed.
+
+### Commands on a PostgreSQL server
+
+A command opens the database itself there, beside every meshi that runs, and
+needs no running one. It is for the user whom the key file belongs to, and for
+root, who goes on as that user. No command makes tables or brings them up to
+date: it says to start the service first.
+
+| Command | What differs |
+|---|---|
+| `meshi token show`, `meshi token rotate` | the tokens are in the database, unless `--tokens-dir` names a directory. A new one has 48 letters and digits, and counts for every meshi |
+| `meshi database check` | says also which server it is and whether it is a standby, how the way there is protected, when a write is safe (`fsync`, `synchronous_commit`, `synchronous_standby_names`), how far its clock is off, which meshis are connected, which key a backup needs, what rights the role has beyond what it needs, and whether the database may have lost changes. It reads every row and opens every secret |
+| `meshi database backup FILE`, `meshi database restore FILE` | change nothing, and end with 1: they print the lines for `pg_dump`, `psql` and `pg_restore`, for this database ([back up and restore](install.md#back-up-and-restore-with-postgresql)) |
+| `meshi database rotate-key`, `meshi database forget-key` | not possible yet: they change nothing, say so, and end with 1 |
 
 ## Audit events
 
@@ -2491,8 +2517,9 @@ shows a line and says what is never recorded.
 | `reason` | a code, or the reason a person gave; for a command without one, its name, such as `meshi token rotate` |
 | `details` | more facts, never a secret: `method`, `provider`, `count`, a binding before and after; for `api.write`, a host action's `action`, `force` and `params`, a cancel's `id` and `action`, and an account's `sshKey` (`set`, `generated`, `replaced`, `rotated`, `removed`) and `password` (`set`, `replaced`, `removed`) and `account`, and a host's `login` (`set`, `replaced`, `removed`), `loginAuth`, `loginUser`, `loginPort` and `hostKey`; for `operation.*`, the operation's `action`, `operationID`, `requestedBy`, `force`, `params`, `message`, and `step` and `cleanup` for several steps, and `login` (`removed`) where the host's own login was removed as the operation ended |
 
-Events that meshi's controllers record (`operation.*`) and those of
-commands have no address as `source` and no `requestID`.
+Events that meshi's controllers record (`operation.*`), those of
+commands and `database.changes-lost` have no address as `source` and no
+`requestID`.
 
 | Event | When |
 |---|---|
@@ -2552,6 +2579,7 @@ commands have no address as `source` and no `requestID`.
 | `host.key.forgotten` | `meshi host forget-key` removed a host's recorded SSH host keys; `details.hostKey` is the fingerprint of the one that the account's login recorded, `details.loginHostKey` of the one that the host's own login saw, each where there was one |
 | `database.key.rotated` | `meshi database rotate-key` made a new key for the secrets in the database; key IDs only |
 | `database.key.forgotten` | `meshi database forget-key` deleted the secrets of a [lost key](install.md#when-the-key-is-lost); `details` has the IDs of the lost key as `keyID` and of the new one as `newKeyID`, how many `secrets` there were, and as `kept` the file with the database until then |
+| `database.changes-lost` | the database on a PostgreSQL server [may lack its last changes](install.md#when-another-server-takes-over), as another server has taken over, or a backup was put back (actor `meshi:database`, kind `System`). One of the processes on the database notices it first, a meshi or a command, and only that one records it, once for each loss. `details` has when it was as `lostAt`, by the clock of the database, and as `message` why. At a start it can come before `audit.started` |
 | `database.restored` | `meshi database restore` put a backup in the place of the database; `details` has `from`, and as `kept` the file with the database until then |
 
 `operation.*` events name the host as `target` and never the requester
@@ -2604,7 +2632,7 @@ reason is in its log
 | `cache` | once meshi has read its objects into memory. It goes on to pass while the Kubernetes API does not answer: what is in memory can still be seen, and changes fail. The leader ends then after some seconds, as it cannot keep its Lease, and starts again |
 | `api` | while meshi listens on the port of the API |
 | `auth` | with `--auth-config`: once meshi has read `auth.yaml` and tried to turn sign-in sessions on. Before that it would sign out who comes with one. With `--auth-mode none`: once it has read the file, as the audit log names nobody behind a proxy that only the file trusts before that |
-| `database` | with `--database`: while meshi can read the database. It need not be able to write |
+| `database` | with `--database`: while meshi can read the database. It need not be able to write. With PostgreSQL it fails too while the key file here lacks the key that the database encrypts with |
 
 So `ok` does not say that changes can be saved. While they cannot, as with
 a full disk or a Kubernetes API that does not answer:
@@ -2616,7 +2644,9 @@ a full disk or a Kubernetes API that does not answer:
   When meshi cannot store it, it signs people out 15 minutes
   (`sessions.idleTimeout`) after the last activity that it could store,
   also in the middle of their work. A new session is a change as well, so
-  nobody can sign in until changes can be saved again.
+  nobody can sign in until changes can be saved again. With PostgreSQL the time
+  in which meshi could not reach the server does not count, as long as the same
+  meshi goes on to run; the leader [does not](install.md#when-another-server-takes-over).
 
 `meshi_database_errors_total` of the [metrics](#metrics) counts what could
 not be saved in the database: watch that beside `/readyz`. Nor does `ok`
@@ -2636,7 +2666,7 @@ own.
 | `meshi_audit_write_errors_total` | counter | | audit events that could not be written; meshi goes on serving, so alert on it |
 | `meshi_auth_config_valid` | gauge | | 1 when the last read of `auth.yaml` was valid or found no file; 0 when it was refused and the last valid one stays in use |
 | `meshi_auth_config_below_floor` | gauge | `setting` | 1 for each setting weaker than its floor |
-| `meshi_auth_token_files` | gauge | `role`, `state` (`ok`, `verifier`, `missing`, `too_short`, `invalid`) | 1 for the current state of each token file |
+| `meshi_auth_token_files` | gauge | `role`, `state` (`ok`, `verifier`, `missing`, `too_short`, `invalid`) | 1 for the current state of each shared token, in its file or in a PostgreSQL database |
 | `meshi_auth_throttled_total` | counter | `kind` (`address`, `user`, `provider_start`) | requests refused with `429 too_many_failures` |
 | `meshi_auth_sign_ins_total` | counter | `method`, `provider`, `result` (`success`, `failure`) | sign-ins |
 | `meshi_auth_failures_total` | counter | `method` (`oidc`, `github`, `local`, `token`, `session`), `reason` (an error code) | failed authentications |
@@ -2654,10 +2684,18 @@ With `--database` there are these too:
 
 | Metric | Type | Labels | What it says |
 |---|---|---|---|
-| `meshi_database_size_bytes` | gauge | `file` (`database`, `log`) | the size of the database's file, and of its write-ahead log |
+| `meshi_database_size_bytes` | gauge | `file` (`database`, `log`) | the size of the database's file, and of its write-ahead log. With PostgreSQL only `database`, the size of the whole database on the server |
 | `meshi_database_request_duration_seconds` | histogram | `type` (`read`, `write`) | how long the database took for meshi's requests; the streams of changes do not count |
 | `meshi_database_errors_total` | counter | `type` | requests that the database itself failed, as with a full or broken disk, or did not answer in time, and readiness checks that could not read it; meshi's log has the causes. A request that meshi refuses, such as a conflict, does not count |
 | `meshi_database_last_write_timestamp_seconds` | gauge | | when the last write succeeded; absent until the first one since the start |
+
+And with PostgreSQL:
+
+| Metric | Type | Labels | What it says |
+|---|---|---|---|
+| `meshi_database_lock_wait_seconds` | histogram | | how long each write of this meshi waited for the one before it, of whichever meshi |
+| `meshi_database_listening` | gauge | | 1 while a connection hears at once of what the other meshis write. While it is 0 this meshi looks for them itself, every second to every five seconds |
+| `meshi_database_history_changes_total` | counter | | how often this meshi found the database on another server, started again or put back from a backup, so that it read everything anew |
 
 Good alerts: `meshi_audit_write_errors_total` increasing,
 `meshi_auth_keyring_stale_seconds > 300`, `meshi_auth_config_valid ==
@@ -2665,7 +2703,8 @@ Good alerts: `meshi_audit_write_errors_total` increasing,
 within 14 days, and any use of the admin token where people sign in as
 themselves. With a database also `meshi_database_errors_total`
 increasing, and a last write that is older than a few times the shortest
-sync interval: every sync writes the account's status.
+sync interval: every sync writes the account's status. With PostgreSQL only one
+meshi syncs, so take the newest last write of all of them.
 
 ## Error codes
 
@@ -2678,7 +2717,7 @@ factor, `permission` and `namespace` on other `403`, and `rules` on a `422 passw
 | `bad_request` | 400 | malformed JSON, an unknown field, a bad query |
 | `unauthorized` | 401 | no credentials |
 | `invalid_token` | 401 | a bearer token that is no shared token |
-| `invalid_session` | 401 | a session cookie that is malformed, has a wrong secret or names a record that fails its MAC; a sign-in step whose step cookie is missing, forged or expired |
+| `invalid_session` | 401 | a session cookie that is malformed, has a wrong secret or names a record that fails its MAC; a sign-in step whose step cookie is missing, forged or expired, or whose person got another password or app meanwhile |
 | `session_ended` | 401 | the session ended; `reason` says why |
 | `page_value_required` | 401 | with an `http` publicURL, the cookie of a local user's session or sign-in step without the value of its page in `X-Meshi-Page`, or with a wrong one |
 | `invalid_credentials` | 401 | a local sign-in or a change of one's own credentials failed: wrong password or code, unknown or locked user. The answer never says which. With the `reason` `clock`: the code that is to confirm a new app is right for another time, up to 10 minutes away |
@@ -2692,7 +2731,7 @@ factor, `permission` and `namespace` on other `403`, and `rules` on a `422 passw
 | `second_factor_unavailable` | 403 | meshi cannot check a second factor of this caller, or takes no code in this session any more; `reason` says why ([API](api.md#a-second-factor-again)) |
 | `not_found` | 404 | no such object, or one in a namespace the caller cannot read; a sign-in route while sessions are off |
 | `method_not_allowed` | 405 | a known path, another method; `Allow` names the methods it takes |
-| `conflict` | 409 | already exists, a stale `resourceVersion`, a configuration binding, an operation request that is not done, a claimed or a held host (or, for a release, one that is not held), an archived host (or, for a restore, one that is not archived), a host whose account does not list its server any more, a paused or missing account, a Secret that is not meshi's, an expired TOTP set-up. With the `reason` `too_many_codes`: a set-up that has taken its 10 codes |
+| `conflict` | 409 | already exists, a stale `resourceVersion`, a configuration binding, an operation request that is not done, a claimed or a held host (or, for a release, one that is not held), an archived host (or, for a restore, one that is not archived), a host whose account does not list its server any more, a paused or missing account, a Secret that is not meshi's, an expired TOTP set-up, an operation request from before a PostgreSQL database [lost its last changes](install.md#when-another-server-takes-over) that somebody wants to withdraw or replace. With the `reason` `too_many_codes`: a set-up that has taken its 10 codes |
 | `last_user_admin` | 409 | the change would leave no enabled user with `access.manage` |
 | `code_used` | 409 | the code of an authenticator app was used already; it does not count toward the lockout |
 | `misdirected_host` | 421 | a `Host` meshi does not answer (`--allowed-hosts`) |

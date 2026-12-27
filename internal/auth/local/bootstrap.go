@@ -224,7 +224,11 @@ func (s *Service) syncBootstrap(ctx context.Context) (waits waiting, err error) 
 		}
 	} else {
 		s.setBootstrap(name, "")
-		if u, err = s.makeBootstrap(ctx, set); err != nil || u == nil {
+		u, err = s.makeBootstrap(ctx, set)
+		if errors.Is(err, errMadeElsewhere) {
+			return waitsForUser, nil
+		}
+		if err != nil || u == nil {
 			return waitsForNothing, errors.Join(err, s.expireBootstrap(ctx, true))
 		}
 	}
@@ -282,8 +286,12 @@ func (s *Service) syncBindings(ctx context.Context, u *authv1alpha1.MeshiUser) (
 	return false, nil
 }
 
+// errMadeElsewhere: another replica has begun to make the bootstrap user.
+var errMadeElsewhere = errors.New("another replica makes the bootstrap user")
+
 // makeBootstrap makes the bootstrap user on a fresh installation, and returns
-// it; nil when there is none to make, or another replica makes it.
+// it; nil when there is none to make, and errMadeElsewhere when another replica
+// was first.
 func (s *Service) makeBootstrap(ctx context.Context, set Settings) (*authv1alpha1.MeshiUser, error) {
 	name := set.Bootstrap
 	s.boot.mu.Lock()
@@ -315,8 +323,7 @@ func (s *Service) makeBootstrap(ctx context.Context, set Settings) (*authv1alpha
 	}
 	if err := s.client.Create(ctx, u); err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			// Another replica makes it; the next sync finds it.
-			return nil, nil
+			return nil, errMadeElsewhere // the next sync finds it
 		}
 		return nil, fmt.Errorf("local: making the bootstrap user %s: %w", name, err)
 	}

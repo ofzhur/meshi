@@ -66,8 +66,19 @@ func testOptions(t testing.TB) Options {
 	db, drop, err := testpostgres.Create()
 	must(t, err)
 	t.Cleanup(func() { must(t, drop()) })
-	opts.Postgres = (*Postgres)(&db)
+	opts.Postgres = onServer(db)
 	return opts
+}
+
+// onServer is db for the store. The tests have no certificates, wherever their
+// server is.
+func onServer(db testpostgres.Database) *Postgres {
+	return &Postgres{Host: db.Host, Port: db.Port, User: db.User, Password: db.Password, Database: db.Database, TLS: tlsOff}
+}
+
+// databaseOf is p for what the tests do on the server past the store.
+func databaseOf(p *Postgres) testpostgres.Database {
+	return testpostgres.Database{Host: p.Host, Port: p.Port, User: p.User, Password: p.Password, Database: p.Database}
 }
 
 // fileOptions are testOptions for a test that is about a file. A run for
@@ -247,7 +258,7 @@ func wantText(t *testing.T, text string, parts ...string) {
 func changeUnopened(t *testing.T, opts Options, stmt string) {
 	t.Helper()
 	if opts.Postgres != nil {
-		must(t, testpostgres.Run(testpostgres.Database(*opts.Postgres), stmt))
+		must(t, testpostgres.Run(databaseOf(opts.Postgres), stmt))
 		return
 	}
 	changeClosed(t, opts.File, stmt)

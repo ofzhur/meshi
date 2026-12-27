@@ -69,13 +69,13 @@ func (o *ownServer) options() Options {
 	o.t.Helper()
 	db, err := o.Create()
 	must(o.t, err)
-	return Options{Postgres: (*Postgres)(&db), KeyFile: o.t.TempDir() + "/meshi.key", CRDs: meshiCRDs(o.t)}
+	return Options{Postgres: onServer(db), KeyFile: o.t.TempDir() + "/meshi.key", CRDs: meshiCRDs(o.t)}
 }
 
 // on is the same database on another server, a standby of the first say.
 func (opts Options) on(o *ownServer) Options {
-	db := testpostgres.Database(*opts.Postgres).On(o.Own)
-	opts.Postgres = (*Postgres)(&db)
+	db := databaseOf(opts.Postgres).On(o.Own)
+	opts.Postgres = onServer(db)
 	return opts
 }
 
@@ -112,7 +112,7 @@ type historyOf struct {
 
 func readHistory(t *testing.T, opts Options) (h historyOf) {
 	t.Helper()
-	db, err := testpostgres.Open(testpostgres.Database(*opts.Postgres))
+	db, err := testpostgres.Open(databaseOf(opts.Postgres))
 	must(t, err)
 	defer func() { must(t, db.Close()) }()
 	must(t, db.QueryRowContext(t.Context(), `SELECT history, rev, history_began, coalesce(lost_at, 0) FROM meta`).Scan(&h.history, &h.rev, &h.began, &h.lost))
@@ -218,6 +218,8 @@ func TestPostgresFailover(t *testing.T) {
 			opts, p := throughProxy(t, direct)
 			var processes []*follower
 			var logs []*logLines
+			var told losses
+			opts.Lost = told.add
 			for range 2 {
 				log := &logLines{}
 				opts.Log = log.logger()
@@ -262,6 +264,7 @@ func TestPostgresFailover(t *testing.T) {
 			if n := strings.Count(logs[0].String()+logs[1].String(), "began a new history"); n != 1 {
 				t.Errorf("%d processes have begun a new history, want 1", n)
 			}
+			told.want(t, direct.on(standby), 1, "another server has taken over")
 			after := readHistory(t, direct.on(standby))
 			wantHistory(t, before, after, true)
 			at, _, err := processes[1].s.LostAt(t.Context())
@@ -340,6 +343,8 @@ func TestPostgresFailoversBesideWrites(t *testing.T) {
 	server := startServer(t)
 	direct := server.options()
 	opts, p := throughProxy(t, direct)
+	var told losses
+	opts.Lost = told.add
 	processes := []*follower{follow(t, openSettled(t, opts, direct)), follow(t, openTest(t, opts))}
 	var mu sync.Mutex
 	stands := []map[string]string{{}, {}} // for each process, by name and resourceVersion
@@ -425,6 +430,7 @@ func TestPostgresFailoversBesideWrites(t *testing.T) {
 	writes(server)
 	stop()
 	running.Wait()
+	told.want(t, last, failovers, "another server has taken over")
 	// A process that was only writing at the end may still have connections for
 	// reads that broke less than a second ago, each good for one error more.
 	for i, f := range processes {
@@ -456,6 +462,8 @@ func TestPostgresServerRestart(t *testing.T) {
 	opts := server.options()
 	log := &logLines{}
 	opts.Log = log.logger()
+	var told losses
+	opts.Lost = told.add
 	f := follow(t, openSettled(t, opts, opts))
 	for i, suddenly := range []bool{false, true} {
 		if i > 0 {
@@ -475,6 +483,7 @@ func TestPostgresServerRestart(t *testing.T) {
 		}
 	}
 	wantText(t, log.String(), "the server of the database has started again")
+	told.want(t, opts, 0, "")
 }
 
 // TestPostgresNoNewHistory: what is no other state of the database begins no
@@ -546,6 +555,8 @@ func TestPostgresTwoServers(t *testing.T) {
 			standby := old.standby()
 			direct := old.options()
 			opts, p := throughProxy(t, direct)
+			log := &logLines{}
+			opts.Log = log.logger()
 			s := openSettled(t, opts, direct)
 			d := postgresOf(s)
 			f := follow(t, s)
@@ -567,6 +578,10 @@ func TestPostgresTwoServers(t *testing.T) {
 				t.Fatal("ready with connections to two servers")
 			}
 			wantText(t, err.Error(), "to different servers")
+			wantText(t, log.String(), "meshi is not ready until all of its connections to the database are to one server")
+			if strings.Contains(log.String(), "the database cannot be read") {
+				t.Errorf("the log says that the database cannot be read:\n%s", log)
+			}
 			must(t, f.c.Create(t.Context(), newHost("after")))
 			f.beginsAgain()
 			if names := hostNames(t, s); names != "after before" {
@@ -698,12 +713,14 @@ func TestPostgresOlderDump(t *testing.T) {
 			opts := server.options()
 			log := &logLines{}
 			opts.Log = log.logger()
+			var told losses
+			opts.Lost = told.add
 			f := follow(t, openSettled(t, opts, opts))
 			g := follow(t, openTest(t, opts))
 			must(t, f.c.Create(t.Context(), newHost("kept")))
 			run := func(script string) {
 				t.Helper()
-				_, err := server.Run(testpostgres.Database(*opts.Postgres), script)
+				_, err := server.Run(databaseOf(opts.Postgres), script)
 				must(t, err)
 			}
 			run(`pg_dump --format=custom --file=backup`)
@@ -719,6 +736,7 @@ func TestPostgresOlderDump(t *testing.T) {
 			f.beginsAgain()
 			g.beginsAgain()
 			wantHistory(t, before, readHistory(t, opts), true)
+			told.want(t, opts, 1, "the database")
 			if names := hostNames(t, f.s); names != "kept" {
 				t.Errorf("the hosts are %q", names)
 			}
@@ -747,7 +765,7 @@ func TestPostgresRestoreInParts(t *testing.T) {
 	}
 	run := func(script string) {
 		t.Helper()
-		_, err := server.Run(testpostgres.Database(*opts.Postgres), script)
+		_, err := server.Run(databaseOf(opts.Postgres), script)
 		must(t, err)
 	}
 	// The first part ends where the hosts begin.
@@ -791,7 +809,7 @@ func TestPostgresRestoreBeside(t *testing.T) {
 	s := openSettled(t, opts, opts)
 	c := newClient(t, s)
 	must(t, c.Create(t.Context(), newHost("kept")))
-	db := testpostgres.Database(*opts.Postgres)
+	db := databaseOf(opts.Postgres)
 	_, err := server.Run(db, `pg_dump --format=custom --file=backup
 		{
 			echo "BEGIN; LOCK TABLE `+strings.Join(postgresTables, ", ")+`;"
@@ -831,7 +849,7 @@ func TestPostgresRestoreWithoutMeshi(t *testing.T) {
 	opts := server.options()
 	closeTest(t, openSettled(t, opts, opts))
 	before := readHistory(t, opts)
-	_, err := server.Run(testpostgres.Database(*opts.Postgres), `pg_dump --format=custom --file=backup; pg_restore --clean --if-exists --single-transaction --dbname="$PGDATABASE" backup`)
+	_, err := server.Run(databaseOf(opts.Postgres), `pg_dump --format=custom --file=backup; pg_restore --clean --if-exists --single-transaction --dbname="$PGDATABASE" backup`)
 	must(t, err)
 	openTest(t, opts)
 	eventually(t, "a new history", func() bool { return readHistory(t, opts).history != before.history })
@@ -895,13 +913,13 @@ func TestPostgresRestoredAgain(t *testing.T) {
 		t.Helper()
 		o := startServer(t)
 		must(t, testpostgres.Run(o.Superuser, `CREATE ROLE `+db.User+` LOGIN PASSWORD '`+db.Password+`'`, `CREATE DATABASE `+db.Database+` OWNER `+db.User))
-		_, err := o.Run(testpostgres.Database(*db), fmt.Sprintf(`pg_dump --port=%d --format=custom --file=backup; pg_restore --dbname="$PGDATABASE" backup`, from.Superuser.Port))
+		_, err := o.Run(databaseOf(db), fmt.Sprintf(`pg_dump --port=%d --format=custom --file=backup; pg_restore --dbname="$PGDATABASE" backup`, from.Superuser.Port))
 		must(t, err)
 		return o
 	}
 	numbers := func(o *ownServer) string {
 		t.Helper()
-		return query(t, testpostgres.Database(*made.on(o).Postgres), `SELECT oid || ' ' || 'meta'::regclass::oid FROM pg_database WHERE datname = current_database()`)
+		return query(t, databaseOf(made.on(o).Postgres), `SELECT oid || ' ' || 'meta'::regclass::oid FROM pg_database WHERE datname = current_database()`)
 	}
 	first := restored(origin)
 	opts, p := throughProxy(t, made.on(first))
@@ -978,6 +996,8 @@ func TestPostgresHistoryWaits(t *testing.T) {
 	log := &logLines{}
 	opts := postgresOptions(t)
 	opts.Log = log.logger()
+	var told losses
+	opts.Lost = told.add
 	f := follow(t, openSettled(t, opts, opts))
 	must(t, f.c.Create(t.Context(), newHost("before")))
 	changeDatabase(t, f.s, `CREATE FUNCTION full_disk() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
@@ -995,9 +1015,11 @@ func TestPostgresHistoryWaits(t *testing.T) {
 	if n := strings.Count(log.String(), "needs a new history, which cannot be stored"); n != 1 {
 		t.Errorf("the log says it %d times", n)
 	}
+	told.want(t, opts, 0, "")
 	changeDatabase(t, f.s, `DROP TRIGGER full_disk ON meta`)
 	f.beginsAgain()
 	wantHistory(t, before, readHistory(t, opts), true)
+	told.want(t, opts, 1, "another server")
 	must(t, f.c.Create(t.Context(), newHost("after")))
 }
 

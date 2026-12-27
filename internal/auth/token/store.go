@@ -115,7 +115,7 @@ func (s State) Enabled() bool { return s == StateOK || s == StateVerifier }
 var (
 	tokenFiles = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "meshi_auth_token_files",
-		Help: "The state of each shared token's file: 1 for the current state (ok, verifier, missing, too_short, invalid), 0 for the others.",
+		Help: "The state of each shared token, in its file, or in a database on a PostgreSQL server: 1 for the current state (ok, verifier, missing, too_short, invalid), 0 for the others.",
 	}, []string{"role", "state"})
 	tokenUses = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "meshi_api_token_uses_total",

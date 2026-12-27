@@ -13,7 +13,8 @@ own. First the choice:
 |---|---|---|---|
 | a Kubernetes cluster, 1.31 or later | [Helm](#install-with-helm), or [clusterctl](#clusterctl) in a Cluster API management cluster | `kubectl`, GitOps and Kubernetes' own rights for all that meshi keeps; several replicas; Cluster API in [step 2](roadmap.md#step-2-provisioning) | nothing, but the cluster is yours to run |
 | one Linux machine | [the package](#with-a-package), deb or rpm | one program, one file with everything in it, and a service | `kubectl`, GitOps, Cluster API, a second replica |
-| Docker | [Docker Compose](#with-docker-compose) | one container and one volume with everything in it; HTTPS with a second file | the same |
+| several Linux machines, and a PostgreSQL server | [the package with PostgreSQL](#with-postgresql) | several meshis on one database: nobody misses one that fails or is being updated | `kubectl`, GitOps, Cluster API |
+| Docker | [Docker Compose](#with-docker-compose) | one container and one volume with everything in it; HTTPS with a second file | `kubectl`, GitOps, Cluster API, a second replica |
 | a laptop, to look at it | [the binary](#with-the-binary), or [`make dev`](development.md#the-local-dev-stack) with made-up servers | meshi in a terminal, gone when you delete its directory | the same, and a service that starts it |
 
 It is the same meshi every way, with the same inventory, UI and API, and
@@ -1367,8 +1368,10 @@ the storage.
 
 meshi can keep everything in a database of its own: one SQLite file, on
 one machine. Then it is one program and a few files, with no Kubernetes,
-no API server and no database server. There are three ways to run it. They
-differ in this:
+no API server and no database server. Where several machines are to run meshi,
+the database can be [on a PostgreSQL server](#with-postgresql) instead. What
+follows here is about the file. There are three ways to run it. They differ in
+this:
 
 | | [Package](#with-a-package) | [Docker Compose](#with-docker-compose) | [Binary](#with-the-binary) |
 |---|---|---|---|
@@ -1844,7 +1847,8 @@ of this: people sign in there with the shared tokens, as before the update
   `$KUBECONFIG` or `~/.kube/config` say. `--kubeconfig` is refused.
 - **One meshi has the database open.** A second one with the same file is
   refused, and so are `--leader-elect` and
-  `--leader-election-namespace`.
+  `--leader-election-namespace`. Several work on one database [on a
+  PostgreSQL server](#with-postgresql).
 - **Namespaces are only names.** New accounts go to `default`; another
   name needs nothing made before. meshi's own namespace is `meshi`, or
   what `--system-namespace` names.
@@ -2448,6 +2452,9 @@ servers, so turn it off only where meshi is on one machine that is yours.
 - **With Docker Compose**: `compose.yaml` has the line as a comment below
   `command:`. Take the `#` away, and run `docker compose up -d`.
 - **With the binary, or one container**: add the flag to the command line.
+- **With [PostgreSQL](#with-postgresql)**, on every machine: each meshi goes by
+  its own flags. Where they have an `auth.yaml`, that says it in the place of the
+  flag, with `local.mfa.required: false`.
 
 Who has an app already is still asked for its code. This takes the app away,
 and prints a one-time password:
@@ -2471,6 +2478,11 @@ sign-in](#the-first-sign-in). The database notes it, so you can take the line
 out again after that start. The tokens go on for scripts. When none needs
 them, empty the files `tokens/admin` and `tokens/viewer`: they open meshi
 without a second factor.
+
+With [PostgreSQL](#with-postgresql) do it on every machine, as each meshi reads
+the note when it starts. The tokens are in the database there. To end them, run
+`sudo meshi token rotate admin` and `sudo meshi token rotate viewer`, and give the
+new ones to nobody.
 
 A database with an account that can manage access already, as from an
 `auth.yaml` that you no longer use, gets no `admin`. That person signs in with
@@ -2631,14 +2643,605 @@ and a code, on this machine only, and another one for a token.
 ### What is missing so far
 
 - A way for the lines with "not yet" above.
-- PostgreSQL, and with it several replicas.
+- A new key for a database [on a PostgreSQL server](#with-postgresql), and a way
+  on when the key of one is lost.
 - The Helm chart with a database, for a cluster whose API meshi may not
   use.
-- A way to move from Kubernetes to a database, or back.
+- A way to move from Kubernetes to a database, from a file to a server, or back.
 - An apt and a yum repository.
 
 The [roadmap](roadmap.md#soon-a-database-instead-of-kubernetes) has the
 order.
+
+## With PostgreSQL
+
+meshi can also keep everything in a database on a PostgreSQL server, in the
+place of the [file](#the-files). Then several meshis, each on a machine of its
+own, work on one database. Everybody can be sent to any of them. One of them,
+the leader, syncs the accounts and runs the operations. When its machine dies,
+another one takes over after about a minute and a half.
+
+**Take the file when in doubt.** It needs no other program, a backup is one
+command, and one machine with meshi is enough for most: when it is down, your
+servers go on, and only meshi is away. PostgreSQL is for you when
+
+- people have to reach meshi also while one of its machines is down, or is
+  being updated, or
+- a team of yours runs PostgreSQL already, with backups and a standby that
+  somebody looks after.
+
+It is not faster. Each write goes to the server and back several times, so the
+database has to be on the same site as meshi. And with one PostgreSQL server
+beside two meshis, that server is the part that must not fail.
+
+A new database begins empty. There is no way yet to move from a file, or from
+Kubernetes, to a server.
+
+| | |
+|---|---|
+| The server | PostgreSQL 15 or newer. meshi's tests run on 15 and on 19 |
+| The role | owns meshi's database, and has no other right. It needs no extension |
+| The way there | TLS, with a certificate that meshi can check |
+| On each machine | meshi, of the same version everywhere, and copies of three small files: the settings, the password, the key. With a CA of your own, its certificate too |
+
+meshi asks the server which one it is, with the functions `pg_control_system()`
+and `pg_walfile_name()`. That is how it notices that a standby has taken over
+or that a backup was put back. PostgreSQL lets every role call them. Some
+providers do not, and their servers cannot be used: the start ends with `the
+server does not say which one it is`.
+
+### The role and the database
+
+An administrator of the server does this once, in `sudo -u postgres psql` on
+the server's machine:
+
+```sql
+CREATE ROLE meshi LOGIN;
+CREATE DATABASE meshi OWNER meshi ENCODING 'UTF8' TEMPLATE template0;
+REVOKE CONNECT, TEMPORARY ON DATABASE meshi FROM PUBLIC;
+```
+
+The last line keeps the other roles of the server out. They could read nothing
+in the database, but who may connect to it can keep a meshi from starting.
+
+Then give the role a password, there too. psql asks for it, so that it is in no
+history and in no log:
+
+```
+\password meshi
+```
+
+The server has to listen to the machines that run meshi, with TLS, and has to
+let the role in. In `postgresql.conf` that is `listen_addresses` and `ssl =
+on`, and in `pg_hba.conf` a line like this, with the network of those
+machines:
+
+```
+hostssl  all  meshi  192.0.2.0/24  scram-sha-256
+```
+
+Then restart the server, as with `sudo systemctl restart postgresql`: to read
+its files again is not enough for `listen_addresses`.
+
+`all` stands for the databases, and `meshi` for the role. A
+[restore](#back-up-and-restore-with-postgresql) goes into a database of another
+name for a while. In the databases of others the role has no rights.
+
+Its certificate has to have the name in it that you write into the URL, here
+`db.example.com`, and to be from a CA that the machine trusts. The name is in its
+`subjectAltName`: one in the CN alone does not count. When it is from
+a CA of your own, meshi needs the file with the CA's certificate
+([the URL](#the-url-of-the-database)).
+
+### The first machine
+
+Install [the package](#with-a-package), and do not start meshi yet. Write the
+password into a file that only the service can read. The first line makes the
+file, and in the second you type the password, and nothing else:
+
+```console
+$ sudo install -o meshi -g meshi -m 0600 /dev/null /etc/meshi/db-password
+$ sudoedit /etc/meshi/db-password
+```
+
+In `/etc/meshi/meshi.env`, change the two settings to these. The file has them
+as an example:
+
+```
+MESHI_DATABASE=postgres://meshi@db.example.com/meshi
+MESHI_ARGS=--database-password-file=/etc/meshi/db-password --database-key-file=/var/lib/meshi/meshi.key
+```
+
+When the server has a standby, the URL has to name [both](#the-url-of-the-database),
+or a name that always leads to the primary. Otherwise meshi does not find the
+standby after it [has taken over](#when-another-server-takes-over).
+
+Start meshi:
+
+```console
+$ sudo systemctl enable --now meshi
+$ sudo meshi user initial-password
+```
+
+The first start makes the tables in the empty database, and the key file. From
+here on it is as at any [first sign-in](#the-first-sign-in): on that machine,
+or through a tunnel, sign in as `admin`. Then look at the database:
+
+```console
+$ sudo meshi database check
+```
+
+It says which server this is, how the way there is protected, when a write is
+safe, which meshis are connected, and what is wrong, if anything is.
+
+**Copy the key file now**, to a place apart from the backups of the database.
+The key opens the credentials in it. It is in no backup, and [without it they
+are lost](#when-the-key-is-lost):
+
+```console
+$ sudo install -d -m 0700 /root/meshi-keys
+$ sudo cp -p /var/lib/meshi/meshi.key /root/meshi-keys/
+```
+
+**Without the package** it is the same, with these two settings as the flags
+`--database`, `--database-password-file` and `--database-key-file`. In a
+container, the user of the image, 65532, has to own the two files, and the one
+with the key is in a volume.
+
+### A second machine
+
+Each further machine gets the same version of meshi and copies of
+`/etc/meshi/meshi.env`, `/etc/meshi/db-password` and
+`/var/lib/meshi/meshi.key`. Bring the files there in a way that nobody else can
+read, such as `scp`. The last two have to belong to the user `meshi`:
+
+```console
+$ sudo install -o root -g meshi -m 0640 meshi.env /etc/meshi/meshi.env
+$ sudo install -o meshi -g meshi -m 0600 db-password /etc/meshi/db-password
+$ sudo install -o meshi -g meshi -m 0600 meshi.key /var/lib/meshi/meshi.key
+$ sudo systemctl enable --now meshi
+```
+
+When `meshi.env` names a file with the CA's certificate, that goes to the same
+place too, before the last line: `sudo install -o root -g root -m 0644 db-ca.pem
+/etc/meshi/db-ca.pem`. The files in `sslcert` and `sslkey` go there as well, the
+second one for the user `meshi` alone.
+
+Then delete the copies that you have brought. `sudo meshi database check` names
+both machines now, on each of them.
+
+**The key file has to be there before the first start.** Without it, or with
+another key, meshi ends, changes nothing, and says which key it needs:
+
+```
+meshi: the database has secrets under the key 1f0c9a3e, and the key file /var/lib/meshi/meshi.key does not exist: copy the key file of a running meshi there
+```
+
+A machine that has a key file, and finds the database empty, makes the tables
+in it and warns: `the database was empty, and the key file was there before`.
+That is right for a new database whose key you have brought. Otherwise the URL
+names the wrong database: stop meshi, and look at the name.
+
+### One address for several machines
+
+People open one address, and a balancer sends them to a meshi that is ready. It
+has the certificate for that address. This is a whole configuration for
+[HAProxy](https://www.haproxy.org/), in `/etc/haproxy/haproxy.cfg`:
+
+```
+defaults
+    mode http
+    timeout connect 5s
+    timeout client 60s
+    timeout server 60s
+    timeout check 5s
+
+frontend meshi
+    bind :80
+    bind :443 ssl crt /etc/haproxy/meshi.example.com.pem
+    http-request redirect scheme https unless { ssl_fc }
+    option forwardfor
+    use_backend running if { nbsrv(ready) eq 0 }
+    default_backend ready
+
+backend ready
+    option httpchk GET /readyz
+    default-server check inter 2s fall 2 on-marked-down shutdown-sessions
+    server one 192.0.2.11:8080
+    server two 192.0.2.12:8080
+
+backend running
+    option httpchk GET /healthz
+    default-server check inter 2s fall 2
+    server one 192.0.2.11:8080
+    server two 192.0.2.12:8080
+```
+
+- **[`/readyz`](#is-meshi-ready)** says whether a meshi can serve people. One
+  that cannot reach the database gets nobody until it can again.
+- **The second group** is for the time when no meshi is ready, as while the
+  database is away. People then get meshi's own answer, which says what is
+  wrong, and see what it has read before. Its `/healthz` only says that the
+  program runs. For a program that watches over meshi, ask
+  `https://meshi.example.com/readyz`: it says `not ready` then.
+- **Between the balancer and meshi there is no TLS**, as meshi has none. So
+  that network has to be yours alone, and a firewall on each machine lets only
+  the balancer reach port 8080. Otherwise put a web server with a certificate
+  on each machine, in front of a meshi that stays on `127.0.0.1`.
+
+meshi has to answer in the network then, and to know the address that people
+open. Write an `auth.yaml`, the same on every machine:
+
+```yaml
+apiVersion: auth.meshi.zhurko.de/v1alpha1
+kind: AuthConfig
+publicURL: https://meshi.example.com
+local:
+  enabled: true
+  bootstrap:
+    username: admin
+```
+
+```console
+$ sudo install -o root -g meshi -m 0640 auth.yaml /etc/meshi/auth.yaml
+```
+
+Name it in `/etc/meshi/meshi.env`, with the address of the balancer behind
+`--trusted-proxies`. All flags stand in one line:
+
+```
+MESHI_ARGS=--database-password-file=/etc/meshi/db-password --database-key-file=/var/lib/meshi/meshi.key --auth-config=/etc/meshi/auth.yaml --api-bind-address=:8080 --allowed-hosts=meshi.example.com --trusted-proxies=192.0.2.10
+```
+
+Restart meshi on each machine. Who has signed in as `admin` before does so here
+too, with the same password and the same app. What is in the database is the
+same for all machines: people, passwords, apps, sessions, tokens. What is in
+`auth.yaml` and in the flags is not, so change it on every machine. What the UI
+shows of these settings is that of the meshi which has answered.
+
+**Behind a balancer you need the `auth.yaml`.** Without one nobody signs in there
+with a password, as [http does not keep one from the
+network](#in-the-network-without-https):
+
+- With `--api-bind-address=:8080`, a database whose people have accounts keeps
+  them. They sign in on the machine itself or through a tunnel, and not at the
+  address of the balancer. There are no shared tokens until you make one with
+  `sudo meshi token rotate admin`.
+- With the machine's own address, such as `192.0.2.11:8080`, the shared tokens
+  are the way in, for whoever has them, and meshi makes them if there are none.
+  So it is too when the first start of all was in the network already. They are in
+  the database, one pair for all machines: `sudo meshi token show admin` prints the
+  same on each. On such an address `--sign-in=two-factor` is refused.
+
+### The URL of the database
+
+`postgres://<role>@<host>:<port>/<database>`. Without a port it is 5432, and
+without a role `meshi`. A server's socket is
+`postgres://meshi@%2Frun%2Fpostgresql/meshi`. Several servers, of which one
+takes writes, have commas between:
+`postgres://meshi@db-1.example.com,db-2.example.com/meshi`. meshi goes to the
+one that takes writes, also after another one has taken over.
+
+These may stand behind it, after a `?`, with `&` between:
+
+| Parameter | |
+|---|---|
+| `sslmode` | `verify-full` is the default: TLS, and the server's certificate has to be right, with its name. `verify-ca` does not look at the name, so it needs an `sslrootcert` with a CA of your own: from the others anybody can have a certificate. `require` checks no certificate, and `disable` is without TLS: with these two, whoever is between meshi and the server can read and change everything, and meshi warns of it at each start. On the same machine, by a socket or `127.0.0.1`, there is no TLS without `sslmode` |
+| `sslrootcert` | a file with the certificates of the CAs that meshi trusts here, in the place of those of the system. meshi reads it when it starts |
+| `sslcert`, `sslkey` | files with a certificate of the role and its key, to sign in with these in the place of a password |
+
+Every other one is refused, also `sslmode=prefer` and `allow`, with which a
+connection can go on without TLS. Name files with their whole path. In a role,
+a password or a file name, some characters have to be written with a `%`, such
+as `@` as `%40`.
+
+**The password** has one of these places:
+
+- **A file**, which `--database-password-file` names. meshi reads it for every
+  new connection, so a new password needs no restart.
+- **The URL in `$MESHI_DATABASE`**, `postgres://meshi:<password>@…`, for
+  containers that get their settings so. Do not write it into
+  `/etc/meshi/meshi.env`. meshi refuses `--database` with a password in it, as
+  everybody on the machine can see the flags of a program.
+
+meshi takes nothing from the variables of PostgreSQL's own programs, such as
+`PGPASSWORD` and `PGSSLMODE`, nor from `~/.pgpass`. No log and no message of
+meshi's has the password: they name the database as
+`postgres://meshi@db.example.com:5432/meshi`, and no parameter.
+
+**An old password on the server** may be stored there as MD5. Over TLS with a
+checked certificate meshi signs in with it, and otherwise refuses. PostgreSQL
+is giving MD5 up, so renew it: in psql, `SET password_encryption =
+'scram-sha-256';`, and then `\password meshi`.
+
+**A server that does not ask for the password**, as with `trust` or `peer` in its
+`pg_hba.conf`, may be anybody's who has taken its address. So when meshi has a
+password, and no certificate says who the server is, it does not go on. When the
+server is meant to ask for nothing, as a socket on the same machine, give meshi no
+password. With a checked certificate `sudo meshi database check` tells of it.
+
+### Commands with PostgreSQL
+
+[meshi's commands](#commands) are the same, with `sudo meshi …` on any of the
+machines, whether a meshi runs there or not. Each opens the database itself, and
+every meshi hears of what it writes. Four differ:
+
+- `database backup` and `database restore` change nothing. They print the lines
+  for [PostgreSQL's own programs](#back-up-and-restore-with-postgresql), for
+  your database.
+- `database rotate-key` and `database forget-key` do not work here yet, and say
+  so. So keep the key file and its copy well. When the file of one machine is
+  gone, copy it from another one. When no copy is left, keep the database: a
+  later version of meshi can give the credentials up and keep the rest.
+
+No command makes the tables, or brings them up to date. With an empty or an
+older database it says to start the service first. The line for the [audit
+log](security.md#the-audit-log) of what a command has changed is on its standard
+error, on the machine where you type it, and in no meshi's log.
+
+In a container, or where there is no `/etc/meshi/meshi.env`, a command needs
+the flags of the server: `--database` or `$MESHI_DATABASE`,
+`--database-password-file`, `--database-key-file`, and `--auth-config` if there
+is one. Run it as the user whom the key file belongs to, or as root, who then
+goes on as that user.
+
+### Update with PostgreSQL
+
+1. Make a [backup](#back-up-and-restore-with-postgresql). meshi makes no copy
+   of a database on a server before it brings it up to date.
+2. Install the new version on one machine, as [with the
+   package](#update-and-go-back). It starts again, and brings the tables up to
+   date if they have to be. People are on the other machine meanwhile.
+3. Do the same on each other machine, right after it.
+
+When the tables have changed, the older meshis stop working at once: they store
+nothing more, end, and say `a newer meshi … has taken it over: update this
+one`. The update of their package starts them again. When nothing has changed,
+old and new ones work side by side. When it was the tables, the log of the first
+new one says so: `brought the tables of the database up to date; every older
+meshi on it ends now, and needs this version too`.
+
+An update of the tables waits for whatever else uses them, for a minute. A
+`pg_dump` that takes longer, or a psql that somebody has left open in a
+transaction, makes it fail. The log names that session, nothing has changed,
+and the service tries again.
+
+**To go back**, stop every meshi, put the older version in its place on each
+machine, and [restore the backup](#back-up-and-restore-with-postgresql) from
+before the update. What has changed since then [is lost, as with a
+file](#update-and-go-back). An older meshi refuses the database of a newer one.
+
+### Back up and restore with PostgreSQL
+
+**Back up** with `pg_dump`, at any time, while meshi runs. It must not be older
+than the server, and it asks for the password of the role. For a script,
+PostgreSQL's programs read it from `~/.pgpass`:
+
+```console
+$ pg_dump --format=custom --file=meshi.dump 'postgres://meshi@db.example.com:5432/meshi?sslmode=verify-full&sslrootcert=system'
+```
+
+`sudo meshi database backup meshi.dump` prints this line for your database. A
+`pg_dump` before version 16 wants a file in the place of the word `system`,
+such as `/etc/ssl/certs/ca-certificates.crt`.
+
+The rest of the backup is the key file, which you have [copied
+already](#the-first-machine), and the files in `/etc/meshi`. Your own backups of
+the whole server do as well, with an archive to go back to any minute.
+
+**Restore** into a new database, and never into the one that is in use. So all
+of the backup is there in the end, or the old database as it was. `sudo meshi
+database restore meshi.dump` prints these steps with the names of your
+database, and says which meshis are still connected:
+
+1. Stop meshi on every machine:
+
+   ```console
+   $ sudo systemctl stop meshi
+   ```
+
+2. In psql, as an administrator of the server, put the present database aside,
+   and make an empty one. The first line fails while a meshi is connected. After
+   it, one that you have forgotten finds no database, and waits:
+
+   ```sql
+   ALTER DATABASE meshi RENAME TO meshi_before;
+   CREATE DATABASE meshi_restored OWNER meshi ENCODING 'UTF8' TEMPLATE template0;
+   REVOKE CONNECT, TEMPORARY ON DATABASE meshi_restored FROM PUBLIC;
+   ```
+
+   When the first line fails although every meshi is stopped, a machine that lost
+   its power or its network has left sessions there. The server ends them by
+   itself within a minute and a half, and this does at once: `SELECT
+   pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'meshi';`
+
+3. Put the backup there, all of it or nothing. `pg_restore` must not be older
+   than the `pg_dump` that has written it. Leave none of the flags out, and
+   never use `--data-only`:
+
+   ```console
+   $ pg_restore --exit-on-error --single-transaction --no-owner --dbname='postgres://meshi@db.example.com:5432/meshi_restored?sslmode=verify-full&sslrootcert=system' meshi.dump
+   ```
+
+4. Look at it. This compares its version with that of meshi, and opens every
+   secret in it with the key file of this machine:
+
+   ```console
+   $ sudo meshi database check --database postgres://meshi@db.example.com:5432/meshi_restored --database-password-file /etc/meshi/db-password --database-key-file /var/lib/meshi/meshi.key
+   ```
+
+5. When it ends with `It is in order.`, give it the name, in psql:
+
+   ```sql
+   ALTER DATABASE meshi_restored RENAME TO meshi;
+   ```
+
+6. Start meshi on every machine:
+
+   ```console
+   $ sudo systemctl start meshi
+   ```
+
+**What has changed since the backup is gone**, as after a failover, and meshi
+notices it when it starts. Go through [what is there
+again](#what-is-there-again-after-a-loss): people who were disabled since then can
+sign in.
+
+Remove `meshi_before` when you are sure that you do not need it. To go back to
+it, stop meshi, and give the two databases the other names.
+
+When your provider puts back the whole server, or a cluster manager goes back
+to a minute, only steps 1, 4 and 6 are yours, with the name of the database
+that you use. Put a backup back with `pg_restore` or with PostgreSQL's own
+recovery, which begins a new timeline.
+
+**A snapshot** of the server's disk or of its virtual machine is another matter.
+When the server simply goes on from an older one, meshi cannot know that the
+database is older than it was. An operation that waited or ran at the time of the
+snapshot, such as a reboot or an install, can run again when meshi starts, on a
+server that may be in use since, and neither `database check` nor the audit log
+says anything. So do not put
+a snapshot in the place of the server. Bring it up as another server that no
+meshi knows, take a `pg_dump` there, and restore that with the steps above: then
+meshi notices.
+
+### A new password for the role
+
+In psql, `\password meshi`. Then, on every machine, write the password into
+`/etc/meshi/db-password`, and look whether it works. The command opens a new
+connection:
+
+```console
+$ sudoedit /etc/meshi/db-password
+$ sudo meshi database check
+```
+
+meshi needs no restart. Its open connections go on for up to 30 minutes, so do
+not wait with the second machine: one that you forget stops working only then.
+Its log says `password authentication failed`, and names the file.
+
+A new key for the credentials in the database is another thing, and is [not
+possible yet](#commands-with-postgresql).
+
+### When another server takes over
+
+While the database is away, changes get an error that says so. When it is back,
+meshi goes on by itself, on the same server or on another one that has become the
+primary. The log has an error every few seconds until then, and sometimes for 90
+seconds longer.
+
+**meshi finds another server only by the URL.** So that names [all of
+them](#the-url-of-the-database), with commas between, or a name that your cluster
+manager moves to the new primary. The certificate of each server needs the name
+that the URL has for it. With the name of one server alone, meshi goes on asking
+that one, until you change the URL on every machine and restart meshi there.
+
+- **The leader ends itself after 75 seconds**, as another one may lead by then, and
+  at once when the database has lost changes: `meshi ends at once, for it has lost
+  the lead; its service starts it again`. The service calls that a failure with the
+  code 1, and starts it again. It is there for people again when the database is.
+  There is nothing to do about it.
+- **Until a meshi leads again** it can take a minute and a half more, also with one
+  meshi alone. No account is synced and no operation runs until then.
+- **The other meshis** go on to show what they have read before. With one meshi
+  alone, there is nothing to see after the 75 seconds.
+- **Nobody is signed out**, unless the database was away for longer than
+  `sessions.idleTimeout`, which is 15 minutes.
+
+**A standby that takes over may lack the last changes**, those that the old
+server had not sent to it yet. meshi notices that the database is on another
+server, and from then on is careful with what it cannot know:
+
+- **It sends no request a second time.** A reboot, an install or another
+  operation that was asked for before the failover, and may have begun, is
+  Failed: `interrupted: the database lost its last changes …`. Look at the
+  server, and ask again if there is still a reason to. Until meshi knows how
+  the server is, such a request cannot be withdrawn either.
+- **For 24 hours it moves no server by itself**: none [back into the rescue
+  system](hosts.md#when-a-server-that-waits-restarts), and no [new
+  one](accounts.md#new-servers-by-themselves). The host says why, and a person
+  can ask for the move.
+- **A server that an account's first sync after it does not know yet** is left to
+  a person, in every account: meshi may have begun to move it. Its host says `look
+  which system it runs`.
+- **What people did right before it** may have to be done again, as the next part
+  says.
+
+**To lose nothing**, have the server wait for a standby at each write
+(`synchronous_standby_names`). Do that only with two standbys, or with a
+cluster manager that turns it off in time: with one alone, nothing can be stored
+from the moment on when it dies. meshi says so then, and so does `database
+check`.
+
+Two servers that both take writes, as after a failover that left the old one
+running, meshi does not notice on its own: your cluster manager has to prevent
+that. An upgrade with `pg_upgrade` looks to meshi like a failover that may have
+lost something.
+
+#### What is there again after a loss
+
+The audit log is not in the database, so it still says what was changed. Whoever
+notices the loss first, one of the meshis or a command, has a line
+`database.changes-lost` in it, with when that was noticed, and why. Look at the
+lines from before it:
+
+- **After a failover**, all since the standby got its last change. That is a few
+  seconds before the failover as a rule, and days when it had been cut off for
+  days. In psql on the new primary, `SELECT pg_last_xact_replay_timestamp();` says
+  when it was, until that server is started again.
+- **After a restore**, all since the backup.
+
+Where the lines are:
+
+- **Each meshi has the lines of what was done through it**, so look on every
+  machine. With the package they are in `sudo journalctl -u meshi`, with a
+  container in its log.
+- **A [command](#commands-with-postgresql)** has its line where it was typed, and in
+  no meshi's log. The log of sudo has who ran one.
+
+| What may be lost, or there again | The events |
+|---|---|
+| a change of an account, a server, a profile, a price, a note or a user's name, and a decision about disks | `api.write`, `user.updated`, `disks.decided`, `disks.decision-removed` |
+| an operation, although the ISP has had the request: look at the server before you ask again | `api.write` |
+| a new user, or a role that was given, is gone. A user who had been enabled again is disabled, or inactive | `user.created`, `binding.created`, `user.enabled`, `user.reactivated` |
+| a user who was deleted or disabled can sign in | `user.deleted`, `user.disabled` |
+| a role that was taken away or changed counts as before | `binding.deleted`, `binding.updated` |
+| the old password and the old app work, and so do the sessions that their change had ended | `auth.password.changed`, `auth.password.reset`, `auth.mfa.enrolled`, `auth.mfa.reset` |
+| a used recovery code works once more. After new ones were made, the old ones work, and the new ones do not | `auth.recovery_code.used`, `auth.recovery_codes.renewed` |
+| a session that was signed out or ended goes on, for who has its cookie | `session.ended` |
+| a shared token that was replaced works | `auth.token.rotated`, `auth.tokens.changed` |
+| a keyring that was replaced, as after a leak, is the old one, with its sessions | `keyring.replaced` |
+| a secret that a command wrote, such as that of an identity provider, is the old one | `secret.set` |
+| an SSH host key that was forgotten is recorded again | `host.key.forgotten` |
+
+Where people went over to accounts of their own after the backup, without an
+`auth.yaml`, the shared tokens are the way in again: [go over once
+more](#from-shared-tokens-to-people).
+
+After an old backup it is quicker to end every session with `sudo meshi keyring
+rotate`, and to replace the tokens with `sudo meshi token rotate admin` and `sudo
+meshi token rotate viewer`. Each meshi takes the new keyring within 30 seconds, so
+sign in after that. Users, roles, passwords and apps need a look all the same.
+`sudo meshi database check` says, too, when changes may have been lost.
+
+### What to watch with PostgreSQL
+
+- **The disk of the server.** What fills it is seldom meshi: it is an archive
+  that fails (`archive_command`), or a replication slot of a standby that is
+  gone. The server keeps its log for both until the disk is full, and then
+  nothing can be stored: `the disk of the database is full`.
+- **Connections.** Each meshi has 6. Those of a machine that was cut off stay on
+  the server for up to a minute and a half. So let `max_connections` have room for
+  some more.
+- **A pooler** between has to work in session mode, as pgbouncer does with
+  `pool_mode = session`. In transaction mode a meshi hears of the writes of the
+  others late, and nobody has tested the rest.
+- **Other databases on the same server** share its queue of notifications and
+  its standbys. A program of theirs that hangs in a commit can hold up the
+  writes of meshi, which get an error after 15 seconds.
+- **The metrics** of each meshi ([reference](reference.md#metrics)):
+  `meshi_database_errors_total`, `meshi_database_lock_wait_seconds` and
+  `meshi_database_listening`.
 
 ## See also
 

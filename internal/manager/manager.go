@@ -120,6 +120,9 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		mopts.NewClient = newSettlingClient
 		storage = apiserver.StorageSQLite
 	}
+	if opts.shared() {
+		storage = apiserver.StoragePostgres
+	}
 	if opts.skipNameValidation {
 		mopts.Controller.SkipNameValidation = &opts.skipNameValidation
 	}
