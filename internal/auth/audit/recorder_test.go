@@ -183,6 +183,44 @@ func TestRecorderStart(t *testing.T) {
 	}
 }
 
+// TestRecorderEnd: a process that ends without stopping its runnables records
+// what they have only counted, and audit.stopping after it.
+func TestRecorderEnd(t *testing.T) {
+	var buf syncBuffer
+	r := NewRecorder(&buf, RecorderOptions{})
+	a, over := NewAggregator(r, AggregatorOptions{Limit: 1}), NewAggregator(r, AggregatorOptions{Limit: 1})
+	start := func(a *Aggregator) (stop func()) {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = a.Start(ctx)
+		}()
+		for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+			started := false
+			counting.each(func(o *Aggregator) { started = started || o == a })
+			if started {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatal("the aggregator did not start")
+			}
+		}
+		return func() { cancel(); <-done }
+	}
+	start(over)()
+	defer start(a)()
+	for i := range 5 {
+		a.Record(context.Background(), "k", failure("192.0.2.1", i))
+		over.Record(context.Background(), "k", failure("192.0.2.2", i))
+	}
+	r.End(context.Background())
+	ls := lines(t, &buf)
+	if len(ls) != 4 || ls[2]["details"].(map[string]any)["count"] != "4" || ls[2]["source"].(map[string]any)["address"] != "192.0.2.1" || ls[3]["event"] != AuditStopping {
+		t.Errorf("lines %v", ls)
+	}
+}
+
 type clock struct {
 	mu  sync.Mutex
 	now time.Time

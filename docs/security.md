@@ -633,7 +633,10 @@ the password change, so a reset that kept TOTP cannot skip it.
   API, not from its cache, and so does every later step: a reset, a
   lockout or a disable made a moment ago on another replica counts. A
   reset or a disable between the last check and the end of the sign-in
-  makes it start again (`401 invalid_session`).
+  makes it start again (`401 invalid_session`). So does any other change
+  of the user's credentials between two steps, such as a recovery code
+  that was used in another sign-in: each step goes by the very
+  credentials that the one before it read or wrote.
 
 ### Provider sign-in
 

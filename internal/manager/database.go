@@ -140,6 +140,12 @@ func (o *Options) CompleteFlags(fs *flag.FlagSet, getenv func(string) string) er
 // validateDatabase checks the options of a database, and refuses those
 // that mean nothing with one.
 func (o Options) validateDatabase() []error {
+	if o.shared() {
+		if o.LeaderElect || o.LeaderElectionNamespace != "" {
+			return []error{errors.New("--leader-elect and --leader-election-namespace do not go with this database: every meshi on it takes part in an election in any case, and the Lease is in the database. Leave them out")}
+		}
+		return nil
+	}
 	if o.Database == "" {
 		if o.DatabaseKeyFile != "" {
 			return []error{errors.New("--database-key-file needs --database: without it there is nothing to encrypt")}

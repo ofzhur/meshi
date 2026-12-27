@@ -457,10 +457,18 @@ func TestLateWrite(t *testing.T) {
 	if err := c.Create(gone, newHost("robot-main-1")); !errors.Is(err, context.Canceled) || inprocess.IsFailure(err) {
 		t.Errorf("a write that was given up: %v", err)
 	}
-	late, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-	if err := c.Create(late, newHost("robot-main-2")); !inprocess.IsFailure(err) {
-		t.Errorf("a write whose time was over: %v", err)
+	// On a busy machine the time of the first ones may be over before they come
+	// as far as the store.
+	for limit := 20 * time.Millisecond; ; limit *= 4 {
+		late, cancel := context.WithTimeout(t.Context(), limit)
+		err := c.Create(late, newHost("robot-main-2"))
+		cancel()
+		if inprocess.IsFailure(err) {
+			break
+		}
+		if limit > time.Second {
+			t.Fatalf("a write whose time was over: %v", err)
+		}
 	}
 	// The client has not waited for the store's own answer.
 	for deadline := time.Now().Add(10 * time.Second); log.String() == "" && time.Now().Before(deadline); {

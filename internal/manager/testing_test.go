@@ -21,11 +21,13 @@ func TestWithTesting(t *testing.T) {
 	base := DefaultOptions()
 	base.SystemNamespace = "meshi-system"
 	dial := func(context.Context, string, string) (net.Conn, error) { return nil, nil }
-	o := base.WithTesting(Testing{SkipNameValidation: true, AuthConfigInterval: 100 * time.Millisecond, PasswordHash: hash, Dial: dial})
-	if o.dial == nil || !o.skipNameValidation || o.authConfigInterval != 100*time.Millisecond || !reflect.DeepEqual(o.passwordHash, hash) {
-		t.Errorf("WithTesting: skip %v, interval %s, hash %+v, dial %v", o.skipNameValidation, o.authConfigInterval, o.passwordHash, o.dial != nil)
+	o := base.WithTesting(Testing{SkipNameValidation: true, AuthConfigInterval: 100 * time.Millisecond, PasswordHash: hash, Dial: dial, FasterElection: 10, Exit: func(int) {}})
+	if o.dial == nil || o.fasterElection != 10 || o.exit == nil || !o.skipNameValidation || o.authConfigInterval != 100*time.Millisecond || !reflect.DeepEqual(o.passwordHash, hash) {
+		t.Errorf("WithTesting: skip %v, interval %s, hash %+v, dial %v, election %d, exit %v",
+			o.skipNameValidation, o.authConfigInterval, o.passwordHash, o.dial != nil, o.fasterElection, o.exit != nil)
 	}
 	o.skipNameValidation, o.authConfigInterval, o.passwordHash, o.dial = false, 0, password.Options{}, nil
+	o.fasterElection, o.exit = 0, nil
 	if !reflect.DeepEqual(o, base) {
 		t.Errorf("WithTesting changed other options:\n got %+v\nwant %+v", o, base)
 	}

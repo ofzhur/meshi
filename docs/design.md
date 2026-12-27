@@ -268,6 +268,7 @@ internal/secrets/       the secret store seam: references, Store, the kubernetes
 internal/authtest/      end-to-end tests of sign-in: the real manager on each store, several replicas
 internal/sqlstore/      meshi's objects in SQLite, behind the Kubernetes client (--database)
 internal/inprocess/     a Kubernetes client configuration whose requests a handler in this process answers
+internal/leader/        which of several meshis on one database runs the controllers
 internal/sdnotify/      tells systemd that meshi is ready, or stops
 internal/testenv/       the store of the tests: envtest, SQLite or PostgreSQL
 internal/testpostgres/  databases for the tests on a PostgreSQL server
@@ -633,7 +634,8 @@ actions.
   /api/v1/hosts/{namespace}/{name}/actions/{id}` removes the request
   with a JSON patch locked to the host it read, after the action's
   permission; `409` for a cleanup and for a running operation of one
-  step. The removal triggers a reconcile (`AnnotationChangedPredicate`).
+  step, and for some requests [after a failover](#after-a-failover) of
+  PostgreSQL. The removal triggers a reconcile (`AnnotationChangedPredicate`).
 - **`StepsActive` and `OperationActive`.** `StepsActive(h)`:
   `lastOperation` is `Running` with a `step`, an operation of several
   steps under way, forward or cleanup, whose request may be gone.
@@ -1868,9 +1870,11 @@ count in `api/v1alpha1/returns.go`.
   Other moves reset such a server where a decision allows it, as a person asked for
   them.
 - **How often.** `status.waiting.returns` has the starts of the last three, written with
-  the start itself, so that no restart, failure or cancel loses one; the notes count them
-  too, for a clock that is set. A person's move empties the list. A CRD that is older than
-  meshi drops it without a word: the move ends then, before it touches anything.
+  the start itself, so that no restart, failure or cancel loses one; the notes count
+  them too, for a clock that is set. A database [that lost its last
+  changes](#after-a-failover) may lack some: no move back begins for 24 hours after
+  that. A person's move empties the list. A CRD that is older than meshi drops it
+  without a word: the move ends then, before it touches anything.
 - **It ends once.** A move back that is refused, fails or is cancelled is not asked for
   again: the host says why, and a person decides. The cleanup starts a server that this
   move had shut down from its disks again, as for one that did not wait: it is never left
@@ -1940,7 +1944,8 @@ the system) and `api/v1alpha1/newservers.go` (the limits).
   last sync that went through, and the clock did not go back. Its number had no host yet,
   and no other account of this meshi with the same ISP has it, in any namespace (the reason
   on the host names neither). `mark` writes `arrival` `New` with the first write of the host, and `Before` with `arrivalMessage` for one that came and is not.
-  Hosts of such an account without a mark get `Before`.
+  Hosts of such an account without a mark get `Before`. For 24 hours after a database lost
+  its last changes [no server is new](#after-a-failover).
 - **The question** (`Target.Age`) is asked by the acquisition, in a session of its own on
   the same connection, so that it is the same server that is looked at. It reads the times
   at which the SSH host keys and `/etc/machine-id` were written, the uptime and the clock,
@@ -2318,16 +2323,17 @@ An install that keeps the data starts there too
 that the old system wrote its data out. So every write of it is a promise: `stay`
 writes `true` only where the ISP said that the server was off after the press, and
 where nothing said that this was another system than the one on the disks
-(`Unplaced`, `Other`), a
-move of a server that waits keeps it only where the server still shows the pinned
-host key, whose private half is in the memory of that one rescue system, and
-whatever may start another system takes it away. A look that finds a rescue system
-which no operation saw takes it away too, and so does an operation that ends in one
-that it is not known to have started (`leftInOwn`): ump's library kept no host key of
-it, and the ISP reported another one, or none. The old system may have run in between. `WaitingKeepWhy` is the one place
-that turns it into words, for the API, `check`, the condition `DisksFree` and so the
-UI. The loop and the listing write what they found without the decision, so a write
-that changes these words brings a reconcile of the host (`keepsElsewhere`).
+(`Unplaced`, `Other`), a move of a server that waits keeps it only where the server
+still shows the pinned host key, whose private half is in the memory of that one
+rescue system, and whatever may start another system takes it away. A look that
+finds a rescue system which no operation saw takes it away too, and so does an
+operation that ends in one that it is not known to have started (`leftInOwn`): ump's
+library kept no host key of it, and the ISP reported another one, or none. The old
+system may have run in between. A database that loses its last changes may bring an
+old `true` back ([after a failover](#after-a-failover)). `WaitingKeepWhy` is the one
+place that turns it into words, for the API, `check`, the condition `DisksFree` and
+so the UI. The loop and the listing write what they found without the decision, so a
+write that changes these words brings a reconcile of the host (`keepsElsewhere`).
 
 **No way out restarts the server.** An install that erases resets a server that
 does not answer there, as its decision covers whatever runs. Here the data may be
@@ -2823,8 +2829,9 @@ does.
 - **The first administrator is four writes.** The user has the annotation
   `auth.meshi.zhurko.de/unfinished` from the first to the last. A start that
   finds one that is half made deletes it and begins again
-  (`internal/auth/local/unfinished.go`): on a database at once, as nobody else
-  has it open, and with replicas after 30 seconds.
+  (`internal/auth/local/unfinished.go`): on SQLite at once, as nobody else has
+  the file open, and with replicas or on PostgreSQL after 30 seconds, as another
+  one may be making it (`Options.alone`).
 
 ### The shared tokens
 
@@ -2981,6 +2988,289 @@ that seals. No command calls the two steps yet.
 
 The comment of the package (`doc.go`) says what a second process sees, and when,
 and what nobody notices.
+
+### The leader
+
+Several meshis on one PostgreSQL database all answer the API and the UI and sign
+people in. What must be done once is for one of them, the leader: the
+controllers, with the loop that looks at the servers that wait, and what else
+writes by itself (the clean-up of sessions, the rotation of the keyring, the
+inactivity check, the access summary, the record of external changes). On
+Kubernetes, `--leader-elect` turns on controller-runtime's leader election for
+that. On PostgreSQL there is one in any case: for the Lease `meshi.zhurko.de` in
+the namespace `meshi` of the database, where `kubectl` does not see it. The two
+flags are refused there. On SQLite one process has the file, and there is no
+election.
+
+An election does not keep two leaders apart. A process that was frozen, or cut
+off from the network, goes on for a while after another one has taken the lead.
+A reboot that both of them ask for happens twice. So `internal/leader` adds four
+things to the election:
+
+- **The fence.** What the leader writes says who it is: the machine's name and
+  an ID that is new after each start. The store reads the Lease in the
+  transaction of the write, behind the lock that every write takes. When the
+  Lease names another one, nothing is stored. As the record of a reboot comes
+  before the reboot (`startSteps`, `record`), there is none without it.
+  `leadingManager` in `internal/manager` gives this to all that is added to the
+  manager for the leader only, and to the events of the controllers. So a new
+  controller has it without anybody thinking of it.
+- **The lock around the Lease.** Who has led, and reads another holder in it,
+  ends.
+- **The watchdog.** The leader ends 75 seconds after the start of the last
+  renewal that succeeded, by its clock or by the time that it ran, whichever is
+  longer: on many systems the second stands still while a machine sleeps. Each
+  request to an ISP asks first whether the process still leads
+  (`internal/ispclient`), and so does each connection to a server and whatever is
+  sent over it (`leadingDialer`).
+- **The Lease goes back last.** A leader that stops gives it back when all its
+  controllers have ended, with a write that the fence checks too. One that has
+  lost the lead gives nothing back.
+
+A process ends here without an orderly stop, which would go on writing and
+calling for up to half a minute. It logs one line, writes the counts that the
+audit log still had and `audit.stopping`, waits a second at most for both, and
+exits with 1. The service, or Kubernetes, starts it again. What such an end can
+lose: the answers that the API had not sent, whose writes are stored or not; the
+audit line of a write that was stored in that very moment; and Kubernetes events
+that were not stored yet.
+
+One thing nobody can take back: a request to an ISP, or a command on a server,
+that was on its way when the process froze. It counts as sent, for its record
+came first. A virtual machine that is paused, or put back with its memory, is a
+little worse: both of its clocks have stood still. Its meshi learns of the new
+leader when it asks the database again, 5 seconds later at most, and until then
+it may finish the step that it was in. The next step needs a record, which the
+database refuses.
+
+A renewal comes every 5 seconds, and the Lease is over 90 seconds after the last
+one:
+
+| What happens | What follows |
+|---|---|
+| the leader stops, as for an update | another one leads within 11 seconds |
+| ... for an update that changes the tables, or the format of the objects | another one leads after 85 to 112 seconds, as after a crash. The newer meshi updates the database when it starts, and from then on the older leader can write nothing: it ends, and cannot give the Lease back |
+| the leader crashes, or its machine | another one leads after 85 to 112 seconds |
+| the only meshi crashes and starts again | the API and the UI work at once, the controllers after 90 to 101 seconds: nobody can tell that the one before is gone |
+| the database is away for a minute | the leader stays |
+| ... for longer | the leader ends, starts again and waits for the database. The others go on |
+| the leader is cut off, or stands still | it ends after 75 seconds, or as soon as it runs again. Another one leads 90 seconds after its last renewal, or later |
+| a standby takes over, or a backup is put back | the leader ends when it reaches that database, or after 75 seconds. Another one leads 90 seconds after a meshi first found it, or later, whomever the Lease there names: nobody can tell which changes are missing |
+| a meshi stands still in the middle of a write | the others' writes wait for 10 to 30 seconds, until one of them has the database end that connection. The leader stays |
+| the database can be read and takes no writes | the leader ends, and nobody leads until it takes them again. Everybody still shows everything |
+
+**The others.** An operation is a request on the host, which the leader sees
+through its watch, whichever meshi the person asked. The place in a queue of
+moves is counted from the hosts. So nothing has to pass from one process to
+another. What each process has for itself is the same as for several replicas on
+Kubernetes: its caches, the throttles and the limits for passwords and plans, the
+profiles that it has read, the activity of sessions that it wrote last, and
+the metrics. A meshi waits only for its own cache after a write ([reads after
+writes](#reads-after-writes)); another one has it some milliseconds later, and
+after 5 seconds at most. The host key of a server is read by the meshi that is
+asked for it, as it changes nothing.
+
+Each process also reads [the key file](#the-files) and [the shared
+tokens](#the-shared-tokens) for itself, and deletes old versions of the store.
+Adding a key and switching to it are a person's steps: any process may do them, one
+at a time, and they do not have the fence. A leader whose key file lacks the key
+that seals keeps the lead, but it is not ready, and it stores no Secret: no key of
+an account, no credentials of a cluster, no new keyring for sessions. What needs one
+is tried again, until the file has the key.
+
+The leader has some things in memory that the next one has to find out again:
+
+- which moves it has started, which it takes from the hosts;
+- since when the cleanup of an operation runs, which starts anew;
+- which servers it has seen wait in the rescue system. It looks at all of them right
+  after it began. Until then it [moves none back](#back-after-a-restart), and a move
+  back that had waited for its turn ends: `meshi has not seen it wait there since it
+  started`;
+- which [new servers](#new-servers) it has seen come, and what they proved. One that waits
+  for its turn, or is proving that nobody uses it, is left to a person: `meshi started
+  anew, or the account was changed, since it came`. One that was asked to shut down
+  already is moved on to where it is ready;
+- which sessions its clean-up has found ended. It keeps the record of some of them [for 5
+  minutes](#sessions-across-replicas), which begin anew. Nobody can use such a session;
+- for how long the database was away (`Store.Absences`). A leader that ended for that
+  reason knows nothing of it, and may end sessions as idle. Then people sign in again.
+
+### After a failover
+
+A standby that takes the place of the database, or a backup that is put back, may
+lack the last changes. The request for a reboot can be there, and that the server
+was restarted can be gone. The next leader would restart it once more. The
+database keeps when it lost changes (`lost_at` in the row of `meta`). A leader
+that sees a new time there ends. The Lease there can be an old one too, or
+nobody's, while the leader from before does not reach that database and goes on:
+so the next one waits for the 90 seconds of a Lease after that time. It logs an
+error for each try meanwhile. It does not trust the records of the
+operations that were asked for before that time, or up to a minute after it, as
+the clocks of two machines differ (`internal/controller/lost.go`):
+
+- **An action of one step** that must not run twice, such as a reboot, ends
+  Failed: `interrupted: the database lost its last changes at 14:03 UTC; the
+  reboot may have reached the provider before that: check the server and ask
+  again if it is still needed`. The actions that may run again do. `power-on`,
+  `power-off` and `power-off-hard` are not among them here: somebody may have
+  switched the server the other way since, and where Robot does not know a
+  server's power, a second `power-on` presses the button of one that runs. If the
+  server waited in the rescue system, the host says from then on that it may have
+  left that, until somebody checks again.
+- **A move into the rescue system** goes into its cleanup, which first looks at
+  the server. The record may be older than what happened, so meshi sends nothing
+  that would cut off a system that runs. It disarms the rescue system that the
+  record says the move had armed, and apart from that it sends only two things:
+  the way back, where the server shows the very start of the rescue system that the
+  record knows, and a start, where the server ran before and the provider says for
+  five minutes that it is off. Everything else stays as it is, and the message of
+  the operation says what that is. A server that is left in a rescue system or off
+  also says so in `status.waiting`, or shows as off.
+- **A rescue system that is armed, and not in the record**, may be somebody
+  else's, or the move's own from the lost changes: the provider does not say whose
+  it is. meshi leaves it, and the message says so. Only before it starts a server
+  that is off it disarms any, as the server would not start from its disks.
+- **A move of which no record says that it began** may have begun in the lost
+  changes, or not. It goes through the same cleanup. But a server that is off is
+  not started where the request is older than a move with its cleanup can take, or
+  where the account is paused, so that nobody tells meshi of its servers' power:
+  somebody else may have switched it off. A move that meshi asked for by itself
+  starts no server that is off either. One back counts as one of the three that it may
+  begin within 24 hours.
+- **An install** sends nothing, but for the disarming of its own rescue system and
+  the start of a server whose system had answered since. The host stays held, and
+  counts as half-written, for the installer may have run. Where an install before
+  it had left the disks half-written, it disarms only after five minutes: the
+  server may still be on its way into that rescue system.
+  What the installer of one that keeps the data was to write to is kept, where a
+  record has it (`writeLost`): the next one with the same decision needs it. Where
+  none has, that one finds other disks than somebody decided about, and writes
+  nothing.
+- **An install on a server that waited in the ISP's rescue system** may have done
+  nothing yet but to make the disks read-only there, whether a record says so or not.
+  ump's entry script may still be downloading. So meshi looks for five minutes
+  whether the server leaves that system. If it still shows the host key of that very
+  start then, the installer has not run: each way to it leaves that system. meshi has
+  the disks written to again (`lostRelease`, tried for 15 minutes), gives the hold
+  back, and the host says of the server what it said before. If that does not work,
+  the message says that the disks may be read-only until the server restarts. In any
+  other system the install ends like the one above. But where its record has it at the
+  installer, and ump's rescue system that it had started runs still, the next
+  install that keeps the data goes on there.
+- **An operation that began, and must have ended long before**, as with a backup
+  from yesterday, ends at once, and nothing is sent.
+
+**A request that somebody withdraws** before the next leader has seen it would take all
+of this with it. The API and the UI show it as one that waits, while the server may be
+off, or half-written. The same holds for a move back of meshi's own, whose place another
+request takes. So:
+
+- Where the host has a record that the operation waits, that record is enough. The
+  request can go, and the next leader ends the operation as above all the same
+  (`lostWithdrawn`). Another request runs after that.
+- Where the host has no record of it, the request stays until the leader has begun with
+  it. The API answers with 409: `the database lost its last changes, and the reboot may
+  have begun before that: meshi finds out how the server is, so wait for that, and try
+  again if there is still a reason to`. The store decides that in the transaction of the
+  write (`inprocess.UnlessLost`), so that a loss right before it counts too. It has read
+  the row of `meta` there already, and the write has no statement more.
+
+An action that runs again after a loss can be withdrawn as ever.
+
+A request that is lost altogether is gone: nobody can tell that it was there. The
+person who asked sees no operation at the host. If it was an install that had made the
+disks read-only in the rescue system that the server waits in, the next leader has them
+written to again when it first looks at the server (`freeDisks`).
+
+**What a host says of a server that waits** must hold after a loss too, above all
+`clean`, by which [an install that keeps the data](#keeping-the-data-from-there) starts
+there:
+
+- As soon as the cleanup of a lost operation begins, the host says `NotThere`, and
+  `clean` is gone. Both come back only where the server is still in the start of the
+  rescue system that it waited in.
+- What the loop had found can be lost without any operation, such as a server that had
+  restarted and runs its own system. The host then says again that it waits, and that
+  nothing ran from its disks. The next leader looks at every server that waits right
+  after it began, which is 90 seconds after the loss at the earliest, and corrects it.
+- An install that is asked for before that look does not go by the host alone. It
+  compares the host key of the rescue system, which is new at each start, when it
+  checks, when it looks at the disks, and right before the jump. A server that runs
+  its own system is shut down like any that runs.
+
+**What somebody decided** may be lost as well: a claim, a hold, a decision about the
+disks, or that the account does not have its servers wait any more. So meshi moves no
+server back by itself for 24 hours after a loss (`longAgo`), and the host says why. An
+install names the decision that it was asked for with, so none goes by an older one
+without a person asking for it. The hosts that somebody changed in the last minutes
+before the loss need a look.
+
+**A [new server](#new-servers)** proves by its login that nobody uses it. It cannot prove
+that nobody wanted it left alone, or turned the setting off right before the loss. So the
+24 hours hold here too, and are decided as a server comes:
+
+- One that comes within them is a person's, also when they are over (`lostTakes`). An
+  account that was made after the loss has lost nothing, and takes its new servers.
+- Once the account's list is closed, the account says for that time: `the database lost its
+  last changes at 14:03 UTC, and with them perhaps that it was not to do so any more; it
+  does so again 24 hours after that`. The list itself may be an older one. It goes on from
+  there: what is on it is never new, and what is missing comes as one of these servers.
+- One that was new before the loss is a person's too, unless its host says that it waits in
+  the rescue system. meshi may have begun to move it in the lost changes. So it is with a
+  server that the first sync to go through after the loss does not know, or whose host is
+  gone (`lostSync`, `leftAnew`). The host says so: `look which system it runs`. It does so
+  too where the account has other credentials by then, with which its list begins anew, and
+  where it does not have meshi take its new servers: that setting may have been on in the
+  lost changes, or until somebody turned it off since. In such an account, too, meshi then
+  logs in to that server only once a person has looked at it.
+- Something else may end first that such a server is a new one: with a backup from
+  yesterday its day is over, and somebody may have paused the account, or held the host,
+  while no meshi led. That reason alone would not say where the server may be. So the
+  controller of the hosts leaves these servers to a person before it does anything else
+  with their hosts (`leaveLost`), and so does each sync (`mark`), also of an account that
+  has the setting off by now.
+- A lost move of a new server goes into its cleanup, as every move does. It is not asked
+  for again: the server is a person's.
+- An install on a new server that waited may have begun to write in the lost changes.
+  Where the server is not in the start of the rescue system any more that it waited in, it is
+  no new one from then on (`newNoMore`), and the rule's decision counts for nothing.
+
+**Who can sign in, and what they may do,** is as it was before the lost changes too: the
+users with their passwords and apps, the sessions, the role bindings, the shared tokens and
+the keyring. Nobody gets a right that they never had. But what took one away is gone, and
+meshi cannot tell:
+
+- A user who was deleted or disabled can sign in again. A role that was taken away counts
+  again, and so does a shared token that was changed.
+- After a changed password or a reset, the old password and the old app work again, and so
+  do the sessions that the change had ended. A session that somebody signed out of, or that
+  was ended for them, goes on for whoever still has its cookie, up to its limits.
+- A recovery code that was used works once more. So does a code of the app, in the minute
+  and a half that it is good for. Recovery codes that somebody renewed are the old ones
+  again, and the new ones do not work.
+- A [keyring that was replaced](authentication.md#rotating-the-keyring), as after a leak, is
+  the old one again, with the sessions that this had ended.
+
+Each of these changes has a line in the [audit log](#audit), which is not in the database.
+(Only the line of a write in the very moment in which a leader [ended without an orderly
+stop](#the-leader) can be missing.) So whoever runs meshi goes through its last
+lines from before the loss, and does them again: `keyring.replaced`, `auth.token.rotated`
+and `auth.tokens.changed`, `user.deleted`, `user.disabled`, `binding.deleted`,
+`binding.updated`, `auth.password.changed`, `auth.password.reset`, `auth.mfa.enrolled`,
+`auth.mfa.reset`, `auth.recovery_codes.renewed` and `session.ended`. After a backup that is
+put back that may be many: a new keyring ends every session at once.
+The rest needs nobody:
+
+- A step of a sign-in, or its ticket for a new app, names the version of the credentials that
+  it goes by. No version comes twice, as the counter jumps with a loss. The credential
+  generation of the user does: a password that is reset again after the loss has the number
+  of the lost reset. So the step for the code compares the version too, as those for a new
+  password and a new app do, and one that goes by lost credentials signs nobody in.
+- A lock after too many wrong passwords or codes is gone, and the last wrong ones are not
+  counted. Whoever guesses has a few more tries.
+- A first administrator whom the loss left half made is made anew, with another one-time
+  password (`settleUnfinished`). One who had chosen a password has the one-time password
+  again, until that expires.
 
 ### The files
 
@@ -3505,6 +3795,19 @@ with `-ldflags -X`.
   for a minute, which is longer than its sessions may be idle. Another one starts
   with tokens that it cannot open. And a leak test looks for passwords, keys and
   tokens in all that meshi says when everything fails.
+- [The leader](#the-leader) on PostgreSQL (`internal/manager`,
+  `failover_test.go`): several meshis as processes of their own, with a fake
+  Robot whose server they log in to. The leader is killed, frozen or cut off in
+  the middle of a reboot, and killed at every step of a move and of an install;
+  the database is away, takes no writes, or loses its place to a standby
+  without the last changes. Each time the server is restarted once.
+  `internal/controller/lost_test.go` and `lost_waiting_test.go` have the
+  database lose the last records of a move, an install and a power action after each
+  thing that these do to a server, and compare what the host says with what runs.
+  `lost_new_servers_test.go` does so with a new server, also where somebody takes the
+  server or its account before the next leader looks, and has the lead end at each
+  question that its move asks. In `taken_lost_test.go` another leader takes over such a
+  cleanup before each of its writes.
 - The commands: each one on a stopped meshi and through the socket of a
   running one, in `internal/command`, and again with the real binary in
   `cmd/meshi`, where `database rotate-key` and `database restore` are

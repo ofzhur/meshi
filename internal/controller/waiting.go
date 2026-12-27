@@ -856,6 +856,8 @@ type waitingTurn struct {
 	// key to log in with, within waitingWithin.
 	tries []time.Time
 	busy  bool
+	// freed says that the server's disks were released (freeDisks).
+	freed bool
 }
 
 // NeedLeaderElection has the loop run in the leader only.
@@ -1004,6 +1006,7 @@ func (l *waitingLoop) check(ctx context.Context, key types.NamespacedName) {
 	}
 	from := r.now()
 	look := r.lookAt(ctx, &h, &acct, true)
+	l.freeDisks(ctx, key, look)
 	look.close()
 	if ctx.Err() != nil {
 		l.later(key, waitingAgain)
@@ -1026,6 +1029,37 @@ func (l *waitingLoop) check(ctx context.Context, key types.NamespacedName) {
 		logf.FromContext(ctx).Error(err, "writing whether the server waits in the rescue system failed")
 		l.later(key, waitingAgain)
 	}
+}
+
+// freeDisks releases, with the first look at a server that waited already when the
+// database lost its last changes, the disks that an install may have made read-only
+// there (holdDisks) whose request was among them: nobody else knows of it. Not once
+// something is asked for again: that may be the next such install.
+func (l *waitingLoop) freeDisks(ctx context.Context, key types.NamespacedName, look *waitingLook) {
+	if !look.letIn() || look.at.ReadyFrom == nil {
+		return
+	}
+	l.mu.Lock()
+	turn := l.turns[key]
+	free := turn != nil && !turn.freed
+	l.mu.Unlock()
+	if _, lost := l.r.Options.lostChanges(look.at.ReadyFrom.Time); !free || !lost {
+		return
+	}
+	h, err := l.r.freshHost(ctx, key)
+	if err == nil && v1alpha1.OperationActive(h) {
+		return
+	}
+	if err == nil {
+		err = inspect.ReleaseDisks(ctx, look.conn)
+	}
+	if err != nil {
+		logf.FromContext(ctx).Info("the disks may be read-only in the rescue system that the server waits in: meshi tries again", "error", oneLine(err.Error()))
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	turn.freed = true
 }
 
 // loopLooks says whether the loop looks at a host's server, but for its

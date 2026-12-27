@@ -159,6 +159,9 @@ func (r *HostReconciler) runSteps(ctx context.Context, h *v1alpha1.MeshiHost, va
 		return ctrl.Result{RequeueAfter: stepRequeue}, nil
 	}
 	ctx = logf.IntoContext(ctx, logf.FromContext(ctx).WithValues("operation", op.ID, "action", op.Action, "step", op.Step))
+	if at, lost := r.lostSteps(op); lost {
+		return r.beginLost(ctx, h, value, requestOf(op), at)
+	}
 	info, known := lookupAction(op.Action)
 	code, coded := stepsTable[op.Action]
 	if !known || !info.MultiStep() || !coded {

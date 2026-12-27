@@ -497,24 +497,34 @@ func TestFreeWaiting(t *testing.T) {
 }
 
 // TestHalfWritten: whose disks an install may have left half-written: those that
-// it wrote and did not finish, also where the host does not know it any more.
+// it wrote and did not finish, also where the host does not know it any more, or
+// where nothing but the host does.
 func TestHalfWritten(t *testing.T) {
 	now := time.Date(2026, 12, 17, 19, 12, 0, 0, time.UTC)
 	wrote := &v1alpha1.MeshiHostDisks{}
 	wrote.Status.Written = &v1alpha1.DisksWritten{OperationID: "op-1"}
 	forgotten := installedHost(v1alpha1.InstallSucceeded, "x", now)
 	forgotten.Status.Installs = nil
+	held := func(state v1alpha1.InstallState, id string) *v1alpha1.MeshiHost {
+		h := installedHost(state, "x", now)
+		h.Spec.Hold = &v1alpha1.HostHold{Reason: v1alpha1.HoldInstall, OperationID: id}
+		return h
+	}
 	for name, tc := range map[string]struct {
 		h    *v1alpha1.MeshiHost
 		d    *v1alpha1.MeshiHostDisks
 		want bool
 	}{
-		"nobody looked":  {installedHost(v1alpha1.InstallFailed, "x", now), nil, false},
-		"wrote nothing":  {installedHost(v1alpha1.InstallFailed, "x", now), &v1alpha1.MeshiHostDisks{}, false},
-		"failed":         {installedHost(v1alpha1.InstallFailed, "x", now), wrote, true},
-		"runs":           {installedHost(v1alpha1.InstallRunning, "x", now), wrote, true},
-		"went through":   {installedHost(v1alpha1.InstallSucceeded, "x", now), wrote, false},
-		"not known more": {forgotten, wrote, true},
+		"held, nothing is kept":    {held(v1alpha1.InstallFailed, "op-1"), nil, true},
+		"held, nothing is written": {held(v1alpha1.InstallFailed, "op-1"), &v1alpha1.MeshiHostDisks{}, true},
+		"held, went through":       {held(v1alpha1.InstallSucceeded, "op-1"), &v1alpha1.MeshiHostDisks{}, false},
+		"held for one that began":  {held(v1alpha1.InstallFailed, "op-2"), &v1alpha1.MeshiHostDisks{}, false},
+		"nobody looked":            {installedHost(v1alpha1.InstallFailed, "x", now), nil, false},
+		"wrote nothing":            {installedHost(v1alpha1.InstallFailed, "x", now), &v1alpha1.MeshiHostDisks{}, false},
+		"failed":                   {installedHost(v1alpha1.InstallFailed, "x", now), wrote, true},
+		"runs":                     {installedHost(v1alpha1.InstallRunning, "x", now), wrote, true},
+		"went through":             {installedHost(v1alpha1.InstallSucceeded, "x", now), wrote, false},
+		"not known more":           {forgotten, wrote, true},
 	} {
 		if got := HalfWritten(tc.h, tc.d); got != tc.want {
 			t.Errorf("%s: %v", name, got)

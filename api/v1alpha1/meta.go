@@ -176,6 +176,19 @@ func ParseOperationRequest(value string) (*OperationRequest, error) {
 	return &r, nil
 }
 
+// LostClocks is how far the clock of a meshi that took a request may be ahead of
+// that of the database, which says when it lost its last changes.
+const LostClocks = time.Minute
+
+// MayHaveBegun says of a request that no record on its host speaks of whether its
+// operation may have begun all the same, and have done something to the server: the
+// database lost its last changes at lostAt, after the request was made, and the
+// record may be among them.
+func (r *OperationRequest) MayHaveBegun(lostAt time.Time) bool {
+	info, _ := LookupAction(r.Action)
+	return (info.MultiStep() || IsPowerAction(r.Action)) && !r.RequestedAt.After(lostAt.Add(LostClocks))
+}
+
 // String renders the request as the annotation's value.
 func (r OperationRequest) String() string {
 	b, _ := json.Marshal(r)

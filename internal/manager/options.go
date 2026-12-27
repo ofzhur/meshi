@@ -195,6 +195,9 @@ type Options struct {
 	// and the dev server put servers of their own behind it. nil is a
 	// net.Dialer.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// fasterElection and exit are Testing.FasterElection and Testing.Exit.
+	fasterElection int
+	exit           func(code int)
 }
 
 // DefaultOptions are the flags' defaults.
@@ -330,6 +333,11 @@ func (o Options) signInPossible() bool {
 
 // noTokens says whether these options leave the roles without shared tokens.
 func (o Options) noTokens() bool { return o.TokensDir == "" && !o.tokenSecret }
+
+// shared says whether other meshis may have the database open too, and alone
+// that none has. On Kubernetes nobody says how many there are, so neither holds.
+func (o Options) shared() bool { return o.database != nil && o.database.store.Shared() }
+func (o Options) alone() bool  { return o.database != nil && !o.shared() }
 
 func (o Options) validate() error {
 	var errs []error

@@ -77,10 +77,7 @@ func (w *phaseWriter) read(ctx context.Context) error {
 func (w *phaseWriter) setPhase(h *v1alpha1.MeshiHost, now time.Time) phaseChange {
 	notLookedAt(h, now)
 	if why := arrivalOver(h, w.account, now); why != "" {
-		leaveNew(h, why, now)
-		if w.account != nil && acquiredReason(h) == v1alpha1.AcquiredWaiting && v1alpha1.AcquisitionEnabled(w.account) {
-			setAcquired(h, v1alpha1.AcquiredWaiting, beforeWaits(h, w.account), now)
-		}
+		w.leave(h, why, now)
 	}
 	syncInRescue(h, w.account, now)
 	c := setPhase(h, now)
@@ -89,6 +86,15 @@ func (w *phaseWriter) setPhase(h *v1alpha1.MeshiHost, now time.Time) phaseChange
 		c.left = left
 	}
 	return c
+}
+
+// leave is leaveNew for a host that may wait for its acquisition: it waits for a person
+// then, and says so.
+func (w *phaseWriter) leave(h *v1alpha1.MeshiHost, why string, now time.Time) {
+	leaveNew(h, why, now)
+	if w.account != nil && acquiredReason(h) == v1alpha1.AcquiredWaiting && v1alpha1.AcquisitionEnabled(w.account) {
+		setAcquired(h, v1alpha1.AcquiredWaiting, beforeWaits(h, w.account), now)
+	}
 }
 
 // What status.waiting says of a server that waited in the rescue system, from

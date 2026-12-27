@@ -200,6 +200,10 @@ type Options struct {
 	// RescueVersion is the version of ump's rescue image an install loads
 	// (--ump-rescue-version); DefaultRescueVersion when empty.
 	RescueVersion string
+	// Lead is what this meshi knows of its lead, where several of them use one
+	// database; nil: nobody else could have written what is in the status of
+	// the hosts, and nothing of it can be lost.
+	Lead Lead
 
 	// loads lets one install at a time load ump's rescue image; nil: a new
 	// one.

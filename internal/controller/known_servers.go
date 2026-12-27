@@ -218,6 +218,48 @@ const (
 	leftAnew     = "meshi started anew, or the account was changed, since it came"
 )
 
+// What the database may have lost with its last changes, after lostText.
+const (
+	lostNewMove = ", and with them perhaps that meshi had begun to move this server: look which system it runs"
+	lostSetting = ", and with them perhaps that meshi was not to move the account's new servers any more"
+	// (after "meshi moves no new server there by itself")
+	lostTaking = ", and with them perhaps that it was not to do so any more; it does so again 24 hours after that"
+)
+
+// leftAnew says why a new server is left to a person that this meshi did not see come.
+// Its host does not say everything where the database has lost its last changes since:
+// meshi may have shut the server down, or started it into the rescue system.
+func (o Options) leftAnew(h *v1alpha1.MeshiHost, now time.Time) string {
+	if first := h.Status.FirstSeen; first != nil {
+		if at, lost := o.lostChanges(first.Time); lost {
+			return lostText(at, now) + lostNewMove
+		}
+	}
+	return leftAnew
+}
+
+// lostTakes says whether an account may have had a person's word against its new servers
+// that the database has lost, and when that was: the account was there before, and it is
+// less than v1alpha1.ReturnsWithin ago, for as long as nothing is moved back either
+// (longAgo). Whoever said so may not have seen yet that it is gone, and what a server
+// proves says nothing of it.
+func (o Options) lostTakes(acct *v1alpha1.MeshiAccount, now time.Time) (at time.Time, lost bool) {
+	if _, lost = o.lostChanges(acct.CreationTimestamp.Time); !lost {
+		return time.Time{}, false
+	}
+	return o.lostChanges(now.Add(-v1alpha1.ReturnsWithin))
+}
+
+// lostSync says whether no sync of an account went through since the database lost its
+// last changes, and when that was: a server that it does not know may have come before
+// that, and meshi moved it.
+func (o Options) lostSync(acct *v1alpha1.MeshiAccount) (at time.Time, lost bool) {
+	if at, lost = o.lostChanges(acct.CreationTimestamp.Time); lost && acct.Status.LastSyncTime != nil {
+		return o.lostChanges(acct.Status.LastSyncTime.Time)
+	}
+	return at, lost
+}
+
 func leftAtOnce(n int) string {
 	return fmt.Sprintf("%d servers came at once that meshi did not know, more than %d", n, v1alpha1.MaxNewServers)
 }
@@ -227,7 +269,10 @@ var fullText = fmt.Sprintf("the account had more than %d servers, which is as ma
 
 // arrivals says of the servers of a listing which of them are new.
 type arrivals struct {
+	// notes is nil for an account that does not have meshi take new ones: lost is then
+	// why a server is left to a person that no listing had until now.
 	notes *newcomers
+	lost  string
 	// fresh are the numbers of those that may be; left says why another one that
 	// came is not.
 	fresh map[string]bool
@@ -237,16 +282,22 @@ type arrivals struct {
 // syncKnown brings the list of an account's servers in line with a listing that
 // began at listedAt, before any host hears of it: were the numbers written after
 // the hosts, a meshi that stops in between would take a server for new again that
-// somebody removed since. It returns what the listing makes of its servers; nil for
-// an account that does not have meshi take new ones, whose list goes.
+// somebody removed since. It returns what the listing makes of its servers. The list of
+// an account that does not have meshi take new ones goes, and what it returns for one is
+// nil, but for the first sync after the database lost its last changes: the setting may
+// have been on in those, or after them.
 func (r *AccountReconciler) syncKnown(ctx context.Context, acct *v1alpha1.MeshiAccount, credentials string, machines []provider.Machine, listedAt time.Time, complete bool) (*arrivals, error) {
 	key, notes := client.ObjectKeyFromObject(acct), r.Options.newcomers
 	if !takesNew(acct) {
 		notes.forget(key)
-		if v1alpha1.KnownOf(acct) == nil {
-			return nil, nil
+		var left *arrivals
+		if at, moved := r.Options.lostSync(acct); moved {
+			left = &arrivals{lost: lostText(at, r.now()) + lostNewMove}
 		}
-		return nil, r.patchAccount(ctx, acct, func(a *v1alpha1.MeshiAccount) {
+		if v1alpha1.KnownOf(acct) == nil {
+			return left, nil
+		}
+		return left, r.patchAccount(ctx, acct, func(a *v1alpha1.MeshiAccount) {
 			// (somebody may have turned the setting on since this sync read the account)
 			if a.Status.Acquisition != nil && !takesNew(a) {
 				a.Status.Acquisition.Known = nil
@@ -306,12 +357,21 @@ func (r *AccountReconciler) syncKnown(ctx context.Context, acct *v1alpha1.MeshiA
 	}
 
 	a := &arrivals{notes: notes, fresh: map[string]bool{}, left: map[string]string{}}
+	lostAt, moved := r.Options.lostSync(&now)
+	lost := lostText(lostAt, r.now()) + lostNewMove
+	if !moved {
+		if lostAt, lostNow := r.Options.lostTakes(&now, listedAt); lostNow {
+			lost = lostText(lostAt, r.now()) + lostSetting
+		} else {
+			lost = ""
+		}
+	}
 	all := maps.Clone(known)
 	maps.Copy(all, listed)
 	maps.Copy(all, own)
 	for _, id := range came {
-		if why := notFresh(now.Status.LastSyncTime, next, before, listedAt, complete, len(came), len(all)); why != "" {
-			if !begins {
+		if why := nonEmpty(lost, notFresh(now.Status.LastSyncTime, next, before, listedAt, complete, len(came), len(all))); why != "" {
+			if !begins || moved { // (else it is one of all those that the new list begins with)
 				a.left[id] = why
 			}
 			continue
@@ -328,9 +388,13 @@ func (r *AccountReconciler) syncKnown(ctx context.Context, acct *v1alpha1.MeshiA
 		}
 	}
 	for id := range listed {
-		// one whose host could not be written by the sync that saw it come
-		if known[id] && notes.waits(types.NamespacedName{Namespace: acct.Namespace, Name: v1alpha1.HostName(acct.Name, id)}) {
+		// one whose host could not be written by the sync that saw it come, or was lost
+		switch key := (types.NamespacedName{Namespace: acct.Namespace, Name: v1alpha1.HostName(acct.Name, id)}); {
+		case !known[id]:
+		case notes.waits(key):
 			a.fresh[id] = true
+		case moved:
+			a.left[id] = lost
 		}
 	}
 
@@ -341,6 +405,9 @@ func (r *AccountReconciler) syncKnown(ctx context.Context, acct *v1alpha1.MeshiA
 	}
 	if next.ClosedAt == nil {
 		closes(next, listed, listedAt, complete)
+	}
+	if at, yes := r.Options.lostTakes(&now, listedAt); yes && next.Message == "" && next.ClosedAt != nil {
+		next.Message = lostText(at, r.now()) + lostTaking
 	}
 	if !reflect.DeepEqual(was, next) {
 		if acct.ResourceVersion != now.ResourceVersion {
@@ -511,21 +578,32 @@ func (a *arrivals) tooLate(h *v1alpha1.MeshiHost) {
 // mark writes on a host what the listing made of its server, where nothing says so
 // yet: every host of an account that has meshi take new ones is new, or was there
 // before. first says that no listing had the server until now. It comes before
-// syncAcquired. nil marks nothing.
+// syncAcquired. For an account that does not have meshi take new ones it marks nothing,
+// but for a server that meshi may have begun to move in the changes that the database
+// lost: one that was new before (lostNew), and one that no listing had (lostSync).
 //
 // A new one that another meshi saw come is left to a person, but not while it moves:
 // the guard of that move ends it (ownGuard), unless the server was asked to shut down
 // already. Then nobody has used it since it proved that it is new, and it is moved to
 // where it is ready, and not started again.
-func (a *arrivals) mark(h *v1alpha1.MeshiHost, first bool, now time.Time) {
-	if a == nil {
+func (a *arrivals) mark(h *v1alpha1.MeshiHost, first bool, opts Options, now time.Time) {
+	if opts.lostNew(h) {
+		leaveNew(h, opts.leftAnew(h, now), now)
+	}
+	switch {
+	case a == nil:
+		return
+	case a.notes == nil:
+		if first {
+			leaveTo(h, a.lost, now)
+		}
 		return
 	}
 	_, seen := a.notes.of(h)
 	switch id := h.Spec.ServerID; {
 	case v1alpha1.CameNew(h):
 		if !seen && h.Status.Waiting == nil && !(v1alpha1.StepsActive(h) && v1alpha1.TakesNew(h)) {
-			leaveNew(h, leftAnew, now)
+			leaveNew(h, opts.leftAnew(h, now), now)
 		}
 	case h.Status.Acquisition != nil && h.Status.Acquisition.Arrival != "":
 	case first && seen && a.fresh[id]:

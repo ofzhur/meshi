@@ -196,6 +196,8 @@ func (sqliteWrite) clock() time.Time { return time.Now() }
 // sealsWith leaves it to the key file, which this process has for itself.
 func (sqliteWrite) sealsWith() string { return "" }
 
+func (sqliteWrite) lostAt() time.Time { return time.Time{} }
+
 // compact has nothing to delete: the end of a write is always known.
 func (sqliteWrite) compact(context.Context, time.Time) error { return nil }
 

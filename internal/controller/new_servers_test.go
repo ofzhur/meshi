@@ -1066,6 +1066,8 @@ func TestNewServerMeshiRestarts(t *testing.T) {
 			a := g.arrives(comes)
 			g.sync()
 			g.until(comes, tc.name, tc.at)
+			// (one that lost the lead, where there are several: its database lost nothing)
+			g.hosts.Options.Lead = &fakeLead{since: g.clock.Now()}
 			g.restart()
 			g.sync()
 			h := g.quiets(comes)

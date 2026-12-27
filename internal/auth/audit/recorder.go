@@ -112,9 +112,21 @@ func (r *ZapRecorder) Sync() error { return r.log.Sync() }
 func (r *ZapRecorder) Start(ctx context.Context) error {
 	r.Record(ctx, Event{Event: AuditStarted, Outcome: Success, Actor: SystemActor("audit")})
 	<-ctx.Done()
-	r.Record(context.WithoutCancel(ctx), Event{Event: AuditStopping, Outcome: Success, Actor: SystemActor("audit")})
-	_ = r.Sync()
+	r.stopping(context.WithoutCancel(ctx))
 	return nil
+}
+
+func (r *ZapRecorder) stopping(ctx context.Context) {
+	r.Record(ctx, Event{Event: AuditStopping, Outcome: Success, Actor: SystemActor("audit")})
+	_ = r.Sync()
+}
+
+// End records what the recorders of this process have only counted so far, and
+// audit.stopping. It is for a process that ends without stopping its runnables
+// first. Nothing else is kept back: Record writes at once.
+func (r *ZapRecorder) End(ctx context.Context) {
+	counting.each(func(a *Aggregator) { a.flushAll(ctx) })
+	r.stopping(ctx)
 }
 
 // NeedLeaderElection is false: every replica writes its audit log.
@@ -312,21 +324,58 @@ func (a *Aggregator) Flush(ctx context.Context) {
 // Start flushes every window until ctx ends, then records every count,
 // ended or not. It is a manager runnable on every replica.
 func (a *Aggregator) Start(ctx context.Context) error {
+	counting.add(a)
+	defer counting.remove(a)
 	t := time.NewTicker(a.window)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			a.mu.Lock()
-			out := a.flushLocked(a.now(), true)
-			a.mu.Unlock()
-			for _, ev := range out {
-				a.rec.Record(context.WithoutCancel(ctx), ev)
-			}
+			a.flushAll(context.WithoutCancel(ctx))
 			return nil
 		case <-t.C:
 			a.Flush(ctx)
 		}
+	}
+}
+
+// flushAll records every count, also of windows that have not ended.
+func (a *Aggregator) flushAll(ctx context.Context) {
+	a.mu.Lock()
+	out := a.flushLocked(a.now(), true)
+	a.mu.Unlock()
+	for _, ev := range out {
+		a.rec.Record(ctx, ev)
+	}
+}
+
+// aggregators are those that run.
+type aggregators struct {
+	mu  sync.Mutex
+	set map[*Aggregator]bool
+}
+
+// counting are those of this process.
+var counting = aggregators{set: map[*Aggregator]bool{}}
+
+func (s *aggregators) add(a *Aggregator) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.set[a] = true
+}
+
+func (s *aggregators) remove(a *Aggregator) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.set, a)
+}
+
+func (s *aggregators) each(fn func(a *Aggregator)) {
+	s.mu.Lock()
+	all := slices.Collect(maps.Keys(s.set))
+	s.mu.Unlock()
+	for _, a := range all {
+		fn(a)
 	}
 }
 

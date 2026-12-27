@@ -5,11 +5,13 @@
 package inprocess
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,6 +27,43 @@ const causeEndUnknown metav1.CauseType = "StoreEndUnknown"
 
 // causeUnreadable marks the answers of Unreadable, beside causeStoreFailed.
 const causeUnreadable metav1.CauseType = "StoreObjectUnreadable"
+
+// causeLost marks the answers of Lost.
+const causeLost metav1.CauseType = "StoreLostChanges"
+
+type unlessLostKey struct{}
+
+// UnlessLost is ctx for a write that goes by what the store says, and is wrong
+// where that is not all: a database may have lost its last changes, when a standby
+// took its place, say. wrong gets when that was the last time, by the clock of the
+// database, and says whether this write is one. Such a store asks it in the
+// transaction of the write, so that no loss comes between, and answers with Lost
+// then: nothing is stored. It may ask more than once. One that has never lost
+// anything does not ask, nor does an API server.
+func UnlessLost(ctx context.Context, wrong func(lostAt time.Time) bool) context.Context {
+	return context.WithValue(ctx, unlessLostKey{}, wrong)
+}
+
+// WrongSince says of the write with ctx whether it is wrong, as the store lost
+// its last changes at lostAt (UnlessLost).
+func WrongSince(ctx context.Context, lostAt time.Time) bool {
+	wrong, ok := ctx.Value(unlessLostKey{}).(func(time.Time) bool)
+	return ok && wrong(lostAt)
+}
+
+// Lost is the answer to a write that WrongSince says is wrong. It is no Failure:
+// the store has done what it was asked to.
+func Lost() *apierrors.StatusError {
+	return &apierrors.StatusError{ErrStatus: metav1.Status{
+		TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
+		Status:   metav1.StatusFailure, Code: http.StatusServiceUnavailable, Reason: metav1.StatusReasonServiceUnavailable,
+		Message: "the database has lost its last changes, and with them perhaps what this change goes by",
+		Details: &metav1.StatusDetails{Causes: []metav1.StatusCause{{Type: causeLost}}},
+	}}
+}
+
+// IsLost says whether err, from a client of this package's Config, is Lost.
+func IsLost(err error) bool { return apierrors.HasStatusCause(err, causeLost) }
 
 // UnavailableMessage tells people who ask meshi for something that its
 // store failed. The reason is for the log: it may name files.
@@ -88,7 +127,7 @@ func MayBeStored(err error) bool {
 		return false
 	case IsUnknown(err):
 		return true
-	case apierrors.HasStatusCause(err, causeStoreFailed):
+	case apierrors.HasStatusCause(err, causeStoreFailed), IsLost(err):
 		return false
 	case errors.As(err, &answer):
 		code := answer.Status().Code

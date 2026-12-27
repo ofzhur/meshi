@@ -69,6 +69,9 @@ var acquireRescueCode = actionCode{
 			if err != nil {
 				return ""
 			}
+			if cp.Lost.ends() {
+				return cp.lostNote(op.Action)
+			}
 			if cp.owes() && cp.isOff() {
 				return leftText(leftOff)
 			}
@@ -84,6 +87,10 @@ var acquireRescueCode = actionCode{
 		over: watchOver,
 		record: func(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Time) {
 			if cp, err := readRescueAcquisition(op.Checkpoint); err == nil {
+				if cp.Lost.ends() {
+					cp.endLostWaiting(h, op, cp.Key, false, now)
+					return
+				}
 				if cp.owes() && cp.isOff() {
 					notePower(h, provider.PowerOff) // (the note says so)
 				}
@@ -345,6 +352,10 @@ func leaveRescue(ctx context.Context, s *stepRun) stepOutcome {
 	if err != nil {
 		return stepFailed(err)
 	}
+	if cp.Lost.ends() {
+		cp.Key = lostKey(ctx, s, cp.Key)
+		return trip.lostLeave(ctx, false)
+	}
 	if s.cleaning {
 		if out, ok := trip.settled(ctx); !ok {
 			return out
@@ -368,6 +379,9 @@ func bootBack(ctx context.Context, s *stepRun) stepOutcome {
 	cp, trip, err := resumeRescue(s)
 	if err != nil {
 		return stepFailed(err)
+	}
+	if cp.Lost.ends() {
+		return trip.lostBack(ctx)
 	}
 	out := trip.bootBack(ctx)
 	if out.done == nil || s.cleaning {

@@ -554,6 +554,11 @@ programs of the one that `MESHI_TEST_POSTGRES` names. So that one has to run on
 the same machine, or in a container of it on Linux, where they use `docker
 exec`. Otherwise they are skipped too, and fail where `CI` is set.
 
+The tests of the leader (`internal/manager/failover_test.go`) start whole
+meshis as processes of their own test program (`TestMeshiProcess`), several of
+them for one database, with the times of the election divided by ten. The ISP and
+its server are the test's. They wait most of the time, so many run at once.
+
 With none of the variables set the suites that need a store are skipped,
 and with `-short` they are on any store. With `MESHI_TEST_STORE=envtest`,
 as `make test-envtest` sets it, they fail without `KUBEBUILDER_ASSETS`, and

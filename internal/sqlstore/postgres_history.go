@@ -101,8 +101,6 @@ type postgresMeta struct {
 	// start and origin are those of the server that the history began on, and
 	// isStart and isOrigin what they are now.
 	start, origin, isStart, isOrigin string
-	// clock is the server's.
-	clock time.Time
 	// holds is the revision up to which the database has the history that this
 	// process was in last, or 0 when it has never had it.
 	holds int64

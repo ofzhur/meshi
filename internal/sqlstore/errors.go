@@ -29,6 +29,7 @@ func (s *Store) status(a access, err error) metav1.Status {
 	var unknown *unknownEndError
 	var damaged *damagedError
 	var missing *missingKeyError
+	var lead *leadLostError
 	var out apierrors.APIStatus
 	switch {
 	case errors.As(err, &known):
@@ -50,6 +51,9 @@ func (s *Store) status(a access, err error) metav1.Status {
 		s.metrics.failed(a)
 		s.log.Error(err, "the database did not answer in time")
 		out = inprocess.Failure(http.StatusServiceUnavailable, "the database did not answer in time")
+	case errors.As(err, &lead):
+		// No failure of the database, and who does not lead ends (Leader.Lost).
+		out = inprocess.Failure(http.StatusServiceUnavailable, "another meshi has taken the lead, and this one ends")
 	case errors.As(err, &damaged):
 		s.metrics.failed(a)
 		s.log.Error(damaged.cause, "an object in the database cannot be read", "object", damaged.object)

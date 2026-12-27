@@ -32,6 +32,7 @@ import (
 	"github.com/ofzhur/meshi/internal/controller"
 	"github.com/ofzhur/meshi/internal/inprocess"
 	"github.com/ofzhur/meshi/internal/ispclient"
+	"github.com/ofzhur/meshi/internal/leader"
 	"github.com/ofzhur/meshi/internal/osprofile"
 	"github.com/ofzhur/meshi/internal/version"
 	"github.com/ofzhur/meshi/ui"
@@ -153,9 +154,26 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		// stops: a new leader need not wait for the lease to run out.
 		mopts.LeaderElectionReleaseOnCancel = true
 	}
+	rec := audit.NewRecorder(opts.auditLog(), audit.RecorderOptions{})
+	isp := ispclient.Options{Logger: log.WithName("ispclient"), DefaultURLs: opts.DevelopmentProviderURLs}
+	dial := opts.dial // of the controllers
+	// lead is this process in the election of a database that several have
+	// open. It is nil on every other one, and on Kubernetes.
+	var lead *leader.Leader
+	if opts.shared() {
+		if lead, err = opts.database.elect(&mopts, opts, func() { rec.End(context.Background()) }); err != nil {
+			return nil, err
+		}
+		isp.Check, dial = lead.Check, leadingDialer(opts.dial, lead)
+	}
 	mgr, err := ctrl.NewManager(cfg, mopts)
 	if err != nil {
 		return nil, fmt.Errorf("creating the manager: %w", err)
+	}
+	if lead != nil {
+		if mgr, err = newLeadingManager(mgr, lead); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
@@ -178,29 +196,28 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 
 	// The audit log is always on (docs/design.md, "Audit"): in auth mode
 	// none too, where it names the person of --proxy-user-header.
-	rec := audit.NewRecorder(opts.auditLog(), audit.RecorderOptions{})
 	if err := mgr.Add(rec); err != nil {
 		return nil, fmt.Errorf("adding the audit log to the manager: %w", err)
 	}
 
-	isp := ispclient.New(mgr.GetAPIReader(), ispclient.Options{
-		Logger:      log.WithName("ispclient"),
-		DefaultURLs: opts.DevelopmentProviderURLs,
-	})
 	// The API of every replica and the profile controller of the leader
 	// read ump's storage through it, when someone needs it.
 	profiles := osprofile.New(osprofile.Options{URL: opts.UmpStorage, Log: log.WithName("osprofile")})
-	if err := controller.Setup(mgr, controller.Options{
+	copts := controller.Options{
 		DefaultSyncInterval:     opts.DefaultSyncInterval,
 		MaxConcurrentOperations: opts.MaxConcurrentOperations,
-		Cache:                   isp,
+		Cache:                   ispclient.New(mgr.GetAPIReader(), isp),
 		Audit:                   rec,
 		Profiles:                profiles,
 		RescueVersion:           opts.UmpRescueVersion,
-		Dial:                    opts.dial,
+		Dial:                    dial,
 
 		MaxAutomaticOperationsPerAccount: opts.MaxAutomaticOperationsPerAccount,
-	}); err != nil {
+	}
+	if lead != nil {
+		copts.Lead = lead
+	}
+	if err := controller.Setup(mgr, copts); err != nil {
 		return nil, fmt.Errorf("setting up the controllers: %w", err)
 	}
 

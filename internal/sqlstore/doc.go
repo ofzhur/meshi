@@ -212,6 +212,8 @@
 //     back. So meta has the last revision of each history before, and a process
 //     that has seen more, or a history that is not there at all, says that
 //     writes are lost, also when another process has begun the present one.
+//     Whoever asks for a write can have it refused where some are, in its own
+//     transaction (inprocess.UnlessLost).
 //   - pg_restore stores one table after the other, unless it is told to do all
 //     at once, and makes their primary keys at the end. Until every table has
 //     its key, no list, watch or write goes on, and no history begins: nobody
@@ -280,6 +282,8 @@
 // somebody else's waits for a standby, meshi's writes wait for that, and fail
 // after 15 s.
 //
-// What is still missing for several processes: nothing uses LostAt yet, and
-// nothing keeps two processes from running the controllers at once.
+// The store does not choose which process does what is to be done once. That is
+// internal/leader, with a Lease in the database. A write that is made with
+// AsLeader is stored only while that Lease names its process, and while the
+// database has lost nothing since that process took the lead (leader.go).
 package sqlstore

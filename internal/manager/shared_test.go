@@ -27,6 +27,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"go.uber.org/zap/zapcore"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -399,7 +400,16 @@ func TestPostgresTokensAway(t *testing.T) {
 	}
 	c := clientOf(t, here)
 	old, viewer := tokensOf(t, c)
-	near := startAuthMeshi(t, here.Config(), sharedAuth, sharedOptions)
+	near := startAuthMeshi(t, here.Config(), sharedAuth, func(o *Options) {
+		sharedOptions(o)
+		o.database = here
+	})
+	// It has to lead: the other one would end itself soon, as nobody could tell it
+	// whether it still does.
+	waitFor(t, "the lead", time.Minute, func() error {
+		lease := &coordinationv1.Lease{}
+		return c.Get(t.Context(), client.ObjectKey{Namespace: DatabaseSystemNamespace, Name: LeaderElectionID}, lease)
+	})
 	// Its sessions would be idle long before the database is back.
 	far := startAuthMeshi(t, there.Config(), sharedAuth, func(o *Options) {
 		sharedOptions(o)

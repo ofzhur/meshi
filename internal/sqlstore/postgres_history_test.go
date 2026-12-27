@@ -264,7 +264,7 @@ func TestPostgresFailover(t *testing.T) {
 			}
 			after := readHistory(t, direct.on(standby))
 			wantHistory(t, before, after, true)
-			at, err := processes[1].s.LostAt(t.Context())
+			at, _, err := processes[1].s.LostAt(t.Context())
 			if must(t, err); at.UnixMicro() != after.lost || at.IsZero() {
 				t.Errorf("writes may be lost since %s, and the database has %d", at, after.lost)
 			}
@@ -1072,7 +1072,7 @@ func TestHistories(t *testing.T) {
 func TestJump(t *testing.T) {
 	now := time.Now()
 	for _, rev := range []int64{105, now.UnixMicro() + 5*historyStep} {
-		m := postgresMeta{moment: moment{rev: rev}, clock: now}
+		m := postgresMeta{moment: moment{rev: rev, clock: now}}
 		first, second := m.jump(), m.jump()
 		if first == second || min(first, second) < max(rev, now.UnixMicro())+historyStep {
 			t.Errorf("after the revision %d the histories begin with %d and %d", rev, first, second)

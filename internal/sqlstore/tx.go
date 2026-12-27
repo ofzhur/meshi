@@ -10,6 +10,8 @@ import (
 	"database/sql/driver"
 	"errors"
 	"time"
+
+	"github.com/ofzhur/meshi/internal/inprocess"
 )
 
 // querier is what reads have in common, inside a transaction or not.
@@ -133,6 +135,12 @@ func (s *Store) write(ctx context.Context, dryRun bool, fn func(tx *writeTx) err
 	}
 	defer func() { _ = inner.Rollback() }()
 	tx := &writeTx{transaction: inner, store: s, changed: map[string]bool{}}
+	if err := tx.requireLead(ctx); err != nil {
+		return endedBy(ctx, err)
+	}
+	if lostAt := tx.lostAt(); !lostAt.IsZero() && inprocess.WrongSince(ctx, lostAt) {
+		return inprocess.Lost()
+	}
 	if err := fn(tx); err != nil || dryRun {
 		return endedBy(ctx, err)
 	}

@@ -110,8 +110,9 @@ type moment struct {
 	// began is the revision with which the history began. What was before it, no
 	// watch can go on from.
 	began int64
-	// lostAt is Store.LostAt.
-	lostAt time.Time
+	// lostAt is that of Store.LostAt, and clock the time that the database's
+	// server has at this moment; both are zero without a server.
+	lostAt, clock time.Time
 	// seals is transaction.sealsWith.
 	seals string
 }
@@ -133,6 +134,8 @@ type transaction interface {
 	// sealsWith is the id of the key that seals what is written now, or "" for
 	// the first one in the key file.
 	sealsWith() string
+	// lostAt is that of Store.LostAt, as this write sees it.
+	lostAt() time.Time
 	// compact deletes what the database keeps for itself about the writes
 	// before a time.
 	compact(ctx context.Context, before time.Time) error
