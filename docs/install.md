@@ -13,7 +13,7 @@ own. First the choice:
 |---|---|---|---|
 | a Kubernetes cluster, 1.31 or later | [Helm](#install-with-helm), or [clusterctl](#clusterctl) in a Cluster API management cluster | `kubectl`, GitOps and Kubernetes' own rights for all that meshi keeps; several replicas; Cluster API in [step 2](roadmap.md#step-2-provisioning) | nothing, but the cluster is yours to run |
 | one Linux machine | [the package](#with-a-package), deb or rpm | one program, one file with everything in it, and a service | `kubectl`, GitOps, Cluster API, a second replica |
-| several Linux machines, and a PostgreSQL server | [the package with PostgreSQL](#with-postgresql) | several meshis on one database: nobody misses one that fails or is being updated | `kubectl`, GitOps, Cluster API |
+| several Linux machines, and a PostgreSQL server | [the package with PostgreSQL](#with-postgresql) | several meshis on one database: when one fails, the others go on | `kubectl`, GitOps, Cluster API |
 | Docker | [Docker Compose](#with-docker-compose) | one container and one volume with everything in it; HTTPS with a second file | `kubectl`, GitOps, Cluster API, a second replica |
 | a laptop, to look at it | [the binary](#with-the-binary), or [`make dev`](development.md#the-local-dev-stack) with made-up servers | meshi in a terminal, gone when you delete its directory | the same, and a service that starts it |
 
@@ -38,19 +38,22 @@ it does the same to your servers.
 > the binaries are in the
 > [releases](https://github.com/ofzhur/meshi/releases) from v0.1.0-rc.2
 > on; v0.1.0-rc.1 runs on Kubernetes only. All are pre-releases, which
-> Helm takes only by their version: add `--version 0.1.0-rc.5`, the newest, to the
+> Helm takes only by their version: add `--version 0.1.0-rc.6`, the newest, to the
 > `helm` commands that name the chart `oci://ghcr.io/ofzhur/charts/meshi`.
 >
-> **v0.1.0-rc.5 on Hetzner Robot.** What is new in it was tried on servers of
-> Hetzner Cloud, but on none of Hetzner Robot yet: servers that [wait in the
-> rescue system](hosts.md#a-server-that-waits-in-the-rescue-system), the [clean
+> **v0.1.0-rc.6 on Hetzner Robot.** What v0.1.0-rc.5 brought and what is new in this
+> one was tried on servers of Hetzner Cloud, but on none of Hetzner Robot yet: servers that
+> [wait in the rescue system](hosts.md#a-server-that-waits-in-the-rescue-system), [new
+> servers](accounts.md#new-servers-by-themselves) that meshi moves there by itself, the [clean
 > shutdown](hosts.md#the-old-system-shuts-down-first) before a move, installs that
 > [keep the data](hosts.md#keeping-the-data), and the [account's key at the
 > ISP](accounts.md#the-key-at-the-isp). Begin with a server that nobody needs, and
-> have a backup of the data that is to stay.
+> have a backup of the data that is to stay. Several meshis [with
+> PostgreSQL](#with-postgresql) ran on test machines only.
 
 On Kubernetes, the two tools install the same objects, one Deployment
-with its CRDs, RBAC, a Service and the Secret with the API tokens:
+with its CRDs, RBAC and a Service. How people sign in, the chart sets up by
+itself; with clusterctl you do it, once:
 
 - **Helm**, the chart `oci://ghcr.io/ofzhur/charts/meshi` (or
   `charts/meshi` in a checkout): every option, upgrades, GitOps.
@@ -449,9 +452,10 @@ open `https://meshi.example.com` and sign in. Then:
 - Give people their roles under **Administration → Role bindings**, or
   as `api.auth.roleBindings`. A person of the provider whom no binding
   names cannot sign in (`no_access`).
-- `api.auth.local.bootstrap.username`, if you used it, can stay or go:
-  the first administrator has role bindings of their own
-  ([what the name does later](authentication.md#the-first-administrator)).
+- `api.auth.local.bootstrap.username`, if you used it, can stay or go once
+  meshi has started with it: the first administrator has role bindings of
+  their own then ([what the name does
+  later](authentication.md#the-first-administrator)).
 - Turn off the shared tokens you no longer need. With values like these,
   which say themselves how people sign in, a new release accepts them too:
   the chart makes the Secret `meshi-api-tokens`. The viewer token goes
@@ -538,7 +542,7 @@ another namespace with kubectl is not served.
 
 An upgrade changes nothing about how people sign in, whatever the release
 is: shared tokens, local users, providers, an `auth.yaml` of your own
-([below](#upgrading-to-the-release-that-starts-with-people)).
+([below](#shared-tokens-and-people-after-an-upgrade)).
 
 ```console
 $ helm upgrade meshi oci://ghcr.io/ofzhur/charts/meshi -n meshi-system --reuse-values
@@ -557,53 +561,90 @@ or with your values file instead of `--reuse-values`. An upgrade:
   ...`, and you ask again if it is still needed
   ([operations](hosts.md#operations)).
 
-Upgrading to the release with [reverse DNS](hosts.md#reverse-dns): the
-hosts that exist then show their reverse DNS after their next refresh;
-until then the host page says `PTR not read yet`. Refresh them from the
-Hosts page (select, **Refresh**). On a Hetzner Robot account each
-refresh costs about 3 of the 200 requests an hour
-([accounts](accounts.md#rate-limit-and-sync-interval)): refresh a
-large account in batches.
+Read the release notes for changes to values. `helm rollback` returns to
+an earlier release, CRDs included; meshi's objects stay, except fields
+the older CRDs lack, which go at a host's next write ([CRDs and new
+fields](#crds-and-new-fields)).
 
-Upgrading to the release with [acquisition](accounts.md#acquisition):
-the accounts that exist have it off, and their hosts stay as they are,
-until somebody turns it on. Accounts added in the UI or through the API
+Kubernetes keeps meshi's objects, so nothing makes a copy of them before
+an upgrade, and nothing keeps an older release from writing them. That is
+different [without Kubernetes](#update-and-go-back). To be able to go back
+to the state from before, make a backup of the cluster, as of its etcd,
+before you upgrade.
+
+**What else changes depends on the release that you have.** Find it here, read
+that part, and then the ones after it:
+
+| You have | Begin with |
+|---|---|
+| v0.1.0-rc.1 | [v0.1.0-rc.1](#upgrading-from-v010-rc1) |
+| v0.1.0-rc.2 | [v0.1.0-rc.2 or older](#upgrading-from-v010-rc2-or-older) |
+| v0.1.0-rc.3 or v0.1.0-rc.4 | [v0.1.0-rc.4 or older](#upgrading-from-v010-rc4-or-older) |
+| v0.1.0-rc.5 | [v0.1.0-rc.5 or older](#upgrading-from-v010-rc5-or-older) |
+
+They hold without Kubernetes too, where [the update itself](#update-and-go-back) goes
+another way. [CRDs and new fields](#crds-and-new-fields) is for whoever upgrades the CRDs
+or the rights by hand, and says what to do before a `helm rollback`.
+
+### Upgrading from v0.1.0-rc.1
+
+**[Reverse DNS](hosts.md#reverse-dns).** The hosts that exist show their
+reverse DNS after their next refresh; until then the host page says `PTR not
+read yet`. Refresh them from the Hosts page (select, **Refresh**). On a
+Hetzner Robot account each refresh costs about 3 of the 200 requests an hour
+([accounts](accounts.md#rate-limit-and-sync-interval)): refresh a large
+account in batches.
+
+**[Acquisition](accounts.md#acquisition).** The accounts that exist have it
+off, and their hosts stay as they are, until somebody turns it on. Accounts added in the UI or through the API
 after the upgrade have it on; scripts that add accounts and want their
 hosts `Available` at once send `"acquisition": {"enabled": false}`, or
 set `acquisition.enabledForNewAccounts: false`.
 
-Upgrading to the release that leaves [the servers that were there
-before](concepts.md#servers-that-were-there-before) to people: accounts
+**[Held hosts](hosts.md#held-hosts-and-release).** No host is held until somebody
+leaves its server alone. Do that for the servers that are in use. The
+roles `operator` and `admin` have one more permission, `hosts.install`,
+which releases held hosts
+([roles](authentication.md#roles-and-permissions)).
+
+### Upgrading from v0.1.0-rc.2 or older
+
+**[Decisions about the disks](hosts.md#what-happens-to-a-servers-disks).** The hosts
+that are there keep their phase, whatever is on their disks; the UI says `decide about
+its disks` beside those with something on them. Where an account has acquisition on, a
+host that is acquired after the upgrade, and has something on its disks, is `Pending`
+until a person decides what may happen to it.
+
+**[OS installs](hosts.md#installing-an-operating-system).** meshi can install a server
+now, which erases what the decision about its disks lists. It does so only when somebody
+asks for it. Whoever has the permission `hosts.install` may, and so all with the roles
+`operator` and `admin`. Look who has them.
+
+### Upgrading from v0.1.0-rc.4 or older
+
+**[Servers that were there
+before](concepts.md#servers-that-were-there-before) are for people.** Accounts
 whose acquisition is on already go on as they did, and so do their hosts;
 meshi logs in to those that wait by itself. An account that is added
 after the upgrade, and one whose acquisition is turned on after it, has
 its servers wait for a person: ask for `inspect` or `acquire` where
 nobody did before. Its `auto` inspects them only after that.
 
-Upgrading to the release with [held
-hosts](hosts.md#held-hosts-and-release): no host is held until somebody
-leaves its server alone. Do that for the servers that are in use. The
-roles `operator` and `admin` have one more permission, `hosts.install`,
-which releases held hosts
-([roles](authentication.md#roles-and-permissions)).
-
-Upgrading from v0.1.0-rc.4 or older to v0.1.0-rc.5 or newer, with [Keep the
-data, replace the system](hosts.md#keeping-the-data): the looks at the servers'
-disks that meshi has do not say where the old system mounts its volumes.
+**[Keep the data, replace the system](hosts.md#keeping-the-data).** The looks at the
+servers' disks that meshi has do not say where the old system mounts its volumes.
 The new choice stays grey for these hosts until meshi [looks at the
 server](hosts.md#what-is-on-the-disks) again. The decisions made before
 stay as they are.
 
-Upgrading from v0.1.0-rc.4 or older to v0.1.0-rc.5 or newer, with [the account's
-key at the ISP](accounts.md#the-key-at-the-isp): the accounts that exist
+**[The account's key at the ISP](accounts.md#the-key-at-the-isp).** The accounts that exist
 have it off, and an upgrade changes nothing at an ISP. Turn it on with the
 button on the account's card. An account added in the UI or through the
 API after the upgrade has its key registered at the ISP; scripts that do
 not want that send `"registerKey": false` in `inspection`.
 
-Upgrading from v0.1.0-rc.4 or older to v0.1.0-rc.5 or newer, where an account can
-have its servers [wait in the rescue
-system](accounts.md#servers-that-wait-in-the-rescue-system):
+**[Servers that wait in the rescue
+system](accounts.md#servers-that-wait-in-the-rescue-system).** An account can have its
+servers wait there, ready for an install:
 
 - **Nothing restarts, and no host changes its phase.** No account that is
   there has the setting after the upgrade, and meshi sets it by itself for
@@ -657,8 +698,10 @@ system](accounts.md#servers-that-wait-in-the-rescue-system):
 - While the upgrade runs, the older meshi may still answer a request. It
   refuses the setting (`400`), and nothing is changed: send it again.
 
-Upgrading from v0.1.0-rc.5 or older to the release where meshi moves an account's [new
-servers](accounts.md#new-servers-by-themselves) into the rescue system by itself:
+### Upgrading from v0.1.0-rc.5 or older
+
+**[New servers](accounts.md#new-servers-by-themselves).** meshi can move an account's new
+servers into the rescue system by itself now:
 
 - **Nothing happens by itself after the upgrade that did not before.** No account that is
   there has the setting, and meshi turns it on for none. An account that the API, git, the
@@ -671,18 +714,8 @@ servers](accounts.md#new-servers-by-themselves) into the rescue system by itself
   only when somebody asks for it.
 - **Scripts** that read hosts may find `New` in `acquisition.arrival` now, the decision of
   the account's rule with the source `Policy`, and operations with the reason `new server`.
-- **Without Kubernetes** the database gets a new format with the first start, and
-  v0.1.0-rc.5 opens it no more. meshi puts a copy beside it first, whose name begins with
-  `meshi.db.for-v0.1.0-rc.5-` after an update from that release ([update and go
-  back](#update-and-go-back)).
-- **To go back to v0.1.0-rc.5 on Kubernetes**, do the three steps of *New servers and `helm
-  rollback`* [below](#crds-and-new-fields) first. That release does not know a new server:
-  one that waits in the rescue system would stay `Available` there, as if a person had
-  decided that its disks may be erased. Without Kubernetes you go back to the copy: a server
-  that came since is listed again, and a person decides about it.
 
-Upgrading from v0.1.0-rc.5 or older to a newer release, with [local
-users](authentication.md#local-users):
+**[Local users](authentication.md#local-users)**, where there are any:
 
 - **Everybody who can sign in goes on doing so**, with the password and the app they
   have. Shared tokens and identity providers are as they were.
@@ -699,8 +732,6 @@ users](authentication.md#local-users):
 - **Sessions of local users that began without a second factor** end where
   `local.mfa.required` is on, as it is unless you turned it off. The next sign-in sets up
   the app. So it is only where the setting was turned on after they signed in.
-- **Scripts** that call `POST /api/v1/users/{name}/mfa-reset` get `200` with a temporary
-  password now, and `204` no more: the old password ends with the second factor.
 - **A user-admin with an app is asked for a code again** before they give a role, make,
   enable or reactivate a user, reset somebody's password or app, or delete a disabled or
   inactive person of an identity provider, when the last code is older than 15 minutes; one
@@ -712,33 +743,74 @@ users](authentication.md#local-users):
   maxAuthAge of an identity provider is longer than sessions.codeValidFor`). Write `15m`.
 - **Scripts that sign in as a local user** and make one of these changes with the
   session's cookie send the `ticket` of the sign-in's answer in `X-Meshi-Factor`, or get
-  `403 second_factor_required` ([API](api.md#a-second-factor-again)). Nothing changes for
-  scripts with a shared token.
+  `403 second_factor_required` ([API](api.md#a-second-factor-again)). With an `http`
+  publicURL every request with the cookie also sends the `X-Meshi-Page` of the sign-in's
+  answer back, or gets `401 page_value_required` ([API](api.md#credentials)). Nothing
+  changes for scripts with a shared token.
+- **Scripts** that call `POST /api/v1/users/{name}/mfa-reset` get `200` with a temporary
+  password now, and `204` no more: the old password ends with the second factor.
 - **`auth.yaml` has a new setting**, `sessions.codeValidFor`, and the chart writes it. The
   replicas of the older release refuse such a file (`auth.config.rejected` in the audit
   log) and go on with the one they have until the upgrade has replaced them.
-- **To go back to v0.1.0-rc.5**, there is nothing to do first, unless you wrote
-  `sessions.codeValidFor` into an `auth.yaml` of your own: take it out, or that release
-  refuses the file and lets nobody sign in but with a shared token. `helm rollback` puts
-  the older file back by itself; the older image alone, with the newer chart's file, has the
-  same trouble. That release takes the new role
-  bindings as those of everybody else. Only when somebody has taken a role away from the
-  first administrator since, remove `local.bootstrap` from the settings before, as that
-  release gives the user both roles as long as it is there. For the same reason only
-  somebody who holds both roles can reset this user while the name is there. Without Kubernetes you go back
-  to the copy of the database ([update and go back](#update-and-go-back)), where the name
-  in the settings counts again.
 
-Read the release notes for changes to values. `helm rollback` returns to
-an earlier release, CRDs included; meshi's objects stay, except fields
-the older CRDs lack, which go at a host's next write ([CRDs and new
-fields](#crds-and-new-fields)).
+**Without Kubernetes** the database gets a new format with the first start, and
+v0.1.0-rc.5 opens it no more. meshi puts a copy beside it first, whose name begins with
+`meshi.db.for-v0.1.0-rc.5-` after an update from that release. The package has a new
+`/etc/meshi/meshi.env`, for which apt asks when you have changed yours, and stops in a script
+([update and go back](#update-and-go-back)).
 
-Kubernetes keeps meshi's objects, so nothing makes a copy of them before
-an upgrade, and nothing keeps an older release from writing them. That is
-different [without Kubernetes](#update-and-go-back). To be able to go back
-to the state from before, make a backup of the cluster, as of its etcd,
-before you upgrade.
+**To go back to v0.1.0-rc.5:**
+
+- **On Kubernetes**, do the three steps of *New servers and `helm rollback`*
+  [below](#crds-and-new-fields) first. That release does not know a new server:
+  one that waits in the rescue system would stay `Available` there, as if a person had
+  decided that its disks may be erased. `helm rollback` then puts the older chart's
+  `auth.yaml` back too. The older image alone, with the newer chart's file, refuses that
+  file. The older chart does not know `api.auth.signIn` ([shared tokens and
+  people](#shared-tokens-and-people-after-an-upgrade)).
+- **Without Kubernetes** you go back to the copy of the database ([update and go
+  back](#update-and-go-back)): a server that came since is listed again, and a person
+  decides about it. Take `--sign-in` out of the settings, which that release does not know.
+- **With an `auth.yaml` of your own** that has `sessions.codeValidFor`, take that out, or the
+  older release refuses the file and lets nobody sign in but with a shared token.
+- **The first administrator** has both roles again there as long as `local.bootstrap` names
+  them, also when somebody has taken one away since. Then remove `local.bootstrap` before you
+  go back. For the same reason only somebody who holds both roles can reset this user while the
+  name is there. The new role bindings count there as those of everybody else.
+
+### Shared tokens and people after an upgrade
+
+From v0.1.0-rc.6 on, a new release of the chart has a first administrator with a password
+and an app code, and accepts no shared token. **A release that is there keeps what it has**: its
+shared tokens and their Secret, its local users, its providers, its own
+`auth.yaml`. That is so with Helm, Flux, Argo CD and clusterctl, with
+`--reuse-values` or a values file, and after an upgrade that failed. The
+notes say how the release signs people in. `helm rollback` brings back what
+the release had at that revision, [the tokens of that
+time](security.md#rotating-a-token) included.
+
+- **Scripts that install the chart** and then read `meshi-api-tokens` add
+  one value to the install: `--set api.auth.tokens.enabled=true`, for a token
+  beside the people, or `--set api.auth.signIn=token`, for the tokens alone.
+  Scripts that only upgrade need nothing.
+- **To go over to people** with a release that has the tokens, set
+  `api.auth.signIn: two-factor` once. meshi makes `admin` with a one-time
+  password ([Sign in](#sign-in)), and the tokens go on working until you set
+  `api.auth.tokens.enabled: false`; with Argo CD and `helm template` those of
+  your own Secret do (`api.auth.existingSecret`). Before that, look at the
+  [cases](helm.md#how-people-sign-in) in which people need an address or a
+  namespace first.
+- **To go back**, set `api.auth.signIn: token`. `helm rollback` does it too,
+  but with the tokens as they were: rotate them again if you had.
+- **An older version of the chart** (v0.1.0-rc.5) does not know
+  `api.auth.signIn` and refuses it. Take it out of your values file and pass
+  that file: `helm upgrade ... --version 0.1.0-rc.5 --reset-values -f
+  meshi-values.yaml`. `--reuse-values` is refused in any case, as Helm brings
+  this chart's defaults along. The older chart then sets up the shared
+  tokens. To keep the people beside them, write `api.auth.publicURL` and
+  `api.auth.local.enabled: true` down.
+- **Argo CD and `helm template`** render without the cluster: an application
+  without the value has the shared tokens, as before.
 
 ### CRDs and new fields
 
@@ -789,9 +861,10 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   same line. Apply them before you upgrade.
 - **`rbac.create: false`**, or Roles of your own: give meshi the chart's
   rules of the new version before you upgrade the release ([the
-  chart](helm.md#rights)). The release with OS profiles needs two more,
-  for `meshiosprofiles` and `meshiosprofiles/status`, and the one that
-  looks at the disks three, for `meshihostdisks`,
+  chart](helm.md#rights)). Rules for v0.1.0-rc.2 or newer are enough. Those for
+  v0.1.0-rc.1 lack two for OS profiles,
+  `meshiosprofiles` and `meshiosprofiles/status`, and three for the
+  look at the disks, `meshihostdisks`,
   `meshihostdisks/status` and `meshihosts/finalizers`. Without the rule
   for `meshiosprofiles` or the one for `meshihostdisks` meshi stops two
   minutes after each start too, with the same lines in its log ([which
@@ -801,8 +874,19 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   sees on a server's disks, and the host says that meshi [could not
   store it](troubleshooting.md#not-looked-at); the same without
   `meshihosts/finalizers` where Kubernetes asks for it (OpenShift does).
-- **`helm rollback`** to a release before those fields puts its older
-  CRDs back, by design. Kubernetes then drops `spec.price` and
+- **`helm rollback`** puts the older CRDs back, by design, and an older meshi
+  takes no notice of what is new. What to do before that is below, one part for
+  each change. Which parts count depends on the release that you go back to:
+
+  | Back to | Read |
+  |---|---|
+  | v0.1.0-rc.5 | *New servers* |
+  | v0.1.0-rc.4 | that, *Servers that were there before*, *Servers that wait in the rescue system*, *The shutdown before the rescue system*, *Accounts that require the rescue system*, *The key at the ISP*, *Kept data*, *A server's own login* |
+  | v0.1.0-rc.2 | these, *Decisions about the disks*, *OS installs* |
+  | v0.1.0-rc.1 | all of them |
+
+- **Your price, your date and `helm rollback`**: a release before those fields
+  does not know them. Kubernetes then drops `spec.price` and
   `spec.since` from a host the next time anything writes it (a sync, a
   label, maintenance), without a word. Note them before you roll back,
   and set them again after the next upgrade:
@@ -1104,45 +1188,11 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
 - **clusterctl**: `clusterctl upgrade apply` brings the CRDs of the new
   version with it ([clusterctl](#clusterctl)).
 
-### Upgrading to the release that starts with people
+### Upgrading from a build before v0.1.0-rc.1
 
-A new release has a first administrator with a password and an app code, and
-accepts no shared token. **A release that is there keeps what it has**: its
-shared tokens and their Secret, its local users, its providers, its own
-`auth.yaml`. That is so with Helm, Flux, Argo CD and clusterctl, with
-`--reuse-values` or a values file, and after an upgrade that failed. The
-notes say how the release signs people in. `helm rollback` brings back what
-the release had at that revision, [the tokens of that
-time](security.md#rotating-a-token) included.
-
-- **Scripts that install the chart** and then read `meshi-api-tokens` add
-  one value to the install: `--set api.auth.tokens.enabled=true`, for a token
-  beside the people, or `--set api.auth.signIn=token`, for the tokens alone.
-  Scripts that only upgrade need nothing.
-- **To go over to people** with a release that has the tokens, set
-  `api.auth.signIn: two-factor` once. meshi makes `admin` with a one-time
-  password ([Sign in](#sign-in)), and the tokens go on working until you set
-  `api.auth.tokens.enabled: false`; with Argo CD and `helm template` those of
-  your own Secret do (`api.auth.existingSecret`). Before that, look at the
-  [cases](helm.md#how-people-sign-in) in which people need an address or a
-  namespace first.
-- **To go back**, set `api.auth.signIn: token`. `helm rollback` does it too,
-  but with the tokens as they were: rotate them again if you had.
-- **An older version of the chart** (v0.1.0-rc.5) does not know
-  `api.auth.signIn` and refuses it. Take it out of your values file and pass
-  that file: `helm upgrade ... --version 0.1.0-rc.5 --reset-values -f
-  meshi-values.yaml`. `--reuse-values` is refused in any case, as Helm brings
-  this chart's defaults along. The older chart then sets up the shared
-  tokens. To keep the people beside them, write `api.auth.publicURL` and
-  `api.auth.local.enabled: true` down.
-- **Argo CD and `helm template`** render without the cluster: an application
-  without the value has the shared tokens, as before.
-
-### Upgrading to the release with sign-in
-
-A release that has the shared tokens alone works as before: no cookies, no
-sessions. A few things changed for
-everyone:
+v0.1.0-rc.1, the first release, had sign-in already. This is for a meshi from before
+it. One that has the shared tokens alone works as before: no cookies, no sessions. A
+few things changed for everyone:
 
 - **Tokens of fewer than 32 characters stop working.** meshi turns the
   role off and logs an ERROR that names the file. The chart's tokens
@@ -2063,7 +2113,7 @@ works on a running meshi too.
 A newer meshi may bring the database up to date when it opens it for the
 first time. An older one then refuses it: `a newer meshi wrote it`. So the
 newer meshi first puts a copy beside the database, such as
-`meshi.db.for-v0.1.0-rc.4-20261224T101500Z`. The name says which version
+`meshi.db.for-v0.1.0-rc.5-20261228T101500Z`. The name says which version
 opens it, the newest one that does, and when it was made, in UTC. Its log
 says so once, in a line that begins with `WARNING: this meshi has brought
 the database up to date`. A [command](#commands) that you run before the
@@ -2120,9 +2170,10 @@ back from a backup, and an `auth.yaml` goes on to count. [One
 line](#from-shared-tokens-to-people) takes such a meshi over to people with a
 second factor.
 
-After an update from v0.1.0-rc.4 or older, look at a server again before
-you [keep its data](hosts.md#keeping-the-data): the older looks do not say
-where the old system mounts its volumes ([upgrade](#upgrade)).
+**What else changes** depends on the release that you have. [Upgrade](#upgrade)
+has a part for each, and what they say holds here too. One thing from there: after
+an update from v0.1.0-rc.4 or older, look at a server again before you [keep its
+data](hosts.md#keeping-the-data).
 
 **To go back**, stop meshi, put the older version in its place, have that
 one restore the copy, and start it. When that version does not know
@@ -2140,7 +2191,10 @@ $ sudo -u meshi meshi database restore /var/lib/meshi/meshi.db.for-v0.2.0-202701
 $ sudo systemctl start meshi
 ```
 
-With dnf the second line is `sudo dnf downgrade
+apt asks about a changed `/etc/meshi/meshi.env` here too, and in a script it
+stops there, with meshi stopped. The same option as for the update, `-o
+Dpkg::Options::=--force-confold`, keeps your file, and the same line ends what
+has stopped. With dnf the second line is `sudo dnf downgrade
 ./meshi-0.2.0-1.x86_64.rpm`. With Docker Compose:
 
 ```console

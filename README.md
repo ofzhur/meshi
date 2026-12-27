@@ -101,15 +101,13 @@ start](#quick-start) begins with the choice.
 - **Has a UI.** A fast, simple web UI to search, filter and sort hosts,
   see their hardware and provider details, label them, put them in
   maintenance and run operations; light and dark.
-- **Signs people in.** Without Kubernetes a new meshi asks for a password
-  and the code of an app from its first start. On Kubernetes two API
-  tokens, `admin` and `viewer`, open the UI and the API at first. Set a
-  public URL and people sign in with your identity provider (Google, GitHub,
-  Microsoft Entra ID, GitLab, Okta, Keycloak, Auth0 or any OIDC
-  provider) or as local users with two-factor authentication; role
-  bindings give them `viewer`, `operator` or `admin` per namespace, and
-  an audit log records who did what. See
-  [authentication](docs/authentication.md).
+- **Signs people in.** A new meshi asks for a password and the code of an
+  app, on Kubernetes and without it. Once it has an address of its own,
+  people can also sign in with your identity provider (Google, GitHub,
+  Microsoft Entra ID, GitLab, Okta, Keycloak, Auth0 or any OIDC provider).
+  Role bindings give them `viewer`, `operator` or `admin` per namespace, and
+  an audit log records who did what. Shared API tokens are for scripts, and
+  you turn them on first. See [authentication](docs/authentication.md).
 - **Installs the way you work**: with Helm or clusterctl, as one small
   deployment; as a deb or rpm package with a service; or with Docker
   Compose.
@@ -162,8 +160,9 @@ reverse DNS) are requested by annotating its host; the host controller
 runs them through ump and records the outcome. The API and the UI are a
 view of these objects. It is all one binary. On Kubernetes it is one
 Deployment: the controllers run in the leader, the API and the UI in every
-replica. Without Kubernetes it is one process, with the same objects in
-its database, and the UI and the API take the place of `kubectl`.
+replica. Without Kubernetes it is one process, or several on one PostgreSQL
+database, with the same objects in the database, and the UI and the API take
+the place of `kubectl`.
 [Design](docs/design.md) has the details, [the REST API](docs/api.md) the
 contract the UI and your scripts use.
 
@@ -175,7 +174,8 @@ First the choice: where is meshi to run?
 |---|---|---|---|
 | a Kubernetes cluster, 1.31 or later | [Helm](#with-helm), or [clusterctl](#with-clusterctl) in a Cluster API management cluster | `kubectl`, GitOps and Kubernetes' own rights for all that meshi keeps; several replicas; Cluster API in [step 2](docs/roadmap.md#step-2-provisioning) | nothing, but the cluster is yours to run |
 | one Linux machine | [the package](#with-a-package), deb or rpm | one program, one file with everything in it, and a service | `kubectl`, GitOps, Cluster API, a second replica |
-| Docker | [Docker Compose](#with-docker-compose) | one container and one volume with everything in it; HTTPS with a second file | the same |
+| several Linux machines, and a PostgreSQL server | [the package with PostgreSQL](docs/install.md#with-postgresql) | several meshis on one database: when one fails, the others go on | `kubectl`, GitOps, Cluster API |
+| Docker | [Docker Compose](#with-docker-compose) | one container and one volume with everything in it; HTTPS with a second file | `kubectl`, GitOps, Cluster API, a second replica |
 | a laptop, to look at it | [the binary](#with-the-binary), or [`make dev`](#development) with made-up servers | meshi in a terminal, gone when you delete its directory | the same, and a service that starts it |
 
 It is the same meshi every way, with the same inventory, UI and API. For
@@ -191,16 +191,17 @@ yet, or back
 changes adds the accounts again. meshi finds the servers again, but the
 labels, the notes, the prices and the history of the hosts stay behind.
 
-> **Which release?** The newest is v0.1.0-rc.5, a pre-release. What is new in
-> it was tried on servers of Hetzner Cloud, but on none of Hetzner Robot yet:
-> there, begin with a server that nobody needs. The packages, the files for
-> Docker Compose and the binaries are in the
+> **Which release?** The newest is v0.1.0-rc.6, a pre-release, the first that
+> asks for a password and the code of an app from the start. Its moves into the
+> ISP's rescue system and its installs were tried on servers of Hetzner Cloud, but
+> on none of Hetzner Robot yet: with Robot, begin with a server that nobody needs.
+> The packages, the files for Docker Compose and the binaries are in the
 > [releases](https://github.com/ofzhur/meshi/releases) from v0.1.0-rc.2 on;
 > v0.1.0-rc.1 runs on Kubernetes only. Up to v0.1.0-rc.5 all of them begin
 > with a shared token and no people: without Kubernetes `meshi token show
 > admin` prints it, in the place of `meshi user initial-password`; after an
 > install with Helm the notes show how to read it. Helm takes a pre-release
-> only by its version: add `--version 0.1.0-rc.5` to the command below. You can also
+> only by its version: add `--version 0.1.0-rc.6` to the command below. You can also
 > [build all of it yourself](docs/install.md#build-them-yourself).
 
 ### With Helm
