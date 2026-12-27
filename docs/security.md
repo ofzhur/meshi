@@ -1711,11 +1711,11 @@ password is no longer trusted, change the password on the account's
 other servers and in the account's password Secret, and do not inspect
 that server with the account's password again.
 
-That it ends in time holds for an inspection and an acquisition in the system
-that the server runs. What meshi asks around a rescue system and during an install
-goes through ump's library, which cannot end every wait yet: a server that breaks
-the protocol on purpose there can hold its operation until meshi restarts, and with
-it one of the 4 steps that meshi runs at once (`--max-concurrent-operations`).
+What meshi asks around a rescue system and during an install goes through ump's
+library. It ends in time in the same way, and has [bounds of its
+own](https://github.com/ofzhur/ump/blob/v0.13.1/docs/library.md#the-ssh-transport): a
+server made for it can have up to 5 MiB stay in meshi's memory for a connection, and up
+to 512 KiB for each try while meshi waits for a system to answer.
 
 **What the key can do.** One key logs in to every server of the
 account, and so does one password. If it leaks, whoever has it logs in
