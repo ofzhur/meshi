@@ -686,9 +686,9 @@ by side:
 | Job | What |
 |---|---|
 | Check | gofmt, `go vet`, the generated files (`make generate` must change nothing: run it after you change the types or their markers, and commit what it writes), `TestChartValueSets`, which needs helm, the UI (`npm ci`, lint, type-check, tests, build), `make build`, and the chart with Helm 4 (`make chart-check`, the chart's README up to date, `make release-manifests` validated with kubeconform) |
-| Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for those of the chart in `hack/authconfig`; in eight parts, "Go test part 1 of 8 (envtest)" and so on |
-| Go tests (sqlite) | `make test-sqlite`: those that need a store, on SQLite; in eight parts as well |
-| Go tests (postgres) | `make test-postgres`: the same on PostgreSQL 19, the newest version that the store is for; in eight parts as well |
+| Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for those of the chart in `hack/authconfig`; in twelve parts, "Go test part 1 of 12 (envtest)" and so on |
+| Go tests (sqlite) | `make test-sqlite`: those that need a store, on SQLite; in twelve parts as well |
+| Go tests (postgres) | `make test-postgres`: the same on PostgreSQL 19, the newest version that the store is for; in twelve parts as well |
 | Go tests of the store (PostgreSQL 15) | `make test-postgres-store` on the oldest version |
 | Packages | the deb and rpm packages, built, and tested on Debian 13 with the service |
 

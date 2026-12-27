@@ -196,14 +196,14 @@ jobs:
     name: Go test part ${{ matrix.part }} of ${{ strategy.job-total }} (envtest)
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    # A part takes up to 9 minutes, and up to 12 with nothing cached. More
-    # than one package may take (TEST_TIMEOUT in the Makefile), so that go
-    # test says which test hangs.
+    # A part takes 10 to 15 minutes, and longer on a slow machine. When one
+    # gets near TEST_TIMEOUT (the Makefile), it is time for more parts. More
+    # than one package may take there, so that go test says which test hangs.
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -240,7 +240,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -271,7 +271,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     services:
       postgres:
         # Pinned by digest. A new version changes newestPostgres in
