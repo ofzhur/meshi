@@ -952,12 +952,12 @@ free again. With `x/crypto/ssh` alone it would not:
   can leave the same four and about 5 MiB, as `Line` holds nothing back while the page
   reads.
 
-A connection of ump's library has none of this. `Client.Run` of `ump/pkg/install`
-closes the connection when its context ends, and then waits for `x/crypto/ssh`. A server
-that sends such an exit status and the requests before it starts the command keeps it
-there for good, and with it the worker. That concerns what meshi asks around a rescue
-system and during an install: `install.AskRoot`, `inspect.Collect` and the look at the
-disks on an `install.Client`, and what the library runs itself.
+A connection of ump's library does the same by itself, from v0.13.1 on: `ump/pkg/install`
+logs in through a package of its own that reads a session's requests, waits no longer than
+a second beyond the context, and bounds what comes (256 KiB until it is logged in, 512 KiB
+in one try of a wait). So what meshi asks around a rescue system and during an install ends
+in time, too: `install.AskRoot`, `inspect.Collect` and the look at the disks on an
+`install.Client`, and what the library runs itself.
 
 ### What is on the disks
 
