@@ -52,6 +52,12 @@ func usesKey(files Files) string {
 }
 
 func databaseForgetKey(ctx context.Context, e *Env, c Call, a *Answer) error {
+	if e.Postgres != nil {
+		return postgresForgetKey(ctx, e, c, a)
+	}
+	if c.NewKey != "" {
+		return errNewKeyHere
+	}
 	lost, err := e.File.Lost(ctx, e.KeyFile, kindAccounts, kindHosts, kindUsers)
 	if err != nil {
 		return err
@@ -108,6 +114,12 @@ func databaseForgetKey(ctx context.Context, e *Env, c Call, a *Answer) error {
 // their own password.
 type losses struct {
 	lost *sqlstore.Lost
+	// onServer says that the database is on a server, and several machines may
+	// have a meshi on it.
+	onServer bool
+	// tokens says that the shared tokens are lost, which are in the database there
+	// and in files else.
+	tokens bool
 	// accounts, hosts and users have lost something, users by their UID.
 	accounts []lossOf[*v1alpha1.MeshiAccount]
 	hosts    []lossOf[*v1alpha1.MeshiHost]
@@ -238,6 +250,9 @@ func readLosses(lost *sqlstore.Lost) (*losses, error) {
 	if item(secrets.ItemKeyring) {
 		l.others = append(l.others, "the keys of the sessions: whoever is signed in has to sign in again")
 	}
+	if l.tokens = item(secrets.ItemTokens); l.tokens {
+		l.others = append(l.others, "the shared tokens for the API and the UI: where people sign in with them, the next start of meshi makes new ones")
+	}
 	for _, o := range lost.Secrets {
 		s := gone[types.NamespacedName{Namespace: o.GetNamespace(), Name: o.GetName()}]
 		_, account := s.Labels[v1alpha1.LabelManagedBy]
@@ -333,9 +348,20 @@ func (l *losses) introduce(a *Answer, database string) {
 		where = "and there is no key file " + l.lost.KeyFile
 	}
 	a.line("The database %s needs the key %s, %s.", database, strings.Join(l.lost.Keys, " and the key "), where)
-	a.line("First look for a copy of the file that has it: in your backups, on another machine, on a disk that is not mounted, and where the flag --database-key-file of meshi names one. With that, nothing is lost.")
+	if l.onServer {
+		a.line("First look for a copy of the file that has it: on every other machine that has or had a meshi on this database, also on one that is switched off, in your backups, on a disk that is not mounted, and where the flag --database-key-file of meshi names one. With that, nothing is lost.")
+	} else {
+		a.line("First look for a copy of the file that has it: in your backups, on another machine, on a disk that is not mounted, and where the flag --database-key-file of meshi names one. With that, nothing is lost.")
+	}
+	if l.lost.Led != "" {
+		a.line("The meshi on %s has led last, until %s, and has not stopped in order since: look there first.", l.lost.Led, when(l.lost.LedAt))
+	}
 	if len(l.lost.Unread) > 0 {
 		a.line("One of these may have it too, and this command cannot read them: %s.", strings.Join(l.lost.Unread, ", "))
+	}
+	if len(l.lost.Secrets) == 0 {
+		a.line("Nothing is encrypted with the key, so nothing is lost without it. When somebody has just run this command on another machine, it is the new key from there: copy the key file from that machine, and all is well.")
+		return
 	}
 	a.line("Without the key, nobody can read these any more:")
 	l.list(a)
@@ -352,14 +378,25 @@ func (l *losses) introduce(a *Answer, database string) {
 
 // finish says after it what to do for each of them.
 func (l *losses) finish(a *Answer) {
+	start := "Start meshi"
+	if l.onServer {
+		start = "Then start meshi on every machine"
+	}
+	if l.tokens {
+		defer a.line("Shared tokens: the old ones are gone. Where people sign in with them, the next start makes new ones: 'meshi token show admin'. Else make one for each script that used one: 'meshi token rotate admin' or 'meshi token rotate viewer'.")
+	}
 	if len(l.accounts)+len(l.hosts)+len(l.users)+len(l.given) == 0 {
-		a.line("Start meshi: there is nothing to enter anew.")
+		a.line("%s: there is nothing to enter anew.", start)
 		return
 	}
-	a.line("Start meshi, and enter these anew:")
+	a.line("%s, and enter these anew:", start)
 	l.list(a)
 	if len(l.users) > 0 {
-		a.line("Users: 'meshi user reset-password NAME --reason WHY' for an administrator, who resets the others in the UI. A shared token, where there is one, works as before: 'meshi token show admin'.")
+		tokens := " A shared token, where there is one, works as before: 'meshi token show admin'."
+		if l.tokens {
+			tokens = ""
+		}
+		a.line("Users: 'meshi user reset-password NAME --reason WHY' for an administrator, who resets the others in the UI.%s", tokens)
 	}
 	if len(l.accounts) > 0 {
 		a.line("Accounts, in the UI: Edit, Rotate credentials, and New key… for an SSH key. Make new credentials at the ISP, and delete the old ones there.")

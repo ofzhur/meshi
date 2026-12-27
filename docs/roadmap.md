@@ -28,7 +28,7 @@ wait for them:
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 23 of 27 [parts](#the-parts-in-order) done, the latest of them new servers that meshi moves into the rescue system by itself, accounts whose hosts are `Available` only while their servers wait in the rescue system, the clean shutdown of a server before it starts there, a server that waits there for its install, an install that starts from there, also one that keeps the data, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
-| [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. Several meshis share a database on a PostgreSQL server. What comes next is a new key for such a database, and then the chart with a database |
+| [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. Several meshis share a database on a PostgreSQL server, with the same commands. What comes next is the chart with a database |
 | [Two-factor sign-in from the start](#soon-two-factor-sign-in-from-the-start) | a new meshi asks for a person with a password and an app code instead of a shared token; can be turned off on purpose, and an update changes nobody's sign-in | done: a new meshi starts with it, with the chart, with clusterctl and without Kubernetes, and asks for a code again before somebody is let in or gets a right; the UI says what an installation from before lacks |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -848,16 +848,16 @@ PostgreSQL server, for several meshis on several machines. One of them leads, an
 another one takes over when it is gone. Backups are PostgreSQL's own. What a
 failover may lose, meshi notices, and it sends no request to an ISP a second time
 ([with PostgreSQL](install.md#with-postgresql)). It was tried on test machines, and
-on no fleet of anybody's yet. No release has it so far.
+on no fleet of anybody's yet. No release has it so far. Such a database gets a new key too, in two steps, as
+each machine has a copy of the key file ([how](install.md#a-new-key-with-postgresql)),
+and there is a way on [when the key is
+lost](install.md#when-the-key-is-lost-with-postgresql).
 
 What follows, in this order:
 
-1. **A new key for a database on a PostgreSQL server**, in two steps, as each
-   machine has a copy of the key file; and a way on when that key is lost. With a
-   file both work already.
-2. **The chart with a database**, for a cluster whose API meshi may not
+1. **The chart with a database**, for a cluster whose API meshi may not
    use.
-3. **Moving** from one store to the other: a database into Kubernetes, and
+2. **Moving** from one store to the other: a database into Kubernetes, and
    back, and a file to a server. Until then there is no way but to begin anew. How it will work is
    still open.
 

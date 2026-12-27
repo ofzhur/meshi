@@ -134,6 +134,10 @@ type Call struct {
 	// ResetMFA and Reason are flags of the commands that have them.
 	ResetMFA bool   `json:"resetMFA,omitempty"`
 	Reason   string `json:"reason,omitempty"`
+	NewKey   string `json:"newKey,omitempty"`
+	// Asked is the Asks of the Answer whose question a person has answered with
+	// yes. It is empty when nobody was asked.
+	Asked string `json:"asked,omitempty"`
 	// Input is what the command has read from its standard input.
 	Input []byte `json:"input,omitempty"`
 	// User is the operating system's name of who runs it, for the audit
@@ -170,9 +174,12 @@ type Answer struct {
 	Notes  string `json:"notes,omitempty"`
 	// Question says what cannot be undone. Nothing has changed, and the
 	// same Call with Yes does it. Word is what a person types at a terminal
-	// to go on; empty is a y.
+	// to go on; empty is a y. Asks names what the question is about, where that
+	// may be something else by the time of the answer: then the Call gets another
+	// question.
 	Question string `json:"question,omitempty"`
 	Word     string `json:"word,omitempty"`
+	Asks     string `json:"asks,omitempty"`
 	// Error says what went wrong, in one line.
 	Error string `json:"error,omitempty"`
 }
@@ -185,8 +192,8 @@ func (a *Answer) note(format string, args ...any) { a.Notes += fmt.Sprintf(forma
 
 // question is the error of a command that needs Call.Yes.
 type question struct {
-	// text is the Answer's Question, and word its Word.
-	text, word string
+	// text is the Answer's Question, word its Word, and asks its Asks.
+	text, word, asks string
 	// before is what a person has to read first, in lines of its own.
 	before string
 }
@@ -194,6 +201,16 @@ type question struct {
 func (q question) Error() string { return q.text }
 
 func ask(format string, args ...any) error { return question{text: fmt.Sprintf(format, args...)} }
+
+// agreed says that c may do what a question with these Asks is about.
+func (c Call) agreed(asks string) bool { return c.Yes && (c.Asked == "" || c.Asked == asks) }
+
+// meanwhile tells a person who has said yes to another question why there is one more.
+func (c Call) meanwhile(before *Answer, why string) {
+	if c.Asked != "" {
+		before.line("Nothing has changed by that answer: %s. So read this once more.", why)
+	}
+}
 
 // need is what a command works on, which decides where it runs.
 type need int
@@ -227,14 +244,12 @@ type Command struct {
 	Kubernetes string
 
 	// The flags it has beside those that find the database.
-	yes, resetMFA, reason bool
+	yes, resetMFA, reason, newKey bool
 	// needsReason says that it does nothing without a reason.
 	needsReason bool
 	// input says that it reads its standard input, and what from there.
 	input string
 	needs need
-	// later says that it cannot work on a database on a server yet, if so.
-	later string
 	// stopped says of a command with needsStopped why a meshi with these
 	// files may not run meanwhile.
 	stopped func(files Files) string
@@ -316,7 +331,7 @@ func (c *Command) do(ctx context.Context, e *Env, call Call) Answer {
 	case err == nil:
 		return a
 	case errors.As(err, &q):
-		return Answer{Notes: q.before, Question: q.text, Word: q.word}
+		return Answer{Notes: q.before, Question: q.text, Word: q.word, Asks: q.asks}
 	case errors.Is(err, context.Canceled):
 		a.Error = errInterrupted
 	case errors.Is(err, context.DeadlineExceeded):
@@ -410,22 +425,23 @@ var Commands = []*Command{
 		Kubernetes: noDatabase,
 	},
 	{
-		Name: "database rotate-key", needs: needsObjects, run: databaseRotateKey, yes: true,
-		Summary:    "encrypt the secrets with a new key, and remove the old one",
-		Details:    "Backups from before need the old key: keep a copy of the key file with them first. It does not work with a database on a PostgreSQL server yet.",
-		later:      "this meshi cannot change the key of a database on a PostgreSQL server yet; a later version can. Nothing has changed",
+		Name: "database rotate-key", needs: needsObjects, run: databaseRotateKey, yes: true, newKey: true,
+		Summary: "encrypt the secrets with a new key, and remove the old one",
+		Details: "Backups from before need the old key: keep a copy of the key file with them first. " +
+			"With a database on a PostgreSQL server it takes two runs, as each machine has a copy of the key file. The first one adds a new key to the file here, which you then copy to the others. " +
+			"The second one, on any machine, has the new key seal, and refuses that while a meshi is connected that lacks it. The old key stays in the files until you take it out. " +
+			"The command says each time which run it is, and what comes next; after one that was cut off, it goes on.",
 		Kubernetes: noDatabase,
 	},
 	{
-		Name: "database forget-key", needs: needsStopped, run: databaseForgetKey, yes: true, makesKey: true, stopped: usesKey,
-		later: "this meshi cannot give up the lost key of a database on a PostgreSQL server yet; a later version can. Nothing has changed. " +
-			"Look for the key: every machine with a meshi on the database has a copy of the file, and your backups may have one",
+		Name: "database forget-key", needs: needsStopped, run: databaseForgetKey, yes: true, newKey: true, makesKey: true, stopped: usesKey,
 		Summary: "delete what only a lost key can open, and take a new key, while meshi is stopped",
 		Details: "For a key file that is gone, with every copy of it: meshi does not start then. Accounts, hosts, notes, prices, history and users stay. " +
 			"What the key has encrypted goes, and has to be entered anew: ISP credentials, SSH keys and passwords, the passwords and second factors of users, client secrets. " +
 			"The command lists it by name first, and refuses when the key file has the key, or belongs to another database. " +
 			"A copy of the database until now is kept beside it. For a backup without its key, put a copy of the backup in the place of the database yourself. " +
-			"It does not work with a database on a PostgreSQL server yet.",
+			"With a database on a PostgreSQL server, every machine with a meshi has a copy of the key file: look there first, also on one that is switched off. " +
+			"The command refuses while a meshi is connected, says which one has the key, and prints the line for a dump, as it keeps no copy. The new key file goes to every machine before its meshi starts.",
 		Kubernetes: noDatabase,
 	},
 	{

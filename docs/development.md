@@ -495,7 +495,7 @@ $ cd ui && npm run dev
   (`POSTGRES_TEST_IMAGES`, Debian or Ubuntu) two meshis with a PostgreSQL server
   and a balancer (`packaging/test/postgres.sh`): it takes the lines to type and
   the files from [the guide](install.md#with-postgresql) itself, from the role to
-  the restore and the update. So a change of the guide is tested too, and a
+  the restore, a new key, the update and a lost key. So a change of the guide is tested too, and a
   block more or less in it changes the numbers in the test.
 - **Docker Compose** (`make compose-test`, `deploy/compose/test.sh`):
   `compose.yaml` and `compose.https.yaml` with the image of this tree, on

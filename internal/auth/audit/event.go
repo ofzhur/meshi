@@ -152,8 +152,8 @@ const (
 
 	// DatabaseChangesLost is a database on a PostgreSQL server that may lack
 	// changes which were answered: another server has taken over, or a backup was
-	// put back. One process records it (actor meshi:database): why, and lostAt, by
-	// the clock of the database.
+	// put back. One process records it (actor meshi:database): why, and lostAt and
+	// the time of the last change that is there, by the clock of the database.
 	DatabaseChangesLost = "database.changes-lost"
 
 	// What meshi's commands change (internal/command), besides the events
@@ -167,12 +167,17 @@ const (
 	HostKeyForgotten = "host.key.forgotten"
 	// DatabaseRestored is a backup that took the database's place.
 	DatabaseRestored = "database.restored"
+	// DatabaseKeyAdded is a new key for a database on a PostgreSQL server that
+	// seals nothing yet: the first of the two runs of a change of the key.
+	DatabaseKeyAdded = "database.key.added"
 	// DatabaseKeyRotated is a new key for the secrets in the database, with
-	// the ids of the new key and of those that went.
+	// the ids of the new key and of those that went, or that nothing needs any
+	// more where several machines have copies of the key file.
 	DatabaseKeyRotated = "database.key.rotated"
 	// DatabaseKeyForgotten is a lost key of the database: the secrets that
 	// only it could open are deleted. It has the ids of the lost key and of
-	// a new one, how many secrets went, and the copy from before.
+	// a new one, how many secrets went, and for a database in a file the copy
+	// from before.
 	DatabaseKeyForgotten = "database.key.forgotten"
 )
 
@@ -194,7 +199,7 @@ var Events = []string{
 	AccountKeyRegistered,
 	DisksDecided, DisksDecisionRemoved,
 	DatabaseChangesLost,
-	SecretSet, HostKeyForgotten, DatabaseRestored, DatabaseKeyRotated, DatabaseKeyForgotten,
+	SecretSet, HostKeyForgotten, DatabaseRestored, DatabaseKeyAdded, DatabaseKeyRotated, DatabaseKeyForgotten,
 }
 
 // Event is one line of the audit log.

@@ -7,6 +7,7 @@
 package sqlstore
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"syscall"
@@ -27,4 +28,18 @@ func Owner(st fs.FileInfo) (uid int, ok bool) {
 func OtherOwner(st fs.FileInfo) (uid int, other bool) {
 	uid, ok := Owner(st)
 	return uid, ok && uid != 0 && uid != os.Geteuid()
+}
+
+// keepRights gives the new file f the owner, the group and the rights of the file
+// old, whose place it takes. Without its group it gives none of its rights to
+// one: only root may give a file to a group that this user is not in.
+func keepRights(f *os.File, old fs.FileInfo) error {
+	mode := old.Mode().Perm()
+	if sys, ok := old.Sys().(*syscall.Stat_t); ok && f.Chown(int(sys.Uid), int(sys.Gid)) != nil {
+		if uid, _ := Owner(old); uid != os.Geteuid() {
+			return errors.New("it belongs to another user, who would lose it")
+		}
+		mode &^= 0o070
+	}
+	return f.Chmod(mode)
 }

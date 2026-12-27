@@ -165,8 +165,8 @@ type keyRing struct {
 	// after those it had before (with).
 	now int
 	err error
-	// lines are those of a file that has been read, and is no key file as it
-	// is (err).
+	// lines are those of a file that has been read, also when it is no key file
+	// as it is (err).
 	lines keyLines
 }
 
@@ -176,7 +176,7 @@ func readKeyRing(file string) keyRing {
 		return keyRing{err: err, lines: lines}
 	}
 	keys := lines.keys()
-	return keyRing{keys: keys, now: len(keys)}
+	return keyRing{keys: keys, now: len(keys), lines: lines}
 }
 
 // with is r with the keys that only before has, behind its own. A file that

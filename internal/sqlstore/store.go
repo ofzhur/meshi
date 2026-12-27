@@ -56,16 +56,17 @@ type Options struct {
 	// writes of others only as it reads.
 	AsItIs bool
 	// Lost, if any, hears that a database on PostgreSQL may have lost writes that
-	// were answered: at is the new Store.LostAt, and why how that is known. Of all
-	// processes on the database only the one that has noted it there is told, and
-	// once for each loss, even before Open returns.
-	Lost func(at time.Time, why string)
+	// were answered: at is the new Store.LostAt, last the time of the last write that
+	// is there from before, or the zero time when the database does not know it, and
+	// why how the loss is known. Of all processes on the database only the one that
+	// has noted it there is told, and once for each loss, even before Open returns.
+	Lost func(at, last time.Time, why string)
 	// Log gets what callers must not see: the causes of failures. The
 	// zero value logs nothing.
 	Log logr.Logger
 
 	// lost are the keys that the database needs and KeyFile may lack, for
-	// File.ForgetKey, which deletes what they have sealed.
+	// File.ForgetKey and ForgetKeyOnServer, which delete what they have sealed.
 	lost []string
 }
 
@@ -119,6 +120,9 @@ func openWith(ctx context.Context, opts Options, lock *fileLock) (*Store, error)
 		s.keys.shared = true
 		d := newPostgresDialect(*opts.Postgres, &s.keys, opts.Log, &s.changes, s.end)
 		d.asItIs, d.lost = opts.AsItIs, opts.Lost
+		if len(opts.lost) > 0 {
+			d.session.keys = forgetsKey
+		}
 		if len(opts.First) > 0 {
 			d.beginning = begin
 		}

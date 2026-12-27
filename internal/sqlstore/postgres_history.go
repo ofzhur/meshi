@@ -233,12 +233,12 @@ func (tx *postgresWrite) beginHistory(ctx context.Context, before sight) error {
 	history, rev := string(uuid.NewUUID()), strconv.FormatInt(m.jump(), 10)
 	found, lostAt := loss{}, ``
 	if m.lost {
-		at, err := tx.lossAt(ctx, before)
-		if err != nil {
+		var err error
+		if found, err = tx.lossNow(ctx, before); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("beginning a new history of the database: %w", err)
 		}
-		found, lostAt = loss{history: history, at: time.UnixMicro(at), why: m.why}, `, lost_at = `+strconv.FormatInt(at, 10)
+		found.history, lostAt = history, `, lost_at = `+strconv.FormatInt(found.at.UnixMicro(), 10)
 		tx.d.seen.finds(found)
 	}
 	tx.over = true
@@ -257,30 +257,40 @@ func (tx *postgresWrite) beginHistory(ctx context.Context, before sight) error {
 }
 
 // loss is one of writes that were answered: the history that this process has
-// begun after it, its Store.LostAt, and why it is one. The zero value is none.
+// begun after it, its Store.LostAt, the time of the last write that is there from
+// before, if the database knows of one, and why it is one. The zero value is none.
 type loss struct {
-	history string
-	at      time.Time
-	why     string
+	history  string
+	at, last time.Time
+	why      string
 }
 
-// lossAt is the lost_at of a loss that is found now. Writes were lost before now,
-// but the clock of a server that has taken over may be behind. So it is later than
+// lossNow is a loss that is found now. Writes were lost before now, but the clock
+// of a server that has taken over may be behind. So its lost_at is later than
 // every write that is there from before, and than what the database and this
 // process knew of it.
-func (tx *postgresWrite) lossAt(ctx context.Context, before sight) (at int64, err error) {
+func (tx *postgresWrite) lossNow(ctx context.Context, before sight) (loss, error) {
 	least := max(tx.meta.clock.UnixMicro(), before.lostAt.UnixMicro()+1)
-	results, err := tx.send(ctx, `SELECT greatest(`+strconv.FormatInt(least, 10)+`, lost_at + 1, (SELECT max(written) + 1 FROM commits) * 1000000) FROM meta WHERE id = 1`)
+	results, err := tx.send(ctx, `SELECT greatest(`+strconv.FormatInt(least, 10)+`, lost_at + 1, (last + 1) * 1000000), coalesce(last, 0) `+
+		`FROM meta, (SELECT max(written) AS last FROM commits) c WHERE id = 1`)
 	if err != nil {
-		return 0, err
+		return loss{}, err
 	}
-	return at, scanRow(results, &at)
+	var at, last int64
+	if err := scanRow(results, &at, &last); err != nil {
+		return loss{}, err
+	}
+	found := loss{at: time.UnixMicro(at), why: tx.meta.why}
+	if last != 0 {
+		found.last = time.Unix(last, 0)
+	}
+	return found, nil
 }
 
 // tell hands on a loss whose history the database has stored, once.
 func (d *postgresDialect) tell(l loss) {
 	if d.seen.tells(l) && d.lost != nil {
-		d.lost(l.at, l.why)
+		d.lost(l.at, l.last, l.why)
 	}
 }
 

@@ -136,6 +136,12 @@ func (s *Store) dropKeys(ctx context.Context) (removed []string, err error) {
 // one at every moment, and on the disk when this returns. A symbolic link
 // stays one.
 func replaceKeyFile(file string, lines keyLines) error {
+	return replaceKeyFileWith(file, lines, func(*os.File) error { return nil })
+}
+
+// replaceKeyFileWith is replaceKeyFile, which has prepare see to the new file
+// before anything is in it. It belongs to this user, and to nobody else.
+func replaceKeyFileWith(file string, lines keyLines, prepare func(f *os.File) error) error {
 	file, err := filepath.EvalSymlinks(file)
 	if err != nil {
 		return err
@@ -149,6 +155,9 @@ func replaceKeyFile(file string, lines keyLines) error {
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
+	}
+	if err := prepare(f); err != nil {
+		return errors.Join(err, f.Close(), os.Remove(tmp))
 	}
 	if err := fillNew(f, lines.String()); err != nil {
 		return err

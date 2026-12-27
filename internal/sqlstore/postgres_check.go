@@ -46,11 +46,18 @@ type ServerReport struct {
 	Meshis []string
 	// SealKey is the id of the key that seals, which every backup needs.
 	SealKey string
+	// Change says how far a change of the key is. It is nil when the check has
+	// ended before it asked.
+	Change *KeyChange
 	// LostAt is Store.LostAt. Moved says that the database is on another server
 	// than the one that a meshi has written on last, or was put back from a
-	// backup, and that no meshi has written since.
-	LostAt time.Time
-	Moved  bool
+	// backup, and that no meshi has written since. LastWrite is the time of the last
+	// write that is there from before that, by the clock of the server then, or the
+	// zero time when the database does not know it any more: an hour or so after a
+	// loss was noted it forgets the times of the writes before (commits).
+	LostAt    time.Time
+	Moved     bool
+	LastWrite time.Time
 	// TokensWritten is when ServerCheck.Tokens was written, by the clock of the
 	// server then, and the zero time when there is no such Secret.
 	TokensWritten time.Time
@@ -64,7 +71,9 @@ type ServerCheck struct {
 	KeyFile  string
 	// Tokens is the Secret with the shared tokens, if they are in the database.
 	Tokens types.NamespacedName
-	Log    logr.Logger
+	// Lease is that of the meshi that leads. LostOnServer looks at it.
+	Lease types.NamespacedName
+	Log   logr.Logger
 }
 
 // CheckPostgres looks at a whole database on a server: its versions, every row,
@@ -351,17 +360,27 @@ func (r *Report) rows(ctx context.Context, tx querier) error {
 // written.
 func (r *Report) meta(ctx context.Context, tx querier, tokens types.NamespacedName) error {
 	s := r.Server
-	var lost int64
+	var lost, last int64
+	var next string
 	// A standby cannot say where it is in the log, and so not which server it is.
 	origin := serverOrigin + ` || ' ' || 'meta'::regclass::oid`
 	if s.Standby || len(r.Problems) > 0 {
 		origin = `origin`
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT seal_key, coalesce(lost_at, 0), origin <> `+origin+` FROM meta WHERE id = 1`).Scan(&s.SealKey, &lost, &s.Moved); err != nil {
+	// A loss is noted together with a new history. What a later one began after is
+	// no loss.
+	if err := tx.QueryRowContext(ctx, `SELECT seal_key, next_key, coalesce(lost_at, 0), moved, coalesce(CASE
+				WHEN moved THEN (SELECT max(written) FROM commits)
+				WHEN lost_at >= history_at THEN (SELECT max(written) FROM commits WHERE rev < history_began) END, 0)
+			FROM (SELECT *, origin <> `+origin+` AS moved FROM meta WHERE id = 1) m`).Scan(&s.SealKey, &next, &lost, &s.Moved, &last); err != nil {
 		return err
 	}
+	s.Change = &KeyChange{KeyFile: r.KeyFile, Seals: s.SealKey, Next: next}
 	if lost != 0 {
 		s.LostAt = time.UnixMicro(lost)
+	}
+	if last != 0 {
+		s.LastWrite = time.Unix(last, 0)
 	}
 	var written int64
 	switch err := tx.QueryRowContext(ctx, `SELECT written FROM objects WHERE kind = 'secrets' AND namespace = $1 AND name = $2`, tokens.Namespace, tokens.Name).Scan(&written); {
@@ -385,7 +404,10 @@ func (r *Report) postgresSecrets(ctx context.Context, tx querier, ring keyRing) 
 		lost = append([]string{seal}, lost...)
 		r.Keys = append(r.Keys, KeyUse{ID: seal})
 	}
+	hidden := ring.lines.hidden(r.KeyFile, lost)
 	switch missing := strings.Join(lost, " and the key "); {
+	case hidden != nil:
+		r.Problems = append(r.Problems, fmt.Sprintf("the database's key file: %v", hidden))
 	case errors.Is(ring.err, fs.ErrNotExist):
 		r.Problems = append(r.Problems, fmt.Sprintf("the database has secrets under the key %s, and the key file %s does not exist: %s", missing, r.KeyFile, adviceKeyFile))
 	case ring.err != nil:
@@ -394,6 +416,13 @@ func (r *Report) postgresSecrets(ctx context.Context, tx querier, ring keyRing) 
 		r.Problems = append(r.Problems, fmt.Sprintf("the database has secrets under the key %s, which is not in the key file %s: %s", missing, r.KeyFile, adviceKeyLine))
 	}
 	r.unreadable(unreadable, "the database")
+	needed := []string{seal}
+	for _, k := range r.Keys {
+		if k.Secrets > 0 && k.ID != seal {
+			needed = append(needed, k.ID)
+		}
+	}
+	r.Server.Change.follow(needed, ring.lines)
 	return nil
 }
 
@@ -406,8 +435,9 @@ func (r *Report) connected(ctx context.Context, d *postgresDialect, db querier) 
 	for _, m := range all {
 		r.Server.Meshis = append(r.Server.Meshis, m.String())
 	}
+	r.Server.Change.among(all, d.session.host)
 	if lack := machines(all, func(m replica) bool {
-		return !slices.Contains(m.keys, r.Server.SealKey) && !slices.Contains(m.keys, noKeys)
+		return !slices.Contains(m.keys, r.Server.SealKey) && !slices.Contains(m.keys, noKeys) && !slices.Contains(m.keys, forgetsKey)
 	}); lack != "" {
 		r.Problems = append(r.Problems, fmt.Sprintf("not every meshi has the key %s, with which the database seals. Copy the key file %s to: %s", r.Server.SealKey, r.KeyFile, lack))
 	}

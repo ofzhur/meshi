@@ -16,7 +16,8 @@
 #                              life, from its first start to its removal
 #   packaging/test/postgres.sh on four machines with systemd: two meshis on one
 #                              PostgreSQL server, as docs/install.md has it line
-#                              by line, with a balancer, a restore and an update
+#                              by line, with a balancer, a restore, an update, a new
+#                              key and a lost one
 #
 #   PACKAGE_TEST_IMAGES="debian:13" SERVICE_TEST_IMAGES="" POSTGRES_TEST_IMAGES="" packaging/test.sh
 #

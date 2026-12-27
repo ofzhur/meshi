@@ -97,7 +97,7 @@ start](#quick-start) begins with the choice.
   several of them, on several machines, share a database [on a PostgreSQL
   server](docs/install.md#with-postgresql), and nobody misses one that fails.
   Commands of its own do what `kubectl` does elsewhere: show a token,
-  reset a password, back the database up.
+  reset a password, back the database up, change its key.
 - **Has a UI.** A fast, simple web UI to search, filter and sort hosts,
   see their hardware and provider details, label them, put them in
   maintenance and run operations; light and dark.

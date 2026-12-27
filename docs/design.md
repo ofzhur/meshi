@@ -2984,13 +2984,37 @@ and seals every Secret again. It refuses to while a meshi is connected that does
 not have the key: each shows the ids of its keys in the name of its sessions. Old
 keys stay in the files, so every meshi can read every Secret at any moment.
 
-A second step that is cut off is finished by the next one, on any machine, and no
-other key can be added before that. In the first 30 seconds after a restart of the
-server, or after another one has taken over, `SwitchKey` refuses: not every meshi
-may be connected again. A meshi that lacks a key answers `503` for the Secrets
-under it until its file has the key, and it is not ready while that is the key
-that seals. No command calls the two steps yet: `meshi database rotate-key` says
-so.
+A second step that is cut off is finished by the next one, on any machine, and
+no other key can be added before that. In the first 30 seconds after a restart
+of the server, or after another one has taken over, `SwitchKey` refuses: not
+every meshi may be connected again. The same holds after a crash of one of the
+server's processes, which ends all connections and begins no history. The server
+says when that was, as it counts its statistics anew then (`stats_reset`). A
+meshi that lacks a key answers `503` for the Secrets under it until its file has
+the key, and it is not ready while that is the key that seals.
+
+`meshi database rotate-key` is both steps, one in each run. Which one is due it
+reads from the database (`Store.KeyChange`): days may lie between the two, and
+another person on another machine may do the second one. A yes counts for the step
+that the question was about. When that is another one by then, the command asks
+again (`Answer.Asks`). Where meshi cannot write the key file, a person adds the line
+and names the key by its id (`Store.UseKey`). It is never guessed: a file may have
+old keys, and one that seals although no other machine has it stops all of them.
+
+A key is lost when no file has it any more, which no program can see. So `meshi
+database forget-key` refuses all that it can see (`sqlstore.LostOnServer`): a file
+here with the key, also where a symbolic link leads, and also in a line where meshi
+does not read it, such as behind a `#`; and any process that is connected, as that one
+needed the key to start. One that is cut off from the server is not connected. When it
+led, the Lease has its name, as only a process that stops in order hands that back: so
+nothing is given up before the Lease ends, and after that the question names the
+machine. The rest is one transaction with the lock of the writes and the one of the
+starts (`ForgetKeyOnServer`): the Secrets go, the objects that name them change, and
+the new key seals. The new key file is on the disk before the end of the transaction.
+When that end does not come, the file is left, with a key that the database does not
+know. So a comment in the file says for which lost key it was made, and the next run
+takes the key from there. Without it such a file would look like that of another
+database, and be refused.
 
 The comment of the package (`doc.go`) says what a second process sees, and when,
 and what nobody notices.
@@ -3881,7 +3905,10 @@ with `-ldflags -X`.
 - The commands: each one on a stopped meshi and through the socket of a
   running one, in `internal/command`, and again with the real binary in
   `cmd/meshi`, where `database rotate-key` and `database restore` are
-  also killed at random moments.
+  also killed at random moments. On PostgreSQL, `database forget-key` is cut off at
+  each message to the server from the beginning of its write on, and
+  `program_key_test.go` in `internal/manager` changes the key, and loses it, with
+  two meshis as processes of their own.
 - The packages and the files for Docker Compose: in containers, with the
   commands of [the installation](install.md#without-kubernetes)
   (`packaging/test.sh`, `deploy/compose/test.sh`).

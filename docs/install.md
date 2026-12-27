@@ -2189,7 +2189,8 @@ loses these decisions, and ends an install under way without its cleanup.
 
 ### Give the database a new key
 
-When the key may be in other hands, make a new one:
+When the key may be in other hands, make a new one. (With PostgreSQL it [takes
+two runs](#a-new-key-with-postgresql).)
 
 ```console
 $ meshi database rotate-key
@@ -2215,7 +2216,8 @@ gone, with every copy of it, nobody can read them again, and meshi does
 not start. Everything else is still there: the servers, their notes,
 prices, labels and history, the accounts, the profiles and the users.
 `meshi database forget-key` gives the secrets up and keeps the rest, and
-then you enter the credentials again.
+then you enter the credentials again. (With PostgreSQL, where every machine
+has a copy of the key, [begin there](#when-the-key-is-lost-with-postgresql).)
 
 **How you notice.** meshi does not start, and [its
 log](#without-kubernetes) ends with one line:
@@ -2643,8 +2645,6 @@ and a code, on this machine only, and another one for a token.
 ### What is missing so far
 
 - A way for the lines with "not yet" above.
-- A new key for a database [on a PostgreSQL server](#with-postgresql), and a way
-  on when the key of one is lost.
 - The Helm chart with a database, for a cluster whose API meshi may not
   use.
 - A way to move from Kubernetes to a database, from a file to a server, or back.
@@ -2776,12 +2776,15 @@ safe, which meshis are connected, and what is wrong, if anything is.
 
 **Copy the key file now**, to a place apart from the backups of the database.
 The key opens the credentials in it. It is in no backup, and [without it they
-are lost](#when-the-key-is-lost):
+are lost](#when-the-key-is-lost-with-postgresql):
 
 ```console
 $ sudo install -d -m 0700 /root/meshi-keys
-$ sudo cp -p /var/lib/meshi/meshi.key /root/meshi-keys/
+$ sudo cp -p --backup=numbered /var/lib/meshi/meshi.key /root/meshi-keys/
 ```
+
+An older copy that is there stays, as `meshi.key.~1~` and so on. Keep each of them as
+long as you have a backup of the database from its time.
 
 **Without the package** it is the same, with these two settings as the flags
 `--database`, `--database-password-file` and `--database-key-file`. In a
@@ -2814,7 +2817,7 @@ both machines now, on each of them.
 another key, meshi ends, changes nothing, and says which key it needs:
 
 ```
-meshi: the database has secrets under the key 1f0c9a3e, and the key file /var/lib/meshi/meshi.key does not exist: copy the key file of a running meshi there
+meshi: the database has secrets under the key 1f0c9a3e, and the key file /var/lib/meshi/meshi.key does not exist: copy the key file of another meshi on this database there, or put it back from its backup. Only when no machine and no backup has a copy of the key: see 'meshi help database forget-key'
 ```
 
 A machine that has a key file, and finds the database empty, makes the tables
@@ -2969,10 +2972,12 @@ every meshi hears of what it writes. Four differ:
 - `database backup` and `database restore` change nothing. They print the lines
   for [PostgreSQL's own programs](#back-up-and-restore-with-postgresql), for
   your database.
-- `database rotate-key` and `database forget-key` do not work here yet, and say
-  so. So keep the key file and its copy well. When the file of one machine is
-  gone, copy it from another one. When no copy is left, keep the database: a
-  later version of meshi can give the credentials up and keep the rest.
+- `database rotate-key` takes [two runs](#a-new-key-with-postgresql), as every
+  machine needs the new key before one of them uses it.
+- `database forget-key` works [while no meshi is
+  connected](#when-the-key-is-lost-with-postgresql), and keeps no copy of the
+  database. When the key file of one machine is gone, copy it from another one:
+  that is no lost key.
 
 No command makes the tables, or brings them up to date. With an empty or an
 older database it says to start the service first. The line for the [audit
@@ -3120,8 +3125,260 @@ meshi needs no restart. Its open connections go on for up to 30 minutes, so do
 not wait with the second machine: one that you forget stops working only then.
 Its log says `password authentication failed`, and names the file.
 
-A new key for the credentials in the database is another thing, and is [not
-possible yet](#commands-with-postgresql).
+The key for the credentials in the database is another thing, and has a change of
+its own.
+
+### A new key with PostgreSQL
+
+The [key file](#the-first-machine) encrypts the credentials in the database, and
+every machine has a copy of it. When the key may be in other hands, as after a
+machine or a copy of the file was stolen, give the database a new one. meshi
+works all the time meanwhile.
+
+It takes two runs of one command. The first one adds a new key to the file on one
+machine, and nothing uses it yet. Then you copy the file to the others. With the
+second run the new key takes the place of the old one, for all of them at once.
+Each run says first which of the two it is, and at the end what comes next.
+
+1. On one of the machines:
+
+   ```console
+   $ sudo meshi database rotate-key
+   ```
+
+   `/var/lib/meshi/meshi.key` has one line more now, at its end, and nothing else
+   has changed.
+
+2. Bring that file to each other machine, as [at the
+   beginning](#a-second-machine), also to one whose meshi does not run now, and
+   put it in its place there:
+
+   ```console
+   $ sudo install -o meshi -g meshi -m 0600 meshi.key /var/lib/meshi/meshi.key
+   ```
+
+   Then delete the copy that you have brought. meshi reads the file by itself,
+   within 10 seconds.
+
+3. Look who has the new key. On each machine this names those that are connected
+   and lack it:
+
+   ```console
+   $ sudo meshi database check
+   ```
+
+   ```
+   Note:      the key 5f0c1a2b comes next: the second run of 'meshi database rotate-key' has it seal, once every meshi has it. Connected, and without it: two (192.0.2.12)
+   ```
+
+4. When nobody is named there any more, the second run, on any of the machines:
+
+   ```console
+   $ sudo meshi database rotate-key
+   ```
+
+   It names the meshis that are connected, and asks whether one is missing. That
+   one does not start again without the new key. When you say yes, the new key
+   seals, and all credentials are encrypted with it again.
+
+5. Make a new [backup](#back-up-and-restore-with-postgresql), and copy the key file
+   to where you keep it:
+
+   ```console
+   $ sudo install -d -m 0700 /root/meshi-keys
+   $ sudo cp -p --backup=numbered /var/lib/meshi/meshi.key /root/meshi-keys/
+   ```
+
+**The old key** stays in the files: nothing needs it any more but the backups until
+now. So keep that copy with both keys as long as you have those, and take the line
+with the old key out of the file on every machine. `sudo meshi database check` names
+it, with the number of its line: a new key is always below the old ones. Type the
+check once more after you have changed the file, and before meshi starts again. It
+says so when the wrong line is gone. Wait for a day with all that if you have a
+standby: when it [takes over without the last
+changes](#when-another-server-takes-over), the old key counts again.
+
+**What cannot go wrong here:**
+
+- **The second run too early.** It is refused while a meshi is connected that lacks
+  the new key, with the names of the machines, and `--yes` does not change that. It
+  is refused for half a minute after the server was started again, too, or one of its
+  processes has crashed, or another server has taken over, as not every meshi may be
+  connected again.
+- **The first run twice**, on two machines. The second one says where the new key
+  is, and adds none. Copy the file from there. When no meshi that is connected has
+  the new key, the change begins again with another one, and the question says so.
+- **A run that was cut off.** Type the command again, on any machine that has the
+  file: it says how far the change is, and goes on. Until it is done the files need
+  both keys, and have them.
+- **A machine that you forgot**, and that was switched off. Its meshi ends when it
+  starts, changes nothing, and names the key that it lacks. Copy the file there.
+
+Who has the old key and an old copy of the database still reads what is in that
+copy. After a leak, [change the credentials
+too](security.md#on-a-postgresql-server).
+
+#### Where a tool provides the key file
+
+When a tool writes the file on every machine, or a container gets it from
+elsewhere, meshi cannot add a line to it, or loses that line again. Then you add
+the line, and tell meshi which key it is.
+
+1. Add a new key at the end of the file, in the place where the tool takes it from.
+   Leave the lines that are there. This makes such a line, in a file named
+   `meshi.key`, without showing it. The `echo` ends the line before, if nothing else
+   does, as two keys in one line are none. Empty lines do not count:
+
+   ```console
+   $ (echo; openssl rand -base64 32) >> meshi.key
+   ```
+
+2. Have the tool bring the file to every machine.
+
+3. `sudo meshi database check` names the new key by its ID, on every machine:
+
+   ```
+   Note:      nothing in the database needs this key in the key file here: 5f0c1a2b (line 4). An old one goes with the backups that need it, and can leave the file then. A new one that was just added by hand, at the end of the file, comes next with 'meshi database rotate-key --new-key=ID'
+   ```
+
+   When it names several, yours is the one in the last line. Do not take an old one:
+   it may be in other hands.
+
+4. Make it the next one, on one of the machines, with that ID. This is the first of
+   the two runs:
+
+   ```console
+   $ sudo meshi database rotate-key --new-key=5f0c1a2b
+   ```
+
+   Then go on with step 3 [above](#a-new-key-with-postgresql). The second run has no
+   `--new-key`.
+
+meshi never takes a key by itself that it has not made: a file can have old ones,
+too. The flag wants the ID and not the key. A key that you have typed into a
+command is in the history of the shell: take another one.
+
+### When the key is lost with PostgreSQL
+
+When the key file of one machine is gone, nothing is lost: copy it from another
+machine. This is about the day when no machine and no backup has the key any more.
+Then nobody can read the credentials in the database again, and meshi does not
+start. The servers, their notes, prices, labels and history, the accounts, the
+profiles and the users are still there. `meshi database forget-key` gives the
+credentials up and keeps the rest, and then you enter them again.
+
+**Look for the key first.** The message of the start names its ID, and so does
+`sudo meshi database check`:
+
+- **On every other machine** that has or had a meshi on this database, also on one
+  that is switched off. `sudo meshi database check` says there which keys its file
+  has.
+- **Where you keep copies**, as in `/root/meshi-keys`, and in the backups of the
+  machines. An older copy may have the key, too. `sudo meshi database check
+  --database-key-file=FILE` says which keys are in a file.
+- **Does a meshi still run?** Then leave it running, and look into its key file.
+  `forget-key` names the machine, and refuses. When its file is gone as well, only
+  the memory of that meshi has the key, and nobody gets it out from there. But it
+  works as before until it is stopped or its machine is. Use that time: have the new
+  credentials of every account ready, and stop it only then.
+
+With the right file, put it in [its place](#a-second-machine) and start meshi. That
+is all.
+
+**What is lost without it** is in the table [for a database in a
+file](#when-the-key-is-lost), with one difference: the shared tokens are in the
+database here, and go too. Where people sign in with them, the next start makes
+new ones.
+
+**Step by step:**
+
+1. Stop meshi on every machine:
+
+   ```console
+   $ sudo systemctl stop meshi
+   ```
+
+2. On one of them, at a terminal:
+
+   ```console
+   $ sudo meshi database forget-key
+   ```
+
+   It lists by name what is lost, and changes nothing yet. It refuses when the key
+   file here has the key, when a file beside it has it or may have it, and while a
+   meshi is connected. When the meshi that led was not stopped, but killed or cut off,
+   it refuses for a minute and a half, and names its machine: look there first.
+
+3. Before you go on, make a backup in another window, with the line that the command
+   prints. No copy of the database is kept otherwise. It is good for one thing: if
+   the key turns up after all, the backup and the key together bring everything back.
+
+   ```console
+   $ pg_dump --format=custom --file='meshi-before-forget-key.dump' 'postgres://meshi@db.example.com:5432/meshi?sslmode=verify-full&sslrootcert=system'
+   ```
+
+4. When the list is right, type `forget`. What the key had encrypted is deleted, and
+   a new key is in `/var/lib/meshi/meshi.key`. Right after a start of the database's
+   server the command waits before that, for half a minute at most, and says so. Keep
+   what it has printed: it is the list of what to enter again. Copy the file to where
+   you keep it. An older copy there stays:
+
+   ```console
+   $ sudo install -d -m 0700 /root/meshi-keys
+   $ sudo cp -p --backup=numbered /var/lib/meshi/meshi.key /root/meshi-keys/
+   ```
+
+5. **Bring the new file to every other machine before meshi starts there**, and put it
+   in its place:
+
+   ```console
+   $ sudo install --backup=numbered -o meshi -g meshi -m 0600 meshi.key /var/lib/meshi/meshi.key
+   ```
+
+   A key file that was there stays beside it, as `meshi.key.~1~`. It may have the lost
+   key, so look which one it has, with its name behind `--database-key-file=` as
+   above. If it is the lost one, it [has turned up](#a-lost-key-that-turns-up).
+
+6. Start meshi on each of them:
+
+   ```console
+   $ sudo systemctl start meshi
+   ```
+
+7. Enter everything again: this is the same as with a database in a file, from [step
+   5](#when-the-key-is-lost) there, with what comes after the steps. An
+   administrator with a password gets a new one with `sudo meshi user reset-password
+   admin --reason "the key of the database was lost"`. The shared tokens are gone.
+   Where people sign in with them, there are new ones: `sudo meshi token show admin`.
+   Where only scripts use one, make it: `sudo meshi token rotate admin`, or `viewer`.
+
+**A machine that you forgot** does no harm. Without the new file, or with an old one,
+its meshi ends when it starts, and says which key it needs. `forget-key` there refuses,
+and says that the new key is on another machine, or that the file is not the one of
+this database. Bring the new file, as in step 5, which keeps the old one. Two people
+who run it at the same moment on two machines delete everything once: one of them has
+the new key file, and the other one is told where it is.
+
+**A run that was cut off** leaves everything as it was, or everything done. Type the
+command again: it says which, or goes on. A new key file may be there already. Leave
+it there, as the next run uses it.
+
+**Where a tool provides the key file**, or meshi may not write it, make a file with
+one new line [as above](#where-a-tool-provides-the-key-file), bring it to every
+machine, and go on with `sudo meshi database forget-key --new-key=ID`. `database
+check` names the ID.
+
+**One of several keys.** The file can hold more than one, such as in the middle of a
+change. When one of them is lost, only what that one had encrypted goes, and the key
+file stays as it is.
+
+#### A lost key that turns up
+
+Add its line to the key file on every machine, below the new one, and
+[restore](#back-up-and-restore-with-postgresql) the backup from step 3. All of it is
+there again, as it was then. What you have changed since is not in it. When you have
+entered most of it again already, go on with the new key, and keep the file with the
+old one as long as that backup.
 
 ### When another server takes over
 
@@ -3182,8 +3439,10 @@ lost something.
 
 The audit log is not in the database, so it still says what was changed. Whoever
 notices the loss first, one of the meshis or a command, has a line
-`database.changes-lost` in it, with when that was noticed, and why. Look at the
-lines from before it:
+`database.changes-lost` in it, with when that was noticed, and why. `lastChangeAt`
+there is the time of the last change that is not lost, by the clock of the server.
+`sudo meshi database check` says it too, until about an hour after that line. Look
+at the lines from between the two:
 
 - **After a failover**, all since the standby got its last change. That is a few
   seconds before the failover as a rule, and days when it had been cut off for
@@ -3213,6 +3472,8 @@ Where the lines are:
 | a keyring that was replaced, as after a leak, is the old one, with its sessions | `keyring.replaced` |
 | a secret that a command wrote, such as that of an identity provider, is the old one | `secret.set` |
 | an SSH host key that was forgotten is recorded again | `host.key.forgotten` |
+| the [old key](#a-new-key-with-postgresql) of the database counts again. When its line is out of the key files, put it back, and then change the key once more | `database.key.added`, `database.key.rotated` |
+| what `forget-key` had deleted is there again, and needs [the lost key](#when-the-key-is-lost-with-postgresql). Run it once more: it takes the new key that is in the file | `database.key.forgotten` |
 
 Where people went over to accounts of their own after the backup, without an
 `auth.yaml`, the shared tokens are the way in again: [go over once
