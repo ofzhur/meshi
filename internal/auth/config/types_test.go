@@ -137,6 +137,10 @@ roleBindings:
       - {kind: Email, provider: google, name: alice@example.com}
       - {kind: User, name: alice}
     description: The platform team.
+terminal:
+  enabled: true
+  maxDuration: 1h
+  idleTimeout: 15m
 audit:
   reads: true
 `
@@ -214,6 +218,9 @@ func TestExampleFile(t *testing.T) {
 	b := c.RoleBindings
 	if len(b) != 1 || len(b[0].Subjects) != 3 || b[0].Subjects[2] != (authv1alpha1.Subject{Kind: authv1alpha1.SubjectUser, Name: "alice"}) {
 		t.Errorf("roleBindings = %+v", b)
+	}
+	if !c.Terminal.Enabled || c.Terminal.MaxDuration.Duration != DefaultTerminalMaxDuration || c.Terminal.IdleTimeout.Duration != DefaultIdleTimeout {
+		t.Errorf("terminal = %+v", c.Terminal)
 	}
 	if !c.Audit.Reads {
 		t.Error("audit.reads lost")

@@ -63,6 +63,10 @@ const (
 	// FactorNoMaxAuthAge: without the provider's maxAuthAge a sign-in may be
 	// answered from the provider's own session, without a question.
 	FactorNoMaxAuthAge = "no_max_auth_age"
+	// FactorLongMaxAuthAge: the provider's maxAuthAge is longer than a proof
+	// counts, so a sign-in may be answered from one that is older. It is a
+	// reason only while there are terminals: until then such a sign-in counts.
+	FactorLongMaxAuthAge = "long_max_auth_age"
 	// FactorNotShown: the provider showed no second factor at this sign-in.
 	FactorNotShown = "not_shown"
 	// FactorProviderGone: the provider showed one, and is not in auth.yaml any
@@ -126,30 +130,30 @@ func (s *Service) newTicket(c *config.Config, name string, u *authv1alpha1.Meshi
 	return &FactorTicket{Ticket: v, ValidUntil: until}, nil
 }
 
-// ticketHolds says whether value is a ticket of p's session and of u as read
-// now, and still counts. Lowering sessions.codeValidFor counts at once, and
-// raising it does not bring an old ticket back. The error is a keyring that
-// cannot be read: nothing is let through then.
-func (s *Service) ticketHolds(ctx context.Context, c *config.Config, value string, p *authz.Principal, u *authv1alpha1.MeshiUser) (bool, error) {
+// ticketHolds is the ticket in value when it is one of p's session and of u as
+// read now, and still counts; else nil. Lowering sessions.codeValidFor counts at
+// once, and raising it does not bring an old ticket back. The error is a keyring
+// that cannot be read: nothing is let through then.
+func (s *Service) ticketHolds(ctx context.Context, c *config.Config, value string, p *authz.Principal, u *authv1alpha1.MeshiUser) (*factorTicket, error) {
 	if value == "" || p.SessionID == "" || u == nil {
-		return false, nil
+		return nil, nil
 	}
 	validFor := c.File.Sessions.CodeValidFor.Duration
 	var t factorTicket
 	if _, err := s.sessions.Sealer().Open(ctx, keyring.FactorSeal, FactorHeader, value, validFor, &t); err != nil {
 		if errors.Is(err, keyring.ErrUnavailable) {
-			return false, keyring.ErrUnavailable
+			return nil, keyring.ErrUnavailable
 		}
-		return false, nil
+		return nil, nil
 	}
 	now, at := s.now(), time.Unix(t.At, 0)
 	switch {
 	case t.Session != p.SessionID || t.User != u.Name || t.UID != u.UID || t.Generation != u.Status.CredentialGeneration:
-		return false, nil
+		return nil, nil
 	case at.After(now.Add(factorSkew)) || !now.Before(at.Add(validFor)) || !now.Before(time.Unix(t.Until, 0)):
-		return false, nil
+		return nil, nil
 	}
-	return true, nil
+	return &t, nil
 }
 
 // signedInUser is the user of p's session, read past the cache: a ticket must
@@ -203,20 +207,23 @@ func (s *Service) factorWay(r *http.Request, c *config.Config, p *authz.Principa
 	case !ok:
 		return "", FactorProvider, nil
 	}
-	if way, why = providerFactor(rp); why == "" && !p.MFA {
+	if way, why = s.providerFactor(c, rp); why == "" && !p.MFA {
 		return "", FactorNotShown, nil
 	}
 	return way, why, nil
 }
 
 // providerFactor says how whoever signed in at rp can prove their second factor
-// again, or why nobody there can, whatever their sign-in was.
-func providerFactor(rp *config.ResolvedProvider) (way, why string) {
+// again, or why nobody there can, whatever their sign-in was. A sign-in that may
+// be answered from an older one counts as long as meshi gives no terminals.
+func (s *Service) providerFactor(c *config.Config, rp *config.ResolvedProvider) (way, why string) {
 	switch {
 	case rp.Preset == config.PresetGitHub || rp.Preset == config.PresetGoogle:
 		return "", FactorProvider
 	case rp.MaxAuthAge <= 0:
 		return "", FactorNoMaxAuthAge
+	case s.terminals() && c.AnswersUnasked(rp):
+		return "", FactorLongMaxAuthAge
 	}
 	return FactorBySignIn, ""
 }
@@ -226,23 +233,35 @@ func providerFactor(rp *config.ResolvedProvider) (way, why string) {
 // second_factor_unavailable whose reason says why p gets none; or a 401 for a
 // session that ended meanwhile, or a 503.
 func (s *Service) CheckFactor(r *http.Request, p *authz.Principal) error {
-	ctx, c := r.Context(), s.config()
+	_, err := s.checkTicket(r, s.config(), p, r.Header.Get(FactorHeader))
+	return err
+}
+
+// checkTicket is CheckFactor for a ticket that came with r in whatever way, and
+// gives back the ticket that holds. While there are terminals, the ticket for a
+// sign-in at a provider that nobody can be asked at any more holds no longer:
+// so turning terminals on, or a change of the provider in auth.yaml, counts at
+// once, and not when the last ticket runs out.
+func (s *Service) checkTicket(r *http.Request, c *config.Config, p *authz.Principal, value string) (*factorTicket, error) {
+	ctx := r.Context()
 	u, err := s.signedInUser(ctx, p)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	ok, err := s.ticketHolds(ctx, c, r.Header.Get(FactorHeader), p, u)
-	if ok || err != nil {
-		return err
+	t, err := s.ticketHolds(ctx, c, value, p, u)
+	if err != nil || t != nil && (t.Proof != proofSignIn || !s.terminals()) {
+		return t, err
 	}
 	way, why, err := s.factorWay(r, c, p, u)
 	switch {
 	case err != nil:
-		return err
+		return nil, err
 	case why != "":
-		return errFactorUnavailable(c, p, why)
+		return nil, errFactorUnavailable(c, p, why)
+	case t != nil:
+		return t, nil
 	}
-	return errFactorRequired(c, p, way)
+	return nil, errFactorRequired(c, p, way)
 }
 
 // accessProof is asked last before what lets somebody in or gives them a right
@@ -287,15 +306,24 @@ func providerName(c *config.Config, p *authz.Principal) string {
 }
 
 func errFactorRequired(c *config.Config, p *authz.Principal, way string) *authz.AuthError {
-	needs := "a code from your authenticator app"
-	if way == FactorBySignIn {
-		needs = "a sign-in with " + providerName(c, p)
-	}
 	return &authz.AuthError{
 		Status: http.StatusForbidden, Code: authz.CodeSecondFactorRequired, Reason: way,
 		Message: fmt.Sprintf("Nothing was changed. This needs %s from the last %d minutes. If the page does not ask for it, reload the page and try again.",
-			needs, int(c.File.Sessions.CodeValidFor.Duration/time.Minute)),
+			proofText(c, p, way), codeMinutes(c)),
 	}
+}
+
+// proofText is what p does to prove their second factor again.
+func proofText(c *config.Config, p *authz.Principal, way string) string {
+	if way == FactorBySignIn {
+		return "a sign-in with " + providerName(c, p)
+	}
+	return "a code from your authenticator app"
+}
+
+// codeMinutes is sessions.codeValidFor in minutes.
+func codeMinutes(c *config.Config) int {
+	return int(c.File.Sessions.CodeValidFor.Duration / time.Minute)
 }
 
 func errFactorUnavailable(c *config.Config, p *authz.Principal, why string) *authz.AuthError {
@@ -311,6 +339,9 @@ func errFactorUnavailable(c *config.Config, p *authz.Principal, why string) *aut
 		msg = "meshi cannot learn from " + providerName(c, p) + " whether you used a second factor there."
 	case FactorNoMaxAuthAge:
 		msg = "meshi cannot learn when you last signed in at " + providerName(c, p) + ": its maxAuthAge is not set in auth.yaml."
+	case FactorLongMaxAuthAge:
+		msg = fmt.Sprintf("%s may answer meshi from a sign-in that is older than the %d minutes for which a second factor counts, without asking you: its maxAuthAge in auth.yaml is longer.",
+			providerName(c, p), codeMinutes(c))
 	case FactorProviderGone:
 		msg = "The identity provider you signed in with is not in auth.yaml any more, so meshi cannot ask it for your second factor. Sign in again in another way."
 	case FactorNotShown:

@@ -52,8 +52,14 @@ func (s *Service) sessionPage(ctx context.Context, c *config.Config, rec *authv1
 // checkPage refuses a request that brings a session's cookie without the page
 // value the session needs. quiet neither records nor counts the refusal.
 func (s *Service) checkPage(r *http.Request, c *config.Config, rec *authv1alpha1.MeshiSession, quiet bool) error {
+	return s.checkPageValue(r, c, rec, r.Header.Get(PageHeader), quiet)
+}
+
+// checkPageValue is checkPage for a value that came another way than in
+// PageHeader: a page cannot set a header of the handshake of a WebSocket.
+func (s *Service) checkPageValue(r *http.Request, c *config.Config, rec *authv1alpha1.MeshiSession, value string, quiet bool) error {
 	want, err := s.sessionPage(r.Context(), c, rec)
-	if err != nil || want == "" || session.SamePageValue(r.Header.Get(PageHeader), want) {
+	if err != nil || want == "" || session.SamePageValue(value, want) {
 		return err
 	}
 	if quiet {
@@ -63,14 +69,15 @@ func (s *Service) checkPage(r *http.Request, c *config.Config, rec *authv1alpha1
 	if rec.Spec.User != nil {
 		details["user"] = rec.Spec.User.Name
 	}
-	return s.pageRefused(r, rec.Name, details)
+	return s.pageRefused(r, rec.Name, value, details)
 }
 
 // pageRefused records a cookie without its page value, as
 // auth.session.failure, and returns the answer. A wrong value counts for the
 // address's throttle, once a minute: a page that another tab signed out sends
-// its old one with several requests at once.
-func (s *Service) pageRefused(r *http.Request, name string, details map[string]string) error {
+// its old one with several requests at once. got is the value that came, "" for
+// none.
+func (s *Service) pageRefused(r *http.Request, name, got string, details map[string]string) error {
 	o := s.origin(r)
 	failures.WithLabelValues(MethodSession, authz.CodePageValueRequired).Inc()
 	e := audit.Event{
@@ -86,7 +93,6 @@ func (s *Service) pageRefused(r *http.Request, name string, details map[string]s
 		e.Target = &audit.Target{Kind: "MeshiSession", Namespace: s.ns, Name: name}
 	}
 	s.sessionFailures.Record(r.Context(), o.Address, e)
-	got := r.Header.Get(PageHeader)
 	if got == "" || s.throttle == nil {
 		return errPageRequired
 	}
@@ -130,5 +136,5 @@ func (s *Service) loginStep(r *http.Request, c *config.Config) (string, error) {
 	case session.SamePageValue(r.Header.Get(PageHeader), want):
 		return value, nil
 	}
-	return "", s.pageRefused(r, "", map[string]string{"step": "sign-in"})
+	return "", s.pageRefused(r, "", r.Header.Get(PageHeader), map[string]string{"step": "sign-in"})
 }

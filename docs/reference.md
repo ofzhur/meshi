@@ -450,7 +450,7 @@ status:
 | `name` | the sync worker | `<account>-<serverID>`, see [names](#names). It never changes; the UI shows the server's name first. |
 | `namespace` | the sync worker | The account's namespace. |
 | `labels` | the sync worker and you | The [system labels](#system-labels), the account's `hostLabels`, and yours. |
-| `annotations` | you, the API, meshi | [`meshi.zhurko.de/operation`](#meshizhurkodeoperation) while an operation request is not done; [`meshi.zhurko.de/host-labels`](#meshizhurkodehost-labels) when the account has `hostLabels`. |
+| `annotations` | you, the API, meshi | [`meshi.zhurko.de/operation`](#meshizhurkodeoperation) while an operation request is not done; [`meshi.zhurko.de/host-labels`](#meshizhurkodehost-labels) when the account has `hostLabels`; [`meshi.zhurko.de/terminal-login`](#meshizhurkodeterminal-login) once somebody opened a terminal. |
 | `ownerReferences` | the sync worker, the host controller, the API | The host's account, as its controller ([owner references](#owner-references-and-finalizers)). An archived host has none: archiving removes it, restoring adds it back while the account exists. |
 
 ### MeshiHost spec
@@ -493,7 +493,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `waiting` | [HostWaiting](#hostwaiting) | Whether the server waits in the ISP's rescue system, or how it left it; absent while nobody ever left it there. Only the host controller writes it. |
 | `installs` | list of [HostInstall](#hostinstall) | The installs of an operating system on the server, oldest first: at most 10; the oldest go first. An install gets its entry, `Running`, right before its installer starts; one that ends before has none. Only the host controller writes it. |
 | `conditions` | list of [Condition](#conditions) | `Listed`, `Described`, `Inspected`, `Acquired`, `InRescue`, `DisksFree`; one per type. |
-| `history` | list of [HistoryEntry](#historyentry) | The host's life, oldest first: at most 100 entries; the oldest go first. Only meshi's controllers write it. |
+| `history` | list of [HistoryEntry](#historyentry) | The host's life, oldest first: at most 100 entries; the oldest go first. Only meshi writes it. |
 | `observedGeneration` | integer (int64) | The generation of the spec the status is about. |
 
 ### ProviderInfo
@@ -647,7 +647,7 @@ It is meshi's record, not a credential.
 ### HistoryEntry
 
 One entry of `status.history`. The sync worker and the host controller
-append them; nobody else writes the history. meshi's own successful
+append them, and the API a `Terminal`; nobody else writes the history. meshi's own successful
 refreshes and inspections leave no entry, so that they do not crowd out
 the rest, nor does an acquisition of its own that it found no longer
 due. Nor does a failure of meshi's own refresh, inspection or
@@ -664,8 +664,8 @@ run of them keeps its first entry, even when the message changes;
 | `action` | string | The operation's action: `Operation` entries. At most 32 characters. |
 | `state` | string | How the operation ended, `Succeeded` or `Failed`: `Operation` entries. At most 32 characters. |
 | `operationID` | string | The operation request's ID: `Operation`, `Installed`, `InRescue` and `LeftRescue` entries. At most 64 characters. |
-| `by` | string | Who asked for the operation, or who archived the host. At most 256 characters. |
-| `message` | string | The operation's message (its first 512 bytes), the reason the host was archived, what an install installed, or what holds of a server that waited in the rescue system. At most 1024 characters. |
+| `by` | string | Who asked for the operation, who archived the host, or who opened the terminal. At most 256 characters. |
+| `message` | string | The operation's message (its first 512 bytes), the reason the host was archived, what an install installed, what holds of a server that waited in the rescue system, or the user that a terminal logged in as. At most 1024 characters. |
 
 | Type | Written by | When |
 |---|---|---|
@@ -684,6 +684,7 @@ run of them keeps its first entry, even when the message changes;
 | `NewServer` | either | the server came [new](hosts.md#a-new-server-that-meshi-moves-there-by-itself) to an account whose new servers meshi takes by itself, or meshi leaves it to a person: `message` says which, and why |
 | `InRescue` | the host controller | the server waits in the ISP's rescue system: an `acquire-rescue` left it there (`by` is who asked, `ready in the rescue system`), it answers nothing any more, or it answers again or was found there (without `by`). The same one is not added twice within a day |
 | `LeftRescue` | the host controller | the server waits there no more: `by` is who took it out, empty where a check found another system there; `message` is that of [`status.waiting`](#hostwaiting) at that moment |
+| `Terminal` | the API | a person opened [a terminal](security.md#the-terminal) on the server: `by` is who, `message` as whom (`as root`). The last 20 of them are kept. When it ended is in the audit log |
 
 "Either" is whichever controller writes the host's status first after
 the change.
@@ -1652,6 +1653,9 @@ floor is accepted, with a WARNING, the metric
 | `sessions.maxPerUser` | integer | `5` | 1–50 | |
 | `sessions.keyRotationInterval` | duration | `720h` | `24h`–`8760h` | |
 | `sessions.codeValidFor` | duration | `15m` | `15m`–`1h`; how long a second factor counts before meshi [asks for it again](authentication.md#asking-again-for-the-second-factor). A meshi that does not know the field refuses the file: take it out before going back to one | |
+| `terminal.enabled` | boolean | `false` | turns on [terminals on hosts](authentication.md#terminals-on-hosts); does nothing without `publicURL`. A meshi that does not know `terminal` refuses the file: take it out before going back to one | |
+| `terminal.maxDuration` | duration | `1h` | `5m`–`24h`; a terminal never outlives its session | |
+| `terminal.idleTimeout` | duration | `sessions.idleTimeout` | `1m`–`8h` | with `terminal.enabled`: at most `15m` (PCI DSS 8.2.8) |
 | `users.inactiveAfter` | duration | `2160h` | `0s` (never) or `168h`–`8760h` | set, and at most `2160h` (PCI DSS 8.2.6) |
 | `throttle.failuresPerAddress` | integer | `30` | 5–1000, per 10 minutes; an IPv6 address counts with its /64, one in the well-known NAT64 prefix `64:ff9b::/96` as its IPv4 address | |
 | `local.enabled` | boolean | `false` | | |
@@ -1672,7 +1676,7 @@ floor is accepted, with a WARNING, the metric
 
 Floors are checked only where they apply: the `local.*` floors with
 `local.enabled`, `users.inactiveAfter` and `sessions.idleTimeout` with
-`publicURL`. The chart's values have the same names under `api.auth`,
+`publicURL`, and `terminal.idleTimeout` with `terminal.enabled` too. The chart's values have the same names under `api.auth`,
 but `allowedHosts` and `trustedProxies`, which are `api.allowedHosts`
 and `api.trustedProxies` and go to meshi as flags. The defaults here are
 meshi's; with `api.auth.signIn: two-factor` or `password` the chart writes
@@ -1841,6 +1845,14 @@ account does not sync until it is resumed.
 $ kubectl annotate macct robot-main --overwrite \
     meshi.zhurko.de/sync-requested="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
+
+### meshi.zhurko.de/terminal-login
+
+On a `MeshiHost`: the login that an administrator looked at before [a
+terminal](security.md#the-terminal) used it, as the user, the port and the
+SHA256 fingerprint of the host key (`root 22 SHA256:…`). meshi writes it when
+that login went through. While the host's login is that one, meshi asks nobody
+again whether the key is the server's. Remove it, and the next terminal asks.
 
 ### meshi.zhurko.de/operation
 
@@ -2398,6 +2410,7 @@ meshi is the server.
 | `--auth-config` | none | the path of [`auth.yaml`](#authyaml); none: shared tokens only, and with `--database` what `--sign-in` says. A directory is refused; a missing file means shared tokens only, as far as there are any, until it appears |
 | `--allowed-hosts` | none | comma-separated host names and addresses the API answers for; others get `421`. None: the check is off (the chart always sets it) |
 | `--trusted-proxies` | none | comma-separated CIDRs or addresses of proxies whose `X-Forwarded-For` names the client's address |
+| `--node-addresses` | none | comma-separated IP addresses of the machine that meshi's container runs on, which it does not see itself, and of others whose root can take any role, such as those of the other meshis on a PostgreSQL server: [a terminal](security.md#meshis-own-server) there takes the role `admin` in all namespaces. The chart gives it the pod's node while terminals are on |
 | `--proxy-user-header` | none | auth mode `none` only: the header in which a trusted proxy names the person, for the audit log and `requestedBy`; it gives no role. Needs `--trusted-proxies` or `trustedProxies` in `auth.yaml` |
 | `--system-namespace` | the pod's namespace; with `--database` `meshi` | meshi's own namespace: users, role bindings, sessions and sign-in Secrets. Outside a pod and without `--database`, `--auth-config` needs it |
 | `--ui-dir` | the embedded build | serve the UI from this directory (development) |
@@ -2579,6 +2592,8 @@ commands and `database.changes-lost` have no address as `source` and no
 | `disks.decided` | a person saved a decision about a server's disks through the API, or a release with `disks=free` wrote one (the actor `meshi:host-controller`, with `operationID` and `requestedBy` in `details`), or the account's rule for new servers did (that actor, `requestedBy` `meshi`, `reason` `new server`); `details` has `way`, `allow`, `source`, `free`, `hash`, how many things are lost (`lost`), how much they hold (`lostUsed`, bytes) and up to 20 of their names (`lostNames`, then `and 14 more`); never a folder's name, never the note |
 | `disks.decision-removed` | a person took a decision back through the API, or a release with `disks=ask` did (as above), or the server of a decision by the account's rule is no new one any more (as above); `details` as for `disks.decided`, of the decision taken back |
 | `api.read` | a read, with `audit.reads: true` only |
+| `shell.opened` | a person opened [a terminal](security.md#the-terminal) on a host, or it did not open: then the `outcome` is `failure`, and the `reason` is the `problem` or the end's reason that [the API](api.md#a-terminal-on-a-host) gives (a missing right is `access.denied`). `details` has the terminal's `id`; `user`, `address`, `port`, `hostKey` and whose `login` it is (`rescue`, `host`, `installed`, `account`); `with`, the fingerprint of the key, `password`, or `none` where the server asked for nothing; `looked`, whether the person confirmed the host key `now` or somebody did `before`; the kind of second `factor` (`code`, `sign_in`) and when it was given (`factorAt`); meshi's own address and port of the connection (`localAddress`); and `endsAt`, the latest end. Each as far as it was known |
+| `shell.closed` | an open terminal ended; `reason` as the API gives it, and in `details` its `id`, the `duration`, and how many bytes went each way (`bytesToServer`, `bytesFromServer`). It is missing where meshi was killed or crashed, and may be where a leader of several [on PostgreSQL](install.md#when-another-server-takes-over) ended at once while something held the terminal |
 | `operation.succeeded` | an operation on a host went through; recorded by the host controller (actor `meshi:host-controller`, kind `System`) when the host's history gets the entry, so not for meshi's own `refresh` and `inspect`, nor for an `acquire` of its own that was no longer due. `details` has as `reason` why meshi asked for a move by itself (`restarted`, `new server`), and for an `acquire-rescue`, whichever way it ended, `then` (`back` or `wait`) and `hard` (`true` or `false`), also where the request did not name them, and `clean` where meshi knows how the server's own system ended before the rescue system started: `true` where it shut down, `false` where it was cut off |
 | `operation.failed` | an operation failed, was refused or was interrupted; for meshi's own requests, only the first of failures that repeat |
 | `operation.cancelled` | an operation was cancelled, or a waiting request withdrawn |
@@ -2722,7 +2737,7 @@ factor, `permission` and `namespace` on other `403`, and `rules` on a `422 passw
 
 | Code | HTTP | When |
 |---|---|---|
-| `bad_request` | 400 | malformed JSON, an unknown field, a bad query |
+| `bad_request` | 400 | malformed JSON, an unknown field, a bad query; with 426, a request to [a terminal's path](api.md#a-terminal-on-a-host) that is not the handshake of a WebSocket |
 | `unauthorized` | 401 | no credentials |
 | `invalid_token` | 401 | a bearer token that is no shared token |
 | `invalid_session` | 401 | a session cookie that is malformed, has a wrong secret or names a record that fails its MAC; a sign-in step whose step cookie is missing, forged or expired, or whose person got another password or app meanwhile |
@@ -2731,7 +2746,7 @@ factor, `permission` and `namespace` on other `403`, and `rules` on a `422 passw
 | `invalid_credentials` | 401 | a local sign-in or a change of one's own credentials failed: wrong password or code, unknown or locked user. The answer never says which. With the `reason` `clock`: the code that is to confirm a new app is right for another time, up to 10 minutes away |
 | `user_disabled` | 401 | a local sign-in of a disabled user |
 | `user_inactive` | 401 | a local sign-in of an inactive user |
-| `forbidden` | 403 | a permission the caller lacks, named with its namespace; also a cross-site change and a sign-in or sign-out from another origin |
+| `forbidden` | 403 | a permission the caller lacks, named with its namespace; also a cross-site change, a sign-in or sign-out from another origin, and [a terminal](api.md#a-terminal-on-a-host) from another origin or for a shared token |
 | `escalation` | 403 | a change that would give someone a permission the caller lacks |
 | `self_grant` | 403 | a change of a binding that names the caller |
 | `csrf_header_missing` | 403 | a change without a bearer token and without `X-Meshi-CSRF: 1` |

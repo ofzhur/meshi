@@ -150,6 +150,18 @@ tokens:
   uiSignIn: {{ $a.tokens.uiSignIn }}
 sessions:
   {{- toYaml $a.sessions | nindent 2 }}
+{{- /* An upgrade with --reuse-values from a release before terminals has none
+       of these values: they are off. */}}
+{{- with $a.terminal }}
+terminal:
+  enabled: {{ default false .enabled }}
+  {{- with .maxDuration }}
+  maxDuration: {{ . }}
+  {{- end }}
+  {{- with .idleTimeout }}
+  idleTimeout: {{ . }}
+  {{- end }}
+{{- end }}
 users:
   {{- toYaml $a.users | nindent 2 }}
 throttle:
@@ -243,6 +255,11 @@ api.auth.users.inactiveAfter={{ $a.users.inactiveAfter }}, floor 2160h (PCI DSS 
 {{ end }}
 {{- if gt (float64 (include "meshi.seconds" $a.sessions.idleTimeout)) 900.0 }}
 api.auth.sessions.idleTimeout={{ $a.sessions.idleTimeout }}, floor 15m (PCI DSS 8.2.8)
+{{ end }}
+{{- $terminal := default dict $a.terminal }}
+{{- $idle := default $a.sessions.idleTimeout $terminal.idleTimeout }}
+{{- if and $terminal.enabled (gt (float64 (include "meshi.seconds" $idle)) 900.0) }}
+api.auth.terminal.idleTimeout={{ $idle }}, floor 15m (PCI DSS 8.2.8)
 {{ end }}
 {{- end }}
 
@@ -367,6 +384,9 @@ modes that exclude each other, and each identity provider's restriction
 {{- if $a.local.enabled }}
 {{- fail (printf "api.auth.existingConfigMap %s comes with api.auth.local.enabled: the ConfigMap's auth.yaml holds the sign-in settings then; set local.enabled there, or leave existingConfigMap empty to have the chart render auth.yaml from the values" $cm) }}
 {{- end }}
+{{- if (default dict $a.terminal).enabled }}
+{{- fail (printf "api.auth.existingConfigMap %s comes with api.auth.terminal.enabled: the ConfigMap's auth.yaml holds the sign-in settings then; set terminal.enabled there, or leave existingConfigMap empty to have the chart render auth.yaml from the values" $cm) }}
+{{- end }}
 {{- end }}
 {{- with $a.publicURL }}
 {{- if not $token }}
@@ -399,6 +419,9 @@ modes that exclude each other, and each identity provider's restriction
 {{- end }}
 {{- if $a.roleBindings }}
 {{- fail "api.auth.roleBindings need api.auth.publicURL: bindings give roles to people who sign in, which needs sign-in sessions" }}
+{{- end }}
+{{- if (default dict $a.terminal).enabled }}
+{{- fail "api.auth.terminal.enabled needs people who sign in, as a shared token opens no terminal: set api.auth.signIn to two-factor, or api.auth.publicURL and a way to sign in (identityProviders or local.enabled)" }}
 {{- end }}
 {{- end }}
 {{- if and $a.local.bootstrap.username (not $a.local.enabled) }}

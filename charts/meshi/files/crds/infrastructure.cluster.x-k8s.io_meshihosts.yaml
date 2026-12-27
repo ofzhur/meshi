@@ -1184,7 +1184,7 @@ spec:
                   History is the host's life, oldest first, at most 100 entries (the
                   oldest go; MaxHistory): when it was discovered, its phases, the
                   operations, when its server went missing and came back, when it
-                  was archived and restored. Only meshi's controllers write it.
+                  was archived and restored, the terminals. Only meshi writes it.
                 items:
                   description: HistoryEntry is one event in a host's life.
                   properties:
@@ -1193,14 +1193,15 @@ spec:
                       maxLength: 32
                       type: string
                     by:
-                      description: 'By is who: who asked for the operation, who archived
-                        the host.'
+                      description: |-
+                        By is who: who asked for the operation, who archived the host, who
+                        opened the terminal.
                       maxLength: 256
                       type: string
                     message:
                       description: |-
                         Message is the operation's outcome (its first 512 bytes), the
-                        reason the host was archived.
+                        reason the host was archived, the user a terminal logged in as.
                       maxLength: 1024
                       type: string
                     operationID:
@@ -1236,8 +1237,8 @@ spec:
                       description: |-
                         Type is what happened: Discovered, Phase, Missing, Listed,
                         Operation, Archived, Restored, DisksDecided, DisksChanged,
-                        DisksRunOut, DisksDecisionRemoved, Installed, InRescue or LeftRescue;
-                        later releases add types.
+                        DisksRunOut, DisksDecisionRemoved, Installed, InRescue, LeftRescue,
+                        NewServer or Terminal; later releases add types.
                       maxLength: 32
                       pattern: ^[A-Z][A-Za-z]*$
                       type: string

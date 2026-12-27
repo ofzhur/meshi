@@ -95,7 +95,9 @@ What counts is anything that lets someone, against what the
   the keyring, or find any secret in the audit log;
 - make meshi log in to a server whose SSH host key differs from the
   recorded one, or run anything on a server beyond the inspection's
-  read-only commands;
+  read-only commands and what somebody asked for who may;
+- open a terminal on a server without all that [one
+  takes](docs/security.md#what-it-takes), or keep one open past its end;
 - attack the people using the UI (script injection, the token leaking
   to another site, framing);
 - gain rights in the cluster through the chart's RBAC or meshi's

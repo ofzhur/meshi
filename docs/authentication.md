@@ -329,6 +329,10 @@ sessions:
   maxPerUser: 5
   keyRotationInterval: 720h
   codeValidFor: 15m
+terminal:
+  enabled: false
+  maxDuration: 1h
+  idleTimeout: 15m
 users:
   inactiveAfter: 2160h
 throttle:
@@ -424,6 +428,7 @@ namespace of the object it touches.
 | `accounts.sync` | sync an account now |
 | `hosts.install` | save a [decision about a server's disks](hosts.md#what-happens-to-a-servers-disks) (`PUT .../disks/decision`), one that lets others erase them too; with `hosts.operate`, [install an operating system](hosts.md#installing-an-operating-system) on a server (the action `install`), release a [held host](hosts.md#held-hosts-and-release) (the action `release`), and with `disks=free` free its disks for others, and ask for an `inspect` with `folders`, which measures the largest folders on its systems' roots. It is the permission for whoever installs systems and decides about disks |
 | `hosts.force` | host actions with `force` |
+| `hosts.shell` | [a terminal on a server](#terminals-on-hosts), a shell as the user that meshi logs in as, while `terminal.enabled` is on; on the server that meshi itself runs on, only when it is held in all namespaces. For signed-in people alone |
 | `hosts.delete` | delete a host, an archived one too |
 | `accounts.write` | create, change and delete accounts and OS profiles, and set or replace the accounts' credentials |
 | `access.read` | list users, role bindings, sessions, identity providers and the settings |
@@ -433,7 +438,7 @@ namespace of the object it touches.
 |---|---|---|
 | `viewer` | `inventory.read` | listed, or all |
 | `operator` | viewer, plus `hosts.operate`, `hosts.update`, `accounts.sync`, `hosts.install` | listed, or all |
-| `admin` | operator, plus `hosts.force`, `hosts.delete`, `accounts.write` | listed, or all |
+| `admin` | operator, plus `hosts.force`, `hosts.shell`, `hosts.delete`, `accounts.write` | listed, or all |
 | `user-admin` | `access.read`, `access.manage` | all only |
 
 `user-admin` holds no inventory permission: a person who manages access
@@ -695,7 +700,7 @@ that nobody looks for a phone while they stop somebody.
 |---|---|
 | A local user with an app | a code of the app. The one of the sign-in counts too, so nobody types two in a row |
 | A person of a provider with `maxAuthAge` that told meshi of a second factor at the sign-in | another sign-in there. It opens in a new tab, and the page they came from goes on by itself. The sign-in they came with counts too, for the first 15 minutes |
-| A local user without an app; people of GitHub, of Google, of a provider without `maxAuthAge`, or of one that told of no second factor | nothing: they go on as before, since meshi has nothing to ask them for |
+| A local user without an app; people of GitHub, of Google, of a provider without `maxAuthAge`, or of one that told of no second factor | nothing: they go on as before, since meshi has nothing to ask them for. While meshi gives [terminals](#terminals-on-hosts), these changes are refused to them |
 | A person who showed a second factor at a provider that is not in `auth.yaml` any more | another sign-in, in another way. Until then these changes are refused, as there is nobody left to ask |
 | A shared token | it cannot make these changes at all |
 
@@ -740,7 +745,9 @@ second factor that was shown to the provider `maxAuthAge` plus
 half a day, and then **Sign in again** may be one click. Write `15m`. When
 `maxAuthAge` is the longer one of the two, meshi says so in its log at the
 start and whenever the file changes (`WARNING: the maxAuthAge of an identity
-provider is longer than sessions.codeValidFor`).
+provider is longer than sessions.codeValidFor`). While meshi gives
+[terminals](#terminals-on-hosts), such an answer proves nothing to it: the
+people of that provider are refused these changes, as those whom it cannot ask.
 
 When the provider shows no second factor at the new sign-in, the page goes
 on all the same: that person has nothing that meshi can check any more, and
@@ -759,7 +766,55 @@ bearer token.
 `sessions.codeValidFor` refuses the whole `auth.yaml` when it is in it, and
 then takes shared tokens only. Take the setting out of a file of your own
 first, and with the chart go back to the older chart, not only to the older
-image: the chart always writes the setting.
+image: the chart always writes the setting. The same holds for `terminal`,
+below.
+
+### Terminals on hosts
+
+meshi can give people a terminal on a server, a shell in their session. It is
+off until you turn it on:
+
+| Setting | Default | Range | What it does |
+|---|---|---|---|
+| `terminal.enabled` | `false` | | whoever holds `hosts.shell` (the role `admin`) may open a terminal on a host of their namespaces |
+| `terminal.maxDuration` | `1h` | `5m`–`24h` | a terminal ends after this long, unless the person proves their second factor again; and with their session in any case |
+| `terminal.idleTimeout` | as `sessions.idleTimeout` | `1m`–`8h` | a terminal ends after this long without a key. What the server shows does not count |
+
+(In the values they are under `api.auth.terminal`.) meshi reads a change of the
+file within 10 seconds. Several meshis on one PostgreSQL database each read their own
+file: [write the same into all](install.md#terminals-on-hosts). The settings do
+nothing without `publicURL`: only people
+who signed in open terminals, never a shared token. **meshi's UI has no page
+for terminals yet.** What there is by now is [the API](api.md#a-terminal-on-a-host).
+[Security](security.md#the-terminal) says what a terminal takes, when it ends
+and what it is worth to somebody else; [Installation](install.md#terminals-on-hosts)
+how to turn them on, and what a proxy in front of meshi has to let through.
+
+**Turning them on changes more than that.** Who may make an administrator can
+make one who has a shell on every server. So while terminals are on, nobody
+makes [the changes above](#asking-again-for-the-second-factor) whom meshi cannot
+ask for a second factor:
+
+- a local user without an app (`local.mfa.required: false`): they set one up
+  under **Two-factor authentication** in the user menu;
+- people of GitHub and Google;
+- people of a provider without `maxAuthAge`, or with one that is longer than
+  `sessions.codeValidFor`: write `maxAuthAge: 15m`;
+- people whose provider told of no second factor at their sign-in.
+
+They open no terminal either. Everything else they do as before. meshi's log
+says it when it starts and when the file turns terminals on (`terminals on hosts
+are on (terminal.enabled)`), and **Administration → Settings** says of each way
+to sign in whom that is. Nobody is locked out by it: a role binding in
+`auth.yaml` or in the chart's values, one written with `kubectl`, and
+[meshi's commands](reference.md#commands) ask for no second factor ([nobody can
+manage access](#nobody-can-manage-access)). Look before you turn terminals on
+that one of your user-admins has an app, or signs in at a provider that meshi
+can ask.
+
+A setting of `terminal.idleTimeout` over `15m` is [below its
+floor](#settings-below-their-floor) while terminals are on: the terminal then
+keeps its session as long.
 
 ## Local users
 
@@ -2233,7 +2288,8 @@ More symptoms:
 - Who has no second factor that meshi can check is not [asked
   again](#asking-again-for-the-second-factor): a local user without an app,
   people of GitHub and Google, and of a provider without `maxAuthAge`. An
-  open session of such a user-admin is still enough to let somebody in.
+  open session of such a user-admin is still enough to let somebody in, unless
+  [terminals](#terminals-on-hosts) are on.
 - The throttles live in each replica's memory: several replicas
   multiply them. The lockout counter is in the user's status and
   shared.

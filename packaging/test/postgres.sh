@@ -324,6 +324,18 @@ ok "both are ready behind one address" soon ready "$everybody"
 ok "admin signs in there with the same password and app" signs_in "$balancer" "$everybody" mfa
 ok "plain http leads to https" says "location: https://meshi.example.com/" answers -I http://meshi.example.com/
 
+# A terminal on a host is a WebSocket, and a setting of each machine.
+terminals_on() {
+	block "### Terminals on hosts" 2 | docker exec -i "$1" sh -c 'cat >>/etc/meshi/auth.yaml' && soon says "terminals on hosts are on" journal "$1"
+}
+ok "terminals are on, on the first machine" terminals_on "$one"
+ok "and on the second" terminals_on "$two"
+opens_websocket() {
+	says "The page did not say in 5 seconds what to open." \
+		as "$balancer" "/pkg/signin -url $everybody -state admin.json -terminal /api/v1/hosts/default/none/terminal </dev/null"
+}
+ok "a WebSocket goes through the balancer" opens_websocket
+
 ok "there is no token until somebody makes one" fails "'meshi token rotate admin' makes" as "$one" "sudo meshi token show admin"
 ok "a token, made on one machine" as "$one" "sudo meshi token rotate admin"
 token=$(as "$two" "sudo meshi token show admin")

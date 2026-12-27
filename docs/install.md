@@ -200,6 +200,7 @@ tokens and turning a role off; upgrades keep whatever the Secret holds.
 | `api.auth.mode` | `token` | `none` only behind an authenticating proxy ([below](#behind-an-authenticating-proxy)); the chart then wants `networkPolicy.apiFrom` or `api.auth.allowUnrestrictedNone`. |
 | `api.auth.existingSecret` | | Your own Secret with the keys `admin` and `viewer`, instead of the chart's. Needed for shared tokens where the chart is rendered without the cluster (`helm template`, Argo CD). |
 | `api.auth.publicURL` | the Ingress' host with TLS, else `http://localhost:8080` | meshi's address in people's browsers ([below](#production-sign-in-for-people)). In a release with shared tokens alone it is empty, and turns on sign-in sessions, identity providers and local users. |
+| `api.auth.terminal.enabled` | `false` | Whoever has the role `admin` may open a shell on a server, with a second factor ([below](#terminals-on-hosts)). |
 | `api.auth.tokens.enabled` | off in a new release, unless its values say themselves how people sign in | `true` accepts [shared tokens](#a-token-for-scripts), `false` turns them off. |
 | `api.allowedHosts` | | Host names meshi answers besides the Service's names, `localhost`, the Ingress hosts and the host of `publicURL`; others get `421`. |
 | `api.trustedProxies` | | The Ingress controller's pods (CIDRs): meshi takes the client's address from their `X-Forwarded-For`, for the throttles and the audit log. |
@@ -468,6 +469,111 @@ open `https://meshi.example.com` and sign in. Then:
   (`defaultNamespace`). The chart and the API refuse new accounts
   there.
 
+### Terminals on hosts
+
+meshi can open a shell on a server for a person whose role is `admin`. This is
+off until you turn it on. **The UI has no page for it yet**: what is there by now
+is [the path in the API](api.md#a-terminal-on-a-host), for a program that signs
+in as a person. Read [what a terminal takes and what it is
+worth](security.md#the-terminal) first.
+
+**Before you turn it on**, look that one of your user-admins has an authenticator
+app, or signs in at a provider with a `maxAuthAge` of at most
+`sessions.codeValidFor`. While terminals are on, nobody else changes who may sign
+in and what they may do: not a local user without an app, and nobody from GitHub
+or Google ([whom that is](authentication.md#terminals-on-hosts)). If
+nobody is left who can, nothing is lost: turn terminals off again, or write a
+role binding into the file.
+
+**With the chart:**
+
+```yaml
+api:
+  auth:
+    terminal:
+      enabled: true
+```
+
+It needs people who sign in, and an address: the chart refuses it without
+`api.auth.publicURL` (which a new release has by itself). With an
+`existingConfigMap` write it into the `auth.yaml` there, as below. The chart also
+tells meshi the address of the node that it runs on, for [meshi's own
+server](security.md#meshis-own-server).
+
+**With an `auth.yaml` of your own**, on Kubernetes or without:
+
+```yaml
+terminal:
+  enabled: true
+```
+
+meshi reads the file again within 10 seconds, and says in its log `terminals on
+hosts are on`. In a ConfigMap that is a minute or two later, when the kubelet has
+brought the file. Setting it to `false` ends the open ones too; with the chart's
+value they end when the upgrade replaces the pods.
+
+**Without Kubernetes there may be no `auth.yaml`**: a new meshi begins with people
+who sign in and without that file. [Write one](#an-authyaml-of-your-own) with the
+line above in it: there are the steps for the package, the binary and Docker
+Compose. `admin` and everybody else go on with the same password and the
+same app. With Docker, meshi does not see the addresses of its machine: if that
+machine is one of meshi's hosts, add `--node-addresses=` with its address to the
+flags under `command:`.
+
+**With several meshis on [one PostgreSQL database](#with-postgresql)** each has its
+own `auth.yaml` and its own flags, so do this on every machine:
+
+- **Write the same `terminal` into each `auth.yaml`.** A balancer leads to any of
+  them. Where it is off no terminal opens, and the API answers `404`. There whoever
+  cannot be asked for a second factor also goes on to change who may sign in.
+- **Name the machines that are hosts in meshi**, with their addresses behind
+  `--node-addresses=`: each one with a meshi, the PostgreSQL server and the
+  balancer. meshi sees [only the machine that it runs
+  on](security.md#meshis-own-server).
+
+**A proxy in front of meshi** has to let a WebSocket through. nginx 1.30, Caddy
+2.11 and HAProxy 3.0 were tried; of the others only the documents were read:
+
+| In front of meshi | What it needs | What it cuts |
+|---|---|---|
+| ingress-nginx | nothing | silence of 60 seconds. After a change of its configuration the old workers end after 240 seconds (`worker-shutdown-timeout`), and their terminals probably with them. It gets no releases and no fixes since March 2026 |
+| nginx | the headers of a WebSocket, below | silence of 60 seconds (`proxy_read_timeout`). A new configuration cuts nothing, unless `worker_shutdown_timeout` is set |
+| Caddy | nothing | all WebSockets when its configuration is loaded again, unless `stream_close_delay` is set |
+| HAProxy, set up as [for several machines](#one-address-for-several-machines) | nothing | silence of 60 seconds (`timeout client`, `timeout server`), and all terminals of a meshi that is [not ready](#is-meshi-ready), such as while the database is away for more than some seconds. A new configuration cuts nothing, unless `hard-stop-after` is set. But the terminals that are open then stay with the old process, which asks `/readyz` no more: when the database is away, they end after one to two minutes, as without a balancer |
+| Traefik | nothing | its documents name no limit for WebSockets |
+| Envoy Gateway | nothing, but a route with `requestBuffer` in the mode `BufferAndLimit` passes none | silence of 5 minutes |
+| Another one with the Gateway API | | without `timeouts.request` on the route it may cut after a time of its own: set `0s` when terminals end after a fixed time |
+
+Silence is no trouble: meshi gives a sign of life every 25 seconds. For nginx:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+}
+```
+
+with this beside the `server` block:
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+```
+
+[No terminal opens](troubleshooting.md#no-terminal-opens) says how to look whether
+the proxy is the reason.
+
+**On the servers** nothing changes. A terminal logs in as meshi's inspections do. A
+key that may only run commands (`restrict` in `authorized_keys`) opens none:
+`restrict,pty` lets it. `restrict` alone is a way to have inspections and no
+terminal on a server.
+
 ## One namespace or several
 
 meshi keeps its accounts, hosts and OS profiles in one namespace unless
@@ -581,6 +687,7 @@ that part, and then the ones after it:
 | v0.1.0-rc.2 | [v0.1.0-rc.2 or older](#upgrading-from-v010-rc2-or-older) |
 | v0.1.0-rc.3 or v0.1.0-rc.4 | [v0.1.0-rc.4 or older](#upgrading-from-v010-rc4-or-older) |
 | v0.1.0-rc.5 | [v0.1.0-rc.5 or older](#upgrading-from-v010-rc5-or-older) |
+| v0.1.0-rc.6 | [v0.1.0-rc.6 or older](#upgrading-from-v010-rc6-or-older) |
 
 They hold without Kubernetes too, where [the update itself](#update-and-go-back) goes
 another way. [CRDs and new fields](#crds-and-new-fields) is for whoever upgrades the CRDs
@@ -777,6 +884,20 @@ v0.1.0-rc.5 opens it no more. meshi puts a copy beside it first, whose name begi
   them, also when somebody has taken one away since. Then remove `local.bootstrap` before you
   go back. For the same reason only somebody who holds both roles can reset this user while the
   name is there. The new role bindings count there as those of everybody else.
+
+### Upgrading from v0.1.0-rc.6 or older
+
+- **[Terminals on hosts](#terminals-on-hosts) are off**, and the upgrade changes nothing
+  about how people work. The role `admin` has one permission more, `hosts.shell`, which
+  does nothing until you turn terminals on.
+- **`auth.yaml` has a new setting**, `terminal`, and the chart writes it. The replicas of
+  the older release refuse such a file (`auth.config.rejected` in the audit log) and go on
+  with the one they have until the upgrade has replaced them.
+
+**To go back to v0.1.0-rc.6**, take out what that release does not know, where you wrote it
+yourself: `terminal` in an `auth.yaml` of your own, or that release refuses the file and lets
+nobody sign in but with a shared token, and `--node-addresses` in the flags, or it does not
+start. `helm rollback` puts the older chart's file and flags back by itself.
 
 ### Shared tokens and people after an upgrade
 
@@ -2657,6 +2778,29 @@ Name it in `/etc/meshi/meshi.env`, and run `sudo systemctl restart meshi`:
 MESHI_ARGS=--auth-config=/etc/meshi/auth.yaml
 ```
 
+With `compose.yaml`, make a directory `auth` beside it with the file in it. The
+user of the container has to read both, and there is no secret in them:
+
+```console
+$ mkdir -p auth && mv auth.yaml auth/
+$ chmod 755 auth && chmod 644 auth/auth.yaml
+```
+
+Add a flag under `command:` and a line under `volumes:`, and run `docker compose
+up -d`:
+
+```yaml
+    command:
+      - --api-bind-address=:8080
+      - --auth-config=/etc/meshi/auth/auth.yaml
+    volumes:
+      - data:/var/lib/meshi
+      - ./auth:/etc/meshi/auth:ro
+```
+
+Mount the directory and not the file: meshi reads a changed `auth.yaml` again, and
+a single file would stay the old one. With SELinux, write `:ro,z`.
+
 A meshi whose people sign in already goes on with them: `admin` signs in with
 the same password and the same app, and has the same rights. When there is
 nobody yet, meshi makes the user whom `local.bootstrap` names, and `meshi user
@@ -2915,7 +3059,8 @@ backend running
 ```
 
 - **[`/readyz`](#is-meshi-ready)** says whether a meshi can serve people. One
-  that cannot reach the database gets nobody until it can again.
+  that cannot reach the database gets nobody until it can again, and its open
+  [terminals](#terminals-on-hosts) end.
 - **The second group** is for the time when no meshi is ready, as while the
   database is away. People then get meshi's own answer, which says what is
   wrong, and see what it has read before. Its `/healthz` only says that the
@@ -3456,6 +3601,10 @@ that one, until you change the URL on every machine and restart meshi there.
   meshi alone. No account is synced and no operation runs until then.
 - **The other meshis** go on to show what they have read before. With one meshi
   alone, there is nothing to see after the 75 seconds.
+- **An open [terminal](#terminals-on-hosts) ends**, and none opens. Behind [the
+  balancer above](#one-address-for-several-machines) that takes some seconds. Without
+  one, or when it was [opened before the balancer's last reload](#terminals-on-hosts),
+  it takes one to two minutes. The leader's end with it.
 - **Nobody is signed out**, unless the database was away for longer than
   `sessions.idleTimeout`, which is 15 minutes.
 
@@ -3518,14 +3667,14 @@ Where the lines are:
 | an operation, although the ISP has had the request: look at the server before you ask again | `api.write` |
 | a new user, or a role that was given, is gone. A user who had been enabled again is disabled, or inactive | `user.created`, `binding.created`, `user.enabled`, `user.reactivated` |
 | a user who was deleted or disabled can sign in | `user.deleted`, `user.disabled` |
-| a role that was taken away or changed counts as before | `binding.deleted`, `binding.updated` |
+| a role that was taken away or changed counts as before. While [terminals](#terminals-on-hosts) are on, `admin` opens a shell on a server | `binding.deleted`, `binding.updated` |
 | the old password and the old app work, and so do the sessions that their change had ended | `auth.password.changed`, `auth.password.reset`, `auth.mfa.enrolled`, `auth.mfa.reset` |
 | a used recovery code works once more. After new ones were made, the old ones work, and the new ones do not | `auth.recovery_code.used`, `auth.recovery_codes.renewed` |
 | a session that was signed out or ended goes on, for who has its cookie | `session.ended` |
 | a shared token that was replaced works | `auth.token.rotated`, `auth.tokens.changed` |
 | a keyring that was replaced, as after a leak, is the old one, with its sessions | `keyring.replaced` |
 | a secret that a command wrote, such as that of an identity provider, is the old one | `secret.set` |
-| an SSH host key that was forgotten is recorded again | `host.key.forgotten` |
+| an SSH host key that was forgotten is recorded again. [A server's login](hosts.md#a-server-with-a-login-of-its-own) that was set, replaced or removed is the one from before, with its host key. A terminal may open to either without a question, as somebody had confirmed it | `host.key.forgotten`, `api.write` with `login` in its `details` |
 | the [old key](#a-new-key-with-postgresql) of the database counts again. When its line is out of the key files, put it back, and then change the key once more | `database.key.added`, `database.key.rotated` |
 | what `forget-key` had deleted is there again, and needs [the lost key](#when-the-key-is-lost-with-postgresql). Run it once more: it takes the new key that is in the file | `database.key.forgotten` |
 

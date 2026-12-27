@@ -236,6 +236,23 @@ has '        caFile: /etc/meshi/auth-ca/keycloak/ca.crt' "$work/auth-oidc.yaml" 
 args "$work/auth-local.yaml" >"$work/args"
 has '--tokens-dir=' "$work/args" || fail "auth-local: want --tokens-dir= (no shared tokens)"
 if grep -q 'mountPath: /etc/meshi/tokens' "$work/auth-local.yaml"; then fail "auth-local: want no tokens volume"; fi
+# Terminals on hosts: off wherever nobody turned them on, and meshi knows its
+# node where they are on.
+for name in auth-oidc two-factor password; do
+	grep -A1 -x '    terminal:' "$work/$name.yaml" | has '      enabled: false' - || fail "$name: want terminals off"
+	if grep -q 'NODE_IP' "$work/$name.yaml"; then fail "$name: want no address of the node without terminals"; fi
+done
+grep -A3 -x '    terminal:' "$work/auth-local.yaml" >"$work/terminal"
+for line in '      enabled: true' '      maxDuration: 2h' '      idleTimeout: 30m'; do
+	has "$line" "$work/terminal" || fail "auth-local: want \"$line\" of terminals"
+done
+# node_address WHAT FILE: meshi in the rendered FILE is told its node's address.
+node_address() {
+	# shellcheck disable=SC2016 # $(NODE_IP) is for the kubelet
+	has '--node-addresses=$(NODE_IP)' <(args "$2") || fail "$1: want --node-addresses with terminals"
+	grep -A3 -x '            - name: NODE_IP' "$2" | has '                  fieldPath: status.hostIP' - || fail "$1: want NODE_IP from the pod's status"
+}
+node_address auth-local "$work/auth-local.yaml"
 
 step "meshi takes the auth.yaml the chart renders (hack/authconfig)"
 go run ./hack/authconfig "$work/auth-oidc.yaml" "$work/auth-local.yaml" "$work/two-factor.yaml" "$work/password.yaml"
@@ -346,6 +363,8 @@ has '--system-namespace=$(POD_NAMESPACE)' "$work/args" || fail "existingConfigMa
 has '  name: meshi-auth' "$work/existing.yaml" || fail "existingConfigMap: want the Role meshi-auth"
 [[ $(count ConfigMap "$work/existing.yaml") == 0 ]] || fail "existingConfigMap: want no ConfigMap rendered"
 if grep -q 'checksum/auth' "$work/existing.yaml"; then fail "existingConfigMap: want no checksum/auth"; fi
+# That file may turn terminals on.
+node_address existingConfigMap "$work/existing.yaml"
 
 step "NOTES.txt says how to sign in"
 # Only Helm 4 renders NOTES.txt without a cluster: Helm 3's install
@@ -383,11 +402,18 @@ has '       https://meshi.example.com/auth/callback/corp (Example Corp)' "$work/
 grep -q "create secret generic meshi-idp-keycloak --from-literal=client-secret=" "$work/notes" || fail "NOTES auth-oidc: want the client secrets' commands"
 grep -q '^NOTE: no maxAuthAge for the provider(s) keycloak:' "$work/notes" || fail "NOTES auth-oidc: want the providers without maxAuthAge (keycloak only)"
 grep -q '^NOTE: networkPolicy.egress is on' "$work/notes" || fail "NOTES auth-oidc: want the egress note"
+if grep -q 'terminals on hosts' "$work/notes"; then fail "NOTES auth-oidc: want nothing of terminals, which are off"; fi
+notes "auth-oidc with terminals" -f "$CHART/ci/auth-oidc-values.yaml" --set api.auth.terminal.enabled=true
+tr -s ' \n' ' ' <"$work/notes" >"$work/flat"
+grep -qF 'NOTE: terminals on hosts are on (api.auth.terminal.enabled)' "$work/flat" || fail "NOTES auth-oidc with terminals: want what they change"
+grep -qF 'So it is with the people of google, github, keycloak, ldap:' "$work/flat" || fail "NOTES auth-oidc with terminals: want the providers that meshi cannot ask again"
 notes auth-local -f "$CHART/ci/auth-local-values.yaml"
 grep -q "get secret meshi-auth-bootstrap -o jsonpath='{.data.password}'" "$work/notes" || fail "NOTES auth-local: want the bootstrap command"
 has '     On a fresh installation meshi makes the first administrator admin.' "$work/notes" || fail "NOTES auth-local: want that only a fresh installation makes the first administrator"
 grep -q 'port-forward svc/meshi 8080:80$' "$work/notes" || fail "NOTES auth-local: want the port-forward to publicURL's port"
 grep -q '^  api.auth.local.password.composition=none, floor letters-and-digits' "$work/notes" || fail "NOTES auth-local: want the settings below their floor"
+has '  api.auth.terminal.idleTimeout=30m, floor 15m (PCI DSS 8.2.8)' "$work/notes" || fail "NOTES auth-local: want the terminals' idleTimeout below its floor"
+if grep -q 'So it is with the people of' "$work/notes"; then fail "NOTES auth-local: want no provider named, as there is none"; fi
 if grep -q 'meshi-api-tokens' "$work/notes"; then fail "NOTES auth-local: want no token command (tokens are off)"; fi
 notes full -f "$CHART/ci/full-values.yaml"
 grep -q '^WARNING: the Ingress is on and api.trustedProxies is empty' "$work/notes" || fail "NOTES full: want the trustedProxies warning"
@@ -550,6 +576,14 @@ refuse "api.auth.existingConfigMap my-auth comes with api.auth.roleBindings" --s
 	--set-json "api.auth.roleBindings=[$binding]"
 refuse "api.auth.existingConfigMap my-auth comes with api.auth.local.enabled" --set api.auth.existingConfigMap=my-auth \
 	--set api.auth.local.enabled=true
+refuse "api.auth.existingConfigMap my-auth comes with api.auth.terminal.enabled" --set api.auth.existingConfigMap=my-auth \
+	--set api.auth.terminal.enabled=true
+refuse "api.auth.terminal.enabled needs people who sign in" --set api.auth.terminal.enabled=true
+refuse "api.auth.terminal.enabled needs people who sign in" --set api.auth.terminal.enabled=true --set api.auth.mode=none \
+	--set api.auth.allowUnrestrictedNone=true
+refuse "/api/auth/terminal/enabled" "${url[@]}" --set api.auth.terminal.enabled=maybe
+refuse "/api/auth/terminal/maxDuration" "${url[@]}" --set api.auth.terminal.maxDuration=60
+refuse "/api/auth/terminal/idleTimeout" "${url[@]}" --set api.auth.terminal.idleTimeout=off
 refuse "while accounts added without a namespace go to the release's namespace \"$NAMESPACE\"" "${url[@]}" --set "defaultNamespace=$NAMESPACE"
 refuse "accounts: robot is in the release's namespace \"$NAMESPACE\" while api.auth.publicURL is set" "${url[@]}" \
 	--set "accounts[0].name=robot,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].namespace=$NAMESPACE"
@@ -637,6 +671,11 @@ render "the values of a release before acquisition" --set acquisition=null --set
 if args "$work/out.yaml" | grep -q -- '--acquisition-for-new-accounts\|--max-automatic-operations-per-account'; then
 	fail "the values of a release before acquisition: want neither of its flags"
 fi
+render "the values of a release before terminals" "${two_factor[@]}" --set api.auth.terminal=null
+if grep -q '^    terminal:\|NODE_IP' "$work/out.yaml"; then fail "the values of a release before terminals: want nothing of them"; fi
+# An idleTimeout of the values is said once: empty is the session's.
+render "terminals as they come" "${two_factor[@]}" --set api.auth.terminal.enabled=true
+if grep -A3 -x '    terminal:' "$work/out.yaml" | grep -q 'idleTimeout'; then fail "terminals as they come: want no idleTimeout, which is the session's"; fi
 # What helm upgrade --reuse-values renders after a release without ump.
 render "values of a release before OS profiles" --set ump=null
 if grep -q -- '--ump-storage\|--ump-rescue-version' <(args "$work/out.yaml"); then fail "ump=null: want no --ump-storage, no --ump-rescue-version"; fi

@@ -68,7 +68,7 @@ func floorLines(notes string) []string {
 // chartSetting is the value under api.auth that NOTES names for a
 // setting of auth.yaml below its floor.
 func chartSetting(b config.BelowFloor) string {
-	if strings.HasPrefix(b.Setting, "users.") || strings.HasPrefix(b.Setting, "sessions.") {
+	if strings.HasPrefix(b.Setting, "users.") || strings.HasPrefix(b.Setting, "sessions.") || strings.HasPrefix(b.Setting, "terminal.") {
 		return "api.auth." + b.String()
 	}
 	return "api.auth.local." + b.String()

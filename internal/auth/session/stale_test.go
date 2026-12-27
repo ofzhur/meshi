@@ -6,6 +6,8 @@ package session
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -99,5 +101,57 @@ func TestFreshSessionWithStaleUser(t *testing.T) {
 	wantEnded(t, err, authz.ReasonCredentialsChanged)
 	if n := e.apiGets.Load(); n != reads {
 		t.Errorf("%d live reads for an old session", n-reads)
+	}
+}
+
+// TestLiveCheck: a check past the cache sees what the cache does not show yet, of
+// the session and of its user, however old the session is and however many live
+// reads others had; a cache that has nothing does not matter to it.
+func TestLiveCheck(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.user(t, "alice")
+	b, hold := e.staleReplica(t)
+	_, c := e.userSession(t, e.getUser(t, "alice"))
+	e.clock.Add(LiveReadWindow + time.Second)
+	hold(e.getUser(t, "alice"))
+	live := CheckOptions{Cached: true, Live: true}
+	reads := e.apiGets.Load()
+	for range 100 {
+		sess, err := b.Check(ctx, c.Value(), live)
+		wantValid(t, sess, err)
+	}
+	if n := e.apiGets.Load() - reads; n != 200 {
+		t.Errorf("%d reads past the cache for 100 checks, want the session and the user each time", n)
+	}
+	e.updateUser(t, "alice", func(u *authv1alpha1.MeshiUser) { u.Status.CredentialGeneration++ })
+	sess, err := b.Check(ctx, c.Value(), CheckOptions{Cached: true})
+	wantValid(t, sess, err)
+	_, err = b.Check(ctx, c.Value(), live)
+	wantEnded(t, err, authz.ReasonCredentialsChanged)
+}
+
+// TestLiveCheckUnavailable: where nothing past the cache answers, the check says
+// that it cannot tell, and does not take the cache's word.
+func TestLiveCheckUnavailable(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.user(t, "alice")
+	_, c := e.userSession(t, e.getUser(t, "alice"))
+	broken := interceptor.NewClient(e.api, interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New("no way to the API server")
+		},
+	})
+	s := NewStore(Options{
+		Namespace: ns, Client: e.api, APIReader: broken, Keys: e.ring, Tokens: token.NewStore(token.Options{Source: e.tokens}),
+		Recorder: &audit.MemoryRecorder{}, Log: e.logs.logger(), Now: e.clock.Now,
+	})
+	sess, err := s.Check(ctx, c.Value(), CheckOptions{Cached: true})
+	wantValid(t, sess, err)
+	_, err = s.Check(ctx, c.Value(), CheckOptions{Live: true})
+	var ae *authz.AuthError
+	if !errors.As(err, &ae) || ae.Status != http.StatusServiceUnavailable {
+		t.Errorf("got %v", err)
 	}
 }

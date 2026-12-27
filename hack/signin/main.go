@@ -11,7 +11,9 @@
 // up an authenticator app when meshi asks for one, and chooses the password of
 // -own. It keeps both in the file of -state, and signs in with them when there
 // is that file. So it is for a meshi that nobody else uses: the tests of the
-// packages (packaging/test.sh) and of the Docker Compose files.
+// packages (packaging/test.sh) and of the Docker Compose files. With -terminal it
+// opens the WebSocket of a terminal then, and prints what meshi says to a page that
+// says nothing.
 package main
 
 import (
@@ -46,6 +48,7 @@ func run() error {
 	state := flag.String("state", "", "file with the password and the app of the user")
 	own := flag.String("own", "", "password to choose when meshi asks for one")
 	get := flag.String("get", "/api/v1/session", "path of the API to print")
+	terminal := flag.String("terminal", "", "path of a terminal on a host in the API, to open in the place of -get")
 	connect := flag.String("connect", "", "address to connect to, whatever the name in -url is")
 	ca := flag.String("ca", "", "file with the certificate authority to trust")
 	flag.Parse()
@@ -81,6 +84,14 @@ func run() error {
 		return err
 	}
 	fmt.Println("steps:", strings.Join(session.Steps, " "))
+	if *terminal != "" {
+		message, err := session.Terminal(ctx, *terminal)
+		if err != nil {
+			return fmt.Errorf("a terminal at %s: %w", *terminal, err)
+		}
+		fmt.Println(message)
+		return nil
+	}
 	var answer json.RawMessage
 	if err := session.Do(ctx, http.MethodGet, *get, nil, &answer); err != nil {
 		return fmt.Errorf("GET %s: %w", *get, err)

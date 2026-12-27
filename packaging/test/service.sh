@@ -168,6 +168,11 @@ settings --ump-storage=http://127.0.0.1:9 --auth-config=/etc/meshi/auth.yaml
 ok "with an auth.yaml" systemctl reset-failed meshi
 ok "the start" systemctl start meshi
 ok "admin goes along, with the app and the rights" signs_in mfa
+with_terminals() {
+	printf 'terminal:\n  enabled: true\n' >>/etc/meshi/auth.yaml && systemctl restart meshi && journal >/root/journal &&
+		grep -q "terminals on hosts are on" /root/journal && ! grep "cannot read the addresses of this machine" /root/journal
+}
+ok "with terminals on hosts it knows the addresses of its machine" with_terminals
 knows_auth() {
 	systemctl stop meshi && users=$(sudo -u meshi meshi user list 2>&1) || return 1
 	case $users in *auth-config*) echo "$users"; return 1 ;; *admin*user-admin*) ;; *) echo "$users"; return 1 ;; esac

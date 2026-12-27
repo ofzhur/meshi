@@ -6,6 +6,7 @@ package authz
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -18,7 +19,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	toolscache "k8s.io/client-go/tools/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
 )
@@ -361,6 +364,47 @@ func TestSync(t *testing.T) {
 	}
 	if g := a.Grants(localUser("alice")); !g.Can(HostsOperate, "team-a") || g.Can(HostsDelete, "team-a") {
 		t.Errorf("after Sync: %+v", g)
+	}
+}
+
+// TestGrantsFrom: grants from the bindings that are there now, whatever the
+// authorizer was given; those of auth.yaml count as before, and it keeps what it
+// had.
+func TestGrantsFrom(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := authv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	object := func(b *authv1alpha1.MeshiRoleBinding) *authv1alpha1.MeshiRoleBinding {
+		b.ResourceVersion = ""
+		return b
+	}
+	elsewhere := object(mrb("elsewhere", RoleAdmin, []string{"*"}, userSubject("alice")))
+	elsewhere.Namespace = "team-a"
+	expired := object(mrb("expired", RoleAdmin, []string{"team-c"}, userSubject("alice")))
+	expired.Spec.ExpiresAt = &metav1.Time{Time: t0.Add(-time.Minute)}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(object(mrb("now", RoleAdmin, []string{"team-b"}, userSubject("alice"))), elsewhere, expired).Build()
+	a := NewBindingAuthorizer(systemNS, newFakeClock(t0).Now)
+	a.SetConfiguration([]Binding{{Name: "readers", Role: RoleViewer, Namespaces: []string{"*"}, Subjects: []authv1alpha1.Subject{userSubject("alice")}, Source: SourceRoleBinding}}, nil)
+	a.SetRoleBindings([]authv1alpha1.MeshiRoleBinding{*mrb("before", RoleAdmin, []string{"team-a"}, userSubject("alice"))})
+	alice := localUser("alice")
+	for range 2 {
+		g, err := a.GrantsFrom(context.Background(), c, alice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g.Can(HostsShell, "team-a") || !g.Can(HostsShell, "team-b") || g.Can(HostsShell, "team-c") || !g.Can(InventoryRead, "team-a") {
+			t.Errorf("the grants are %+v", g)
+		}
+		if g := a.Grants(alice); !g.Can(HostsShell, "team-a") || g.Can(HostsShell, "team-b") {
+			t.Errorf("the authorizer holds %+v", g)
+		}
+	}
+	broken := interceptor.NewClient(c, interceptor.Funcs{List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+		return errors.New("no way to the API server")
+	}})
+	if g, err := a.GrantsFrom(context.Background(), broken, alice); err == nil || g.Can(InventoryRead, "team-a") {
+		t.Errorf("without the bindings: %+v, %v", g, err)
 	}
 }
 

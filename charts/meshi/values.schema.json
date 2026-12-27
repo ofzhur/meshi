@@ -379,6 +379,15 @@
                 "codeValidFor": { "$ref": "#/definitions/duration" }
               }
             },
+            "terminal": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "maxDuration": { "$ref": "#/definitions/duration" },
+                "idleTimeout": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/duration" }] }
+              }
+            },
             "users": {
               "type": "object",
               "additionalProperties": false,

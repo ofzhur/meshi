@@ -164,6 +164,8 @@ var durationPaths = [][]string{
 	{"local", "password", "maxAge"},
 	{"local", "password", "temporaryLifetime"},
 	{"local", "lockout", "duration"},
+	{"terminal", "maxDuration"},
+	{"terminal", "idleTimeout"},
 }
 
 // checkDurations checks that every duration of the file is one, with its
@@ -274,6 +276,10 @@ func applyDefaults(f *AuthConfig, raw map[string]any) {
 	defaultDuration(&l.Lockout.Duration, DefaultLockoutDuration, raw, "local", "lockout", "duration")
 	defaultString(&l.Hash.Algorithm, DefaultHashAlgorithm, raw, "local", "hash", "algorithm")
 
+	t := &f.Terminal
+	defaultDuration(&t.MaxDuration, DefaultTerminalMaxDuration, raw, "terminal", "maxDuration")
+	defaultDuration(&t.IdleTimeout, s.IdleTimeout.Duration, raw, "terminal", "idleTimeout")
+
 	for i := range f.IdentityProviders {
 		applyProviderDefaults(&f.IdentityProviders[i])
 	}
@@ -295,6 +301,10 @@ func (c *Config) UISignIn() bool {
 // SessionsEnabled says whether sign-in sessions are on: the file sets
 // publicURL.
 func (c *Config) SessionsEnabled() bool { return c.File.PublicURL != "" }
+
+// TerminalsEnabled says whether meshi gives terminals on hosts: the file turns
+// them on, and people sign in (SessionsEnabled).
+func (c *Config) TerminalsEnabled() bool { return c.SessionsEnabled() && c.File.Terminal.Enabled }
 
 // AnswersUnasked says whether rp may take people in without a question when
 // meshi sends them there for their second factor again: its maxAuthAge is

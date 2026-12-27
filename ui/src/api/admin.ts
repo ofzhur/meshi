@@ -80,7 +80,7 @@ export interface SignInWay {
   turnedOff?: 'flag' | 'file';
   /** How old a sign-in at the provider may be, as "12h"; absent for any age. */
   maxAuthAge?: string;
-  /** maxAuthAge is longer than codeValidFor. */
+  /** maxAuthAge is longer than codeValidFor. While meshi gives terminals, nobody is asked there then. */
   answersUnasked?: boolean;
   /** How people prove their second factor again before a change of access; absent when nobody can. */
   askedAgain?: 'code' | 'sign_in';
@@ -95,6 +95,15 @@ export interface SignInSettings {
   /** Who cannot prove a second factor again is refused changes of access, too. */
   unaskedRefused: boolean;
   ways: SignInWay[];
+  /** Absent in an older meshi's answer, which gives none. */
+  terminal?: TerminalSettings;
+}
+
+/** The terminals on hosts (terminal of auth.yaml), as "1h" and "15m". */
+export interface TerminalSettings {
+  enabled: boolean;
+  maxDuration: string;
+  idleTimeout: string;
 }
 
 /** POST /api/v1/users: a new local user. */

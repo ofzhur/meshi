@@ -30,6 +30,8 @@ var (
 	rangeMaxAge              = durationRange{day, 365 * day}     // or 0
 	rangeTemporaryLifetime   = durationRange{time.Hour, 7 * day}
 	rangeLockoutDuration     = durationRange{time.Minute, 24 * time.Hour}
+	rangeTerminalMax         = durationRange{5 * time.Minute, 24 * time.Hour}
+	rangeTerminalIdle        = durationRange{time.Minute, 8 * time.Hour}
 	rangeMaxPerUser          = intRange{1, 50}
 	rangeFailuresPerAddress  = intRange{5, 1000}
 	rangeMinLength           = intRange{8, 64}
@@ -258,6 +260,9 @@ func validate(f *AuthConfig) []error {
 	p.integer("local.lockout.attempts", l.Lockout.Attempts, rangeLockoutAttempts)
 	p.duration("local.lockout.duration", l.Lockout.Duration.Duration, rangeLockoutDuration, false)
 	p.oneOf("local.hash.algorithm", l.Hash.Algorithm, HashArgon2id, HashPBKDF2SHA256)
+
+	p.duration("terminal.maxDuration", f.Terminal.MaxDuration.Duration, rangeTerminalMax, false)
+	p.duration("terminal.idleTimeout", f.Terminal.IdleTimeout.Duration, rangeTerminalIdle, false)
 	return p
 }
 

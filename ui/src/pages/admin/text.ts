@@ -15,7 +15,7 @@ export const ROLE_HELP: Record<Role, string> = {
   viewer: 'Reads the inventory: accounts, hosts, OS profiles and the summary.',
   operator:
     'Everything a viewer does, plus host actions without force, accepting hosts, acquiring hosts through the rescue system (which restarts them), reverse DNS, host labels, settings, prices and dates, archiving and restoring hosts, leaving servers alone and releasing held hosts, and account syncs.',
-  admin: 'Everything an operator does, plus forced actions, deleting hosts, and adding, changing and deleting accounts and OS profiles.',
+  admin: 'Everything an operator does, plus forced actions, deleting hosts, adding, changing and deleting accounts and OS profiles, and, where meshi gives terminals, a shell on the servers.',
   'user-admin': 'Manages users, role bindings and sessions, in all namespaces. Holds no inventory permission.',
 };
 
@@ -27,6 +27,7 @@ export const PERMISSION_HELP: Record<Permission, string> = {
   'accounts.sync': 'Ask for an account sync',
   'hosts.install': 'Install an operating system on a server, decide what happens to its disks, and release held hosts',
   'hosts.force': 'Run host actions with force, on hosts a cluster claimed',
+  'hosts.shell': 'Open a terminal on a server, a shell as the user meshi logs in as, where terminals are on (terminal.enabled); takes a second factor from the last 15 minutes, or what sessions.codeValidFor says',
   'hosts.delete': 'Delete hosts from the inventory and the archive',
   'accounts.write': 'Add, change and delete accounts, and store their credentials; add, change and delete OS profiles',
   'access.read': 'See users, role bindings, sessions, identity providers and settings',
@@ -44,6 +45,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'accounts.sync',
     'hosts.install',
     'hosts.force',
+    'hosts.shell',
     'hosts.delete',
     'accounts.write',
   ],

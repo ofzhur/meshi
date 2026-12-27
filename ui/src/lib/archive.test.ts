@@ -70,6 +70,14 @@ describe('describeEntry', () => {
     });
   });
 
+  it('says who opened a terminal', () => {
+    expect(describeEntry(historyEntry({ time: '2026-12-01T09:00:00Z', type: 'Terminal', by: 'user:alice', message: 'as root' }))).toEqual({
+      text: 'Terminal opened by user:alice',
+      detail: 'as root',
+      failed: false,
+    });
+  });
+
   it("shows an entry of a later meshi's kind by its type", () => {
     expect(describeEntry(historyEntry({ time: '2026-12-01T09:00:00Z', type: 'Moved', message: 'to another account' }))).toEqual({
       text: 'Moved',

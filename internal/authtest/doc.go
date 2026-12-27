@@ -25,6 +25,8 @@
 //   - install_test.go: the same for an install of an operating system: a
 //     password in the server's fstab, a value in the profile's userdata,
 //     the rescue system's root password and the private key.
+//   - terminal_test.go: terminals on a host, on two replicas: off, turned on
+//     while they run, a right that is taken away and a replica that stops.
 //
 // The tests need kube-apiserver and etcd (KUBEBUILDER_ASSETS, as make
 // test sets it); without them, or with -short, they are skipped.

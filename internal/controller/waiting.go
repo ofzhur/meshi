@@ -414,12 +414,8 @@ func keyProblem(acct *v1alpha1.MeshiAccount, err error) string {
 func (l *waitingLook) isOff() { l.found, l.why, l.off = foundOther, wasOffText, true }
 
 // mayRunThere says whether the server may still run a rescue system, as far as
-// status.waiting says: it waits there, or it is not there and nobody has seen
-// that another system runs (runs).
-func mayRunThere(w *v1alpha1.HostWaiting) bool {
-	return w != nil && (w.State == v1alpha1.WaitingReady || w.State == v1alpha1.WaitingNoAnswer ||
-		w.State == v1alpha1.WaitingNotThere && w.Runs != "")
-}
+// status.waiting says (v1alpha1.MayRunRescue).
+func mayRunThere(w *v1alpha1.HostWaiting) bool { return v1alpha1.MayRunRescue(w) }
 
 // lacksKey says whether a server is not ready in the rescue system for the
 // account's key alone: a look found it there as the account had another key, or

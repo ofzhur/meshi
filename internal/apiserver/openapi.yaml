@@ -47,9 +47,12 @@ info:
     `X-Meshi-Factor`; it counts for `sessions.codeValidFor` of auth.yaml.
     Without it: 403 `second_factor_required`, with the way to one in `reason`.
     Whoever cannot prove a second factor (no authenticator app,
-    GitHub, Google, a provider without `maxAuthAge`) is not asked. Whoever could
-    until their provider was taken out of auth.yaml is refused (403
-    `second_factor_unavailable`, `provider_gone`).
+    GitHub, Google, a provider without `maxAuthAge`) is not asked. While meshi
+    gives terminals (`terminal.enabled` of auth.yaml) they are refused (403
+    `second_factor_unavailable`, with the reason), and so is whoever signed in
+    at a provider whose `maxAuthAge` is longer than `sessions.codeValidFor`.
+    Whoever could until their provider was taken out of auth.yaml is refused in
+    any case (`provider_gone`).
 
     **Permissions.** Each operation names in `x-meshi-permission` what it
     needs: a permission, `authenticated` (any principal) or `public`
@@ -1083,6 +1086,87 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /api/v1/hosts/{namespace}/{name}/terminal:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    get:
+      operationId: openTerminal
+      tags: [hosts]
+      summary: A terminal on a host, a shell on its server, over a WebSocket.
+      description: |
+        Only while auth.yaml turns terminals on (`terminal.enabled`, with
+        `publicURL`); until then the path answers 404 as one that does not
+        exist. It is for signed-in people: their session's cookie, and no
+        `Authorization` header. A shared token opens none, though it may hold
+        `hosts.shell` with the role `admin`. On the server that meshi itself runs
+        on, as far as meshi can tell by its network interfaces, and on those of
+        `--node-addresses`, it takes `hosts.shell` in all namespaces.
+
+        The request is the handshake of a WebSocket, and its `Origin` has to be
+        the one of `publicURL` to the letter. Where `publicURL` is a name of this
+        machine (localhost, 127.0.0.1, [::1]), it has to be the address that was
+        asked, name and port. Whatever fails before the handshake has the usual
+        answer; everything after it is said in messages, as a browser tells its
+        page nothing about a handshake that was refused.
+
+        **Text frames** are JSON objects with a `type`; one that meshi does not
+        know, or an unknown field, ends the terminal. A frame has 64 KiB at most.
+        Within 5 seconds the page sends `open` (TerminalOpen). meshi answers
+        `opened` (TerminalOpened), or `ended` with the reason `not-opened`
+        (TerminalEnded), and closes the connection after every `ended`.
+        Between the two the page may send:
+
+        - `{"type":"resize","cols":100,"rows":30}`: the terminal's new size;
+        - `{"type":"shown","bytes":4096}`: it has drawn so many bytes since it
+          said so last. With 512 KiB not drawn meshi stops reading from the
+          server;
+        - `{"type":"active"}`: a person pressed a key or used the mouse in the
+          terminal, at most every 30 seconds. Nothing else keeps it from ending
+          idle;
+        - `{"type":"extend","ticket":"..."}`: a new proof of the second factor.
+          meshi answers `opened` with the new end, or
+          `{"type":"not-extended","factor":"code","message":"..."}`, and the
+          terminal goes on until the end that it had.
+
+        meshi sends `{"type":"typed","bytes":32768}` after every 32 KiB of what
+        was typed that went to the server: a page that pastes much keeps at
+        most 256 KiB on the way.
+
+        **Binary frames**, once it is open, are the terminal's bytes: what is
+        typed, and what the shell shows.
+
+        Before it logs in, meshi reads the session, the user, the role bindings
+        and the host past its cache. It logs in where an inspection does (`ssh`
+        in the host's detail), to the host key it knows and to no other. While
+        the terminal is open it looks again every 5 seconds, and once a minute
+        past the cache. The audit log has `shell.opened` and `shell.closed`, and
+        the host's history an entry `Terminal`: never what was typed or shown.
+      x-meshi-permission: hosts.shell
+      security:
+        - session: []
+      responses:
+        "101":
+          description: |
+            The connection is a WebSocket now. The page sends TerminalOpen;
+            meshi answers with TerminalOpened, TerminalEnded and the messages
+            above.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "426":
+          description: |
+            The request is not the handshake of a WebSocket (code
+            `bad_request`): a proxy in front of meshi may not pass them.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
   /api/v1/hosts/{namespace}/{name}/login:
     parameters:
       - $ref: "#/components/parameters/Namespace"
@@ -3453,7 +3537,7 @@ components:
                 (conflict).
               enum: [idle, absolute, signed_out, revoked, evicted, replaced, user_disabled, user_deleted,
                 credentials_changed, mfa_required, token_rotated, key_retired,
-                code, sign_in, shared_token, not_signed_in, no_app, provider, no_max_auth_age, not_shown,
+                code, sign_in, shared_token, not_signed_in, no_app, provider, no_max_auth_age, long_max_auth_age, not_shown,
                 provider_gone, too_many_codes, clock]
             permission:
               $ref: "#/components/schemas/Permission"
@@ -3486,7 +3570,7 @@ components:
         auth_unavailable, too_many_failures]
     Permission:
       type: string
-      enum: [inventory.read, hosts.operate, hosts.update, accounts.sync, hosts.install, hosts.force, hosts.delete,
+      enum: [inventory.read, hosts.operate, hosts.update, accounts.sync, hosts.install, hosts.force, hosts.shell, hosts.delete,
         accounts.write, access.read, access.manage]
     Role:
       type: string
@@ -3615,7 +3699,7 @@ components:
             first.
     Info:
       type: object
-      required: [version, role, authMode, defaultNamespace, namespaces, multiNamespace, readOnly, storage, acquisitionDefault, principal, auth]
+      required: [version, role, authMode, defaultNamespace, namespaces, multiNamespace, readOnly, storage, acquisitionDefault, terminal, principal, auth]
       properties:
         version:
           type: string
@@ -3656,6 +3740,12 @@ components:
           description: |
             Whether an account created without `acquisition` has its hosts
             acquired before they are `Available` (--acquisition-for-new-accounts).
+        terminal:
+          type: boolean
+          description: |
+            meshi gives terminals on hosts, and the caller is a signed-in person,
+            who alone may have one. Whether they may on a host is the permission
+            `hosts.shell` in its namespace.
         principal:
           $ref: "#/components/schemas/PrincipalInfo"
         auth:
@@ -4213,7 +4303,7 @@ components:
           $ref: "#/components/schemas/NullableTime"
     SignInSettings:
       type: object
-      required: [codeValidForMinutes, unaskedRefused, ways]
+      required: [codeValidForMinutes, unaskedRefused, ways, terminal]
       properties:
         codeValidForMinutes:
           type: integer
@@ -4225,8 +4315,8 @@ components:
           type: boolean
           description: |
             Whoever cannot prove their second factor again cannot make such a
-            change either. While it is false, an open session of theirs is
-            enough for it.
+            change either: so it is while meshi gives terminals. While it is
+            false, an open session of theirs is enough for it.
         ways:
           type: array
           description: |
@@ -4234,6 +4324,23 @@ components:
             in auth.yaml's order, and the shared tokens.
           items:
             $ref: "#/components/schemas/SignInWay"
+        terminal:
+          $ref: "#/components/schemas/TerminalSettings"
+    TerminalSettings:
+      type: object
+      description: The settings of the terminals on hosts (`terminal` of auth.yaml).
+      required: [enabled, maxDuration, idleTimeout]
+      properties:
+        enabled:
+          type: boolean
+        maxDuration:
+          type: string
+          description: How long a terminal is open before the person proves their second factor again.
+          example: 1h
+        idleTimeout:
+          type: string
+          description: After how long without a key a terminal ends.
+          example: 15m
     SignInWay:
       type: object
       required: [kind, secondFactor]
@@ -4269,7 +4376,9 @@ components:
           type: boolean
           description: |
             maxAuthAge is longer than sessions.codeValidFor: when meshi asks
-            again, the provider may answer from an earlier sign-in.
+            again, the provider may answer from an earlier sign-in. While meshi
+            gives terminals, that counts as nobody asked (`long_max_auth_age` in
+            `notAsked`).
         askedAgain:
           type: string
           enum: [code, sign_in]
@@ -4278,7 +4387,7 @@ components:
             or another sign-in at the provider. Left out when nobody here can.
         notAsked:
           type: string
-          enum: [no_app, provider, no_max_auth_age, not_shown, shared_token]
+          enum: [no_app, provider, no_max_auth_age, long_max_auth_age, not_shown, shared_token]
           description: |
             Why meshi does not ask: all of them without `askedAgain`, else those
             for whom it is so. The words are the reasons of 403
@@ -6233,7 +6342,8 @@ components:
             (the server waits in the rescue system, or whether it answers
             there changed), LeftRescue (it waits there no more) or NewServer
             (the server is a new one that meshi moves by itself, or why it was
-            left to a person). Later
+            left to a person) or Terminal (a person opened a terminal; the last
+            20 of them are kept, and the audit log has when they ended). Later
             releases add types (Claimed and Released with clusters).
           example: Archived
         phase:
@@ -6249,10 +6359,10 @@ components:
           type: string
         by:
           type: string
-          description: Who asked for the operation, who archived the host.
+          description: Who asked for the operation, who archived the host, who opened the terminal.
         message:
           type: string
-          description: The operation's outcome, the reason the host was archived.
+          description: The operation's outcome, the reason the host was archived, the user a terminal logged in as.
     DetailField:
       type: object
       required: [key, label, value]
@@ -6400,7 +6510,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/Host"
         - type: object
-          required: [details, reverseDNS, inspection, login, accountCapabilities, inspectionConfigured, acquisitionRecord, accountExists, history, installs]
+          required: [details, reverseDNS, inspection, login, ssh, accountCapabilities, inspectionConfigured, acquisitionRecord, accountExists, history, installs]
           properties:
             details:
               type: array
@@ -6425,6 +6535,13 @@ components:
               description: null when meshi logs in with the account's SSH settings.
               oneOf:
                 - $ref: "#/components/schemas/HostLogin"
+                - type: "null"
+            ssh:
+              description: |
+                Where a terminal on the host logs in, whether terminals are on or
+                not; null for an archived host.
+              oneOf:
+                - $ref: "#/components/schemas/HostSSH"
                 - type: "null"
             accountCapabilities:
               type: array
@@ -6460,6 +6577,135 @@ components:
                 ended before its installer ran has none.
               items:
                 $ref: "#/components/schemas/HostInstall"
+    HostSSH:
+      type: object
+      description: |
+        The login that a terminal on the host takes: where an inspection logs in
+        and as whom, or into the rescue system that the server waits in. It is
+        the same for everybody who reads the host.
+      required: [user, address, port, whose, hostKey, login, lookedAt, terminalProblem, terminalMessage]
+      properties:
+        user:
+          type: string
+          example: root
+        address:
+          type: string
+          description: The IPv4 address; "" when the host has none.
+        port:
+          type: integer
+        whose:
+          type: string
+          enum: [rescue, host, installed, account]
+          description: |
+            Whose login it is: the rescue system that the server waits in, the
+            host's own, the administrator of the system that meshi installed, or
+            the account's SSH settings.
+        hostKey:
+          type: string
+          description: The SHA256 fingerprint of the host key that has to answer; "" while meshi knows none.
+          example: SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU
+        login:
+          type: string
+          description: |
+            The login in one text, the user, the port and the host key; `open`
+            sends it back, so that nobody logs in where they did not look. "" without
+            a host key.
+          example: root 22 SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU
+        lookedAt:
+          type: boolean
+          description: |
+            An administrator confirmed this host key for a terminal that went
+            through, and the login is still that one. Else `open` needs `looked`.
+        terminalProblem:
+          type: string
+          enum: ["", operation, half-written, no-ipv4, no-ssh, no-login]
+          description: Why no terminal can open now, as far as meshi knows without asking the server; "" for nothing.
+        terminalMessage:
+          type: string
+          description: The problem in a sentence or two; "" without one.
+    TerminalOpen:
+      type: object
+      description: The first message of the page.
+      required: [type, ticket, login, cols, rows]
+      properties:
+        type:
+          type: string
+          const: open
+        page:
+          type: string
+          description: |
+            The value of `X-Meshi-Page`, where the session has one (an http
+            publicURL): a browser cannot send a header with the handshake.
+        ticket:
+          type: string
+          description: The proof of the second factor (`X-Meshi-Factor` elsewhere), at most `sessions.codeValidFor` old.
+        login:
+          type: string
+          description: The `login` of the host's `ssh` that the person saw.
+        looked:
+          type: boolean
+          description: The person compared the host key now and says that it is the server's.
+        confirm:
+          type: string
+          description: The host's name, typed by the person, for a host that is claimed.
+        cols:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        rows:
+          type: integer
+          minimum: 1
+          maximum: 1000
+    TerminalOpened:
+      type: object
+      description: The shell is there; and again, when `extend` moved its end.
+      required: [type, id, endsAt, idleSeconds]
+      properties:
+        type:
+          type: string
+          const: opened
+        id:
+          type: string
+          description: The terminal's id in the audit log.
+        endsAt:
+          description: When it ends at the latest, by `terminal.maxDuration` or with the session.
+          $ref: "#/components/schemas/Time"
+        idleSeconds:
+          type: integer
+          description: After how long without `active` it ends.
+    TerminalEnded:
+      type: object
+      description: Why the terminal ended, or did not open. meshi's last message.
+      required: [type, reason, message]
+      properties:
+        type:
+          type: string
+          const: ended
+        reason:
+          type: string
+          enum: [exited, closed, server-gone, idle, time-limit, session-ended, not-allowed, turned-off, host-changed,
+            not-checked, stopping, not-opened]
+        problem:
+          type: string
+          description: What stood in the way (`not-opened`, and `own-server` with `not-allowed`).
+          enum: [operation, half-written, no-ipv4, no-ssh, no-login, no-host, own-server, no-answer, no-host-key, factor,
+            login-changed, not-looked, confirm, credentials, host-key, refused, new-password, no-terminal, broken, too-many,
+            message]
+        message:
+          type: string
+          description: The reason in a sentence or two, in meshi's words; nothing the server said is in it.
+        factor:
+          type: string
+          description: |
+            Of the problem `factor`: how the person proves their second factor
+            (`code`, `sign_in`), or why they cannot, in the words of the 403
+            `second_factor_unavailable`.
+        hostKey:
+          type: string
+          description: Of the problem `host-key`, the fingerprint that the server showed.
+        knownHostKey:
+          type: string
+          description: Of the problem `host-key`, the one that meshi knows.
     HostInstall:
       type: object
       required: [operationID, profile, profileSource, hostname, system, admin, rescueVersion, imageVersion, way, decision, kept, keptRoot, by, startedAt, finishedAt, state, message]

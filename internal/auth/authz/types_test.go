@@ -19,7 +19,7 @@ func TestRoleTable(t *testing.T) {
 	want := map[Role][]Permission{
 		RoleViewer:    {InventoryRead},
 		RoleOperator:  {InventoryRead, HostsOperate, HostsUpdate, AccountsSync, HostsInstall},
-		RoleAdmin:     {InventoryRead, HostsOperate, HostsUpdate, AccountsSync, HostsInstall, HostsForce, HostsDelete, AccountsWrite},
+		RoleAdmin:     {InventoryRead, HostsOperate, HostsUpdate, AccountsSync, HostsInstall, HostsForce, HostsShell, HostsDelete, AccountsWrite},
 		RoleUserAdmin: {AccessRead, AccessManage},
 	}
 	roles := Roles()
@@ -83,6 +83,7 @@ func TestGrantsCan(t *testing.T) {
 		{HostsOperate, "team-a", true},
 		{HostsOperate, "team-b", false},
 		{HostsForce, "team-a", false},
+		{HostsShell, "team-a", false},
 		{AccessRead, "", false},
 		{Authenticated, "", true},
 		{Public, "team-c", true},

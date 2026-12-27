@@ -97,6 +97,12 @@ const (
 	HostsInstall Permission = "hosts.install"
 	// HostsForce runs host actions with force.
 	HostsForce Permission = "hosts.force"
+	// HostsShell opens a terminal on a host: a shell on its server, in the
+	// browser. In a namespace it is for the hosts there; the host that is
+	// meshi's own machine needs it in all namespaces. Only a signed-in person
+	// uses it, with a second factor, and only while auth.yaml turns terminals
+	// on: a shared token, which may hold it with the role admin, opens none.
+	HostsShell Permission = "hosts.shell"
 	// HostsDelete deletes hosts, archived ones included.
 	HostsDelete Permission = "hosts.delete"
 	// AccountsWrite creates, changes and deletes accounts and OS
@@ -124,7 +130,7 @@ const (
 // Permissions are every permission, in the order of the role table.
 var Permissions = []Permission{
 	InventoryRead, HostsOperate, HostsUpdate, AccountsSync, HostsInstall,
-	HostsForce, HostsDelete, AccountsWrite,
+	HostsForce, HostsShell, HostsDelete, AccountsWrite,
 	AccessRead, AccessManage,
 }
 
@@ -156,7 +162,7 @@ type RoleDefinition struct {
 var (
 	viewerPermissions   = []Permission{InventoryRead}
 	operatorPermissions = append(slices.Clone(viewerPermissions), HostsOperate, HostsUpdate, AccountsSync, HostsInstall)
-	adminPermissions    = append(slices.Clone(operatorPermissions), HostsForce, HostsDelete, AccountsWrite)
+	adminPermissions    = append(slices.Clone(operatorPermissions), HostsForce, HostsShell, HostsDelete, AccountsWrite)
 	roleTable           = []RoleDefinition{
 		{Name: RoleViewer, Permissions: viewerPermissions},
 		{Name: RoleOperator, Permissions: operatorPermissions},

@@ -4,7 +4,7 @@
 
 import { ShieldOff } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { useSignInSettings, type SignInSettings, type SignInWay, type User } from '../../api/admin';
+import { useSignInSettings, type SignInSettings, type SignInWay, type TerminalSettings, type User } from '../../api/admin';
 import { useAuth } from '../../auth/auth-context';
 import { DefinitionList, Skeleton } from '../../components/ui/misc';
 import { plural } from '../../lib/format';
@@ -47,6 +47,22 @@ function OffWhere({ where }: { where: NonNullable<SignInWay['turnedOff']> }) {
     <>
       in auth.yaml (<Code>local.mfa.required: false</Code>)
     </>
+  );
+}
+
+/** Whether meshi gives terminals, for how long, and what that changes for the rest of this section. */
+function Terminals({ terminal: t }: { terminal: TerminalSettings }) {
+  return (
+    <span data-testid="terminal-settings">
+      {t.enabled ? 'on' : 'off'} <Code whole>(terminal.enabled)</Code>
+      {t.enabled && (
+        <>
+          : the role admin opens a shell on a server, with a second factor. One ends after {t.maxDuration}{' '}
+          <Code whole>(terminal.maxDuration)</Code>, unless the second factor is given again, and after {t.idleTimeout} without a key{' '}
+          <Code whole>(terminal.idleTimeout)</Code>. This UI has no page for them yet.
+        </>
+      )}
+    </span>
   );
 }
 
@@ -112,6 +128,7 @@ export function SecondFactorSection() {
                   </span>
                 ),
               },
+              ...(s.terminal ? [{ key: 'terminal', label: 'Terminals on hosts', value: <Terminals terminal={s.terminal} /> }] : []),
             ]}
           />
           <AdminTable label="Ways to sign in">

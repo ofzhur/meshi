@@ -83,10 +83,11 @@ type Providers interface {
 var _ Providers = (*idp.Registry)(nil)
 
 // Bindings are the role bindings, as *authz.BindingAuthorizer keeps
-// them: the grants of a principal, and the snapshot that says whom they
-// name.
+// them: the grants of a principal, by the bindings that it has or by those that
+// a reader lists now, and the snapshot that says whom they name.
 type Bindings interface {
 	authz.Authorizer
+	GrantsFrom(ctx context.Context, r client.Reader, p *authz.Principal) (authz.Grants, error)
 	Snapshot() *authz.Snapshot
 }
 

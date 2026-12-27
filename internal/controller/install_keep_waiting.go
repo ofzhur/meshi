@@ -241,7 +241,7 @@ func (run *installRun) diskUse(ctx context.Context, there *waitingLook, note fun
 	if !there.letIn() {
 		return nil, fmt.Errorf("%w: the rescue system that the server waits in did not let meshi in", install.ErrConnectionLost)
 	}
-	passwords, err := s.r.passwords(ctx, s.host, s.account)
+	passwords, err := s.r.logins().Passwords(ctx, s.host, s.account)
 	if err != nil {
 		return nil, err
 	}

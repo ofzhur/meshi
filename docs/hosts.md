@@ -3974,8 +3974,11 @@ profile and the new host key. `InRescue` and `LeftRescue` say when the
 server came to [wait in the rescue
 system](#a-server-that-waits-in-the-rescue-system), when it stopped
 answering there, and when it left. `NewServer` says that the server came as a [new
-one](#a-new-server-that-meshi-moves-there-by-itself), and why meshi left it to a person. It keeps the last
-100 entries, and only meshi's controllers write it. The host's page
+one](#a-new-server-that-meshi-moves-there-by-itself), and why meshi left it to a person. `Terminal` says who opened
+[a terminal](security.md#the-terminal) on the server and as which user, and of
+those it keeps the last 20: the audit log has them all, and when each ended. The
+history keeps the last
+100 entries, and only meshi writes it. The host's page
 shows it, newest first:
 
 ```sh

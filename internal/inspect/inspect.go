@@ -330,6 +330,38 @@ var ErrLoginRefused = errors.New("the server refused the login")
 // one that took the key and asks for more.
 var ErrKeyRefused = fmt.Errorf("%w: it does not take the key", ErrLoginRefused)
 
+// HostKeyError is an ErrHostKeyMismatch with both keys, for whoever says it in
+// words of their own.
+type HostKeyError struct {
+	// Shown is the SHA256 fingerprint of the key that the server showed, and
+	// Known the one it had to be.
+	Shown, Known string
+
+	err error
+}
+
+func (e *HostKeyError) Error() string { return e.err.Error() }
+func (e *HostKeyError) Unwrap() error { return e.err }
+
+// Tried is what a login that the server refused brought (TriedOf).
+type Tried struct {
+	// Key says that the target's key was offered, Password that its password
+	// was sent.
+	Key, Password bool
+	// MoreAsked says that the server asked for something else after the
+	// password: a second factor, or a new password.
+	MoreAsked bool
+}
+
+// TriedOf is what the login of an ErrLoginRefused of LogIn brought.
+func TriedOf(err error) Tried {
+	var refused *refusedError
+	if !errors.As(err, &refused) {
+		return Tried{}
+	}
+	return refused.tried
+}
+
 // The SSH authentication methods (RFC 4252, RFC 4256).
 const (
 	methodPublicKey           = "publickey"
@@ -568,15 +600,49 @@ func holdsText(v any, text string) bool {
 	return walk(doc)
 }
 
-// run is Run before it checks the facts for the passwords (run checks
-// the answer they come from).
-func run(whole context.Context, t Target) (*Result, error) {
+// Login is a login that went through (LogIn).
+type Login struct {
+	// Client runs what comes next on the server.
+	Client *ssh.Client
+	// HostKey is the SHA256 fingerprint of the host key that the server
+	// showed.
+	HostKey string
+	// ByKey says that the target's key let meshi in: it was offered, and no
+	// password went to the server.
+	ByKey bool
+	// ByPassword says that the password went to the server.
+	ByPassword bool
+
+	conn       net.Conn
+	addr, user string
+	logins     *logins
+	// stop ends the hold that the context of the login has on the connection.
+	stop func() bool
+}
+
+// Release has the connection outlive the context of the login and its
+// deadline.
+func (in *Login) Release() {
+	if in.stop() {
+		_ = in.conn.SetDeadline(time.Time{})
+	}
+}
+
+// Close ends the connection.
+func (in *Login) Close() {
+	in.stop()
+	in.Client.Close()
+}
+
+// LogIn logs in to a server: it dials the target, checks its host key before
+// anything is sent, and offers the target's key and then its password, as far
+// as that may go there. limit is what its context allows it, for its error.
+// The connection ends with ctx, unless it is released (Release). What Run says
+// of its errors holds of these.
+func LogIn(ctx context.Context, t Target, limit time.Duration) (*Login, error) {
 	if t.Signer == nil && t.Password == "" {
 		return nil, errors.New("inspect: no private key and no password to log in with")
 	}
-	limit := t.Mode.timeout()
-	ctx, cancel := context.WithTimeout(whole, limit)
-	defer cancel()
 	port, user := portOf(t), t.User
 	if user == "" {
 		user = "root"
@@ -611,6 +677,7 @@ func run(whole context.Context, t Target) (*Result, error) {
 				mismatch = fmt.Errorf("inspecting %s: %w: the server answers with %s, the first inspection recorded %s; refusing to log in (if the server was reinstalled, make meshi forget the recorded key: with meshi host forget-key, or on Kubernetes by clearing hostKey and loginHostKey in status.inspection of its MeshiHost)",
 					addr, ErrHostKeyMismatch, seen, t.KnownHostKey)
 			}
+			mismatch = &HostKeyError{Shown: seen, Known: t.KnownHostKey, err: mismatch}
 			return mismatch
 		},
 	}
@@ -624,12 +691,12 @@ func run(whole context.Context, t Target) (*Result, error) {
 		return nil, fmt.Errorf("inspecting %s: connecting: %w", addr, err)
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
 	if err != nil {
+		stop()
 		conn.Close()
 		if mismatch != nil {
 			return nil, mismatch
@@ -638,12 +705,31 @@ func run(whole context.Context, t Target) (*Result, error) {
 			return nil, fmt.Errorf("inspecting %s: no SSH handshake in time (an %s may take %s)", addr, t.Mode.name(), limit)
 		}
 		if logins.started {
-			return nil, &refusedError{msg: fmt.Sprintf("inspecting %s: logging in as %s: %s", addr, user, logins.refusal(err)), key: logins.keyRefused}
+			return nil, &refusedError{
+				msg: fmt.Sprintf("inspecting %s: logging in as %s: %s", addr, user, logins.refusal(err)), key: logins.keyRefused,
+				tried: Tried{Key: logins.keyTried, Password: logins.passwordSent, MoreAsked: logins.moreAsked},
+			}
 		}
 		return nil, logins.fail(addr, "logging in as "+user, err)
 	}
-	client := ssh.NewClient(c, chans, reqs)
-	defer client.Close()
+	return &Login{
+		Client: ssh.NewClient(c, chans, reqs), HostKey: seen, ByKey: logins.keyTried && !logins.passwordSent, ByPassword: logins.passwordSent,
+		conn: conn, addr: addr, user: user, logins: logins, stop: stop,
+	}, nil
+}
+
+// run is Run before it checks the facts for the passwords (run checks
+// the answer they come from).
+func run(whole context.Context, t Target) (*Result, error) {
+	limit := t.Mode.timeout()
+	ctx, cancel := context.WithTimeout(whole, limit)
+	defer cancel()
+	in, err := LogIn(ctx, t, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer in.Close()
+	client, addr, user, logins := in.Client, in.addr, in.user, in.logins
 
 	session, err := client.NewSession()
 	if err != nil {
@@ -688,10 +774,8 @@ func run(whole context.Context, t Target) (*Result, error) {
 		return nil, fmt.Errorf("inspecting %s: %w", addr, ErrPasswordInAnswer)
 	}
 	// The look has its own time, whatever the hardware took of its own.
-	if stop() {
-		_ = conn.SetDeadline(time.Time{})
-	}
-	res := &Result{Hardware: *hw, HostKey: seen, Readings: readings, ByKey: logins.keyTried && !logins.passwordSent}
+	in.Release()
+	res := &Result{Hardware: *hw, HostKey: in.HostKey, Readings: readings, ByKey: in.ByKey}
 	res.Disks = LookAtDisks(whole, connection{client: client}, disks.Options{Folders: t.Folders}, t.passwords()...)
 	if t.Age {
 		now := t.Now
@@ -699,7 +783,7 @@ func run(whole context.Context, t Target) (*Result, error) {
 			now = time.Now
 		}
 		asked := now()
-		res.Age = askAge(whole, connection{client: client}, port, readings.InMemory)
+		res.Age = askAge(whole, connection{client: client}, portOf(t), readings.InMemory)
 		res.Age.Asked = asked
 	}
 	return res, nil
@@ -1050,10 +1134,11 @@ func (l *logins) refusal(err error) string {
 }
 
 // refusedError is ErrLoginRefused with its message; key says that the
-// server refused the key (ErrKeyRefused).
+// server refused the key (ErrKeyRefused), tried what the login brought.
 type refusedError struct {
-	msg string
-	key bool
+	msg   string
+	key   bool
+	tried Tried
 }
 
 func (e *refusedError) Error() string { return e.msg }

@@ -97,6 +97,12 @@ people, or `api.auth.signIn: token` for the shared tokens alone.
   the redirect URIs to register and the bootstrap password's command.
   `api.auth.existingConfigMap` names a ConfigMap of your own instead.
   [Authentication](../../docs/authentication.md) covers each provider.
+- **Terminals.** `api.auth.terminal.enabled: true` lets people whose role is
+  `admin` open a shell on a server in meshi, with a second factor that they
+  proved in the last 15 minutes (`api.auth.sessions.codeValidFor`). Off by
+  default; the UI has no page for it yet. While it is on, whoever meshi
+  cannot ask for a second factor cannot change who may sign in either: read
+  [Terminals on hosts](../../docs/install.md#terminals-on-hosts) first.
 - **Hosts.** meshi answers only requests whose `Host` is its Service's
   names, `localhost`, the Ingress hosts, the host of `api.auth.publicURL`
   and `api.allowedHosts`; others get `421`. Behind a proxy or Ingress,

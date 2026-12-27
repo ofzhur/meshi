@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -34,7 +33,6 @@ import (
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/inspect"
 	"github.com/ofzhur/meshi/internal/ispclient"
-	"github.com/ofzhur/meshi/internal/sshkey"
 )
 
 // Event reasons of the host controller.
@@ -950,59 +948,6 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 	return in, nil
 }
 
-// loginTarget is the login to the system a server runs: the host's own login
-// where it has one (hostTarget), else the account's key, password or both, to
-// the host key inspections recorded. A system meshi installed
-// (v1alpha1.RunsInstalledSystem) lets in the install's administrator, on port
-// 22, with the account's key only: what only root reads stays empty there.
-// While the server may run a rescue system that it was left in, the account's
-// password goes to no new host key, whatever the account allows: it is meant
-// for the server's own system.
-func (r *HostReconciler) loginTarget(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode) (inspect.Target, error) {
-	spec := acct.Spec.Inspection
-	if spec == nil && h.Spec.Login == nil {
-		return inspect.Target{}, fmt.Errorf("account %s has no inspection settings (spec.inspection)", acct.Name)
-	}
-	target, err := r.ownSystem(h, acct, mode)
-	if err != nil {
-		return inspect.Target{}, err
-	}
-	if h.Spec.Login != nil {
-		return r.hostTarget(ctx, h, acct, target)
-	}
-	if v1alpha1.RunsInstalledSystem(h) {
-		if spec.SSHKeyRef == nil {
-			return inspect.Target{}, fmt.Errorf("%s runs a system meshi installed, which lets in %s with the account's key only", v1alpha1.Title(h), target.User)
-		}
-		signer, _, err := sshkey.Load(ctx, r.APIReader, acct)
-		if err != nil {
-			return inspect.Target{}, err
-		}
-		target.Signer = signer
-		return target, nil
-	}
-	target.PasswordToNewHostKey = spec.PasswordToNewHostKey
-	if mayRunThere(h.Status.Waiting) {
-		target.PasswordHeld = "the server may still run the rescue system that it was left in; check again once its own system runs"
-	}
-	if spec.SSHKeyRef == nil && spec.PasswordRef == nil {
-		return inspect.Target{}, fmt.Errorf("account %s has neither a key nor a password for inspections (spec.inspection.sshKeyRef, spec.inspection.passwordRef)", acct.Name)
-	}
-	if spec.SSHKeyRef != nil {
-		signer, _, err := sshkey.Load(ctx, r.APIReader, acct)
-		if err != nil {
-			return inspect.Target{}, err
-		}
-		target.Signer = signer
-	}
-	password, err := r.sshPassword(ctx, acct)
-	if err != nil {
-		return inspect.Target{}, err
-	}
-	target.Password = password
-	return target, nil
-}
-
 // machineUUID is the machine's UUID as its firmware says it; "" when it is
 // not known.
 func machineUUID(hw *v1alpha1.HostHardware) string {
@@ -1010,28 +955,6 @@ func machineUUID(hw *v1alpha1.HostHardware) string {
 		return ""
 	}
 	return hw.DMI.SystemUUID
-}
-
-// sshPassword is the password the account logs in with; "" when it names
-// none (spec.inspection.passwordRef).
-func (r *HostReconciler) sshPassword(ctx context.Context, acct *v1alpha1.MeshiAccount) (string, error) {
-	if acct.Spec.Inspection == nil || acct.Spec.Inspection.PasswordRef == nil {
-		return "", nil
-	}
-	ref := acct.Spec.Inspection.PasswordRef
-	if err := r.notCredentials(ctx, acct.Namespace, ref.Name); err != nil {
-		return "", err
-	}
-	value, key, err := r.inspectionSecret(ctx, acct.Namespace, ref.Name, v1alpha1.SSHPassword)
-	if err != nil {
-		return "", err
-	}
-	// a file written by echo ends in a line break; the password does not
-	password := strings.TrimSuffix(strings.TrimSuffix(string(value), "\n"), "\r")
-	if password == "" {
-		return "", fmt.Errorf("the %s of secret %s is empty", v1alpha1.SSHPassword, key)
-	}
-	return password, nil
 }
 
 // checkHardwareSize refuses hardware that is larger than a host keeps
@@ -1045,47 +968,6 @@ func checkHardwareSize(hw *v1alpha1.HostHardware) error {
 		return fmt.Errorf("the server's answer describes more hardware than meshi keeps of a host (%d bytes, at most %d)", len(raw), MaxHardware)
 	}
 	return nil
-}
-
-// notCredentials refuses an inspection password Secret that an account
-// of the namespace names as its ISP credentials: a Robot web service
-// user's Secret holds a password too, and meshi would send it in clear
-// to every server it inspects. Its error names the Secret and the
-// account, never a value.
-func (r *HostReconciler) notCredentials(ctx context.Context, namespace, name string) error {
-	var list v1alpha1.MeshiAccountList
-	if err := r.List(ctx, &list, client.InNamespace(namespace)); err != nil {
-		return fmt.Errorf("listing the accounts of namespace %s: %w", namespace, err)
-	}
-	for i := range list.Items {
-		if a := &list.Items[i]; a.Spec.CredentialsRef.Name == name {
-			return &ispclient.Error{Reason: ispclient.ReasonSecretNotAllowed, Err: fmt.Errorf(
-				"the inspection password secret %s/%s holds the ISP credentials of account %s; meshi does not send ISP credentials over SSH",
-				namespace, name, a.Name)}
-		}
-	}
-	return nil
-}
-
-// inspectionSecret reads the value under dataKey of a Secret an account
-// names for its inspection (the password; the key goes through
-// sshkey.Load), through the API server (Secrets are not cached), and
-// refuses a Secret an account may not read (ispclient.CheckAccountSecret).
-// Its errors name the Secret and the key, never a value.
-func (r *HostReconciler) inspectionSecret(ctx context.Context, namespace, name, dataKey string) ([]byte, types.NamespacedName, error) {
-	var secret corev1.Secret
-	key := types.NamespacedName{Namespace: namespace, Name: name}
-	if err := r.APIReader.Get(ctx, key, &secret); err != nil {
-		return nil, key, fmt.Errorf("reading the inspection secret %s: %w", key, err)
-	}
-	if err := ispclient.CheckAccountSecret(&secret); err != nil {
-		return nil, key, &ispclient.Error{Reason: ispclient.ReasonSecretNotAllowed, Err: fmt.Errorf("the inspection secret %s: %w", key, err)}
-	}
-	value := secret.Data[dataKey]
-	if len(value) == 0 {
-		return nil, key, fmt.Errorf("the inspection secret %s has no %s", key, dataKey)
-	}
-	return value, key, nil
 }
 
 // power runs a power action and reads the power again.

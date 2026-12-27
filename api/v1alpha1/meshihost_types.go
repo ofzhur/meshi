@@ -705,8 +705,8 @@ type HistoryEntry struct {
 	Time metav1.Time `json:"time"`
 	// Type is what happened: Discovered, Phase, Missing, Listed,
 	// Operation, Archived, Restored, DisksDecided, DisksChanged,
-	// DisksRunOut, DisksDecisionRemoved, Installed, InRescue or LeftRescue;
-	// later releases add types.
+	// DisksRunOut, DisksDecisionRemoved, Installed, InRescue, LeftRescue,
+	// NewServer or Terminal; later releases add types.
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z]*$`
 	Type string `json:"type"`
@@ -727,12 +727,13 @@ type HistoryEntry struct {
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	OperationID string `json:"operationID,omitempty"`
-	// By is who: who asked for the operation, who archived the host.
+	// By is who: who asked for the operation, who archived the host, who
+	// opened the terminal.
 	// +kubebuilder:validation:MaxLength=256
 	// +optional
 	By string `json:"by,omitempty"`
 	// Message is the operation's outcome (its first 512 bytes), the
-	// reason the host was archived.
+	// reason the host was archived, the user a terminal logged in as.
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
 	Message string `json:"message,omitempty"`
@@ -859,7 +860,7 @@ type MeshiHostStatus struct {
 	// History is the host's life, oldest first, at most 100 entries (the
 	// oldest go; MaxHistory): when it was discovered, its phases, the
 	// operations, when its server went missing and came back, when it
-	// was archived and restored. Only meshi's controllers write it.
+	// was archived and restored, the terminals. Only meshi writes it.
 	// +kubebuilder:validation:MaxItems=100
 	// +listType=atomic
 	// +optional

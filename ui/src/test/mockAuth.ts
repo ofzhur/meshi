@@ -211,7 +211,7 @@ export function createMockAuth(): MockAuth {
 const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   viewer: ['inventory.read'],
   operator: ['inventory.read', 'hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.install'],
-  admin: ['inventory.read', 'hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.install', 'hosts.force', 'hosts.delete', 'accounts.write'],
+  admin: ['inventory.read', 'hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.install', 'hosts.force', 'hosts.shell', 'hosts.delete', 'accounts.write'],
   'user-admin': ['access.read', 'access.manage'],
 };
 

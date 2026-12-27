@@ -193,6 +193,21 @@ api:
       # typed (15m-1h). For what lets somebody in or gives a right meshi asks
       # for a new one after that.
       codeValidFor: 15m
+    terminal:
+      # -- Terminals on hosts: whoever signed in and has the role `admin`
+      # opens a shell on a server in meshi, with a second factor that they
+      # proved in the last 15 minutes (`sessions.codeValidFor`). Needs
+      # people who sign in (`signIn`, `publicURL`). While it is on,
+      # whoever cannot prove their second factor again cannot change who may
+      # sign in either. The UI has no page for terminals yet
+      # (docs/security.md#the-terminal).
+      enabled: false
+      # -- A terminal ends after this long, unless its person proves their
+      # second factor again (5m-24h). It never outlives their session.
+      maxDuration: 1h
+      # -- A terminal ends after this long without a key (1m-8h; PCI DSS 8.2.8
+      # asks for 15m at most). Empty: as `sessions.idleTimeout`.
+      idleTimeout: ""
     users:
       # -- Deactivate users without a sign-in for this long (7 to 365 days,
       # or 0s for never; PCI DSS 8.2.6 asks for 90 days at most).

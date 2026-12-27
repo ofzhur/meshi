@@ -22,6 +22,7 @@ sign-in; this page has what protects it. To report a vulnerability, see
 | Power operations on every server of every account | whoever holds `hosts.operate` in the host's namespace (`hosts.force` for claimed hosts); the shared `admin` token; anyone who may patch `MeshiHost` objects |
 | A server's boot into the ISP's rescue system and back (`acquire-rescue`), which stops what runs on it | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects; meshi itself, for a server that waited there and restarted, where [the account wants its servers there](#a-server-that-meshi-moves-back), and for a [new server](#new-servers-that-meshi-restarts), where the account says so |
 | Installing an operating system on a server (`install`): it restarts the server twice, or once where it waits in the rescue system, and writes over what the decision about its disks lets go | whoever holds `hosts.operate` and `hosts.install` in the host's namespace; the shared `admin` token; every request in auth mode `none`; anyone who may patch `MeshiHost` objects, without the typed name. What may be lost is what a decision allows: whoever holds `hosts.install`, or may write `MeshiHostDisks` objects, decides that |
+| A shell on a server, as the user that meshi logs in as, root by default. Only while `terminal.enabled` is on, which it is not unless somebody turns it on | a signed-in person who holds `hosts.shell` in the host's namespace and proves a second factor ([the terminal](#the-terminal)); no shared token, and nobody in auth mode `none` |
 | The reverse DNS entries of every server's addresses at the ISP | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects |
 | SSH keys and passwords for inspection, which log in to the servers | meshi's ServiceAccount; anyone who can read Secrets in the account's namespace; for a password, also whoever runs the server an inspection reaches: anyone who may patch `meshihosts/status` and request an inspection can set a host's IPv4 address and recorded host key to a server of their own and receive the password ([SSH inspection](#ssh-inspection)) |
 | A password or key that somebody gave meshi for one server | meshi's ServiceAccount; anyone who can read Secrets in the host's namespace; for a password, the server whose host key somebody confirmed for it ([a login of the server's own](#a-login-of-the-servers-own)) |
@@ -69,8 +70,8 @@ ones these defences are for. People with Kubernetes rights in
 | Learning which user names exist, or which factor was right | One answer for unknown names, wrong passwords, provider users and locked users; a dummy hash for those without a password; the password step answers no sooner than 300 ms; with TOTP required, a wrong password still leads to the code step, which then fails | Timing under heavy load |
 | A lost or stolen phone, a stolen password | A new app needs the password and a code of the app or a recovery code; a reset by somebody else gives a new password with it, so that the old one alone sets up no app | Whoever has the password **and one** recovery code can sign in and set up an app of their own: keep the codes apart from the password. A reset of the user ends it |
 | Guessing shared tokens | At least 32 characters; failures counted per client address, throttled and recorded | None in practice: the length makes guessing impractical |
-| A stolen session (cross-site scripting, a copied cookie, a shared machine) | An `HttpOnly`, `SameSite=Strict` cookie, `Secure` with the `__Host-` prefix on https; a strict CSP without inline scripts; 15 minutes idle, 8 hours absolute; sessions listed with address and times; revocation at once; [a second factor again](#a-second-factor-again) before anything that lets somebody in or gives a right | A copied cookie works from anywhere until one of these ends it, for everything else the person may do. A user-admin whom meshi cannot ask (without an app, from GitHub or Google) is not asked. meshi does not bind sessions to addresses, which change on mobile networks and behind proxies |
-| Cross-site request forgery | `http.CrossOriginProtection`; `X-Meshi-CSRF: 1` on every change without a bearer token, sign-in and sign-out included; JSON bodies only; no CORS | None known |
+| A stolen session (cross-site scripting, a copied cookie, a shared machine) | An `HttpOnly`, `SameSite=Strict` cookie, `Secure` with the `__Host-` prefix on https; a strict CSP without inline scripts; 15 minutes idle, 8 hours absolute; sessions listed with address and times; revocation at once; [a second factor again](#a-second-factor-again) before anything that lets somebody in or gives a right, and before [a terminal](#the-terminal) | A copied cookie works from anywhere until one of these ends it, for everything else the person may do. A user-admin whom meshi cannot ask (without an app, from GitHub or Google) is not asked, unless terminals are on: then they are refused. meshi does not bind sessions to addresses, which change on mobile networks and behind proxies |
+| Cross-site request forgery | `http.CrossOriginProtection`; `X-Meshi-CSRF: 1` on every change without a bearer token, sign-in and sign-out included; JSON bodies only; no CORS; a [terminal's](#the-terminal) WebSocket only from meshi's own origin, to the letter, and with a ticket that no other site has | None known |
 | Forced sign-in, login CSRF, session fixation | The sign-in routes need the CSRF header; a provider sign-in started from another site is sent to the sign-in page instead; a new session name and secret at every sign-in; the session the browser had is ended; the login state is sealed and bound to `state` | On an `http` loopback `publicURL` (no `__Host-` prefix) any web server on the same machine can read and set meshi's cookies: browsers do not keep cookies apart by port. The cookie of a local user then opens nothing [without its page's value](#over-http-the-value-of-the-page) |
 | A `Host` header for another name (DNS rebinding, cache poisoning) | `421 misdirected_host` for names not allowed; redirect URIs come from `publicURL`, never from `Host` | |
 | Open redirects after sign-in or sign-out | The return path must be a path on meshi; the logout target is the provider's `end_session_endpoint` with a fixed `post_logout_redirect_uri`; the sign-in page shows a fixed sentence per error code, never text from the query | |
@@ -242,6 +243,7 @@ namespace ([Role bindings](authentication.md#role-bindings)).
 | `accounts.sync` | start an account's sync |
 | `hosts.install` | save a decision about a server's disks (`PUT .../disks/decision`), one that lets others erase them too; with `hosts.operate`, install an operating system on a server (`install`), release a held host (`release`), and with `disks=free` free its disks for others, and ask for an `inspect` with `folders`, which measures the largest folders on its systems' roots. It is the permission for whoever installs systems and decides about disks |
 | `hosts.force` | operations on hosts a cluster machine has claimed (with `hosts.operate`) |
+| `hosts.shell` | open [a terminal](#the-terminal) on a server, while `terminal.enabled` is on; for signed-in people alone, though the shared `admin` token has the role too |
 | `hosts.delete` | delete hosts, archived ones too |
 | `accounts.write` | create, change and delete accounts, set and rotate their credentials, choose their SSH key and have it registered at the ISP; create, change and delete OS profiles |
 | `access.read` | read users, bindings, sessions, identity providers and the settings |
@@ -251,7 +253,7 @@ namespace ([Role bindings](authentication.md#role-bindings)).
 |---|---|
 | `viewer` | `inventory.read` |
 | `operator` | `viewer`'s, `hosts.operate`, `hosts.update`, `accounts.sync`, `hosts.install` |
-| `admin` | `operator`'s, `hosts.force`, `hosts.delete`, `accounts.write` |
+| `admin` | `operator`'s, `hosts.force`, `hosts.shell`, `hosts.delete`, `accounts.write` |
 | `user-admin` | `access.read`, `access.manage`; in all namespaces only |
 
 - Lists show only the namespaces where the person holds
@@ -430,7 +432,7 @@ asked for what](authentication.md#asking-again-for-the-second-factor)).
   every replica can check it, and it ends with its session, with a change
   of the password or the app, with the user, and with the key. It says
   nothing about what it was fetched for, and is good for each of these
-  changes until it ends.
+  changes, and for [a terminal](#the-terminal), until it ends.
 - **What meshi checks.** That the ticket opens, that it is of this session,
   and that the user, read from the store and not from the cache, is still
   the same with the same credentials and not disabled. Lowering
@@ -468,7 +470,10 @@ asked for what](authentication.md#asking-again-for-the-second-factor)).
 - **What it does not cover.** A user-admin without an app, of GitHub or
   Google, of a provider without `maxAuthAge` or that showed no second factor
   goes on as before, as there is nothing to ask for: their session alone is
-  enough for these changes. **Administration → Settings** says for which of
+  enough for these changes. **While [terminals](#the-terminal) are on that ends**:
+  a change of access is then worth a shell on every server, and whoever meshi
+  cannot ask is refused these changes, people of a provider whose `maxAuthAge`
+  is longer than `codeValidFor` among them. **Administration → Settings** says for which of
   your ways to sign in that is so ([the list](ui.md#roles-and-settings)). Set
   up apps for local users, and `maxAuthAge` with `requireMFA` for a provider.
   A cookie of a provider's user that is copied and used in the first 60
@@ -814,6 +819,7 @@ administrators cannot change them.
 | `disks.decided`, `disks.decision-removed` | a decision about a server's disks saved or taken back through the API, with the person as the actor, or by a release (`disks=free`, `disks=ask`), recorded by the host controller with the actor `meshi:host-controller`, `operationID` and `requestedBy` ([deciding about the disks](#deciding-about-the-disks)); or by the account's rule for [new servers](#new-servers-that-meshi-restarts), with that actor, `source` `Policy`, `requestedBy` `meshi` and the `reason` `new server` |
 | `api.write` | every change to accounts, hosts and OS profiles, done or not (an allowed check of a profile, `?dryRun=true`, changes nothing and leaves none, and a profile's event does not hold its YAML); for a host action, its `action`, `force` and `params` in `details`; for a cancel, the operation's `id` and `action`; for a host's own login, what it does to it (`login`: `set`, `replaced`, `removed`) and the new one's kind, user, port and host key (`loginAuth`, `loginUser`, `loginPort`, `hostKey`; never the password or the key); for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value), whether it turned its acquisition `on` or `off` (`acquisition`) and the registration of its key at the ISP (`registerKey`), what [the three settings of the rescue system](#servers-that-wait-in-the-rescue-system) are and were (`rescueRequired` and `rescueRequiredBefore`: `on`, `off` or `not answered`; `trustFirstHostKey` and `trustFirstHostKeyBefore`, `newServers` and `newServersBefore`: `on` or `off`), `force` for another key while servers still let the old one in, and `account` when it is created with inspection settings |
 | `api.read` | every read, with `api.auth.audit.reads: true` only |
+| `shell.opened`, `shell.closed` | [a terminal](#the-terminal) on a server opened, or did not, and why; and one that was open ended, and why. With the person, their session, the user, address and host key, whether they had to confirm that key now, what meshi logged in with (a key's fingerprint, or `password`), its own address and port of the connection, how long it was open and how many bytes went each way. Never what was typed or shown |
 | `operation.succeeded`, `operation.failed`, `operation.cancelled` | an operation on a host ended (`cancelled`: it was cancelled, or a waiting request was withdrawn), recorded by the host controller with the actor `meshi:host-controller` (kind `System`), never the requester, as a kubectl request's `requestedBy` is not checked. `details` has `action`, `operationID`, `requestedBy`, `force`, `params` as JSON, the `reason` of a move that meshi asked for by itself (`restarted` or `new server`), the `message` cut to 256 characters and, for an operation of several steps, the `step` it ended at and the `cleanup`'s result, for an `acquire-rescue` where it was to leave the server (`then`: `back` or `wait`), whether it was allowed to reset a server that did not shut down (`hard`) and, once the server was started into the rescue system, how its own system ended (`clean`: `true` where it shut down and the ISP said that the server was off, `false` where meshi cut it off while it ran; absent where nobody knows, as of a server that was off before), and `login` (`removed`) where the host's own login was removed as it ended. Recorded exactly when the host's history gets the entry: not for meshi's own `refresh` and `inspect` that went through, nor for its own `acquire` that was no longer due, and once for automatic failures that repeat. |
 
 [meshi's commands](reference.md#commands) record what they change with
@@ -844,6 +850,9 @@ error of the command.
   the header in which browsers name themselves, neither in the audit
   log nor in the session's record.
 - Request logs carry the path, never the query.
+- Nothing that was typed into [a terminal](#the-terminal) or shown there is in an
+  event, a log or an object, only the number of bytes. What somebody did on a
+  server is in that server's own logs, if anywhere.
 
 When meshi cannot write an event, it counts it in
 `meshi_audit_write_errors_total` and goes on serving: alert on that
@@ -854,7 +863,7 @@ metric.
 | Requirement | What meshi records |
 |---|---|
 | 10.2.1.1 individual user access to cardholder data | meshi holds no cardholder data. With `audit.reads`, every read is recorded |
-| 10.2.1.2 actions by anyone with administrative access | every write (`api.write`), every change of users and bindings, with the person. Reads only with `audit.reads: true`; set it where an assessor asks for reads too |
+| 10.2.1.2 actions by anyone with administrative access | every write (`api.write`), every change of users and bindings, every terminal (`shell.opened`, `shell.closed`), with the person; not what they did in the terminal. Reads only with `audit.reads: true`; set it where an assessor asks for reads too |
 | 10.2.1.3 access to audit logs | outside meshi: your log system |
 | 10.2.1.4 invalid logical access attempts | `auth.login.failure`, `auth.mfa.failure`, `auth.token.failure`, `auth.session.failure`, `access.denied`, `session.mac_invalid`. Past the first 10 a minute per address, failures are recorded as a count with address and minute, which may not be detail enough for every assessor |
 | 10.2.1.5 changes to identification and authentication credentials | `user.*`, `binding.*`, `auth.password.*`, `auth.mfa.*`, `keyring.*`, `auth.tokens.changed`, `auth.config.loaded` |
@@ -1040,7 +1049,7 @@ such:
 | `create`, `patch`, `update` `meshihostdisks` | write or remove the decision about a server's disks (`spec.decision`), and with `create` write one for a host that has no `MeshiHostDisks` yet: allow the loss of anything on it, for others too (`free`), without the typed name the API asks for and without a trace in meshi's audit log. The next install on that server writes by it |
 | `get`, `list` `meshiosprofiles` | read the OS profiles of your own whole, their scripts included |
 | `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`), `set-rdns`, `acquire-rescue` and `install` (not on a claimed host, nor on a server left alone while its hold is there), past meshi's own permissions and without the host's name to confirm, an install too within what the decision about the disks allows; hold and release a host, whoever held it, by annotation or, without a trace in meshi's audit log, in its `spec.hold`; archive a host, which takes it out of the counts and out of its account's ownership; remove a [host's own login](#a-login-of-the-servers-own), or break it by changing it, but not redirect its password or key: the login's Secret names the user, the port and the host key it is for; have meshi log in to a host with the account's key as another user and on another port |
-| `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key: the next inspection or acquisition goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey` (a password of the [host's own login](#a-login-of-the-servers-own) still goes only to the host key that somebody confirmed in its `spec`); set the condition `Acquired`, and so make a host `Available` that meshi ruled out, or `InRescue`, until meshi writes the host again; set `status.disks`: clear its `gate`, or set its `word` to `Blank` until the next look, and so make a host that waits for a decision about its disks `Available`, its disks counted as free to be erased (`DisksFree` `True`); write or change `status.waiting`, and so have meshi log in as `root`, with the account's key, to the address and the host key they choose, there and in every `inspect`, `acquire` and look before an install, and have the host say that a server waits in the rescue system that does not; and so send an [install that erases](hosts.md#an-install-on-a-server-that-waits), which somebody asks for, to that address: meshi loads ump's rescue system on the machine there, gives it the installer's specification (the OS profile resolved, with the hostname and the public key of the account), and has it write that machine's disks where they pass the comparison with the decision; the host then says that the system is installed, and its own server was not touched; write an operation under way (`status.lastOperation`), whose cleanup meshi then runs: so they can have meshi reset a server or switch it off, a claimed one too, without a request and past meshi's own permissions |
+| `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key, which [a terminal](#the-terminal) goes to as well (who may also patch `meshihosts` can write the annotation `meshi.zhurko.de/terminal-login`, and then nobody is asked to compare that key): the next inspection or acquisition goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey` (a password of the [host's own login](#a-login-of-the-servers-own) still goes only to the host key that somebody confirmed in its `spec`); set the condition `Acquired`, and so make a host `Available` that meshi ruled out, or `InRescue`, until meshi writes the host again; set `status.disks`: clear its `gate`, or set its `word` to `Blank` until the next look, and so make a host that waits for a decision about its disks `Available`, its disks counted as free to be erased (`DisksFree` `True`); write or change `status.waiting`, and so have meshi log in as `root`, with the account's key, to the address and the host key they choose, there and in every `inspect`, `acquire` and look before an install, and have the host say that a server waits in the rescue system that does not; and so send an [install that erases](hosts.md#an-install-on-a-server-that-waits), which somebody asks for, to that address: meshi loads ump's rescue system on the machine there, gives it the installer's specification (the OS profile resolved, with the hostname and the public key of the account), and has it write that machine's disks where they pass the comparison with the decision; the host then says that the system is installed, and its own server was not touched; write an operation under way (`status.lastOperation`), whose cleanup meshi then runs: so they can have meshi reset a server or switch it off, a claimed one too, without a request and past meshi's own permissions |
 | `patch` `meshiaccounts/status` | set an account's `status.ssh` to a public key of their own: the card and the API show it as the account's key until the account controller reads the key again (at the account's next reconcile; a paused account's only when it is changed or resumed). The API works the fingerprints out of that key itself, shows only a single key, and never marks one made by meshi that the account's annotation does not name, so the fingerprint shown is that of their key. Whoever puts that key into `authorized_keys` lets them in; [check a key against its Secret](accounts.md#2-authorize-it-on-the-servers) before you do. |
 | `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials, and one that it made for a [host's own login](#a-login-of-the-servers-own)); let the password go to servers whose host key meshi has not recorded, and trust the first host key of a Hetzner Cloud rescue system (`passwordToNewHostKey`), or only the latter (`acquisition.rescue.trustFirstHostKey`); turn acquisition on, which has meshi log in to every new host by itself, or off, which makes every host that waits or is ruled out `Available`; have the hosts be `Available` only while their servers wait in the rescue system (`acquisition.rescue.required`), or no longer, which makes hosts `Available` whose servers run something; have meshi restart [new servers](#new-servers-that-meshi-restarts) of the account into the rescue system, whose fresh systems may be erased then (`acquisition.rescue.newServers`), for which the API wants `hosts.install`; have the public half of the key registered at the ISP (`registerKey`). None of it is in meshi's audit log, which has the changes in the UI and with the API |
 | `create`, `update` `secrets` in an account's namespace | change where meshi sends that account's requests ([the `url` setting](#the-url-setting-and-outbound-requests)), and what meshi logs in to a host with that has a login of its own |
@@ -1298,9 +1307,11 @@ who run the server, and whoever has the password of meshi's role.
   read. Until the balancer sends nobody there any more, some seconds later, who
   was signed in there still sees it, also with a token or a session that was
   ended elsewhere meanwhile. Whoever can reach that machine past the balancer can
-  do so for longer. Nothing can be changed there.
+  do so for longer. Nothing can be changed there. No [terminal](#the-terminal) opens,
+  and one that is open ends within about two minutes.
 - **After a failover that lost changes, or a restore**, a right that was taken
-  away can be there again. The audit log is not in the database: it has the line
+  away can be there again, also that to a terminal, and so can a server's old login
+  with its host key. The audit log is not in the database: it has the line
   `database.changes-lost`, and before that what was changed ([what to look
   at](install.md#what-is-there-again-after-a-loss)).
 
@@ -1672,8 +1683,9 @@ nothing the server said, and refuses an answer that holds one of them, as
 above. Where it cannot read one of them, it does not log in: it could not
 tell whether the answer holds it.
 
-**What a server can do to meshi.** Little: meshi asks for no
-forwarding, no agent and no terminal, keeps at most 4 MiB of output
+**What a server can do to meshi.** Little: an inspection asks for no
+forwarding, no agent and no terminal ([a terminal](#the-terminal) is
+another thing, and off by default), keeps at most 4 MiB of output
 (and 4096 bytes of error output, reading and dropping the rest), only
 parses it, and records at most 256 KiB of it. A hostile server can feed
 meshi wrong hardware facts, nothing more. Where its words go into a
@@ -1708,6 +1720,9 @@ as the inspection user on all of them. Hence:
   `authorized_keys` apply, and a leaked key is root on every server of
   the account. Use root where you cannot add a user, and for an
   account whose acquisition is on.
+- A key with `restrict` gives nobody [a terminal](#the-terminal) either. Where
+  you want one, write `restrict,pty`, and know that whoever has the key then has
+  a shell with it.
 - Use a key for meshi alone, not one of your people's, so that revoking
   it touches nothing else. A key meshi generates is one: one Ed25519
   key per account, made only when you turn SSH on for an account
@@ -1783,7 +1798,8 @@ account's key, a password or a private key for this server.
   stranger's before the next sync, and meshi would show the stranger's
   host key. That is another reason to compare it.
 - **It is not used where the server is changed.** With it, meshi only
-  reads. The rescue system lets in the account's key, and an install that
+  reads, and opens [a terminal](#the-terminal) for a person who asks for one.
+  The rescue system lets in the account's key, and an install that
   keeps the data shuts the server down with that key, never with the
   host's own password or key.
 - **It goes when it is of no use any more**: once an install has taken the
@@ -1938,6 +1954,129 @@ used, and how many things it lost and how much they held. The host's
 history has `DisksDecided`, `DisksChanged`, `DisksRunOut`,
 `DisksDecisionRemoved` and `Installed`. The note is in the decision, which whoever may
 read the inventory reads: write no secret there.
+
+## The terminal
+
+meshi can open a shell on a server for a person. Whoever has it has what the
+user on the server has, and that is root by default. So **it is off until you
+turn it on** ([how](install.md#terminals-on-hosts)), and it takes much to get
+one. While `terminal.enabled` is false the path answers `404`, as one that does
+not exist, nothing logs in anywhere for it, and nothing else on this page is
+different.
+
+**meshi's UI has no page for terminals yet.** What there is by now is the side of
+the server: [the path in the API](api.md#a-terminal-on-a-host), the settings, the
+checks and the records. Until the page comes, only a program that signs in as a
+person does can open one.
+
+### What it takes
+
+A terminal opens only when all of this is true. meshi looks at the session, the
+user, the role bindings and the host right before it logs in, and past its cache:
+
+- **The setting** is on, and `publicURL` is set.
+- **A signed-in person.** A shared token opens none, also not one that was typed
+  into the sign-in page, and in auth mode `none` nobody does.
+- **`hosts.shell` in the host's namespace**, which only the role `admin` has.
+  On [meshi's own server](#meshis-own-server), in all namespaces.
+- **A second factor** that was given to this very session at most
+  `sessions.codeValidFor` ago ([the ticket](#a-second-factor-again)). It goes with
+  the first message, never in an address or a cookie. Who has none that meshi can
+  check opens no terminal: a local user without an app, people of GitHub and
+  Google, of a provider without `maxAuthAge` or with one longer than
+  `codeValidFor`.
+- **meshi's own page.** The `Origin` of the request has to be that of `publicURL`
+  to the letter. Browsers ask nobody before they open a WebSocket to another
+  site, and send that site's cookies.
+- **A host key that meshi knows**, from an inspection, an install, the rescue
+  system that the server waits in, or a person. There is no trust on first use
+  here, and `passwordToNewHostKey` means nothing here.
+- **That somebody looked at it.** Before the first terminal the person confirms
+  that this host key is the server's. When the login went through, meshi notes on
+  the host the user, the port and the key that they saw (the annotation
+  [`meshi.zhurko.de/terminal-login`](reference.md#meshizhurkodeterminal-login)),
+  and asks nobody again until one of the three changes. So an operator who sets
+  another login for a server cannot send an administrator there unseen.
+- **The login that the person saw.** The request names it. If the host has
+  another one by then, nothing logs in.
+- **The host's name, typed**, where a cluster claimed the host.
+- **Nothing under way there**: no operation of several steps, and no install that
+  did not finish. An operation that begins later never waits for a terminal: the
+  terminal ends.
+
+### Where it logs in
+
+Where an inspection does, and with the same: the host's own login, the
+administrator of the system that meshi installed, or the account's SSH settings.
+A server that waits in the ISP's rescue system is entered there, as root with the
+account's key. The key never leaves meshi, which signs the login with it, and a
+password goes to the known host key only. meshi asks the server for a terminal
+and a shell and for nothing else: no agent, no forwarding, no environment, no
+files. A server can open nothing back.
+
+A server that takes no SSH has no terminal, and the message says so. For Talos
+`talosctl` is the way.
+
+### When it ends
+
+| What | How soon |
+|---|---|
+| The shell ends, or the page closes | at once |
+| No key for `terminal.idleTimeout`, by default as long as a session may be idle | at that time. What the server shows does not count: a server cannot keep a session open |
+| `terminal.maxDuration` (an hour) is over, and the person proved no second factor again | at that time |
+| The session ends, or the user is disabled or deleted | about 5 seconds |
+| `hosts.shell` is gone: a binding was removed, or changed | about 5 seconds, also when that was done through another replica |
+| meshi cannot look whether all this still holds: its database is away, or the Kubernetes API | 1 to 2 minutes. A balancer that asks `/readyz` cuts it [within seconds](install.md#terminals-on-hosts), unless it was opened before the balancer's last reload |
+| `terminal.enabled` was set to false in `auth.yaml` | about 15 seconds. In a ConfigMap of your own, that long after the kubelet has brought the file, a minute or two |
+| `api.auth.terminal.enabled` was set to false in the chart's values | when the upgrade replaces the pod that it is on, a minute or so. The message is that of a meshi that stops, and the next terminal does not open |
+| An operation of several steps begins on the server; the host is archived or deleted, or gets another address or login; meshi was told to forget its host key | about 5 seconds |
+| The server or the page gives no sign of life | 75 to 100 seconds |
+| meshi stops, or [has lost the lead](install.md#when-another-server-takes-over) of several on PostgreSQL | at once, also when it is updated |
+
+**In an incident, end the person's sessions** (**Administration → Users**, **Sign
+out everywhere**, or disable the user): that is the fastest way, for the terminals
+too. What runs in the shell gets the hang-up of a lost SSH connection. For long
+work, use `tmux` on the server.
+
+A person may have 10 terminals open per session and replica.
+
+### meshi's own server
+
+Whoever is root on the machine that meshi runs on can read its keys, its database
+and its tokens, and so take any role. So a terminal there takes `hosts.shell` in
+**all** namespaces. meshi knows that machine by its network interfaces, and by
+`--node-addresses`, which the chart gives the node of the pod. **It cannot always
+tell**: behind NAT (a public address that no interface has), in a container
+without that flag (Docker), on a node that has another address there than at the
+ISP, and for other machines whose root can take any role as well. Those are the other
+nodes of the cluster, which can reach meshi's Secrets. With a [PostgreSQL
+server](#on-a-postgresql-server) they are the machines of the other meshis, which have
+the key and the password, and the server itself. And they are the proxy or balancer in
+front of meshi, which sees every password. Name them in `--node-addresses`, for each
+meshi, or put those hosts into a namespace of their own, where only people who are
+`admin` everywhere have a role. Where it cannot read its interfaces, meshi takes
+every server for its own.
+
+### What stands against whom
+
+| Threat | What stands against it | What remains |
+|---|---|---|
+| A stolen session, such as a copied cookie | No terminal without the ticket, which the page has and the cookie has not; and no second administrator either ([a second factor again](#a-second-factor-again)) | A cookie that is copied **and used** in the first 60 seconds after a sign-in at a provider. Code that runs in meshi's own page |
+| A stolen password | The app | Where `local.mfa.required` is off, a password is enough to set up an app for whoever has none, and so for a shell. Leave it on, or terminals off |
+| The stolen session of an administrator, in another way | A shell would be the quiet way, and it is closed without the ticket | As before, such a session can install a server with a profile of its own. That restarts the server, and it is in the host's history |
+| A computer that somebody left open | 15 minutes: the code, the session and the terminal | These 15 minutes, or what you set instead |
+| Another site opens the WebSocket | The exact `Origin`, the `SameSite=Strict` cookie, the ticket | |
+| Somebody between meshi and the server, or somebody who changed the host's login | The key must be known, and an administrator looked at this very login | Whoever confirms without comparing; whoever may write the [host's status and annotations with kubectl](#what-rights-on-meshis-objects-mean) |
+| A server that floods, hangs or never stops | meshi reads no more than 512 KiB ahead of the page, and takes no more than 3 MiB from the server ahead of that, in whatever pieces it comes: about 5 MiB of memory. A login gets 1 MiB and 20 seconds; signs of life go every 25 seconds. A terminal ends in time whatever the server does | A server that was changed to cost memory takes up to 40 MiB per terminal while it is open. After 1 GiB of output (64 GiB with AES) it can keep what it holds then, and the TCP connection, until meshi restarts; the log names it. A login that it refuses can leave up to 1 MiB |
+| A server that wants into meshi's log or messages | No message about a terminal holds a word of the server's | What the server shows goes to the person's terminal as it is: the program that draws it has to be one that holds it |
+| A right that is taken away | The terminal ends within seconds | What the person left on the server: a key, a user, a program. A shell is also a way to learn a password that meshi sends to that server. After a database on a PostgreSQL server has lost changes, or a backup was put back, [the right can be there again](install.md#what-is-there-again-after-a-loss) |
+
+**With several replicas**, on Kubernetes or with a PostgreSQL server, a terminal
+belongs to the one that answered; any of them opens one, whichever leads. The limit
+of 10 counts for each. On PostgreSQL each has its own `auth.yaml`, and terminals have
+to be [on in all of them, or in none](install.md#terminals-on-hosts): where they are
+off, a change of who may sign in goes through without a second factor from whoever
+cannot be asked for one.
 
 ## Operations: blast radius and safety rails
 
@@ -2434,11 +2573,17 @@ each account's ISP API (HTTPS), to ump's storage (HTTPS) for OS
 profiles, to hosts on the inspection port (SSH) when inspection is
 configured, to servers in the ISP's rescue system (SSH, port 22), every 10
 minutes to those that wait there, to a host on the port of its own login, and on the port whose
-host key somebody asks for, and to your identity providers (HTTPS) when sign-in is on.
+host key somebody asks for, to a host where somebody opens [a terminal](#the-terminal) (the replica
+that answers the person connects), and to your identity providers (HTTPS) when sign-in is on.
 
 ## Known limits
 
 These are known and documented, not bugs:
+
+- **[A terminal](#the-terminal) is a shell.** While terminals are on, meshi can
+  see who opened one and when it ended, not what they did, and what they left on
+  the server stays when their right is gone. meshi recognises its own server only
+  as far as [it can tell](#meshis-own-server).
 
 - **Deleting a binding is not checked for escalation**, as in
   Kubernetes. A user-admin may disable, delete or unbind users whose

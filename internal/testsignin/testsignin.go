@@ -19,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/ofzhur/meshi/internal/auth/httpauth"
 	"github.com/ofzhur/meshi/internal/auth/local"
 	"github.com/ofzhur/meshi/internal/auth/local/totp"
@@ -129,6 +131,20 @@ func (p *Person) withCode(ctx context.Context, s *Session, step string) (*httpau
 	}
 	p.Used = max(p.Used+1, totp.StepAt(time.Now()))
 	return s.step(ctx, step, map[string]string{"code": totp.CodeAt(seed, p.Used)})
+}
+
+// Terminal opens the WebSocket of a terminal, with its path in the API, as the page
+// does, and says nothing there. It returns what meshi says of that.
+func (s *Session) Terminal(ctx context.Context, path string) (string, error) {
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(s.URL, "http")+path, &websocket.DialOptions{
+		HTTPClient: s.client, HTTPHeader: http.Header{"Origin": {s.URL}},
+	})
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = ws.CloseNow() }()
+	_, message, err := ws.Read(ctx)
+	return string(message), err
 }
 
 func (s *Session) step(ctx context.Context, step string, body any) (*httpauth.SignInStep, error) {

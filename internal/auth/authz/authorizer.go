@@ -61,16 +61,46 @@ func (a *BindingAuthorizer) Grants(p *Principal) Grants {
 	return a.snap.Load().Grants(p, a.now())
 }
 
+// GrantsFrom is Grants with the MeshiRoleBindings that r lists now, in place of
+// those that the authorizer has been given: past the cache, for what must not
+// go on with a binding whose end this replica has not seen. It keeps nothing of
+// the list, and the authorizer stays as it is.
+func (a *BindingAuthorizer) GrantsFrom(ctx context.Context, r client.Reader, p *Principal) (Grants, error) {
+	var list authv1alpha1.MeshiRoleBindingList
+	if err := r.List(ctx, &list, client.InNamespace(a.namespace)); err != nil {
+		return Grants{}, fmt.Errorf("listing role bindings: %w", err)
+	}
+	a.mu.Lock()
+	snap := a.snapshotOf(objectBindings(list.Items, a.namespace))
+	a.mu.Unlock()
+	return snap.Grants(p, a.now()), nil
+}
+
 // rebuild swaps in a snapshot of the current bindings; the caller holds
 // mu.
-func (a *BindingAuthorizer) rebuild() {
-	all := make([]Binding, 0, len(a.config)+len(a.bootstrap)+len(a.objects))
+func (a *BindingAuthorizer) rebuild() { a.snap.Store(a.snapshotOf(a.objects)) }
+
+// snapshotOf is a snapshot of the bindings of auth.yaml, the implicit ones and
+// objects; the caller holds mu.
+func (a *BindingAuthorizer) snapshotOf(objects map[string]Binding) *Snapshot {
+	all := make([]Binding, 0, len(a.config)+len(a.bootstrap)+len(objects))
 	all = append(all, a.config...)
 	all = append(all, a.bootstrap...)
-	for _, b := range a.objects {
+	for _, b := range objects {
 		all = append(all, b)
 	}
-	a.snap.Store(NewSnapshot(all, a.providers))
+	return NewSnapshot(all, a.providers)
+}
+
+// objectBindings are the MeshiRoleBindings of items in namespace, by name.
+func objectBindings(items []authv1alpha1.MeshiRoleBinding, namespace string) map[string]Binding {
+	out := map[string]Binding{}
+	for i := range items {
+		if items[i].Namespace == namespace {
+			out[items[i].Name] = BindingFromObject(&items[i])
+		}
+	}
+	return out
 }
 
 // SetConfiguration replaces the bindings of auth.yaml and the rules of
@@ -111,12 +141,7 @@ func (a *BindingAuthorizer) SetBootstrap(username string, uid types.UID) {
 func (a *BindingAuthorizer) SetRoleBindings(items []authv1alpha1.MeshiRoleBinding) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.objects = map[string]Binding{}
-	for i := range items {
-		if items[i].Namespace == a.namespace {
-			a.objects[items[i].Name] = BindingFromObject(&items[i])
-		}
-	}
+	a.objects = objectBindings(items, a.namespace)
 	a.rebuild()
 }
 

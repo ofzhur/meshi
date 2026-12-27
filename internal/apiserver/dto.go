@@ -19,6 +19,7 @@ import (
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/sshkey"
+	"github.com/ofzhur/meshi/internal/sshlogin"
 )
 
 // The API's objects (docs/api.md). Unknown objects and times are null;
@@ -183,6 +184,9 @@ type HostDetail struct {
 	// InspectionConfigured says whether meshi has something to log in to
 	// the server with: a login of the host's own, or the account's.
 	InspectionConfigured bool `json:"inspectionConfigured"`
+	// SSH is where a terminal on the host logs in; null for an archived host.
+	// It is the same whether meshi gives terminals or not, and whoever asks.
+	SSH *HostSSH `json:"ssh"`
 	// AcquisitionRecord is the record of the host's acquisitions; null
 	// before there is one.
 	AcquisitionRecord *AcquisitionRecord `json:"acquisitionRecord"`
@@ -194,6 +198,46 @@ type HostDetail struct {
 	// Installs are the installs of an operating system on the host,
 	// oldest first (status.installs).
 	Installs []HostInstall `json:"installs"`
+}
+
+// HostSSH is where a terminal on a host logs in, and what stands in its way.
+type HostSSH struct {
+	User    string `json:"user"`
+	Address string `json:"address"`
+	Port    int    `json:"port"`
+	// Whose says whose login that is: host, account, installed or rescue.
+	Whose string `json:"whose"`
+	// HostKey is the SHA256 fingerprint that the server must show; "" where
+	// meshi knows none.
+	HostKey string `json:"hostKey"`
+	// Login is the text that a terminal's first message gives back, so that meshi
+	// logs in to nothing else than what the person saw: "root 22 SHA256:...";
+	// "" without a host key.
+	Login string `json:"login"`
+	// LookedAt says that an administrator confirmed this very login before, and
+	// that it went through.
+	LookedAt bool `json:"lookedAt"`
+	// TerminalProblem says why a terminal cannot work now: operation,
+	// half-written, no-ipv4, no-ssh or no-login; "" where nothing is known to
+	// stand in the way. TerminalMessage is its sentence for people.
+	TerminalProblem string `json:"terminalProblem"`
+	TerminalMessage string `json:"terminalMessage"`
+}
+
+// newHostSSH converts the login of a host's terminal; account is nil where it is
+// gone.
+func newHostSSH(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) *HostSSH {
+	if h.Spec.Archive != nil {
+		return nil
+	}
+	if account == nil {
+		account = &v1alpha1.MeshiAccount{}
+	}
+	login := sshlogin.ShellOf(h, account)
+	out := &HostSSH{User: login.User, Address: login.Address, Port: login.Port, Whose: login.Whose, HostKey: login.HostKey, Login: login.Text()}
+	out.LookedAt = out.Login != "" && h.Annotations[v1alpha1.AnnotationTerminalLogin] == out.Login
+	out.TerminalProblem, out.TerminalMessage = terminalProblem(h, account, login)
+	return out
 }
 
 // PTRRecord is the reverse DNS entry of one address; name "" when it
@@ -559,6 +603,7 @@ func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDe
 		Details:             []DetailSection{},
 		ReverseDNS:          []PTRRecord{},
 		Login:               newHostLogin(h),
+		SSH:                 newHostSSH(h, account),
 		AccountCapabilities: []string{},
 		AcquisitionRecord:   newAcquisitionRecord(h.Status.Acquisition),
 		AccountExists:       account != nil,

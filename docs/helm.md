@@ -78,6 +78,8 @@ flags of [the design](design.md#flags-meshi):
 --auth-config=/etc/meshi/auth/auth.yaml  when people sign in: a new release, api.auth.publicURL or
                                      api.auth.existingConfigMap
 --system-namespace=$(POD_NAMESPACE)  with --auth-config: where users, bindings, sessions and sign-in Secrets live
+--node-addresses=$(NODE_IP)          with api.auth.terminal.enabled or api.auth.existingConfigMap: the address of
+                                     the pod's node, where a terminal takes more
 ```
 
 and `extraArgs` after them. [Flags](reference.md#flags) explains
@@ -317,6 +319,9 @@ The chart refuses to render, with a message that says what to change:
   that namespace holds meshi's users, sessions and sign-in Secrets;
 - `api.auth.existingConfigMap` together with `publicURL`,
   `identityProviders`, `roleBindings` or `local.enabled`;
+- `api.auth.terminal.enabled` where nobody signs in as a person: without
+  `api.auth.publicURL`, or with `api.auth.existingConfigMap`, whose file
+  says it then;
 - `api.auth.proxyUserHeader` in auth mode `token`, with
   `api.auth.allowUnrestrictedNone`, or without `api.trustedProxies`;
 - two providers with the same `id`, a provider with no preset or more
@@ -341,6 +346,8 @@ port, and warn about:
   their own session when meshi's ends;
 - an Ingress without `api.trustedProxies`;
 - a wildcard Ingress host, which `--allowed-hosts` cannot hold;
+- terminals on hosts, and the providers whose people get none and can
+  change nobody's access while they are on;
 - `networkPolicy.egress` with identity providers, which meshi must
   reach on port 443.
 
@@ -702,6 +709,7 @@ with its type and default; `make chart-docs` writes it from
 | `api.allowedHosts`, `api.trustedProxies` | `--allowed-hosts` and `--trusted-proxies`: [The Host check](security.md#the-host-check), [Turning sign-in on](authentication.md#turning-sign-in-on) |
 | `api.auth.publicURL`, `api.auth.existingConfigMap` | [Sign-in](#sign-in) |
 | `api.auth.sessions.idleTimeout`, `api.auth.sessions.absoluteTimeout`, `api.auth.sessions.maxPerUser`, `api.auth.sessions.keyRotationInterval`, `api.auth.sessions.codeValidFor`, `api.auth.users.inactiveAfter`, `api.auth.throttle.failuresPerAddress`, `api.auth.audit.reads` | `auth.yaml`'s fields of the same names: [auth.yaml](reference.md#authyaml) |
+| `api.auth.terminal.enabled`, `api.auth.terminal.maxDuration`, `api.auth.terminal.idleTimeout` | [Terminals on hosts](install.md#terminals-on-hosts), off by default |
 | `api.auth.local.enabled`, `api.auth.local.bootstrap.username`, `api.auth.local.mfa.required`, `api.auth.local.password.minLength`, `api.auth.local.password.maxLength`, `api.auth.local.password.composition`, `api.auth.local.password.history`, `api.auth.local.password.maxAge`, `api.auth.local.password.temporaryLifetime`, `api.auth.local.lockout.attempts`, `api.auth.local.lockout.duration`, `api.auth.local.hash.algorithm` | [auth.yaml](reference.md#authyaml) and [Local users](authentication.md#local-users) |
 | `api.auth.identityProviders` | [Identity providers in auth.yaml](reference.md#identity-providers-in-authyaml) and [Identity providers](authentication.md#identity-providers); `caConfigMap` is the chart's: [Sign-in](#sign-in) |
 | `api.auth.roleBindings` | [Role bindings](authentication.md#role-bindings) |
