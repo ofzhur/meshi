@@ -919,6 +919,46 @@ recorded (`unsureNote`). Everything else is as in any system that runs:
 `via` is `running`, and the look at the disks starts nothing, as somebody
 may be at work there.
 
+**A server that breaks the protocol.** Every command of an inspection, the
+look at the disks and the question for the age of a new server among them, goes
+through `connection.run` (`internal/inspect/session.go`). It returns when its
+context ends, whatever the server does, and the worker of the host controller is
+free again. With `x/crypto/ssh` alone it would not:
+
+- **Requests.** The library's `Session` reads nothing more that the server asks
+  for after an exit status or an exit signal that it cannot read. 16 more requests,
+  and the library reads nothing of the connection any more, also not that it was
+  closed. So the session is opened through `listening`, which reads the requests as
+  long as the session is there, and drops those that `Session` would not read.
+  `Session` still says how a command ended.
+- **New keys.** After 1 GiB (64 GiB with AES) the library asks for new keys. Where the
+  server does not answer that, but has the library answer it 64 times more and then
+  goes on sending, closing the connection ends nothing. So `ends` waits one second
+  longer than the context, and then goes on without what waits there: that would stay
+  until meshi restarts, a dozen goroutines and about 1 MiB. An inspection does not take
+  so much, and the login of a terminal, which goes through `ends` too, neither.
+- **Bounds.** `intake` counts what comes on the connection, as `sshlogin.Line` does
+  for a [terminal](#terminals-on-hosts): 1 MiB until meshi is logged in, then 3 MiB
+  beside the output that was read, and 512 MiB in all. Beyond that meshi reads no
+  more, and the server waits until the time is over. 3 MiB from a server that sends
+  its output in packets of one byte cost about 4.5 MiB of memory; the 2 MiB of text
+  that SSH's window lets come would cost more than 90.
+- **What stays.** The library reads its queue of 16 packets no further after a packet
+  that breaks the protocol, or once it cannot send an answer. If the queue is full
+  then, the goroutine that fills it waits for good, and closing the connection does not
+  end it. So an inspection of such a server can leave four goroutines and up to 3 MiB
+  behind until meshi restarts, and a login that the server refuses two and up to 1 MiB.
+  meshi cannot end them from outside, so the bounds are what limits them. A terminal
+  can leave the same four and about 5 MiB, as `Line` holds nothing back while the page
+  reads.
+
+A connection of ump's library has none of this. `Client.Run` of `ump/pkg/install`
+closes the connection when its context ends, and then waits for `x/crypto/ssh`. A server
+that sends such an exit status and the requests before it starts the command keeps it
+there for good, and with it the worker. That concerns what meshi asks around a rescue
+system and during an install: `install.AskRoot`, `inspect.Collect` and the look at the
+disks on an `install.Client`, and what the library runs itself.
+
 ### What is on the disks
 
 After the hardware, `inspect.LookAtDisks` runs ump's script

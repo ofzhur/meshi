@@ -102,6 +102,36 @@ func TestTerminalNonsenseBefore(t *testing.T) {
 	st.nothingLeft()
 }
 
+// aheadOf is a context whose time is over and that does not say so yet: the clock of
+// the connection was a moment ahead.
+type aheadOf struct{ context.Context }
+
+func (aheadOf) Err() error { return nil }
+
+// TestTimeIsUp: a login that the connection's own limit ended has run out of time, too.
+func TestTimeIsUp(t *testing.T) {
+	past, cancel := context.WithDeadline(context.Background(), time.Now())
+	defer cancel()
+	ahead, cancel := context.WithTimeout(context.Background(), time.Hour)
+	for name, tt := range map[string]struct {
+		ctx  context.Context
+		want bool
+	}{
+		"over":               {past, true},
+		"over, not said yet": {aheadOf{past}, true},
+		"time is left":       {ahead, false},
+		"without a limit":    {context.Background(), false},
+	} {
+		if got := timeIsUp(tt.ctx); got != tt.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	cancel()
+	if !timeIsUp(ahead) {
+		t.Error("a login that somebody ended goes on")
+	}
+}
+
 // stuckConn is a connection from which nothing comes any more once it is stuck,
 // not even that it was closed. That is how x/crypto looks from outside when a
 // server brought it to a stop.

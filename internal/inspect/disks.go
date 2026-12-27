@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/ofzhur/ump/pkg/disks"
-	"golang.org/x/crypto/ssh"
 
 	"github.com/ofzhur/meshi/internal/hostdisks"
 )
@@ -184,31 +183,4 @@ func (o *lookOutput) bytes() []byte {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return bytes.Clone(o.buf.Bytes())
-}
-
-// connection is a Session on the SSH connection of an inspection.
-type connection struct {
-	client *ssh.Client
-}
-
-// Run runs a command in a session of its own. When ctx ends it closes the
-// connection, as nothing else ends a command that hangs.
-func (c connection) Run(ctx context.Context, command string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
-	stop := context.AfterFunc(ctx, func() { c.client.Close() })
-	defer stop()
-	session, err := c.client.NewSession()
-	if err != nil {
-		return 0, fmt.Errorf("opening a session: %w", err)
-	}
-	defer session.Close()
-	session.Stdin, session.Stdout, session.Stderr = stdin, stdout, stderr
-	err = session.Run(command)
-	var exit *ssh.ExitError
-	switch {
-	case ctx.Err() != nil:
-		return 0, ctx.Err()
-	case errors.As(err, &exit):
-		return exit.ExitStatus(), nil
-	}
-	return 0, err
 }

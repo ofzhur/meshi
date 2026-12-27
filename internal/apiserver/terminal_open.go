@@ -391,7 +391,7 @@ func (t *terminal) logIn(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, in 
 	case err != nil && line != nil && line.TooMuch():
 		return nil, notOpened(problemBroken, "What answers on port %d sent more than a login needs, and meshi hung up.", t.login.Port)
 	case err != nil:
-		return nil, t.loginRefused(h, err, dialed, ctx.Err() != nil)
+		return nil, t.loginRefused(h, err, dialed, timeIsUp(ctx))
 	}
 	with := "none"
 	switch {
@@ -418,10 +418,17 @@ func (t *terminal) logIn(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, in 
 		return nil, notOpened(problemNoTerminal, "The server lets this key open no terminal. Write restrict,pty in its authorized_keys.")
 	case errors.Is(err, sshlogin.ErrNoTerminal):
 		return nil, notOpened(problemNoTerminal, "The server gives %s no terminal.", t.login.User)
-	case ctx.Err() != nil:
+	case timeIsUp(ctx):
 		return nil, notOpened(problemNoAnswer, "The server let meshi in, and started no shell in %s.", inWords(limit))
 	}
 	return nil, notOpened(problemBroken, "The server let meshi in, and ended the connection before a shell started.")
+}
+
+// timeIsUp says whether ctx is over. The connection of a login has the same limit, and
+// its clock can end it a moment before ctx says so.
+func timeIsUp(ctx context.Context) bool {
+	limit, ok := ctx.Deadline()
+	return ctx.Err() != nil || ok && !time.Now().Before(limit)
 }
 
 // loginRefused is the end for a login that did not go through: dialed is what

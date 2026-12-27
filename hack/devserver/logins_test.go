@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/apiserver"
@@ -217,9 +216,13 @@ func TestServeLogins(t *testing.T) {
 			}
 			return asked.Operation.ID
 		}
+		// The API itself, as it reads from a cache: that may have the host a moment
+		// after the store does.
 		waitFor(t, "the first sync of "+existingAccount, time.Minute, func() error {
-			var h v1alpha1.MeshiHost
-			return d.client.Get(t.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &h)
+			if code, _, out := b.do(http.MethodGet, path, nil); code != http.StatusOK {
+				return fmt.Errorf("GET %s: %d %s", path, code, out)
+			}
+			return nil
 		})
 		if h := is("waiting", ""); h.Phase != v1alpha1.HostPending || h.Login != nil || h.Acquisition.Arrival != v1alpha1.ArrivalBefore ||
 			!strings.Contains(h.Acquisition.Message, "enter this server's own login") {
