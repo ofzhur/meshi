@@ -296,6 +296,13 @@ func (c *Config) UISignIn() bool {
 // publicURL.
 func (c *Config) SessionsEnabled() bool { return c.File.PublicURL != "" }
 
+// AnswersUnasked says whether rp may take people in without a question when
+// meshi sends them there for their second factor again: its maxAuthAge is
+// longer than sessions.codeValidFor. Google is never asked for one.
+func (c *Config) AnswersUnasked(rp *ResolvedProvider) bool {
+	return rp.Preset != PresetGoogle && rp.MaxAuthAge > c.File.Sessions.CodeValidFor.Duration
+}
+
 // Provider returns the resolved provider of that ID.
 func (c *Config) Provider(id string) (*ResolvedProvider, bool) {
 	for i := range c.Providers {

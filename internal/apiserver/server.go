@@ -166,6 +166,11 @@ type Options struct {
 	// Storage is where meshi keeps its objects, for GET /api/v1/info;
 	// empty: StorageKubernetes.
 	Storage string
+	// People says how people get accounts of their own while the shared tokens
+	// are the only way to sign in, for GET /api/v1/info. Its How is
+	// PeopleByFlag, PeopleOverHTTPS, PeopleInFile or PeopleByChart, or empty
+	// to say nothing. Where people have accounts the server sees it itself.
+	People PeopleSetup
 	// UI holds the web UI's build (index.html, assets/); nil serves a
 	// page saying the UI was not built.
 	UI fs.FS

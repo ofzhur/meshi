@@ -5,9 +5,9 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import type userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ADMIN_TOKEN, createMockState, mutations, type MockState } from '../test/mockApi';
-import { sessionMethods, TOTP_CODE, TOTP_SECRET } from '../test/mockAuth';
+import { CLOCK_MESSAGE, EARLIER_CODE, sessionMethods, TOTP_CODE, TOTP_SECRET } from '../test/mockAuth';
 import { renderApp } from '../test/render';
 import { TOKEN_KEY } from './auth-context';
 import { PROVIDER_KEY } from './signin';
@@ -38,6 +38,7 @@ async function typeCode(user: User, code: string, button = 'Verify') {
 
 afterEach(() => {
   window.history.replaceState(null, '', '/');
+  Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
 });
 
 describe('the sign-in page with sessions', () => {
@@ -149,6 +150,10 @@ describe('the sign-in page with sessions', () => {
   });
 
   it('sets up two-factor authentication and a new password on the first sign-in', async () => {
+    const scrolledTo = vi.fn();
+    Element.prototype.scrollIntoView = function (this: Element, how) {
+      scrolledTo(this.textContent, how);
+    };
     const { user, state } = sessionsPage();
     await typePassword(user, 'nina', 'temporary-1');
 
@@ -159,16 +164,32 @@ describe('the sign-in page with sessions', () => {
     expect(qr.querySelector('path')?.getAttribute('d')).toMatch(/^M\d/);
     expect(screen.getByTestId('totp-secret')).toHaveTextContent('JBSW Y3DP EHPK 3PXP');
     expect(screen.getAllByText(/JBSW/)).toHaveLength(1);
+    const setup = screen.getByRole('form', { name: 'Set up two-factor authentication' });
+    expect(setup).toHaveFocus();
+    expect(setup).toHaveTextContent('Google Authenticator or any other');
+    expect(setup).toHaveTextContent(
+      'Google Authenticator can keep its codes in your Google Account: handy when the phone is lost, but whoever has that account has the codes. Use Authenticator without an account keeps them on the phone.',
+    );
 
+    // A code of another time: how far the phone and meshi are apart.
+    await typeCode(user, EARLIER_CODE, 'Confirm');
+    expect(await screen.findByRole('alert')).toHaveTextContent(CLOCK_MESSAGE);
+    // What helps stands at its end, which a phone may not have in sight.
+    expect(scrolledTo.mock.calls).toEqual([[CLOCK_MESSAGE, { block: 'nearest' }]]);
     await typeCode(user, '654321', 'Confirm');
     expect(await screen.findByText(/The code is not right\. Check that the time on your phone is right/)).toBeInTheDocument();
     await typeCode(user, TOTP_CODE, 'Confirm');
 
     // The recovery codes, with a checkbox before Continue.
     expect(await screen.findByRole('heading', { name: 'Save your recovery codes' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Save your recovery codes' })).toHaveFocus();
     const codes = within(screen.getByRole('list', { name: 'Recovery codes' })).getAllByRole('listitem');
     expect(codes).toHaveLength(10);
     expect(codes[0]).toHaveTextContent('rc-nina-1');
+    expect(screen.getByTestId('sign-in-card')).toHaveTextContent('worth as much as the phone');
+    expect(screen.getByTestId('sign-in-card')).toHaveTextContent(
+      'Keep them apart from the password, on paper for example, where you find them without the phone and without this computer.',
+    );
     expect(screen.queryByTestId('totp-secret')).not.toBeInTheDocument();
     const go = screen.getByRole('button', { name: 'Continue' });
     expect(go).toBeDisabled();
@@ -204,6 +225,7 @@ describe('the sign-in page with sessions', () => {
     expect(mutations(state).map((r) => r.path)).toEqual([
       '/api/v1/auth/login/password',
       '/api/v1/auth/login/mfa-enrollment',
+      '/api/v1/auth/login/mfa-enrollment/confirm',
       '/api/v1/auth/login/mfa-enrollment/confirm',
       '/api/v1/auth/login/mfa-enrollment/confirm',
       '/api/v1/auth/login/password-change',
@@ -286,7 +308,10 @@ describe('the sign-in page without sessions', () => {
   it('is the token form of today', async () => {
     renderApp({ token: null });
     const form = await screen.findByRole('form', { name: 'Sign in' });
-    expect(within(form).getByLabelText('API token')).toHaveAccessibleDescription(/kept for this browser tab only/);
+    const help = within(form).getByLabelText('API token');
+    expect(help).toHaveAccessibleDescription(/kept for this browser tab only/);
+    // Also without Kubernetes, where there is no Secret.
+    expect(help).toHaveAccessibleDescription(/from its tokens Secret on Kubernetes, else as meshi token show admin prints it where meshi runs/);
     expect(screen.queryByRole('heading', { name: 'Sign in to meshi' })).not.toBeInTheDocument();
     expect(screen.queryByRole('list', { name: 'Identity providers' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('User name')).not.toBeInTheDocument();
@@ -298,8 +323,20 @@ describe('the sign-in page without sessions', () => {
     renderApp({ token: null, state });
     const link = await screen.findByRole('link', { name: 'https://meshi.example.com' });
     expect(link).toHaveAttribute('href', 'https://meshi.example.com/');
-    expect(link.parentElement).toHaveTextContent('Sign in with an account at https://meshi.example.com');
+    expect(link.parentElement).toHaveTextContent('If you have an account, sign in at https://meshi.example.com');
     expect(screen.getByLabelText('API token')).toBeInTheDocument();
+    // A line between the form and it.
+    expect(link.parentElement).toHaveClass('border-t');
+  });
+
+  it('has a heading, and no line above it, where the way to publicURL is all there is', async () => {
+    const state = createMockState();
+    state.auth.methods = { sessions: false, publicURL: 'https://meshi.example.com', tokens: false, identityProviders: [] };
+    renderApp({ token: null, state });
+    const link = await screen.findByRole('link', { name: 'https://meshi.example.com' });
+    expect(link.parentElement).not.toHaveClass('border-t');
+    expect(screen.getByRole('heading', { name: 'Sign in to meshi' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('API token')).not.toBeInTheDocument();
   });
 
   it('links to publicURL for the providers at another name of the same machine, and offers the rest here', async () => {

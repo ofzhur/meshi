@@ -46,6 +46,7 @@ import (
 //	GET    /api/v1/roles                           any principal
 //	GET    /api/v1/identity-providers              access.read
 //	GET    /api/v1/identity-providers/{id}/test    access.manage: the caller's last test sign-in
+//	GET    /api/v1/auth/settings                   access.read
 //	GET    /api/v1/sessions                        own sessions; all with access.read
 //	DELETE /api/v1/sessions/{name}                 own sessions; others' with access.manage
 //
@@ -76,6 +77,7 @@ func (s *Service) AdminRoutes() []Route {
 		{http.MethodGet, "/api/v1/roles", authz.Authenticated, s.admin(s.handleRoles)},
 		{http.MethodGet, "/api/v1/identity-providers", authz.AccessRead, s.admin(s.handleProviders)},
 		{http.MethodGet, "/api/v1/identity-providers/{id}/test", authz.AccessManage, s.admin(s.handleProviderTest)},
+		{http.MethodGet, "/api/v1/auth/settings", authz.AccessRead, s.admin(s.handleSettings)},
 		{http.MethodGet, "/api/v1/sessions", authz.Authenticated, s.admin(s.handleListSessions)},
 		{http.MethodDelete, "/api/v1/sessions/{name}", authz.Authenticated, s.admin(s.handleDeleteSession)},
 	}

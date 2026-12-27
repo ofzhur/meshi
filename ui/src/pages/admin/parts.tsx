@@ -6,6 +6,8 @@ import { CircleAlert, Lock } from 'lucide-react';
 import type { ReactNode, TdHTMLAttributes, ThHTMLAttributes } from 'react';
 import { errorMessage } from '../../api/client';
 import type { Role, RoleGrant } from '../../api/types';
+import { useAuth } from '../../auth/auth-context';
+import { HowPeopleSignIn } from '../../auth/SharedToken';
 import { Badge } from '../../components/ui/Badge';
 import { fieldAria } from '../../components/ui/field';
 import { Field, Textarea } from '../../components/ui/form';
@@ -168,6 +170,7 @@ export function GrantList({ roles, empty = 'No role' }: { roles: RoleGrant[]; em
 
 /** What a page shows to someone without access.read. */
 export function NoAccess({ token }: { token: boolean }) {
+  const people = useAuth().info.auth?.people;
   return (
     <Card>
       <EmptyState
@@ -175,7 +178,14 @@ export function NoAccess({ token }: { token: boolean }) {
         title="No access to administration"
         description={
           token
-            ? 'API tokens never manage access. Sign in as a person with the role user-admin.'
+            ? people
+              ? (
+                  <div className="space-y-2">
+                    <p>API tokens never manage access: that takes a person with the role user-admin.</p>
+                    <HowPeopleSignIn people={people} />
+                  </div>
+                )
+              : 'API tokens never manage access. Sign in as a person with the role user-admin.'
             : 'Users, role bindings and sessions are managed by people with the role user-admin. Ask one of them if you need it.'
         }
       />

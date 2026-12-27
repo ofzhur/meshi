@@ -242,6 +242,29 @@ func (o Options) decideSignIn(noted string) (signIn, error) {
 	return signIn{}, fmt.Errorf("the database notes that people sign in with %q, which this meshi does not know: a newer one has written that. Start that version, or say with --sign-in how people sign in: %s", noted, signInValues)
 }
 
+// peopleSetup says how people get accounts of their own on a meshi whose
+// shared tokens are the way to sign in.
+func (o Options) peopleSetup() apiserver.PeopleSetup {
+	switch {
+	case o.AuthMode != apiserver.AuthModeToken, o.builtIn != nil:
+		// Nobody signs in, or people do.
+		return apiserver.PeopleSetup{}
+	case o.AuthConfig != "":
+		return apiserver.PeopleSetup{How: apiserver.PeopleInFile}
+	case o.Database == "":
+		ns, err := podNamespace()
+		return apiserver.PeopleSetup{How: apiserver.PeopleByChart, OwnNamespace: err == nil && ns == o.DefaultNamespace}
+	}
+	if at := o.place(); at.url == "" || at.network {
+		return apiserver.PeopleSetup{How: apiserver.PeopleOverHTTPS}
+	}
+	out := apiserver.PeopleSetup{How: apiserver.PeopleByFlag, Container: o.container}
+	if o.SignIn != "" {
+		out.Replaces = "--sign-in=" + o.SignIn
+	}
+	return out
+}
+
 // newSignInNote is the note in the namespace ns.
 func newSignInNote(ns, word string) *coordinationv1.Lease {
 	return &coordinationv1.Lease{

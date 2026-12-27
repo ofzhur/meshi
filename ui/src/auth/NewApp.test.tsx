@@ -9,7 +9,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { createMockState, mutations, type MockState } from '../test/mockApi';
-import { sessionMethods, signInAs, TOTP_CODE } from '../test/mockAuth';
+import { CLOCK_MESSAGE, EARLIER_CODE, NEW_APP_CODES, sessionMethods, signInAs, TOTP_CODE } from '../test/mockAuth';
 import { renderApp } from '../test/render';
 import { clockTime, NEW_APP_KEY, NEW_APP_MS, storedNewApp, storeNewApp } from './newApp';
 
@@ -44,11 +44,13 @@ describe('a sign-in with a recovery code', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Set up a new app' }));
 
     const setup = await within(dialog).findByRole('form', { name: 'Set up the authenticator app' });
+    expect(setup).toHaveFocus();
     expect(setup).toHaveTextContent('Enter the 6-digit code the app shows, within 10 minutes.');
     await user.type(within(setup).getByLabelText('Code'), TOTP_CODE);
     await user.click(within(setup).getByRole('button', { name: 'Confirm' }));
     const codes = await screen.findByRole('dialog', { name: 'Save your recovery codes' });
     expect(within(codes).getAllByRole('listitem')).toHaveLength(10);
+    expect(within(codes).getByRole('group', { name: 'Save your recovery codes' })).toHaveFocus();
     // The offer is over, for a reload too.
     expect(window.sessionStorage.getItem(NEW_APP_KEY)).toBeNull();
     await user.click(within(codes).getByLabelText('I have saved these codes'));
@@ -103,6 +105,23 @@ describe('a sign-in with a recovery code', () => {
     // The ticket is not younger than the set-up: nothing offers it again.
     expect(within(dialog).queryByRole('button', { name: 'Set up a new app' })).not.toBeInTheDocument();
     expect(window.sessionStorage.getItem(NEW_APP_KEY)).toBeNull();
+  });
+
+  it('begins again after too many codes, also with the last recovery code used', async () => {
+    const { user, state } = await signInWithCode(['rc-last']);
+    const dialog = await screen.findByRole('dialog', { name: TITLE });
+    await user.click(within(dialog).getByRole('button', { name: 'Set up a new app' }));
+    let setup = await within(dialog).findByRole('form', { name: 'Set up the authenticator app' });
+    state.auth.step!.codes = NEW_APP_CODES;
+    await user.type(within(setup).getByLabelText('Code'), TOTP_CODE);
+    await user.click(within(setup).getByRole('button', { name: 'Confirm' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Too many codes were not right, and meshi takes no more for that QR code.');
+
+    await user.click(within(dialog).getByRole('button', { name: 'Set up a new app' }));
+    setup = await within(dialog).findByRole('form', { name: 'Set up the authenticator app' });
+    await user.type(within(setup).getByLabelText('Code'), TOTP_CODE);
+    await user.click(within(setup).getByRole('button', { name: 'Confirm' }));
+    expect(await screen.findByRole('dialog', { name: 'Save your recovery codes' })).toBeInTheDocument();
   });
 
   it('offers it again after a reload, until the time is over', async () => {
@@ -161,6 +180,10 @@ describe('the account menu', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
 
     const setup = await within(dialog).findByRole('form', { name: 'Set up the authenticator app' });
+    // A code of another time does not count: it says how far the clocks are apart.
+    await user.type(within(setup).getByLabelText('Code'), EARLIER_CODE);
+    await user.click(within(setup).getByRole('button', { name: 'Confirm' }));
+    expect(await within(setup).findByRole('alert')).toHaveTextContent(CLOCK_MESSAGE);
     await user.type(within(setup).getByLabelText('Code'), TOTP_CODE);
     await user.click(within(setup).getByRole('button', { name: 'Confirm' }));
     expect(await screen.findByRole('dialog', { name: 'Save your recovery codes' })).toBeInTheDocument();
@@ -171,7 +194,10 @@ describe('the account menu', () => {
     });
   });
 
-  it('says why it starts again when the first code comes too late', async () => {
+  it.each([
+    ['the first code comes too late', 'The time to set up the app is over', (s: MockState) => (s.auth.step = null)],
+    ['there were too many codes', 'Too many codes were not right', (s: MockState) => (s.auth.step!.codes = NEW_APP_CODES)],
+  ])('says why it starts again when %s', async (_, why, end) => {
     const state = createMockState();
     const { user } = renderApp({ signedInAs: 'alice', state });
     await hostsHeading();
@@ -183,12 +209,15 @@ describe('the account menu', () => {
     await user.type(within(dialog).getByLabelText('Code'), TOTP_CODE);
     await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
     const setup = await within(dialog).findByRole('form', { name: 'Set up the authenticator app' });
-    state.auth.step = null;
+    expect(setup).toHaveFocus();
+    end(state);
     await user.type(within(setup).getByLabelText('Code'), TOTP_CODE);
     await user.click(within(setup).getByRole('button', { name: 'Confirm' }));
 
     await within(dialog).findByRole('form', { name: 'Confirm it is you' });
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('The time to set up the app is over');
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('Start again.');
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(why);
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(
+      'No new app was set up here; a recovery code you gave for it is used up. Start again.',
+    );
   });
 });

@@ -143,7 +143,9 @@ Some carry more fields:
   `absolute`, `revoked`, ...),
 - `reason` on a `403 second_factor_required` and a `403
   second_factor_unavailable`
-  ([a second factor again](#a-second-factor-again)),
+  ([a second factor again](#a-second-factor-again)), and `clock` on a `401
+  invalid_credentials` and `too_many_codes` on a `409 conflict` while an app
+  is set up ([Sign-in](#sign-in)),
 - `rules` on a `422 password_policy`, each `{"rule", "message"}`.
 
 A `401` carries `WWW-Authenticate: Bearer realm="meshi"`; a `429` and a
@@ -779,6 +781,21 @@ Any principal.
   get `auth.belowFloor`, the settings of `auth.yaml` weaker than their
   floor (`setting`, `value`, `floor`, `source`; [Settings below their
   floor](authentication.md#settings-below-their-floor)).
+- `auth.people` is there for the shared admin token alone. It says how
+  people get accounts of their own on this meshi, so that the token can be
+  left to scripts, and says nothing of how the sign-in is set up. `how` is
+  one of:
+
+  | `how` | People |
+  |---|---|
+  | `accounts` | can sign in already, with accounts of their own |
+  | `flag` | come with `--sign-in=two-factor`. `container: true` says that meshi runs in a container of its image, and `replaces` names the flag in whose place it goes |
+  | `https` | need HTTPS in front of meshi and an `auth.yaml` first: over `http` they do not sign in where this meshi listens (another address than `127.0.0.1`, or a port that changes), or not at the name of the request |
+  | `file` | come with the `auth.yaml` that `--auth-config` names, which is missing, does not say it, or was refused |
+  | `chart` | come with the chart's `api.auth.signIn: two-factor`. `ownNamespace: true` says that new ISP accounts go to meshi's own namespace, where the chart refuses people: set `defaultNamespace` first |
+
+  meshi does not see at which address a browser has its page when a proxy
+  stands in front. The UI sees it, and says what else that address takes.
 
 The UI calls it to check a token.
 
@@ -2072,6 +2089,12 @@ after a set-up, it has `factor`, `{"ticket", "validUntil"}`: the proof that
   wrong. A disabled or inactive user gets `401 user_disabled` or `401
   user_inactive` only once every factor was right, and the same answers
   as a wrong password before.
+- `401 invalid_credentials` with the `reason` `clock` at
+  `mfa-enrollment/confirm`: the code of the new app is right for another time,
+  at most 10 minutes away. The message says how far, and what time meshi has.
+  The code is not taken. `POST /api/v1/session/mfa/totp/confirm` answers the
+  same; no other route does, so that a sign-in tells nobody that a code was
+  nearly right.
 - `401 invalid_session` when the step cookie is missing, forged or
   expired, or the user's credentials changed since the password step.
 - `422 password_policy` at `password-change`, with the
@@ -2131,7 +2154,8 @@ invalid_credentials` when either is wrong, `422 password_policy` for a new passw
 a rule. A changed password or a new TOTP ends every session of the
 user; the caller gets a new session in place of the request's. `409
 conflict` at `totp/confirm` when the set-up expired or was used
-already; start it again.
+already; start it again. One set-up takes 10 codes: the next is `409
+conflict` with the `reason` `too_many_codes`, whether it is right or not.
 
 `totp/recovered` takes the `newAppTicket` of the sign-in in place of the
 password and a code. The ticket works for ten minutes, in the session of
@@ -2238,7 +2262,7 @@ has none. Each item is as `session` in Session above.
 
 | Method and path | Permission | Body | Answer |
 |---|---|---|---|
-| `GET /api/v1/users` | `access.read` | | `{"items": [User]}` |
+| `GET /api/v1/users` | `access.read` | | `{"items": [User]}`, with `onlyManager` |
 | `POST /api/v1/users` | `access.manage` | `{"name", "displayName", "email"}` | `201` `{"user", "temporaryPassword", "expiresAt"}` |
 | `GET /api/v1/users/{name}` | `access.read` | | User |
 | `PATCH /api/v1/users/{name}` | `access.manage` | `{"displayName", "email", "disabled", "reason"}` | User |
@@ -2272,6 +2296,14 @@ User:
 - `createdBy` is the principal that made the user, `meshi` for the
   first administrator and for one made at sign-in, `""` for one made
   with kubectl.
+
+`"onlyManager": true` beside the items tells a person with `access.manage`
+that nobody else can manage access, as far as meshi can tell. It counts as for
+[the last person who can manage access](authentication.md#user-states), and
+leaves the field out where a binding gives `access.manage` to a group of a
+provider that is on, or to an email or a subject that nobody has signed in
+with yet: somebody whom meshi does not know may be behind it. Nobody else
+gets the field.
 
 The rules:
 
@@ -2334,6 +2366,44 @@ binding as a `MeshiRoleBinding` manifest. Subjects are as in
   user with `access.manage`.
 - `POST` and `PUT` need [a second factor](#a-second-factor-again) that is
   not old (`403 second_factor_required`); `DELETE` does not.
+
+### Ways to sign in
+
+`GET /api/v1/auth/settings` needs `access.read`. It says what stands
+against a stolen password or an open session, for each way to sign in
+that is on:
+
+```json
+{"codeValidForMinutes": 15, "unaskedRefused": false,
+ "ways": [
+   {"kind": "local", "secondFactor": "required", "askedAgain": "code"},
+   {"kind": "provider", "provider": "corp", "displayName": "Corp SSO",
+    "secondFactor": "optional", "maxAuthAge": "12h", "answersUnasked": true,
+    "askedAgain": "sign_in", "notAsked": "not_shown"},
+   {"kind": "provider", "provider": "github", "displayName": "GitHub",
+    "secondFactor": "unseen", "notAsked": "provider"},
+   {"kind": "token", "secondFactor": "none", "notAsked": "shared_token"}]}
+```
+
+- `codeValidForMinutes` is `sessions.codeValidFor`.
+- `secondFactor` is `required` (nobody signs in without one), `optional`
+  (who has one uses it, or the provider tells of it, and nobody has to),
+  `unseen` (the provider does not tell meshi) or `none`.
+- `turnedOff` says where the second factor of local users is off: `flag` for
+  `--sign-in=password`, `file` for `local.mfa.required: false` in
+  `auth.yaml`, which the chart writes for `api.auth.signIn: password` too.
+- `maxAuthAge` is the provider's, and `answersUnasked` says that it is longer
+  than `codeValidFor`.
+- `askedAgain` is how people prove [a second factor
+  again](#a-second-factor-again): `code` or `sign_in`. Without it nobody who
+  signs in this way can.
+- `notAsked` is the `reason` why people are not asked: all of them without
+  `askedAgain`, else those of whom it is true. `unaskedRefused` says whether
+  the changes that need the proof are refused to them; `false` says that
+  they go through, so that an open session of theirs is enough.
+
+Where sign-in sessions are off, as with shared tokens alone, it is `404`:
+nobody there could read it.
 
 ### Identity providers
 

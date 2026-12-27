@@ -155,7 +155,12 @@ func errForbidden(perm authz.Permission, format string, args ...any) error {
 // then names.
 func (s *Service) errSessionsOff() error {
 	if c := s.config(); c.SessionsEnabled() {
-		return errNotFound("sign-in sessions are not served on this host; open meshi at %s", publicURLOf(c))
+		where := ""
+		if !SecurePublicURL(c.File.PublicURL) {
+			// It names the machine of whoever opens it.
+			where = ", on a machine where that leads to meshi"
+		}
+		return errNotFound("sign-in sessions are not served on this host; open meshi at %s%s", publicURLOf(c), where)
 	}
 	return errNotFound("sign-in sessions are not served on this host; set publicURL in auth.yaml and open meshi at it")
 }

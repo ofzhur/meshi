@@ -90,6 +90,26 @@ export function tokenBecomesSession(methods: AuthMethods | null | undefined): bo
   return methods?.sessions === true && methods.tokenSessions !== false;
 }
 
+/**
+ * Whether a host name is of the computer it is opened on: localhost, 127.0.0.1
+ * or [::1]. An address with one leads whoever opens it to their own machine.
+ */
+export function ownMachine(hostname: string): boolean {
+  return ['localhost', '127.0.0.1', '[::1]'].includes(hostname.toLowerCase());
+}
+
+/** The address of a page, as window.location has it. */
+export type PageAddress = Pick<Location, 'protocol' | 'hostname' | 'origin'>;
+
+/**
+ * Whether what is typed into a page at that address goes through a network in
+ * the clear. Nobody signs in with an account there. The page knows it, and
+ * meshi does not: a proxy in front may tell it neither the name nor the scheme.
+ */
+export function inTheClear(at: PageAddress): boolean {
+  return at.protocol !== 'https:' && !ownMachine(at.hostname);
+}
+
 function httpURL(s: string | undefined): URL | null {
   if (!s) return null;
   try {

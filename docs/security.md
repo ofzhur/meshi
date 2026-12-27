@@ -211,7 +211,9 @@ says so in its log at startup.
 - A token is shared: everyone with the admin token is `admin`. What
   they do is recorded as `token:admin`, not with a person's name. For
   accountability per person, let people [sign in](authentication.md)
-  and keep the tokens for scripts and break-glass. Turn the viewer
+  and keep the tokens for scripts and break-glass. The UI says so to whoever
+  is there with the admin token, and names the one line that brings people
+  on this meshi ([in the UI](ui.md#with-an-api-token)). Turn the viewer
   token off when nobody needs it.
 - A token never manages access: users, role bindings and sessions need
   `access.read` or `access.manage`, which no shared token holds. A
@@ -466,17 +468,45 @@ asked for what](authentication.md#asking-again-for-the-second-factor)).
 - **What it does not cover.** A user-admin without an app, of GitHub or
   Google, of a provider without `maxAuthAge` or that showed no second factor
   goes on as before, as there is nothing to ask for: their session alone is
-  enough for these changes. Set up apps for local users, and `maxAuthAge` with
-  `requireMFA` for a provider. A cookie of a provider's user that is copied
-  and used in the first 60 seconds gets a ticket too. Whoever controls the
-  page itself, as by cross-site scripting, has what the page has. Unlocking
-  an account asks for nothing, so that nobody who is locked out has to
-  wait: whoever has the session of a user-admin and also knows the password
-  of an account can unlock it after every nine wrong codes at the sign-in,
-  and is slowed down only by the throttle of the address and by one attempt
-  a second. The audit log has each `auth.unlock`. And
-  kubectl, `auth.yaml` and meshi's commands ask for nothing: they have
-  rights of their own ([below](#rights-in-meshis-namespace)).
+  enough for these changes. **Administration → Settings** says for which of
+  your ways to sign in that is so ([the list](ui.md#roles-and-settings)). Set
+  up apps for local users, and `maxAuthAge` with `requireMFA` for a provider.
+  A cookie of a provider's user that is copied and used in the first 60
+  seconds gets a ticket too. Whoever controls the page itself, as by
+  cross-site scripting, has what the page has. Unlocking an account asks for
+  nothing, so that nobody who is locked out has to wait: whoever has the
+  session of a user-admin and also knows the password of an account can unlock
+  it after every nine wrong codes at the sign-in, and is slowed down only by
+  the throttle of the address and by one attempt a second. The audit log has
+  each `auth.unlock`. And kubectl, `auth.yaml` and meshi's commands ask for
+  nothing: they have rights of their own
+  ([below](#rights-in-meshis-namespace)).
+
+### What the pages say, and to whom
+
+What is missing in a sign-in helps whoever wants to break in. So meshi says
+it only to those who may change it, and says no more than it knows:
+
+- **Before the sign-in**: the ways to sign in, and `publicURL`. Nothing of how
+  meshi runs, or which accounts there are.
+- **Whether the second factor is off, and whom meshi cannot ask again**
+  (`GET /api/v1/auth/settings`): people with `access.read`, as the settings
+  below their floor.
+- **That somebody is the only one who can manage access**: that person.
+- **How people get accounts here** (`auth.people` of `GET /api/v1/info`): the
+  shared admin token. It names what to change, not how things are, and never a
+  flag that this meshi would refuse. The Helm chart has rules that meshi does
+  not know: the UI says so. The viewer token gets nothing.
+- **How far a phone's clock is off**: whoever confirms a new app at this
+  moment. That is the person with that app's secret on the page, and could be
+  somebody with a copy of their cookies, who could guess: more codes are nearly
+  right than right. So for somebody who is signed in one set-up takes 10 codes
+  and no more. Each replica of meshi counts for itself. At the first sign-in
+  such a copy gains nothing by it: it can ask for a secret of its own. At any
+  other sign-in the answer would tell whoever guesses that a code was nearly
+  right, so nothing says it there.
+
+No button and no route turns the second factor off or on.
 
 ### The session record
 

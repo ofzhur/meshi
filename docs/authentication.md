@@ -286,6 +286,23 @@ on a machine whose programs you trust, or use `https`. With `https`
 nothing of this is needed: the browser sends the cookie to meshi's own
 address only, and meshi asks for no value.
 
+**From another computer** `http://localhost:8080` leads to that computer, and
+not to meshi. The sign-in page says so when it is opened under a name or an
+address that is not `publicURL`: accounts do not work there. These get you to
+where they do, and you keep them open while you work:
+
+```console
+$ kubectl -n meshi-system port-forward svc/meshi 8080:80      # Kubernetes
+$ ssh -L 8080:127.0.0.1:8080 <the machine that runs meshi>    # everywhere else
+```
+
+Then open `http://localhost:8080`. The first number is the port on your side:
+it has to be the port of `publicURL`. Only a meshi [without an
+`auth.yaml`](install.md#sign-in-for-people) takes any. The last number of `ssh`
+is the port that meshi has on its machine: with a container the one that is
+published there, such as 9000 of `9000:8080`. For more than one person, or for
+good, put HTTPS in front and set `publicURL` to that address.
+
 ### auth.yaml without the chart's values
 
 meshi reads its sign-in settings from one file, `auth.yaml` (kind
@@ -388,7 +405,9 @@ WARNING line at start and at every reload
 the metric `meshi_auth_config_below_floor{setting}`, the list
 `auth.belowFloor` in `GET /api/v1/info` for people with `access.read`,
 and the UI's
-**Administration → Settings** page. NOTES lists them after an install
+**Administration → Settings** page, which also says of each way to sign in
+[what stands against a stolen password or session](ui.md#roles-and-settings).
+NOTES lists them after an install
 or upgrade. A setting at its floor is not a claim that an installation
 meets either standard.
 
@@ -816,9 +835,25 @@ longer at sign-in, without checking them, until a reset.
   **Two-factor authentication** in the user menu.
 - meshi asks for a code at the sign-in, and [again before a person lets
   somebody in or gives a right](#asking-again-for-the-second-factor).
+- **When the clocks differ.** While an app is set up, a code that is right for
+  a time up to 10 minutes away is not taken, and the page says how far the
+  phone and meshi's machine are apart, and what time meshi has: `The code does
+  not match now: it was right 4 minutes ago. If your app shows it at this
+  moment, your phone and this server are about 4 minutes apart. The server has
+  14:02:10 UTC.` When that is not the right time, meshi's machine has the wrong
+  clock, and with Kubernetes the node that its pod runs on: set it by the
+  network (`timedatectl` shows whether it is). A mistyped code can be right for
+  another time by chance, about one in 25,000, so look at the clocks before you
+  set one. At a sign-in, and when meshi asks again, a wrong code is only
+  wrong: what is said there would help whoever is guessing. Somebody who is
+  signed in and sets up a new app has 10 codes for it. After that they start
+  again, with a new QR code.
 - With the set-up come 10 recovery codes, shown once, like
   `3-7KQ2M-9TX4H-PDZ8W`. Each works once, in place of a code: **Use a
-  recovery code** on the code step. New codes need the password and a
+  recovery code** on the code step. With the password one of them is worth as
+  much as the phone, since it can set up a new app: keep them apart from the
+  password, on paper for example, where you find them without the phone and
+  without the computer. New codes need the password and a
   TOTP code or a recovery code (user menu → **Two-factor
   authentication**).
 - **The phone is lost.** Sign in with the password and a recovery code.
@@ -844,6 +879,19 @@ longer at sign-in, without checking them, until a reset.
   (`mfa_required`), and the next sign-in sets up the app. Sessions that
   began with a code go on, and so do those of provider users and of
   shared tokens.
+
+#### Where the codes are
+
+Google Authenticator does, and so does any other app for codes of this kind
+(TOTP). What the app does with the secret is its matter, and decides who else
+can have the codes:
+
+- **Google Authenticator** can keep its codes in a Google Account. That is
+  handy when the phone is lost, but whoever has that account has the codes.
+  **Use Authenticator without an account** keeps them on the phone, and then
+  the recovery codes are the way back.
+- **A password manager** with both the password and the codes is one thing to
+  steal, and no longer two.
 
 ### Signing in, and what a failure says
 

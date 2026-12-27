@@ -24,6 +24,7 @@ import {
   usePatchUser,
   useResetPassword,
   useUserAction,
+  useSignInSettings,
   useUsers,
   type RoleBindingCreate,
   type Subject,
@@ -43,6 +44,7 @@ import { BindingDialog } from './BindingDialog';
 import { ReasonDialog, TemporaryPasswordDialog } from './dialogs';
 import { NewUserDialog } from './NewUserDialog';
 import { AdminTable, GrantList, LoadError, SectionHeader, SkeletonRows, Td, Th } from './parts';
+import { OnlyManagerLine, TwoFactorOffLine } from './SecondFactor';
 import { methodText, userState } from './text';
 
 /** A change asked for in a dialog. */
@@ -74,6 +76,10 @@ export function UsersPage() {
   const users = useUsers();
   const providers = useIdentityProviders();
   const methods = useAuthMethods();
+  // The line above the list comes from there: the rows wait for it, so that they
+  // do not move under the pointer. They do not wait for a second try.
+  const settings = useSignInSettings();
+  const waiting = users.isPending || (settings.isPending && settings.failureCount === 0);
   const [creating, setCreating] = useState(false);
   const [shown, setShown] = useState<Shown | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -103,9 +109,12 @@ export function UsersPage() {
         }
       />
 
+      <TwoFactorOffLine />
+      {users.data?.onlyManager && <OnlyManagerLine me={items.find((u) => u.name === me)} />}
+
       {users.error && <LoadError what="users" error={users.error} />}
 
-      <AdminTable label="Users" busy={users.isPending}>
+      <AdminTable label="Users" busy={waiting}>
         <thead>
           <tr>
             <Th>User</Th>
@@ -122,7 +131,7 @@ export function UsersPage() {
           </tr>
         </thead>
         <tbody>
-          {users.isPending ? (
+          {waiting ? (
             <SkeletonRows columns={manage ? 7 : 6} />
           ) : items.length === 0 ? (
             <tr>

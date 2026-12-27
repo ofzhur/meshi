@@ -19,7 +19,8 @@ import (
 
 // This file says who is inactive. A user who has not signed in for
 // users.inactiveAfter is, except for the last person who can manage access:
-// nobody could reactivate them.
+// nobody could reactivate them. And it says who is the only one, so that they
+// add somebody before they lose their phone.
 
 // Users lists every MeshiUser.
 type Users func(ctx context.Context) ([]authv1alpha1.MeshiUser, error)
@@ -44,11 +45,7 @@ func (set Settings) Inactive(ctx context.Context, u *authv1alpha1.MeshiUser, gro
 	if err != nil {
 		return false, err
 	}
-	for i := range all {
-		v := &all[i]
-		if v.UID == u.UID || !set.canSignIn(v, now) || (!manages(v, nil, snap, now) && !mayManage(v, snap, now)) {
-			continue
-		}
+	for _, v := range set.otherManagers(u, snap, all, now) {
 		if !Overdue(v, set.InactiveAfter, now) {
 			return true, nil
 		}
@@ -57,6 +54,59 @@ func (set Settings) Inactive(ctx context.Context, u *authv1alpha1.MeshiUser, gro
 		}
 	}
 	return false, nil
+}
+
+// otherManagers are those of all who can manage access beside u, and can sign
+// in, were it not for a time without a sign-in.
+func (set Settings) otherManagers(u *authv1alpha1.MeshiUser, snap *authz.Snapshot, all []authv1alpha1.MeshiUser, now time.Time) []*authv1alpha1.MeshiUser {
+	var out []*authv1alpha1.MeshiUser
+	for i := range all {
+		v := &all[i]
+		if v.UID != u.UID && set.canSignIn(v, now) && (manages(v, nil, snap, now) || mayManage(v, snap, now)) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// OnlyManager says whether nobody but u can manage access. It counts who can
+// as Inactive does, with groups as there, and of all users those who are not
+// inactive. Where a role binding lets somebody manage access whom meshi has not
+// seen, as anybody in a group of an identity provider, nobody is the only one.
+func (set Settings) OnlyManager(u *authv1alpha1.MeshiUser, groups []string, snap *authz.Snapshot, all []authv1alpha1.MeshiUser, now time.Time) bool {
+	if snap == nil || !manages(u, groups, snap, now) || set.unseenManager(snap, all, now) {
+		return false
+	}
+	for _, v := range set.otherManagers(u, snap, all, now) {
+		if !Overdue(v, set.InactiveAfter, now) {
+			return false
+		}
+	}
+	return true
+}
+
+// unseenManager says whether a role binding lets somebody manage access who is
+// none of all: somebody in a group, or with an email or a subject, of an
+// identity provider that is there.
+func (set Settings) unseenManager(snap *authz.Snapshot, all []authv1alpha1.MeshiUser, now time.Time) bool {
+	for _, b := range snap.Bindings() {
+		if b.UserUID != "" || b.Expired(now) || !b.Role.Has(authz.AccessManage) || !slices.Equal(b.Namespaces, []string{authz.AllNamespaces}) {
+			continue
+		}
+		for _, sub := range b.Subjects {
+			if _, ok := set.providers[sub.Provider]; !ok || sub.Kind == authv1alpha1.SubjectUser {
+				continue
+			}
+			if sub.Kind == authv1alpha1.SubjectGroup {
+				return true
+			}
+			one := authz.Binding{Subjects: []authv1alpha1.Subject{sub}}
+			if !slices.ContainsFunc(all, func(v authv1alpha1.MeshiUser) bool { return snap.Matches(&one, authz.PrincipalOfUser(&v)) }) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // manages says whether u can manage access with groups, or with those of the

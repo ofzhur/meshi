@@ -251,3 +251,49 @@ func FuzzTOTPCode(f *testing.F) {
 		}
 	})
 }
+
+// OffBy finds the time of a code that Verify refuses, up to ten minutes either
+// way, and no further.
+func TestOffBy(t *testing.T) {
+	seed := []byte("0123456789abcdefghij")
+	now := time.Unix(1_800_000_007, 0)
+	cur := StepAt(now)
+	for d := int64(-23); d <= 23; d++ {
+		code := CodeAt(seed, cur+d)
+		off, ok := OffBy(seed, code[:3]+" "+code[3:], now)
+		want := d < -Skew && d >= -20 || d > Skew && d <= 20
+		if ok != want || ok && off != time.Duration(d)*Period {
+			t.Errorf("a code %d steps from now: off by %s, %v; want %v", d, off, ok, want)
+		}
+		if _, taken := Verify(seed, code, now, 0); taken && ok {
+			t.Errorf("a code %d steps from now is taken, and off by %s too", d, off)
+		}
+	}
+	for _, code := range []string{"", "12345", "abcdef", "1234567"} {
+		if off, ok := OffBy(seed, code, now); ok {
+			t.Errorf("%q is off by %s", code, off)
+		}
+	}
+
+	// The seed has a code twice within ten minutes: the nearer time counts.
+	steps := map[string]int64{}
+	for step := cur; ; step++ {
+		code := CodeAt(seed, step)
+		before, ok := steps[code]
+		steps[code] = step
+		if !ok || step-before < 2*Skew+4 || step-before > 20 {
+			continue
+		}
+		for _, d := range []int64{Skew + 1, -(Skew + 1)} {
+			// d steps from one of the two times, and further from the other.
+			at := before - d
+			if d < 0 {
+				at = step - d
+			}
+			if off, ok := OffBy(seed, code, time.Unix(at*int64(Period/time.Second), 0)); !ok || off != time.Duration(d)*Period {
+				t.Errorf("a code %d steps from now, and of another time: off by %s, %v", d, off, ok)
+			}
+		}
+		return
+	}
+}

@@ -1101,6 +1101,29 @@ export interface InfoAuth {
   methods: string[];
   /** Settings weaker than their floor; only for principals with access.read. */
   belowFloor?: BelowFloor[];
+  /** How people get accounts of their own here; only for the shared admin token. */
+  people?: PeopleSetup;
+}
+
+/**
+ * How people get accounts of their own on this meshi, for whoever is here with
+ * the shared admin token.
+ */
+export interface PeopleSetup {
+  /**
+   * accounts: people have them here; flag: --sign-in=two-factor; https: HTTPS
+   * and an auth.yaml, since people do not sign in over http where meshi is;
+   * file: the auth.yaml it reads; chart: the Helm chart's api.auth.signIn
+   * (others may come). What the address of this page takes besides, only the
+   * page knows.
+   */
+  how: string;
+  /** With flag: meshi runs in a container of its image. */
+  container?: boolean;
+  /** With flag: the flag whose place it takes. */
+  replaces?: string;
+  /** With chart: new ISP accounts go to meshi's own namespace, where the chart refuses people. */
+  ownNamespace?: boolean;
 }
 
 /** A setting weaker than its floor: accepted, logged and listed. */

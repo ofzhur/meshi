@@ -115,6 +115,17 @@ export function signInFailure(err: unknown, step: 'password' | 'code' | 'token')
   return errorMessage(err);
 }
 
+/**
+ * The sentence for a code that did not confirm a new app, or null when err is
+ * something else. When the code belongs to another time, the API says how far
+ * the phone and meshi are apart, and what time meshi has.
+ */
+export function newAppCodeProblem(err: unknown): string | null {
+  if (!(err instanceof ApiError) || err.status !== 401 || err.code !== 'invalid_credentials') return null;
+  if (err.reason === 'clock') return errorMessage(err);
+  return 'The code is not right. Check that the time on your phone is right, and enter the newest code.';
+}
+
 /** The password rules of the policy, for the help under a new password. */
 export function passwordRules(local: LocalMethod | null | undefined): string[] {
   const rules: string[] = [];

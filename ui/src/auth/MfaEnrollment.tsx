@@ -7,7 +7,7 @@
 // account menu's two-factor authentication.
 
 import { Check, Copy, Download, ShieldCheck } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { errorMessage } from '../api/client';
 import type { TotpEnrollment } from '../api/types';
 import { CopyButton } from '../components/CopyButton';
@@ -30,6 +30,17 @@ export function SecretGroups({ secret }: { secret: string }) {
   );
 }
 
+/**
+ * Puts the focus on a step that takes the place of the one before it, whose
+ * button or field is gone: a screen reader then reads its name, and Tab goes
+ * through it from the top.
+ */
+function useFocusOnStep<T extends HTMLElement>(): RefObject<T | null> {
+  const ref = useRef<T>(null);
+  useEffect(() => ref.current?.focus({ preventScroll: true }), []);
+  return ref;
+}
+
 export interface TotpSetupProps {
   enrollment: TotpEnrollment;
   /** Confirms the code: resolves to null when it was right, else to the sentence to show. */
@@ -48,6 +59,12 @@ export function TotpSetup({ enrollment, onConfirm, onCancel, label = 'Set up two
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const codeId = `${id}-code`;
+  const form = useFocusOnStep<HTMLFormElement>();
+  // On a phone it can be longer than what is left below the field: what helps
+  // stands at its end.
+  useEffect(() => {
+    if (error) form.current?.querySelector('[role=alert]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [error, form]);
 
   const submit = async () => {
     const c = cleanCode(code);
@@ -68,16 +85,21 @@ export function TotpSetup({ enrollment, onConfirm, onCancel, label = 'Set up two
 
   return (
     <form
+      ref={form}
+      tabIndex={-1}
       noValidate
       aria-label={label}
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
       }}
-      className="space-y-4"
+      className="space-y-4 outline-none"
     >
       <ol className="list-decimal space-y-1 pl-5 text-sm text-muted">
-        <li>Scan the QR code with your authenticator app, or type the secret into it.</li>
+        <li>
+          Scan the QR code with an authenticator app on your phone, Google Authenticator or any other, or type the secret
+          into it.
+        </li>
         <li>Enter the 6-digit code the app shows{minutes ? `, within ${minutes} minutes` : ''}.</li>
       </ol>
       <div className="flex justify-center">
@@ -87,6 +109,11 @@ export function TotpSetup({ enrollment, onConfirm, onCancel, label = 'Set up two
         <span className="text-xs text-muted">Secret</span>
         <SecretGroups secret={enrollment.secret} />
       </div>
+      <p className="text-xs text-muted">
+        Google Authenticator can keep its codes in your Google Account: handy when the phone is lost, but whoever has that
+        account has the codes. <span className="font-medium text-fg">Use Authenticator without an account</span> keeps them
+        on the phone.
+      </p>
       <Field id={codeId} label="Code" error={error}>
         <Input
           {...fieldAria(codeId, error)}
@@ -96,7 +123,6 @@ export function TotpSetup({ enrollment, onConfirm, onCancel, label = 'Set up two
           mono
           value={code}
           onChange={(e) => setCode(e.target.value)}
-          data-autofocus
         />
       </Field>
       <div className="flex justify-end gap-2">
@@ -129,6 +155,7 @@ export function RecoveryCodesView({ codes, account = null, onContinue }: Recover
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const step = useFocusOnStep<HTMLDivElement>();
   useEffect(() => {
     if (!copied) return;
     const t = setTimeout(() => setCopied(false), 1500);
@@ -136,11 +163,11 @@ export function RecoveryCodesView({ codes, account = null, onContinue }: Recover
   }, [copied]);
 
   return (
-    <div className="space-y-4">
+    <div ref={step} tabIndex={-1} role="group" aria-label="Save your recovery codes" className="space-y-4 outline-none">
       <p className="text-sm text-muted">
         Each code signs you in once, in place of a code from your app, when you do not have your phone. With your password,
-        one of them is worth as much as the phone: it can set up a new app. Keep them safe, and apart from the password.
-        meshi shows them only now.
+        one of them is worth as much as the phone: it can set up a new app. Keep them apart from the password, on paper for
+        example, where you find them without the phone and without this computer. meshi shows them only now.
       </p>
       <ol
         aria-label="Recovery codes"

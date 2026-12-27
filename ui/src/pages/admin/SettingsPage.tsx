@@ -9,6 +9,7 @@ import { RelativeTime } from '../../components/RelativeTime';
 import { DefinitionList, Panel, Skeleton } from '../../components/ui/misc';
 import { plural } from '../../lib/format';
 import { AdminTable, SectionHeader, Td, Th } from './parts';
+import { SecondFactorSection } from './SecondFactor';
 
 const COMPOSITION: Record<string, string> = {
   'letters-and-digits': 'at least one letter and one digit',
@@ -33,6 +34,8 @@ export function SettingsPage() {
         title="Settings"
         description="Sign-in settings are defined in the Helm values (api.auth) or auth.yaml, or come with meshi (--sign-in); the UI only shows them. meshi reads auth.yaml again within a minute or two of a change."
       />
+
+      <SecondFactorSection />
 
       <section aria-labelledby="below-floor-heading" className="space-y-2">
         <h3 id="below-floor-heading" className="text-sm font-semibold">

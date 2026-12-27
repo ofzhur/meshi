@@ -33,7 +33,8 @@ import (
 const factorTOTP = "totp"
 
 // ReasonTooManyCodes is the reason of a 403 second_factor_unavailable, and of
-// auth.mfa.failure: the session had as many wrong codes as lock an account.
+// auth.mfa.failure: the session had as many wrong codes as lock an account. A
+// 409 of a new app has it when its set-up had newAppCodes codes.
 const ReasonTooManyCodes = "too_many_codes"
 
 // sessionLife is longer than any session: a wrong code counts for as long as

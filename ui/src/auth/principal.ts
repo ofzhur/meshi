@@ -40,6 +40,11 @@ export function tokenRole(p: Pick<PrincipalInfo, 'name' | 'kind'>): string | nul
   return i >= 0 ? p.name.slice(i + 1) : null;
 }
 
+/** What a shared token is; role is admin or viewer. */
+export function sharedTokenText(role: string | null): string {
+  return `This is the shared ${role ? `${role} ` : ''}token: no name, no second factor.`;
+}
+
 /** A provider's display name from the sign-in methods; the ID when it is not listed. */
 export function providerName(id: string | undefined, providers: readonly ProviderButton[] | undefined): string | null {
   if (!id) return null;

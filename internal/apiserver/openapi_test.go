@@ -19,6 +19,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/config"
 	"github.com/ofzhur/meshi/internal/auth/httpauth"
+	"github.com/ofzhur/meshi/internal/auth/local"
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/hostdisks"
 )
@@ -247,8 +248,32 @@ func TestOpenAPINamesEveryCode(t *testing.T) {
 			authz.ReasonCredentialsChanged, authz.ReasonMFARequired, authz.ReasonTokenRotated, authz.ReasonKeyRetired,
 			httpauth.FactorByCode, httpauth.FactorBySignIn, httpauth.FactorSharedToken, httpauth.FactorNotSignedIn,
 			httpauth.FactorNoApp, httpauth.FactorProvider, httpauth.FactorNoMaxAuthAge, httpauth.FactorNotShown,
-			httpauth.FactorProviderGone, httpauth.FactorTooManyCodes,
+			httpauth.FactorProviderGone, httpauth.FactorTooManyCodes, local.ReasonClock,
 		},
+	}, {
+		name: "how people get accounts",
+		keys: []string{"components", "schemas", "PeopleSetup", "properties", "how"},
+		want: []string{PeopleHere, PeopleByFlag, PeopleOverHTTPS, PeopleInFile, PeopleByChart},
+	}, {
+		name: "ways to sign in",
+		keys: []string{"components", "schemas", "SignInWay", "properties", "kind"},
+		want: []string{httpauth.WayLocal, httpauth.WayProvider, httpauth.WayToken},
+	}, {
+		name: "second factors",
+		keys: []string{"components", "schemas", "SignInWay", "properties", "secondFactor"},
+		want: []string{httpauth.SecondFactorRequired, httpauth.SecondFactorOptional, httpauth.SecondFactorUnseen, httpauth.SecondFactorNone},
+	}, {
+		name: "where the second factor is off",
+		keys: []string{"components", "schemas", "SignInWay", "properties", "turnedOff"},
+		want: []string{httpauth.OffByFlag, httpauth.OffInFile},
+	}, {
+		name: "who is asked again",
+		keys: []string{"components", "schemas", "SignInWay", "properties", "askedAgain"},
+		want: []string{httpauth.FactorByCode, httpauth.FactorBySignIn},
+	}, {
+		name: "who is not",
+		keys: []string{"components", "schemas", "SignInWay", "properties", "notAsked"},
+		want: []string{httpauth.FactorNoApp, httpauth.FactorProvider, httpauth.FactorNoMaxAuthAge, httpauth.FactorNotShown, httpauth.FactorSharedToken},
 	}, {
 		name: "sign-in error codes",
 		keys: []string{"components", "schemas", "SignInErrorCode"},
@@ -349,9 +374,9 @@ func TestOpenAPISchemas(t *testing.T) {
 		"Summary":       Summary{},
 		"HostCounts":    HostCounts{},
 		"Account":       Account{},
-		"Info":          Info{Principal: PrincipalInfo{User: "u", DisplayName: "d", Provider: "p", Groups: []string{"g"}, AuthTime: &t0}, Auth: InfoAuth{BelowFloor: []config.BelowFloor{{}}}},
+		"Info":          Info{Principal: PrincipalInfo{User: "u", DisplayName: "d", Provider: "p", Groups: []string{"g"}, AuthTime: &t0}, Auth: InfoAuth{BelowFloor: []config.BelowFloor{{}}, People: &PeopleSetup{}}},
 		"PrincipalInfo": PrincipalInfo{User: "u", DisplayName: "d", Provider: "p", Groups: []string{"g"}, AuthTime: &t0},
-		"InfoAuth":      InfoAuth{BelowFloor: []config.BelowFloor{{}}},
+		"InfoAuth":      InfoAuth{BelowFloor: []config.BelowFloor{{}}, People: &PeopleSetup{}},
 		"BelowFloor":    config.BelowFloor{},
 		// The sign-in routes' answers (internal/auth/httpauth).
 		"AuthMethods":    httpauth.AuthMethods{PublicURL: "https://meshi.example.com", Local: &httpauth.LocalMethod{}, IdentityProvidersAt: "http://localhost:8080"},
@@ -501,7 +526,7 @@ func TestOpenAPISchemas(t *testing.T) {
 	// field in both directions: the UI reads them as the document says.
 	for name, v := range map[string]any{
 		"User":               httpauth.User{Subject: "s"},
-		"UserList":           httpauth.UserList{},
+		"UserList":           httpauth.UserList{OnlyManager: true},
 		"UserCreated":        httpauth.UserCreated{},
 		"TemporaryPassword":  httpauth.TemporaryPassword{},
 		"RoleBinding":        httpauth.RoleBinding{YAML: "y"},
@@ -510,6 +535,9 @@ func TestOpenAPISchemas(t *testing.T) {
 		"SessionList":        httpauth.SessionList{},
 		"ProviderStatus":     httpauth.ProviderStatus{},
 		"ProviderList":       httpauth.ProviderList{},
+		"SignInSettings":     httpauth.SignInSettings{},
+		"SignInWay":          httpauth.SignInWay{Provider: "p", DisplayName: "P", TurnedOff: "file", MaxAuthAge: "12h", AnswersUnasked: true, AskedAgain: "code", NotAsked: "no_app"},
+		"PeopleSetup":        PeopleSetup{Container: true, Replaces: "--sign-in=token", OwnNamespace: true},
 		"RoleList":           httpauth.RoleList{},
 		"ProviderTestResult": fullTestResult(),
 		"TestCheck":          authv1alpha1.TestCheck{Detail: "d"},

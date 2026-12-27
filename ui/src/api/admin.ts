@@ -58,6 +58,43 @@ export interface User {
 
 export interface UserList {
   items: User[];
+  /** The caller is the only person who can manage access, as far as meshi can tell; absent for everybody else. */
+  onlyManager?: boolean;
+}
+
+/**
+ * One way to sign in, and what stands there against a stolen password or
+ * session (GET /api/v1/auth/settings).
+ */
+export interface SignInWay {
+  kind: 'local' | 'provider' | 'token';
+  /** A provider's ID and name. */
+  provider?: string;
+  displayName?: string;
+  /**
+   * required: nobody signs in without one; optional: who has one uses it, or
+   * its provider tells of it; unseen: the provider does not tell; none.
+   */
+  secondFactor: 'required' | 'optional' | 'unseen' | 'none';
+  /** Where the second factor of local users is off: --sign-in=password (flag), or auth.yaml (file). */
+  turnedOff?: 'flag' | 'file';
+  /** How old a sign-in at the provider may be, as "12h"; absent for any age. */
+  maxAuthAge?: string;
+  /** maxAuthAge is longer than codeValidFor. */
+  answersUnasked?: boolean;
+  /** How people prove their second factor again before a change of access; absent when nobody can. */
+  askedAgain?: 'code' | 'sign_in';
+  /** Why people are not asked: all of them without askedAgain, else those of whom it is true. */
+  notAsked?: string;
+}
+
+/** What stands against a stolen password or session, for each way to sign in that is on. */
+export interface SignInSettings {
+  /** sessions.codeValidFor, in minutes. */
+  codeValidForMinutes: number;
+  /** Who cannot prove a second factor again is refused changes of access, too. */
+  unaskedRefused: boolean;
+  ways: SignInWay[];
 }
 
 /** POST /api/v1/users: a new local user. */
@@ -239,6 +276,7 @@ export const adminKeys = {
   sessions: (user: string) => ['admin', 'sessions', user] as const,
   roles: ['admin', 'roles'] as const,
   providers: ['admin', 'identity-providers'] as const,
+  signIn: ['admin', 'sign-in'] as const,
   providerTest: (id: string) => ['admin', 'identity-providers', id, 'test'] as const,
 };
 
@@ -291,6 +329,10 @@ export class AdminApi {
 
   listRoles(signal?: AbortSignal) {
     return this.client.request<RoleList>('GET', '/roles', undefined, signal);
+  }
+
+  signInSettings(signal?: AbortSignal) {
+    return this.client.request<SignInSettings>('GET', '/auth/settings', undefined, signal);
   }
 
   listProviders(signal?: AbortSignal) {
@@ -449,6 +491,12 @@ export function useDeleteBinding() {
 export function useRoles() {
   const api = useAdminApi();
   return useQuery({ queryKey: adminKeys.roles, queryFn: ({ signal }) => api.listRoles(signal), staleTime: Infinity });
+}
+
+/** What stands against a stolen password or session, for each way to sign in. */
+export function useSignInSettings() {
+  const api = useAdminApi();
+  return useQuery({ queryKey: adminKeys.signIn, queryFn: ({ signal }) => api.signInSettings(signal) });
 }
 
 export function useIdentityProviders(enabled = true) {

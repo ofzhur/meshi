@@ -830,6 +830,38 @@ var errEnrollmentCode = &authz.AuthError{
 	Message: "The code does not match. Check that the time of your phone is right, and type the code your app shows now.",
 }
 
+// ReasonClock is the reason of a 401 invalid_credentials for the first code of
+// a new app that is right for another time.
+const ReasonClock = "clock"
+
+// enrollmentCode is the answer to a first code of a new app that is wrong now.
+// When it is right for a time near now, one of the two clocks is probably
+// wrong, and the answer says by how much and what this server's clock has. It
+// says it as a condition: the person may have typed slowly, and a few codes are
+// right by chance. Only here, where the page shows the seed: at a sign-in it
+// would tell somebody who guesses how close they were. Who has the cookies
+// alone does not see the seed, and learns here that a guess is right soon: so
+// ConfirmOwnTOTP takes newAppCodes codes and no more.
+func enrollmentCode(seed []byte, code string, now time.Time) *authz.AuthError {
+	off, ok := totp.OffBy(seed, code, now)
+	if !ok {
+		return errEnrollmentCode
+	}
+	apart := "a minute"
+	if m := (off.Abs() + 30*time.Second) / time.Minute; m > 1 {
+		apart = fmt.Sprintf("%d minutes", m)
+	}
+	right := "was right " + apart + " ago"
+	if off > 0 {
+		right = "is right in " + apart
+	}
+	return &authz.AuthError{
+		Status: errEnrollmentCode.Status, Code: errEnrollmentCode.Code, Reason: ReasonClock,
+		Message: fmt.Sprintf("The code does not match now: it %s. If your app shows it at this moment, your phone and this server are about %s apart. The server has %s UTC. Set the clock that is wrong, then type the code your app shows.",
+			right, apart, now.UTC().Format(time.TimeOnly)),
+	}
+}
+
 // ConfirmEnrollment confirms the pending TOTP seed with a code and
 // writes it, with 10 new recovery codes, shown once in the result. The
 // credential generation goes up. A wrong code is not counted: the user
@@ -873,7 +905,7 @@ func (s *Service) enroll(ctx context.Context, u *authv1alpha1.MeshiUser, st *ste
 	now := s.now()
 	stepNo, ok := totp.Verify(seed, code, now, 0)
 	if !ok {
-		return nil, nil, nil, errEnrollmentCode
+		return nil, nil, nil, enrollmentCode(seed, code, now)
 	}
 	codes, set, err := recovery.Generate(ctx, s.Hasher())
 	if err != nil {
@@ -1124,6 +1156,31 @@ func (s *Service) StartOwnTOTP(ctx context.Context, in OwnFactorsInput) (*Enroll
 	return s.newEnrollment(st, u, set)
 }
 
+// newAppCodes is how many codes meshi takes in one set-up of a new app of a
+// signed-in user, right or wrong. The cookies of the session and of the step
+// are enough to send one, and they do not show the seed: whoever has a copy of
+// them could try codes until one is right, and the app that they have never
+// seen gives them recovery codes and a new session. The person starts again
+// with their password, or with the ticket of a recovery code. Each replica
+// counts for itself. A sign-in needs no such limit: its cookie alone gets a new
+// seed there (StartEnrollment), so nobody has to guess.
+const newAppCodes = 10
+
+// errNewAppCodes: the set-up had newAppCodes codes.
+var errNewAppCodes = &authz.AuthError{
+	Status:  http.StatusConflict,
+	Code:    "conflict",
+	Reason:  ReasonTooManyCodes,
+	Message: fmt.Sprintf("meshi takes no more than %d codes in one set-up of an app. Nothing was changed. Start again.", newAppCodes),
+}
+
+// newAppKey is what the codes of st's set-up are counted under: its seed, which
+// is new in each, and only as a hash.
+func newAppKey(st *stepState) string {
+	sum := sha256.Sum256([]byte(st.Seed))
+	return hex.EncodeToString(sum[:])
+}
+
 // ConfirmOwnTOTP confirms a signed-in user's new seed with a code and
 // writes it with 10 new recovery codes. The credential generation goes
 // up: every session of the user ends, and the caller makes a new one for
@@ -1143,6 +1200,10 @@ func (s *Service) ConfirmOwnTOTP(ctx context.Context, in OwnConfirmInput) (*OwnE
 		return nil, err
 	case err != nil || st.Seed == "" || st.UID != u.UID || st.Gen != u.Status.CredentialGeneration:
 		return nil, errAccountStep
+	}
+	// Counted before the code is looked at: of many at once no more are checked.
+	if !s.newApps.Allow(newAppKey(st)).Allowed {
+		return nil, errNewAppCodes
 	}
 	u, _, codes, err := s.enroll(ctx, u, st, in.Code, in.Origin, errAccountStep)
 	if err != nil {

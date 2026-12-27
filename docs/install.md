@@ -1798,10 +1798,13 @@ prints it; the log says where it is, and never what it is.
 1. Open <http://127.0.0.1:8080> and sign in as `admin` with the one-time
    password.
 2. meshi shows a QR code. Scan it with an app that shows codes (TOTP), such
-   as the one that you use elsewhere already, and type the code that it
-   shows then.
-3. Keep the ten recovery codes that meshi shows. Each opens the account once
-   when the phone is gone ([two-factor
+   as Google Authenticator or the one that you use elsewhere already, and type
+   the code that it shows then. The page says what Google Authenticator does
+   with its codes ([where the codes
+   are](authentication.md#where-the-codes-are)).
+3. Keep the ten recovery codes that meshi shows, apart from the password and
+   not only on this computer. Each opens the account once when the phone is
+   gone ([two-factor
    authentication](authentication.md#two-factor-authentication)).
 4. Choose a password of your own, of at least 12 characters, with a letter
    and a digit.
@@ -1813,7 +1816,10 @@ are made in the UI, under **Administration → Users**.
   initial-password` says so, and names the command that makes a new one:
   `meshi user reset-password admin --reason "…"`.
 - **The code is not taken**: the clocks of the phone and of the machine that
-  meshi runs on differ by more than half a minute. Set both by the network.
+  meshi runs on differ by more than half a minute. Up to ten minutes the page
+  says how far, and what time meshi has. Set both by the network.
+- **You are the only administrator then.** **Administration → Users** says so
+  until there is a second one.
 - **No phone at hand**, or no second factor wanted: [turn it
   off](#turning-the-second-factor-off), for now or for good.
 - **A script** needs a token. meshi has made none: `meshi token rotate admin`
@@ -2458,7 +2464,8 @@ taken over an administrator's session must not turn it off.
 #### From shared tokens to people
 
 An installation from before, with its shared tokens, goes over with one line:
-`--sign-in=two-factor`, in the same places as above. At its next start meshi
+`--sign-in=two-factor`, in the same places as above. The UI names it to
+whoever is there with the admin token. At its next start meshi
 makes the account `admin`, and you go on as at [the first
 sign-in](#the-first-sign-in). The database notes it, so you can take the line
 out again after that start. The tokens go on for scripts. When none needs
@@ -2523,7 +2530,7 @@ WARNING: no second factor: the shared tokens are the way to sign in, because mes
 - In a container meshi has to listen on all addresses, and begins with
   people all the same. They sign in at `127.0.0.1`, `localhost` and `[::1]`
   only, with any port. Under another name or address the sign-in page says
-  where to go. So when you publish the port to the network, take a token, or
+  so, and how to get there. So when you publish the port to the network, take a token, or
   put HTTPS in front.
 - With `--sign-in=two-factor` meshi begins with people on `0.0.0.0` too, and
   they sign in from the machine itself or through a tunnel. On an address
