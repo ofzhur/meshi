@@ -217,9 +217,14 @@ func (s *sshServers) dial(ctx context.Context, network, addr string) (net.Conn, 
 	return nil, refused
 }
 
+// server is what answers on a port of srv's address.
+func (s *sshServers) server(srv existingServer, port int) *inspecttest.Server {
+	return s.at[net.JoinHostPort(srv.ipv4, strconv.Itoa(port))]
+}
+
 // hostKey is the fingerprint of the host key that a server shows on port.
 func (s *sshServers) hostKey(srv existingServer, port int) string {
-	return s.at[net.JoinHostPort(srv.ipv4, strconv.Itoa(port))].HostKeyFingerprint()
+	return s.server(srv, port).HostKeyFingerprint()
 }
 
 // printLogins says in the banner how to log in to the existingServers, and

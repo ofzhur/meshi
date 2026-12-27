@@ -698,6 +698,7 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
         return apiError(403, 'second_factor_unavailable', 'Google did not tell meshi of a second factor at your sign-in.', { reason: 'not_shown' });
       }
       if (!way || !caller.session) return apiError(403, 'second_factor_unavailable', 'You have no authenticator app in meshi.', { reason: 'no_app' });
+      if (way === 'code' && proof.code === undefined) return apiError(422, 'validation', 'code: enter the code that your authenticator app shows now');
       if (way === 'code' && proof.code !== TOTP_CODE) {
         return apiError(
           401,

@@ -100,6 +100,8 @@ export interface MockState {
    * the host keeps the disks summary it had.
    */
   decisionUnnoted?: boolean;
+  /** Terminals on hosts are on (terminal.enabled). */
+  terminal?: boolean;
 }
 
 export function createMockState(): MockState {
@@ -750,6 +752,8 @@ export function handlers(state: MockState) {
         readOnly: !writes,
         namespaces,
         multiNamespace: state.multiNamespace === true || counted.length > 1,
+        // Nobody has one behind a shared token.
+        terminal: state.terminal === true && caller.session !== null && caller.principal.kind === 'User',
         principal: caller.principal,
         auth: {
           sessions: methods?.sessions ?? false,

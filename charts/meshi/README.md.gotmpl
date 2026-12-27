@@ -100,7 +100,7 @@ people, or `api.auth.signIn: token` for the shared tokens alone.
 - **Terminals.** `api.auth.terminal.enabled: true` lets people whose role is
   `admin` open a shell on a server in meshi, with a second factor that they
   proved in the last 15 minutes (`api.auth.sessions.codeValidFor`). Off by
-  default; the UI has no page for it yet. While it is on, whoever meshi
+  default. While it is on, whoever meshi
   cannot ask for a second factor cannot change who may sign in either: read
   [Terminals on hosts](../../docs/install.md#terminals-on-hosts) first.
 - **Hosts.** meshi answers only requests whose `Host` is its Service's

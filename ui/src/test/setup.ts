@@ -55,3 +55,6 @@ if (!window.matchMedia) {
       dispatchEvent: () => false,
     }) as MediaQueryList;
 }
+
+// It draws nothing either, and would say so each time the terminal's library asks.
+HTMLCanvasElement.prototype.getContext = () => null;

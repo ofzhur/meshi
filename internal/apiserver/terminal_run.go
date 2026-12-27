@@ -79,6 +79,11 @@ type terminalTyped struct {
 	Bytes int    `json:"bytes"`
 }
 
+// terminalPong answers a page that asks whether meshi is still there.
+type terminalPong struct {
+	Type string `json:"type"`
+}
+
 // terminal is one terminal on a host.
 type terminal struct {
 	s        *Server
@@ -130,6 +135,9 @@ type terminal struct {
 	capped bool
 	// extending says that a new end is being looked at.
 	extending bool
+	// pings are the signs of life that the page waits for: one on its way, and one
+	// more.
+	pings int
 	// typed is what waits for the server, and cols and rows the size it has not
 	// heard of (0: none).
 	typed      []byte
@@ -483,6 +491,8 @@ func (t *terminal) take(data []byte) {
 		wake(t.touched)
 	case "extend":
 		t.extend(in.Ticket)
+	case "ping":
+		t.pong()
 	default:
 		t.broke()
 	}
@@ -779,6 +789,32 @@ func (t *terminal) extend(ticket string) {
 		t.extending = false
 		t.mu.Unlock()
 		_ = t.send(t.talk, answer)
+	})
+}
+
+// pong answers a sign of life that the page asks for. A browser shows its page
+// nothing of the WebSocket's own ones (askPage), so without this a page would take
+// a connection that broke without a word for a shell that says nothing. It counts
+// as no use of the terminal. While one answer waits for the page to read, one more
+// goes for all that are asked for meanwhile.
+func (t *terminal) pong() {
+	t.mu.Lock()
+	first := !t.opened.IsZero() && t.pings == 0
+	if !t.opened.IsZero() {
+		t.pings = min(t.pings+1, 2)
+	}
+	t.mu.Unlock()
+	if !first {
+		return
+	}
+	t.spawn(func() {
+		for left := 1; left > 0; {
+			_ = t.send(t.talk, terminalPong{Type: "pong"})
+			t.mu.Lock()
+			t.pings--
+			left = t.pings
+			t.mu.Unlock()
+		}
 	})
 }
 

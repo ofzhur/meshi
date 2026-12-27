@@ -362,9 +362,13 @@ as one a new user's set-up showed), and on stderr how long it is valid.
 
 - `--auth-idle-timeout 45s` sets the sessions' idle limit, also below
   `auth.yaml`'s minimum of `1m`, to see the idle warning and the
-  sign-out soon.
+  sign-out soon. With `--terminals` it is that of the terminals too, `1m`
+  at least.
+- `--terminals` turns [terminals on hosts](#terminals-in-the-dev-stack) on.
 - `--public-url http://localhost:5173` makes the sessions Vite's
-  ([below](#working-on-the-ui)).
+  ([below](#working-on-the-ui)). With an `https` address they are at a proxy or a
+  tunnel in front, for example for a phone: it has to keep the `Host` header and pass
+  WebSockets. The passwords above are public, so let nobody else in there.
 - `--auth=none` runs auth mode `none`, for a proxy in front:
   `--proxy-user-header X-Forwarded-User` names the header in which the
   proxy names the person, and `--trusted-proxies` the proxy's CIDRs
@@ -379,6 +383,33 @@ as one a new user's set-up showed), and on stderr how long it is valid.
 [Authentication](authentication.md) explains what each of these does
 in an installation.
 
+### Terminals in the dev stack
+
+```console
+$ make dev-auth DEV_FLAGS=--terminals
+```
+
+turns [terminals on hosts](install.md#terminals-on-hosts) on and adds the account
+`terminal-demo`. Sign in as `alice`, open the page of `shell-web-01`, and press
+**Terminal**. The banner has the host keys to compare. Nothing there is real: the
+shells are made up (`hack/devserver/shell.go`), and `help` in one lists what it knows.
+`tries` sends what a server could try with your browser, `flood` 100 MB (`flood marks`
+of letters that all differ), `keys` shows the bytes of each key, `rekey` gives the server
+another host key, and `cut` breaks the connection.
+
+- `shell-web-01` has a shell.
+- `shell-talos-01` takes no SSH, as Talos.
+- `shell-node-01` is claimed by a cluster: its name has to be typed.
+- `shell-strict-01` lets the account's key in, and gives it no terminal.
+- `shell-chromium`, `shell-firefox` and `shell-webkit` are for the Playwright tests.
+- The servers of `existing-demo` and `takeover-demo` have a shell too, once meshi
+  knows their host keys: inspect them first.
+
+An install or a move to the rescue system that you begin on one of these servers ends
+its terminal. It gets no further than its first steps, since these servers do not
+restart: cancel it. Whoever has no second factor cannot change who may do what in this
+dev stack, which is why terminals are off without the flag.
+
 ## Working on the UI
 
 ```console
@@ -388,7 +419,7 @@ $ cd ui && npm run dev          # the UI on :5173
 ```
 
 Vite serves the UI on <http://localhost:5173> with hot reloading and
-proxies `/api`, `/auth/` and `/healthz` to `http://localhost:8080`;
+proxies `/api` (WebSockets too), `/auth/` and `/healthz` to `http://localhost:8080`;
 `MESHI_API=http://host:port npm run dev` proxies to another meshi (a
 port-forward to a cluster's, for instance). `meshi --ui-dir ui/dist`
 serves a build from disk instead of the embedded one. [UI
@@ -452,8 +483,9 @@ $ cd ui && npm run dev
   full checks add `--with-deps` for the system libraries). `make ui-e2e` runs the
   inventory suite against a dev server with the shared tokens only;
   `E2E_SUITE=auth make ui-e2e` runs the sign-in suites
-  (`ui/e2e/auth-*.spec.ts`) against four servers on ports 18081
-  (sessions), 18084 (sessions with an idle limit of 2 minutes), 18083
+  (`ui/e2e/auth-*.spec.ts`) against five servers on ports 18081
+  (sessions), 18084 (sessions with an idle limit of 2 minutes), 18085
+  ([terminals](#terminals-in-the-dev-stack)), 18083
   (auth mode `none`) and 18082 (a proxy in front of 18083), in the
   browsers of `E2E_BROWSERS` (Chromium by default). Their audit logs are
   in `ui/test-results/servers/`. [UI development](../ui/README.md#end-to-end-tests)

@@ -69,6 +69,26 @@ export const ARRIVAL_ACCOUNT = 'new-servers-demo';
 export const ARRIVAL_TOKEN = 'dev-new-servers-token';
 export const arrivalISP = () => process.env.MESHI_E2E_ARRIVAL_ISP ?? '';
 
+// The servers of the account terminal-demo, which only a dev server with
+// --terminals has (hack/devserver/terminals.go). Each browser project has one of
+// its own for what changes a server. The others have a shell, no SSH at all, a
+// cluster that claimed it, and a key that gets no terminal.
+export const TERMINAL_ACCOUNT = 'terminal-demo';
+const shellServer = (number: number, title: string, address: string) => ({
+  namespace: 'default',
+  name: `${TERMINAL_ACCOUNT}-${number}`,
+  title,
+  address,
+});
+export const SHELL_WEB = shellServer(2345731, 'shell-web-01', '192.0.2.71');
+export const SHELL_TALOS = shellServer(2345732, 'shell-talos-01', '192.0.2.72');
+export const SHELL_NODE = shellServer(2345733, 'shell-node-01', '192.0.2.73');
+export const SHELL_STRICT = shellServer(2345734, 'shell-strict-01', '192.0.2.74');
+export const shellOf = (browser: string) => {
+  const i = ['chromium', 'firefox', 'webkit'].indexOf(browser);
+  return shellServer(2345741 + i, `shell-${browser}`, `192.0.2.${81 + i}`);
+};
+
 // The sign-in suites (E2E_SUITE=auth, the auth-*.spec.ts files) run
 // against dev servers of their own:
 //
@@ -77,6 +97,9 @@ export const arrivalISP = () => process.env.MESHI_E2E_ARRIVAL_ISP ?? '';
 //   IDLE_PORT   --auth=all with an idle limit of IDLE_MINUTES, for
 //               auth-idle.spec.ts (it shortens every session there), and
 //               without shared tokens, for auth-factor.spec.ts
+//   TERMINAL_PORT  --auth=all --terminals, for auth-terminal.spec.ts: while
+//               terminals are on, nobody without a second factor changes who
+//               has access, and the other specs do
 //   NONE_PORT   --auth=none with a proxy user header, behind the test
 //               proxy on PROXY_PORT (e2e/auth-proxy.mjs), for
 //               auth-proxy.spec.ts
@@ -85,9 +108,11 @@ export const PROXY_PORT = 18082;
 export const NONE_PORT = 18083;
 export const IDLE_PORT = 18084;
 export const IDLE_MINUTES = 2;
+export const TERMINAL_PORT = 18085;
 
 export const AUTH_URL = `http://127.0.0.1:${AUTH_PORT}`;
 export const IDLE_URL = `http://127.0.0.1:${IDLE_PORT}`;
+export const TERMINAL_URL = `http://127.0.0.1:${TERMINAL_PORT}`;
 export const PROXY_URL = `http://127.0.0.1:${PROXY_PORT}`;
 
 // The header in which the test proxy names the person, the name, and

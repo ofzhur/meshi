@@ -217,6 +217,10 @@ type HostSSH struct {
 	// LookedAt says that an administrator confirmed this very login before, and
 	// that it went through.
 	LookedAt bool `json:"lookedAt"`
+	// ConfirmedLogin is the login that an administrator confirmed last, in the
+	// form of Login; "" when nobody did. With another Login than this one it says
+	// what changed.
+	ConfirmedLogin string `json:"confirmedLogin"`
 	// TerminalProblem says why a terminal cannot work now: operation,
 	// half-written, no-ipv4, no-ssh or no-login; "" where nothing is known to
 	// stand in the way. TerminalMessage is its sentence for people.
@@ -235,7 +239,8 @@ func newHostSSH(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) *HostSSH 
 	}
 	login := sshlogin.ShellOf(h, account)
 	out := &HostSSH{User: login.User, Address: login.Address, Port: login.Port, Whose: login.Whose, HostKey: login.HostKey, Login: login.Text()}
-	out.LookedAt = out.Login != "" && h.Annotations[v1alpha1.AnnotationTerminalLogin] == out.Login
+	out.ConfirmedLogin = h.Annotations[v1alpha1.AnnotationTerminalLogin]
+	out.LookedAt = out.Login != "" && out.ConfirmedLogin == out.Login
 	out.TerminalProblem, out.TerminalMessage = terminalProblem(h, account, login)
 	return out
 }

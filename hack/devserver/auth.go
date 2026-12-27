@@ -196,8 +196,10 @@ func devBindings() []*authv1alpha1.MeshiRoleBinding {
 // authYAML renders auth.yaml of --auth=all: publicURL, the fakes, local
 // users with the bootstrap user, and the bindings of the providers'
 // people. The bindings of local users are MeshiRoleBindings (devBindings),
-// which the administration pages can change.
-func authYAML(publicURL string, idps []*fakeIDP) ([]byte, error) {
+// which the administration pages can change. terminals turns terminals on hosts
+// on. They wait for a key as long as the sessions of --auth-idle-timeout, or their
+// minimum: a terminal that waits longer keeps its session as long.
+func authYAML(publicURL string, idps []*fakeIDP, terminals bool, idle time.Duration) ([]byte, error) {
 	providers := make([]any, 0, len(idps))
 	var admins, viewers []any
 	for _, p := range idps {
@@ -224,6 +226,13 @@ func authYAML(publicURL string, idps []*fakeIDP) ([]byte, error) {
 				"description": "The fake providers' viewers"},
 		},
 	}
+	if terminals {
+		t := map[string]any{"enabled": true}
+		if idle > 0 {
+			t["idleTimeout"] = max(idle, time.Minute).String()
+		}
+		doc["terminal"] = t
+	}
 	b, err := yaml.Marshal(doc)
 	if err != nil {
 		return nil, fmt.Errorf("rendering auth.yaml: %w", err)
@@ -235,8 +244,8 @@ func authYAML(publicURL string, idps []*fakeIDP) ([]byte, error) {
 
 // writeAuthYAML writes auth.yaml into dir and checks that meshi takes
 // it.
-func writeAuthYAML(dir, publicURL string, idps []*fakeIDP) (string, error) {
-	data, err := authYAML(publicURL, idps)
+func writeAuthYAML(dir, publicURL string, idps []*fakeIDP, terminals bool, idle time.Duration) (string, error) {
+	data, err := authYAML(publicURL, idps, terminals, idle)
 	if err != nil {
 		return "", err
 	}
@@ -312,11 +321,11 @@ type bootstrap struct {
 	expiresAt string
 }
 
-// seedAuth waits until meshi at base has turned sign-in sessions on and
-// made the bootstrap user, then makes the local users and their role
+// seedAuth waits until meshi at base has turned sign-in sessions on at publicURL
+// and made the bootstrap user, then makes the local users and their role
 // bindings.
-func seedAuth(ctx context.Context, c client.Client, base string, done <-chan error, log logr.Logger) (*bootstrap, error) {
-	if err := waitSessions(ctx, base, done); err != nil {
+func seedAuth(ctx context.Context, c client.Client, base, publicURL string, done <-chan error, log logr.Logger) (*bootstrap, error) {
+	if err := waitSessions(ctx, base, publicURL, done); err != nil {
 		return nil, err
 	}
 	boot, err := waitBootstrap(ctx, c, done)
@@ -398,11 +407,21 @@ func seedUser(ctx context.Context, c client.Client, store secrets.Store, h *pass
 const sessionsWait = 2 * time.Minute
 
 // waitSessions waits until GET /api/v1/auth/methods says that sign-in
-// sessions are on.
-func waitSessions(ctx context.Context, base string, done <-chan error) error {
+// sessions are on. It asks meshi itself, by the name of publicURL: they are
+// nowhere else, and what is between the two may not be there yet.
+func waitSessions(ctx context.Context, base, publicURL string, done <-chan error) error {
+	u, err := url.Parse(publicURL)
+	if err != nil {
+		return fmt.Errorf("--public-url: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/auth/methods", nil)
+	if err != nil {
+		return err
+	}
+	req.Host = u.Host
 	hc := &http.Client{Timeout: 5 * time.Second}
 	return poll(ctx, done, "meshi did not turn sign-in sessions on (see its log)", func() (bool, error) {
-		resp, err := hc.Get(base + "/api/v1/auth/methods")
+		resp, err := hc.Do(req)
 		if err != nil {
 			return false, nil
 		}

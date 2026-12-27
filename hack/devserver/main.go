@@ -14,7 +14,7 @@
 //
 //	go run ./hack/devserver [--port 8080] [--token T] [--viewer-token T] [--ui-dir ui/dist]
 //	go run ./hack/devserver --store=kubernetes
-//	go run ./hack/devserver --auth=all [--public-url URL] [--auth-idle-timeout 30s]
+//	go run ./hack/devserver --auth=all [--public-url URL] [--auth-idle-timeout 30s] [--terminals]
 //	go run ./hack/devserver totp <user>
 //
 // --auth=token (the default) serves the shared tokens only, as a quick
@@ -23,7 +23,9 @@
 // with fixed passwords and TOTP seeds, the bootstrap user, and role
 // bindings, so that every sign-in method and role can be tried in a
 // browser. --auth=none runs auth mode none, for a proxy in front that
-// names the person. The banner says how to sign in.
+// names the person. The banner says how to sign in. --terminals turns the
+// terminals on hosts on, with the account terminal-demo, whose servers have a
+// made-up shell.
 //
 // --store=sqlite (the default) keeps everything in a database in the
 // temporary directory, as meshi's --database does, and needs nothing.
@@ -33,8 +35,8 @@
 //
 // Nothing reaches a real ISP, identity provider, storage or server: accounts
 // added in the UI talk to the fakes, and meshi's logins go to the servers of the
-// accounts existing-demo, takeover-demo, rescue-demo and new-servers-demo, which
-// the banner tells of, or nowhere.
+// accounts existing-demo, takeover-demo, rescue-demo, new-servers-demo and
+// terminal-demo, which the banner tells of, or nowhere.
 package main
 
 import (
@@ -117,6 +119,9 @@ type config struct {
 	publicURL string
 	// idleTimeout replaces the sessions' idle limit with --auth=all.
 	idleTimeout time.Duration
+	// terminals turns terminals on hosts on with --auth=all, and adds
+	// terminalAccount.
+	terminals bool
 	// auditLog is the audit log's file; "-" is stderr, empty a file in
 	// the temporary directory.
 	auditLog string
@@ -183,7 +188,8 @@ func parseFlags(args []string, stderr io.Writer) (cfg config, code int) {
 	fs.BoolVar(&cfg.noMeshi, "no-meshi", false, "run the stack without meshi (the store, the fakes, the demo accounts), to run meshi yourself on it")
 	fs.StringVar(&cfg.auth, "auth", authToken, "sign-in: token (the shared tokens, as in a quick start), all (sign-in sessions: fake identity providers, local users and role bindings, with the shared tokens) or none (auth mode none, behind a proxy that names the person)")
 	fs.StringVar(&cfg.publicURL, "public-url", "", "--auth=all: meshi's publicURL, where sign-in sessions are (default http://127.0.0.1:<port>; http://localhost:5173 through the UI's Vite dev server)")
-	fs.DurationVar(&cfg.idleTimeout, "auth-idle-timeout", 0, "--auth=all: the sessions' idle limit, also below auth.yaml's minimum of 1m, so that a test sees the sign-out soon (default: auth.yaml's 15m)")
+	fs.DurationVar(&cfg.idleTimeout, "auth-idle-timeout", 0, "--auth=all: the sessions' idle limit, also below auth.yaml's minimum of 1m, so that a test sees the sign-out soon; with --terminals theirs too, 1m at least (default: auth.yaml's 15m)")
+	fs.BoolVar(&cfg.terminals, "terminals", false, "--auth=all: turn terminals on hosts on, and add an account whose servers have a made-up shell")
 	fs.StringVar(&cfg.auditLog, "audit-log", "", "file of meshi's audit log, one JSON line per event; - is stderr (default: audit.log in the temporary directory)")
 	fs.StringVar(&cfg.proxyUserHeader, "proxy-user-header", "", "--auth=none: the header in which the proxy in front names the person, for the audit log")
 	fs.StringVar(&cfg.trustedProxies, "trusted-proxies", "", "--auth=none: comma-separated CIDRs of the proxy in front (default with --proxy-user-header: 127.0.0.1/32,::1/128)")
@@ -310,6 +316,16 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 	if err := seedArrivals(ctx, c, arrivalURL); err != nil {
 		return err
 	}
+	if cfg.terminals {
+		terminalURL, stopTerminals, err := serveFake(newExistingRobot(terminalServers()))
+		if err != nil {
+			return fmt.Errorf("starting the fake Robot API of %s: %w", terminalAccount, err)
+		}
+		defer stopTerminals()
+		if err := seedTerminals(ctx, c, terminalURL); err != nil {
+			return err
+		}
+	}
 
 	// The sign-in of --auth=all: the fake identity providers, team-b's
 	// account, the client secrets and auth.yaml.
@@ -328,7 +344,7 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		if err := prepareAuth(ctx, c, idps, teamURL); err != nil {
 			return err
 		}
-		if authFile, err = writeAuthYAML(tmp, cfg.publicURL, idps); err != nil {
+		if authFile, err = writeAuthYAML(tmp, cfg.publicURL, idps, cfg.terminals, cfg.idleTimeout); err != nil {
 			return err
 		}
 	}
@@ -372,6 +388,15 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		return err
 	}
 	project.answersAt(sshd, arrivalKey)
+	if cfg.terminals {
+		terminalKey, err := accountKey(ctx, c, terminalAccount)
+		if err != nil {
+			return err
+		}
+		if err := sshd.startTerminals(terminalKey); err != nil {
+			return err
+		}
+	}
 
 	// meshi.
 	mopts := manager.DefaultOptions().WithTesting(manager.Testing{Dial: sshd.dial, SkipNameValidation: cfg.again})
@@ -426,10 +451,16 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		cancel()
 		return err
 	}
+	if cfg.terminals {
+		if err := recordTerminals(ctx, c, sshd, done); err != nil {
+			cancel()
+			return err
+		}
+	}
 	r := &running{base: base, client: c, auditLog: auditPath, ssh: sshd}
 	var authBanner func(io.Writer)
 	if cfg.auth == authAll {
-		boot, err := seedAuth(ctx, c, base, done, log.WithName("seed"))
+		boot, err := seedAuth(ctx, c, base, cfg.publicURL, done, log.WithName("seed"))
 		if err != nil {
 			cancel()
 			return err
@@ -704,8 +735,7 @@ func seedHold(ctx context.Context, c client.Client, done <-chan error) error {
 	return nil
 }
 
-// syncedHost waits for the first sync of the Robot account to bring a host
-// in.
+// syncedHost waits for the first sync of its account to bring a host in.
 func syncedHost(ctx context.Context, c client.Client, name string, done <-chan error) (*v1alpha1.MeshiHost, error) {
 	key := client.ObjectKey{Namespace: namespace, Name: name}
 	deadline := time.After(time.Minute)
@@ -726,7 +756,7 @@ func syncedHost(ctx context.Context, c client.Client, name string, done <-chan e
 			}
 			return nil, errors.New("meshi stopped")
 		case <-deadline:
-			return nil, fmt.Errorf("the first sync of account %s/%s brought no host %s within a minute", namespace, robotAccount, name)
+			return nil, fmt.Errorf("the first sync of its account brought no host %s/%s within a minute", namespace, name)
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -809,6 +839,9 @@ real server.
 	logins.printTakeover(w)
 	printRescue(w, rescueURL)
 	printArrivals(w, arrivalURL)
+	if cfg.terminals {
+		logins.printTerminals(w)
+	}
 	if auth != nil {
 		auth(w)
 	}
@@ -860,6 +893,8 @@ func (c *config) check() error {
 		return fmt.Errorf("--public-url needs --auth=%s", authAll)
 	case c.auth != authAll && c.idleTimeout != 0:
 		return fmt.Errorf("--auth-idle-timeout needs --auth=%s", authAll)
+	case c.auth != authAll && c.terminals:
+		return fmt.Errorf("--terminals needs --auth=%s: a terminal is for a person who signed in", authAll)
 	case c.idleTimeout < 0:
 		return fmt.Errorf("--auth-idle-timeout %s is negative", c.idleTimeout)
 	case c.auth != authNone && (c.proxyUserHeader != "" || c.trustedProxies != ""):

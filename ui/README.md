@@ -63,7 +63,9 @@ src/api/         API client, types, query hooks, the event stream (SSE)
 src/auth/        sign-in: the token (in sessionStorage without sessions), providers, local
                  users with their steps, the idle limit, the user menu's dialogs
 src/components/  shell, status badges, dialogs and the ui/ primitives
-src/pages/       hosts list, host page, accounts, OS profiles (profiles/), administration (admin/)
+src/pages/       hosts list, host page, a terminal's page (terminal/), accounts, OS profiles (profiles/),
+                 administration (admin/)
+src/terminal/    a terminal on a host, without React: its messages, the screen (xterm.js, only here), pastes
 src/lib/         formatting, labels, filters and the list's page in the URL, theme,
                  the ISPs and products by account type (providers.ts; every
                  supported type needs an entry, ui/providers_test.go checks),
@@ -125,7 +127,8 @@ tests change the dev server's hosts, so they run one at a time.
 logins in `e2e/env.ts`; each of its tests puts their hosts back.
 `e2e/phone.spec.ts`, and `e2e/auth-phone.spec.ts` with sign-in sessions,
 open the pages in a window of 390 pixels: none may scroll sideways, only a
-table in it. Add a new page there.
+table in it. Add a new page there. A terminal's page has that test in
+`e2e/auth-terminal.spec.ts`, in both directions.
 
 That is the `token` suite, meshi with the shared tokens alone. `E2E_SUITE`
 picks another:
@@ -138,13 +141,14 @@ E2E_SUITE=all make -C .. ui-e2e                                    # both suites
 
 The `auth` suite runs `e2e/auth-*.spec.ts` (sessions of a token, local
 users with TOTP and recovery codes, a lost phone, several tabs over
-http, the fake OIDC and GitHub providers, the idle sign-out, the administration pages, namespaces, CSRF, and auth
-mode none behind a proxy) against four servers that Playwright starts:
+http, the fake OIDC and GitHub providers, the idle sign-out, the administration pages, namespaces, CSRF,
+terminals on hosts, and auth mode none behind a proxy) against five servers that Playwright starts:
 
 | Port | Server |
 |---|---|
 | 18081 | `--auth=all`: sign-in sessions, local users, fake identity providers |
 | 18084 | `--auth=all --auth-idle-timeout 2m`, for the idle sign-out; without shared tokens |
+| 18085 | `--auth=all --terminals`, for `e2e/auth-terminal.spec.ts`: while terminals are on, not everybody may change who has access |
 | 18083 | `--auth=none --proxy-user-header X-Forwarded-User --trusted-proxies 127.0.0.1/32` |
 | 18082 | `e2e/auth-proxy.mjs`, a proxy in front of 18083 that names the person |
 
@@ -156,6 +160,18 @@ servers' audit logs are in `test-results/servers/audit-<port>.log`,
 which some specs read to check what was recorded. The [full
 checks](../docs/development.md#ci) run the `token` suite in Chromium and
 the `auth` suite once per browser.
+
+## A terminal on a host
+
+`src/terminal/` keeps to the messages of [the API](../docs/api.md#a-terminal-on-a-host),
+and `src/pages/terminal/` is the page. Its files are loaded with its route only, xterm.js
+as a file of its own (`vite.config.ts`). What a server and a paste may do is decided in
+`src/terminal/screen.ts`, the only file that imports the library; `screen.test.ts` runs the
+library's own parser on what a server could try. One thing there the library does not
+promise: `limitMarks` reaches into it. After an update of xterm.js run these,
+and `tries` in the dev server's shell in a browser
+([development](../docs/development.md#terminals-in-the-dev-stack)). In the other tests
+`src/test/mockTerminal.ts` plays meshi's end of the WebSocket.
 
 ## Notes
 

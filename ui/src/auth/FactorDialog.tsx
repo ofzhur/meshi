@@ -4,7 +4,7 @@
 
 import { CircleAlert, ExternalLink } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { ApiError, errorMessage, type ApiClient } from '../api/client';
+import type { ApiClient } from '../api/client';
 import type { ProviderButton } from '../api/types';
 import { Button, ButtonLink } from '../components/ui/Button';
 import { Dialog } from '../components/ui/Dialog';
@@ -12,7 +12,7 @@ import { fieldAria } from '../components/ui/field';
 import { Field, Input } from '../components/ui/form';
 import { Spinner } from '../components/ui/Spinner';
 import { cleanCode, isTotpCode } from './codes';
-import { tryAgainIn } from './errors';
+import { codeProblem, RECOVERY_CODE_DOES_NOT_COUNT } from './errors';
 import { SIGNED_IN_AGAIN, type FactorQuestion } from './factor';
 import { providerHref } from './signin';
 
@@ -40,16 +40,6 @@ export function FactorDialog({ question, client, provider, onDecline, onBack, on
   return <CodeAgain question={question} client={client} onDecline={onDecline} />;
 }
 
-/** The sentence for a code that meshi did not take. */
-function codeProblem(err: unknown): string {
-  if (!(err instanceof ApiError)) return errorMessage(err);
-  // Only a meshi from before this question, during an update: another one asked.
-  if (err.status === 404) return 'The meshi that answered cannot check codes here yet: an update is under way. Try again in a minute.';
-  if (err.status === 429) return `Too many attempts. Try again ${tryAgainIn(err.retryAfter)}.`;
-  if (err.code === 'auth_unavailable') return 'meshi cannot check codes right now. Try again in a minute.';
-  return errorMessage(err);
-}
-
 /** A person with an authenticator app: a code of it. */
 function CodeAgain({ question, client, onDecline }: Pick<FactorDialogProps, 'question' | 'client' | 'onDecline'>) {
   const id = `${useId()}-code`;
@@ -61,7 +51,7 @@ function CodeAgain({ question, client, onDecline }: Pick<FactorDialogProps, 'que
   const submit = async () => {
     const code = cleanCode(value);
     if (!isTotpCode(code)) {
-      setError('Enter the 6 digits your app shows. A recovery code does not count here.');
+      setError(RECOVERY_CODE_DOES_NOT_COUNT);
       return;
     }
     setBusy(true);

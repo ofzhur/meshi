@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -46,6 +47,20 @@ import (
 	"github.com/ofzhur/meshi/internal/testenv"
 	"github.com/ofzhur/meshi/internal/testport"
 )
+
+// TestWaitSessions: sessions are at publicURL's host only, and the dev server asks
+// meshi for that one, whatever leads there from outside.
+func TestWaitSessions(t *testing.T) {
+	meshi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"sessions": %t}`, r.URL.Path == "/api/v1/auth/methods" && r.Host == "meshi.example.com")
+	}))
+	t.Cleanup(meshi.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := waitSessions(ctx, meshi.URL, "https://meshi.example.com", nil); err != nil {
+		t.Error(err)
+	}
+}
 
 func TestVersionLess(t *testing.T) {
 	for _, tc := range []struct {
@@ -149,6 +164,7 @@ func TestRunFlags(t *testing.T) {
 		{[]string{"--auth=oidc"}, `--auth "oidc": use token, all or none`},
 		{[]string{"--public-url=http://localhost:5173"}, "--public-url needs --auth=all"},
 		{[]string{"--auth-idle-timeout=30s"}, "--auth-idle-timeout needs --auth=all"},
+		{[]string{"--terminals"}, "--terminals needs --auth=all"},
 		{[]string{"--auth=all", "--auth-idle-timeout=-1s"}, "--auth-idle-timeout -1s is negative"},
 		{[]string{"--proxy-user-header=X-Forwarded-User"}, "need --auth=none"},
 		{[]string{"--auth=all", "--trusted-proxies=127.0.0.1/32"}, "need --auth=none"},
@@ -300,7 +316,7 @@ func TestAuthYAML(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeIDPs(idps) })
-	path, err := writeAuthYAML(t.TempDir(), publicURL, idps)
+	path, err := writeAuthYAML(t.TempDir(), publicURL, idps, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,6 +325,9 @@ func TestAuthYAML(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := c.File
+	if f.Terminal.Enabled {
+		t.Error("terminals are on, and nobody asked for them")
+	}
 	if f.PublicURL != publicURL || !f.Local.Enabled || f.Local.Bootstrap.Username != bootstrapUser ||
 		f.Sessions.MaxPerUser != maxSessionsPerUser || f.Throttle.FailuresPerAddress != failuresPerAddress || !c.MFARequired() {
 		t.Errorf("auth.yaml: %+v", f)

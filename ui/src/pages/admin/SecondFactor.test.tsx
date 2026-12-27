@@ -75,6 +75,7 @@ describe('settings page: the second factor', () => {
     const row = await screen.findByTestId('terminal-settings');
     expect(row).toHaveTextContent('on (terminal.enabled): the role admin opens a shell on a server, with a second factor.');
     expect(row).toHaveTextContent('One ends after 2h (terminal.maxDuration), unless the second factor is given again, and after 30m without a key (terminal.idleTimeout).');
+    expect(row).not.toHaveTextContent('no page');
     // Whom meshi cannot ask is refused then, and the table says so of each.
     const rows = screen.getAllByTestId('sign-in-way');
     expect(rows[1]).toHaveTextContent('meshi cannot ask them: meshi refuses these changes to them.');

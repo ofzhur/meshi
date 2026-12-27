@@ -6,7 +6,7 @@ import { CircleStop, Cpu, FileText, HardDrive, KeyRound, Network, Pencil, Server
 import { useState, type ReactNode } from 'react';
 import { errorMessage } from '../../api/client';
 import { useCancelOperation, useHostDisks, type HostRef } from '../../api/queries';
-import type { Disk, Hardware, HostDetail, Operation } from '../../api/types';
+import type { Disk, Hardware, HostDetail, HostSSH, Operation } from '../../api/types';
 import { AccountLink } from '../../components/AccountLink';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { CopyValue } from '../../components/CopyButton';
@@ -45,6 +45,7 @@ import { groupPTRs } from '../../lib/rdns';
 import { CANCELLED_NEW_SERVER, isNewServerMove } from '../../lib/newServers';
 import { CANCELLED_RETURN, isReturn } from '../../lib/returns';
 import { shutdownCancelSentence } from '../../lib/shutdown';
+import { sshCommand } from '../../lib/ssh';
 import { ACTION_LABEL, isCancellable, isOperationActive, stepLabel, stepsActive, stepText } from '../../lib/status';
 import { cn } from '../../lib/util';
 import { InstallEnd, InstallProgress } from './InstallProgress';
@@ -655,6 +656,26 @@ export function TimesPanel({ host, canUpdate }: { host: HostDetail; canUpdate: b
 }
 
 /**
+ * The command that logs in where meshi does, for a person with a key of their
+ * own on the server. It needs no right and no setting: it says what the page
+ * shows anyway. A user name that a shell would read as something else gets none.
+ */
+function SSHCommand({ ssh }: { ssh: HostSSH }) {
+  const command = sshCommand(ssh);
+  return (
+    <span data-testid="ssh-command">
+      {command ? (
+        <CopyValue value={command} what="ssh command" />
+      ) : (
+        <span className="break-all" title="A shell would read characters of this user name as something else, so there is no command to copy">
+          <bdi>{ssh.user}</bdi> on {ssh.address}, port {ssh.port}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
  * What meshi's logins to the server found last, and the login of the
  * host's own where it has one. Whoever may change the host (canUpdate:
  * hosts.update) sets it here, whether or not anybody logged in yet;
@@ -683,6 +704,7 @@ export function InspectionPanel({ host, canOperate, canUpdate }: { host: HostDet
             : []),
         ]
       : []),
+    ...(host.ssh?.address ? [{ label: 'ssh command', value: <SSHCommand ssh={host.ssh} /> }] : []),
   ];
   return (
     <Panel

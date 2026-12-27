@@ -1127,7 +1127,10 @@ paths:
         - `{"type":"extend","ticket":"..."}`: a new proof of the second factor.
           meshi answers `opened` with the new end, or
           `{"type":"not-extended","factor":"code","message":"..."}`, and the
-          terminal goes on until the end that it had.
+          terminal goes on until the end that it had;
+        - `{"type":"ping"}`: meshi answers `{"type":"pong"}`. A page cannot see
+          the WebSocket's own signs of life: without an answer in some seconds
+          the connection is dead. It counts as no use of the terminal.
 
         meshi sends `{"type":"typed","bytes":32768}` after every 32 KiB of what
         was typed that went to the server: a page that pastes much keeps at
@@ -2307,7 +2310,8 @@ paths:
         that was used already does not. After as many wrong codes in one session
         as lock an account the session gets no ticket any more
         (`too_many_codes`), also when somebody unlocked the account meanwhile:
-        sign in again. `for` and `host` go to the audit log.
+        sign in again. `for` and `host` go to the audit log. The request does not
+        count as activity for the idle limit.
       x-meshi-permission: authenticated
       security:
         - bearer: []
@@ -6583,7 +6587,7 @@ components:
         The login that a terminal on the host takes: where an inspection logs in
         and as whom, or into the rescue system that the server waits in. It is
         the same for everybody who reads the host.
-      required: [user, address, port, whose, hostKey, login, lookedAt, terminalProblem, terminalMessage]
+      required: [user, address, port, whose, hostKey, login, lookedAt, confirmedLogin, terminalProblem, terminalMessage]
       properties:
         user:
           type: string
@@ -6616,6 +6620,12 @@ components:
           description: |
             An administrator confirmed this host key for a terminal that went
             through, and the login is still that one. Else `open` needs `looked`.
+        confirmedLogin:
+          type: string
+          description: |
+            The login that an administrator confirmed last, as in `login`: with
+            another one there, it says what has changed since. "" when nobody
+            confirmed one.
         terminalProblem:
           type: string
           enum: ["", operation, half-written, no-ipv4, no-ssh, no-login]

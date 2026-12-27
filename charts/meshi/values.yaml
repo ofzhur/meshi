@@ -199,8 +199,7 @@ api:
       # proved in the last 15 minutes (`sessions.codeValidFor`). Needs
       # people who sign in (`signIn`, `publicURL`). While it is on,
       # whoever cannot prove their second factor again cannot change who may
-      # sign in either. The UI has no page for terminals yet
-      # (docs/security.md#the-terminal).
+      # sign in either (docs/security.md#the-terminal).
       enabled: false
       # -- A terminal ends after this long, unless its person proves their
       # second factor again (5m-24h). It never outlives their session.

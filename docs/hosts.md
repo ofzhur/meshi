@@ -1137,7 +1137,9 @@ says](security.md#ssh-inspection), and does not log in without that.
 and `acquire`, when you ask for them and when meshi runs them [by
 itself](#acquisition), and for the look before an
 [install](#installing-an-operating-system). meshi only reads with it. It
-does not put the account's key on the server either.
+does not put the account's key on the server either. A person's
+[terminal](ui.md#a-terminal-on-the-server) logs in with it too, where [terminals are
+on](install.md#terminals-on-hosts): what they do there is up to them.
 
 **What it is not for.** A rescue system does not know it. So
 `acquire-rescue` and `install` need an SSH key on the account all the
@@ -3975,7 +3977,7 @@ server came to [wait in the rescue
 system](#a-server-that-waits-in-the-rescue-system), when it stopped
 answering there, and when it left. `NewServer` says that the server came as a [new
 one](#a-new-server-that-meshi-moves-there-by-itself), and why meshi left it to a person. `Terminal` says who opened
-[a terminal](security.md#the-terminal) on the server and as which user, and of
+[a terminal](ui.md#a-terminal-on-the-server) on the server and as which user, and of
 those it keeps the last 20: the audit log has them all, and when each ended. The
 history keeps the last
 100 entries, and only meshi writes it. The host's page

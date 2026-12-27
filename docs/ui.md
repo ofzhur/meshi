@@ -209,7 +209,8 @@ UI asks:
 >
 > You will be signed out in 1:59.
 
-**Stay signed in** keeps the session; **Sign out** ends it. Keys,
+**Stay signed in** keeps the session; **Sign out** ends it. Over an open
+[terminal](#a-terminal-on-the-server) it is a line and not a dialog. Keys,
 clicks, scrolling and touches count as activity, in any tab of the
 browser; the UI tells meshi at most every 30 seconds. Live updates and
 reads in the background do not count, so a tab nobody looks at is
@@ -258,6 +259,9 @@ goes on as for everybody whom meshi cannot ask.
 meshi asks also when you delete a person of an identity provider who is
 disabled or inactive: the provider can sign them in again after that, as
 somebody new. It asks for no other delete.
+
+meshi asks before [a terminal on a server](#a-terminal-on-the-server) too. That page
+has a field of its own for the code.
 
 Your other tabs of meshi do not ask again, nor one that you open later. A
 page that you load anew does, when no other tab of meshi is open. Who is
@@ -777,6 +781,7 @@ right ask meshi for an [operation](hosts.md#operations):
 |---|---|---|
 | **Refresh** | when the account's provider can describe servers | no |
 | **Inspect** | when meshi has something to log in with: the account's inspection settings, or [the server's own login](#a-servers-own-login) | no |
+| **Terminal** | with `hosts.shell`, while [terminals](#a-terminal-on-the-server) are on; grey, with the reason, where none can open | [what is missing](#a-terminal-on-the-server), in a new tab |
 | **Power on** | when the host is not on | no; yes where the server [does not answer in the rescue system](#a-server-that-waits-in-the-rescue-system) |
 | **Power off** | when the host is not off | yes |
 | **Reboot** | always | yes |
@@ -1355,6 +1360,120 @@ a `Missing` host has can still be removed: **Remove login…** stands in
 place of **Change login…** there, and asks once. An archived host has
 neither button.
 
+### A terminal on the server
+
+A shell on the server, in a tab of its own. It is there where somebody [turned
+terminals on](install.md#terminals-on-hosts), for people who signed in and whose
+role in the host's namespace is `admin` (`hosts.shell`). [Security](security.md#the-terminal)
+says what it takes, and what it is worth to somebody else.
+
+![A terminal on shell-web-01: above the black area the server's name, root@192.0.2.71 and the port, when it ends, Extend to 1 hour and End, and the line that long work belongs in tmux; in it a shell with some output](images/ui-terminal.png)
+
+Press **Terminal** next to **Inspect** on the host's page. The host's page
+stays, and leaving it ends no shell. The button is grey, with the reason, where
+no terminal can open now: an operation of several steps runs, an install did not
+finish, the host has no IPv4 address, or meshi has nothing to log in with.
+
+**What the new tab asks for** is only what is missing. Who proved their second
+factor in the last 15 minutes, on a server whose login somebody has confirmed,
+gets the shell at once. Else the page says where the terminal logs in, and asks:
+
+- **The host key**, before the first terminal on a server, and again when its
+  user, port or key is another one. Compare it with the server's, on a way that
+  you trust, such as the ISP's console: the page has the command for it. Then tick
+  **This is the server's key**. meshi opens no other login than the one you saw.
+- **A code of your app.** People of a provider sign in there again instead. That
+  ends the terminals that they have open in this browser, and brings them back to
+  this page. Who has no second factor that meshi can check reads why, and what
+  helps ([who that is](authentication.md#terminals-on-hosts)).
+- **The host's object name**, each time, on a server that a cluster claimed.
+
+Only the button opens a shell at once. When you load that page anew, or come to it by
+its address or after a sign-in, it says where it logs in and waits for **Open**: so no
+other site can send your browser there while you type.
+
+The page also says what one should know of the server: that its login has
+changed since the last terminal, that it has a login of its own, that somebody
+left it alone, that it was off when meshi last looked, or that this is the rescue
+system, which is gone at the next restart. Opened at once, these lines are above
+the terminal, and you can hide them.
+
+**The bar above the terminal** has the server's name (a link to its page), the
+user, the address and the port, and when it ends. Nothing that the server sends
+can change it, nor the title of the tab. **meshi never asks for a code or a
+password inside the black area**: if something there looks like it, the server
+wrote it.
+
+- **End** ends the shell. So does closing the tab: the browser asks first, once you
+  have pressed a key or clicked in it.
+- **Extend to 1 hour** (or what your meshi allows): the terminal then ends an hour from
+  now. It asks for a code when the last one is too old, below the bar. Where that takes
+  another sign-in at a provider, which would end the terminal, the page says so instead.
+- 2 minutes before a terminal ends because nobody pressed a key, and 5 minutes
+  before its time is over, the page says so, and the tab's title begins with `(!)`.
+  With meshi's defaults you would be signed out at the same time as the first one:
+  the line says both, any key keeps both, and no dialog takes your keys away.
+- When a key gets no answer for some 15 seconds, or meshi is silent for a minute, the
+  page says that meshi does not answer, and that what you typed last may not have
+  arrived. After a break of half a minute in the network the terminal goes on by itself,
+  up to half a minute later. When the page reaches meshi and this connection stays silent
+  for as long again (10 to 80 seconds), the page gives it up, and you can open another one.
+- **A shell ends with its terminal**, and with it what runs there. Long work
+  belongs in `tmux`: then you find it again.
+
+**When it ends**, the text stays, and below it stands why: you ended it, the
+server is gone, the time is over, an operation began on the server, the connection
+broke. **Open again** opens another one, and asks only for what is missing by
+then. Where none opened, the page says that too, with the button that helps:
+**Set login…**, **Inspect** or **Try again**. [Troubleshooting](troubleshooting.md#no-terminal-opens)
+has the rest. When you are signed out, by the idle limit too, the tab shows the sign-in,
+and the text is gone.
+
+#### Keys, copying and pasting
+
+All keys go to the server, but those that the browser or the operating system
+keep for themselves, such as Ctrl+W.
+
+| | Linux and Windows | Mac |
+|---|---|---|
+| Copy what is selected | Ctrl+C. Without a selection Ctrl+C interrupts, as always | ⌘C |
+| Paste | Ctrl+Shift+V | ⌘V |
+| Interrupt | Ctrl+C | Ctrl+C |
+| Select while a program on the server uses the mouse | with Shift | with Option |
+
+- The menu of the right mouse button and, on Linux, the middle one paste too, and
+  so does dropping a text there. A file goes nowhere.
+- A paste loses its control characters. Of several lines, or of one that ends with
+  a line end, the page shows you the text and asks, unless the shell says that it
+  can tell a paste from typing: a shell that cannot runs each line at once. `bash`
+  and `zsh` of the last years say so, `sh` and most programs that ask something do not.
+- More than 1 MiB is not pasted: copy it to the server as a file. **End** stops a long
+  paste, but for the 48 KiB at most that are on their way.
+- **Tab** is the shell's. Whoever uses no mouse ends the shell with `exit`: then
+  the page has the keys again. Shift+Tab goes back to the text then, and Page Up,
+  Page Down, Home and End move through it. In Safari, Option+Tab goes to buttons and
+  links; Tab does once you allow it in **Settings → Advanced**.
+- A screen reader hears that the terminal opened, the warnings and why it ended.
+  What stands in the terminal it does not read by itself.
+
+**On a phone** a row of buttons below the terminal has the keys that a phone has
+not: **Ctrl** (for the next key, and colored until then), **Esc**, **Tab**, **↑** and
+**↓**. A finger on the terminal moves through what it showed; in `less` and the like
+use the arrows. The page fits in above the keyboard, also across. It is good enough to
+look at a log and to stop something; for more take a computer.
+
+**What there is not:** files to copy, more than one person in a terminal, a shell
+that goes on after the connection broke, and a record of what was typed.
+
+#### The ssh command
+
+The panel **SSH inspection** has the row **ssh command** for everybody who sees the
+host, whether terminals are on or not: `ssh -p 2222 root@203.0.113.11`, with a button
+to copy it. It runs on your own computer, with a key of your own on the server, and
+gives nothing that the page does not show. Where a user is called something that a
+shell would read as more than a name, the row has only the user, the address and the
+port.
+
 ### The panels
 
 - **Hardware**: where the facts come from (`source: catalog`,
@@ -1529,7 +1648,8 @@ neither button.
   **Change login…** (with `hosts.update`) opens the dialog for [the
   server's own login](#a-servers-own-login), also before anybody
   inspected the host; on a `Missing` host **Remove login…** is all that
-  is left.
+  is left. The row **ssh command** is [for a terminal of your
+  own](#the-ssh-command).
 - **Timeline**: **Since**, the day the server came to you, when its
   server was first and last seen, and when its details were read.
   Since has a badge: `yours` for a date you set, `first seen` for the
@@ -2233,7 +2353,7 @@ they are changed in the Helm values or `auth.yaml`, or come with meshi
     answers without asking.
   - **Terminals on hosts**: `off`, or `on` with how long one lasts and how long
     it stays open without a key ([what they
-    are](security.md#the-terminal)). The UI has no page for them yet. While they
+    are](#a-terminal-on-the-server)). While they
     are on, the rows above say who cannot let anybody in or give a right any
     more, as meshi [cannot ask them](authentication.md#terminals-on-hosts) for a
     second factor.
@@ -2275,6 +2395,7 @@ The stream carries the changes of the namespaces you may read. meshi
 caps the streams: 10 per session and 50 per shared token, so the
 eleventh tab of one session stays on `Polling` and tries again after
 30 seconds (`429 too_many_streams`, [events](api.md#get-apiv1events)).
+The page of a [terminal](#a-terminal-on-the-server) takes no stream.
 
 ## Roles and what you may do
 
@@ -2365,6 +2486,8 @@ and the contrast ratios.
   maintenance` and `Copy IPv4 address of worker-07
   (robot-main-2345678)`: a copy button in the table, like a row's
   checkbox, names the host by its title and object name.
+- [A terminal](#a-terminal-on-the-server) has all keys, Tab too, until the shell
+  ends; the end takes the focus, and **Open again** comes next.
 - The pictures of Benihime are decoration (the text next to them says
   everything), except the sign-in scene, which has a description. So
   are the ISPs' marks: screen readers hear `Hetzner Robot`.

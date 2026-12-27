@@ -59,7 +59,7 @@ function Terminals({ terminal: t }: { terminal: TerminalSettings }) {
         <>
           : the role admin opens a shell on a server, with a second factor. One ends after {t.maxDuration}{' '}
           <Code whole>(terminal.maxDuration)</Code>, unless the second factor is given again, and after {t.idleTimeout} without a key{' '}
-          <Code whole>(terminal.idleTimeout)</Code>. This UI has no page for them yet.
+          <Code whole>(terminal.idleTimeout)</Code>.
         </>
       )}
     </span>
