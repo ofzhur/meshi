@@ -7,6 +7,7 @@
 
 import type { QueryClient } from '@tanstack/react-query';
 import { countsNotAcquired } from '../lib/acquisition';
+import { stepsActive } from '../lib/status';
 import { ApiError, isAuthUnavailable, isUnauthorized, retryAfterMs, type ApiClient } from './client';
 import { qk } from './keys';
 import type { LiveMode } from './live-context';
@@ -70,6 +71,10 @@ export function applyHostEvent(qc: QueryClient, ev: WatchEvent<Host>): void {
     old.account !== host.account ||
     old.phase !== host.phase ||
     old.historyAt !== host.historyAt ||
+    // Whether a terminal can open, and where: ssh is only in the detail.
+    old.ipv4 !== host.ipv4 ||
+    old.rescue?.state !== host.rescue?.state ||
+    stepsActive(old.lastOperation) !== stepsActive(host.lastOperation) ||
     (opChanged && host.lastOperation && !['Pending', 'Running'].includes(host.lastOperation.state))
   ) {
     void qc.invalidateQueries({ queryKey: key });

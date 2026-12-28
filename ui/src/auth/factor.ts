@@ -123,9 +123,23 @@ export class Factors implements FactorKeeper {
 
   /** Keeps a ticket that meshi gave this tab, and tells the other tabs. */
   keep(t: FactorTicket): void {
-    this.value = t.ticket;
+    this.setValue(t.ticket);
     this.tell();
     this.settle(true);
+  }
+
+  /**
+   * Whether this tab has a ticket now, its own or one that another tab still has:
+   * for a page that shows its own question, and asks nobody who need not answer.
+   */
+  async look(): Promise<boolean> {
+    return this.value !== null || (await this.fromTabs()) || this.value !== null;
+  }
+
+  /** meshi refused this ticket: it counts in no tab any more. */
+  refuse(ticket: string): void {
+    this.refused.add(ticket);
+    if (this.value === ticket) this.setValue(null);
   }
 
   /**
@@ -142,7 +156,7 @@ export class Factors implements FactorKeeper {
 
   /** Forgets the ticket: the session is over, or another one begins. A question that is open is declined. */
   forget(): void {
-    this.value = null;
+    this.setValue(null);
     this.user = null;
     this.signIn = null;
     this.settle(false);
@@ -151,6 +165,7 @@ export class Factors implements FactorKeeper {
   /** The question for the person now; null for none. For useSyncExternalStore, with subscribe. */
   readonly asked = (): FactorQuestion | null => this.question;
 
+  /** Says when the question or the ticket is another one. */
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -166,10 +181,7 @@ export class Factors implements FactorKeeper {
    * none. False when the person declines.
    */
   prove(way: FactorWay, purpose: FactorPurpose, sent: string | null): Promise<boolean> {
-    if (sent !== null) {
-      this.refused.add(sent);
-      if (this.value === sent) this.value = null;
-    }
+    if (sent !== null) this.refuse(sent);
     // Another request or another tab got one meanwhile.
     if (this.value !== null) return Promise.resolve(true);
     this.proving ??= this.fromTabs()
@@ -246,7 +258,7 @@ export class Factors implements FactorKeeper {
       };
       const timer = setTimeout(() => done(this.value !== null), ASK_TABS_MS);
       this.heard = (ticket) => {
-        this.value = ticket;
+        this.setValue(ticket);
         done(true);
       };
       this.post({ type: 'wanted' });
@@ -272,6 +284,12 @@ export class Factors implements FactorKeeper {
     for (const l of this.listeners) l();
   }
 
+  private setValue(ticket: string | null): void {
+    if (this.value === ticket) return;
+    this.value = ticket;
+    for (const l of this.listeners) l();
+  }
+
   private hear(m: FactorMessage): void {
     if (m.type === 'wanted') {
       this.tell();
@@ -290,7 +308,7 @@ export class Factors implements FactorKeeper {
     if (this.refused.has(m.ticket)) return;
     if (this.heard) this.heard(m.ticket);
     else {
-      this.value = m.ticket;
+      this.setValue(m.ticket);
       this.settle(true);
     }
   }

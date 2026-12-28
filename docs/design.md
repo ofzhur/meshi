@@ -2753,8 +2753,23 @@ headers.
 A shell on a server for a signed-in person, over a WebSocket
 ([what it takes and when it ends](security.md#the-terminal), [the
 messages](api.md#a-terminal-on-a-host)). Off by default, and then the route
-answers as one that is not there. The UI has no page for it yet.
+answers as one that is not there, and the UI has no button for it.
 
+- **The page.** `ui/src/terminal/` has the terminal itself, without React:
+  `connection.ts` keeps to the messages (what is typed waits until meshi took the
+  last 48 KiB, since a browser sends what it was given after the end too; `shown`
+  follows what was drawn), `screen.ts` is the only file that knows xterm.js and
+  decides what a server and a paste can do, `shell.ts` has the clocks and asks a
+  silent meshi whether it is there (`ping`: a browser shows a page nothing of the
+  WebSocket's own signs of life), `pressed.ts` knows whether the button led here,
+  and `said.ts` has the words for each end.
+  `ui/src/pages/terminal/` asks for what is missing and shows the state. Each
+  opening is another object with a connection and a screen of its own, so a key
+  never gets into another terminal. The page is in files of the UI of its own,
+  which nobody else loads. It takes no event stream: without HTTP/2 a browser has
+  six connections to meshi for all its tabs together, and each stream holds one.
+  The terminal is in meshi's own page and not in a frame: `frame-ancestors 'none'`
+  stays, and keys and pastes go through no second page.
 - **Where it is.** `internal/apiserver/terminal.go` has the route, who may, the
   `Origin`, the limit and which server is meshi's own; `terminal_open.go`
   decides whether one opens; `terminal_run.go` carries it until it ends.

@@ -472,10 +472,9 @@ open `https://meshi.example.com` and sign in. Then:
 ### Terminals on hosts
 
 meshi can open a shell on a server for a person whose role is `admin`. This is
-off until you turn it on. **The UI has no page for it yet**: what is there by now
-is [the path in the API](api.md#a-terminal-on-a-host), for a program that signs
-in as a person. Read [what a terminal takes and what it is
-worth](security.md#the-terminal) first.
+off until you turn it on. Then a host's page has the button
+[Terminal](ui.md#a-terminal-on-the-server) for these people. Read [what a terminal
+takes and what it is worth](security.md#the-terminal) first.
 
 **Before you turn it on**, look that one of your user-admins has an authenticator
 app, or signs in at a provider with a `maxAuthAge` of at most

@@ -82,6 +82,17 @@ describe('applyHostEvent', () => {
     expect(qc.getQueryData<HostDetail>(qk.host(detail.namespace, detail.name))?.lastOperation?.state).toBe('Running');
   });
 
+  it.each<[string, Partial<Host>, boolean]>([
+    ['began in steps', { lastOperation: { ...op('Running'), action: 'install', step: 'rescue', stepIndex: 1, stepCount: 5 } }, true],
+    ['the address changed', { ipv4: '192.0.2.99' }, true],
+    ['the server waits in the rescue system', { rescue: rescue({ state: 'Ready' }) }, true],
+    ['the power changed', { power: 'off' }, false],
+  ])('reads the detail again when a terminal may find another server, or none: %s', (_, change, again) => {
+    const { qc, detail } = setup();
+    applyHostEvent(qc, { type: 'MODIFIED', object: { ...toHost(detail), ...change } });
+    expect(isInvalid(qc, qk.host(detail.namespace, detail.name))).toBe(again);
+  });
+
   it('takes a deleted host out of the lists', () => {
     const { qc, list, detail } = setup();
     applyHostEvent(qc, { type: 'DELETED', object: toHost(detail) });

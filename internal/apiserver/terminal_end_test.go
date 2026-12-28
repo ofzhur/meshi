@@ -311,6 +311,32 @@ func TestTerminalIdle(t *testing.T) {
 	st.nothingLeft()
 }
 
+// TestTerminalPing: a page that asks whether meshi is still there gets an answer,
+// also from a shell that says nothing, and that keeps neither the terminal nor the
+// session alive.
+func TestTerminalPing(t *testing.T) {
+	sshd := startSSH(t)
+	st := newSite(t, sshd, hostMods(knownKey(sshd))).listen()
+	p := st.opens()
+	touches := func() int { _, n := st.people.counts(); return n }
+	for end := time.Now().Add(10 * time.Second); touches() == 0 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	st.clock.Add(14 * time.Minute)
+	for range 3 {
+		p.send(map[string]any{"type": "ping"})
+		if m := p.next(); m["type"] != "pong" || len(m) != 1 {
+			t.Fatalf("got %v", m)
+		}
+	}
+	st.clock.Add(time.Minute)
+	p.ended("idle", "", "No key for 15 minutes.")
+	if n := touches(); n != 1 {
+		t.Errorf("the session was noted as in use %d times, want once: when somebody opened the terminal", n)
+	}
+	st.nothingLeft()
+}
+
 // TestTerminalIdleLonger: where a terminal may be idle for longer than its session,
 // the open terminal keeps the session until its own clock ran out.
 func TestTerminalIdleLonger(t *testing.T) {
@@ -784,7 +810,10 @@ func TestHostSSH(t *testing.T) {
 		{"no key", nil, HostSSH{User: "root", Address: "192.0.2.17", Port: 22, Whose: "account"}},
 		{"looked at", hostMods(knownKey(sshd), func(h *v1alpha1.MeshiHost) {
 			h.Annotations = map[string]string{v1alpha1.AnnotationTerminalLogin: "root 22 " + key}
-		}), HostSSH{User: "root", Address: "192.0.2.17", Port: 22, Whose: "account", HostKey: key, Login: "root 22 " + key, LookedAt: true}},
+		}), HostSSH{User: "root", Address: "192.0.2.17", Port: 22, Whose: "account", HostKey: key, Login: "root 22 " + key, LookedAt: true, ConfirmedLogin: "root 22 " + key}},
+		{"another one looked at", hostMods(knownKey(sshd), func(h *v1alpha1.MeshiHost) {
+			h.Annotations = map[string]string{v1alpha1.AnnotationTerminalLogin: "ops 2222 SHA256:before"}
+		}), HostSSH{User: "root", Address: "192.0.2.17", Port: 22, Whose: "account", HostKey: key, Login: "root 22 " + key, ConfirmedLogin: "ops 2222 SHA256:before"}},
 		{"Talos", hostMods(func(h *v1alpha1.MeshiHost) {
 			h.Status.Installs = []v1alpha1.HostInstall{{OperationID: "i1", State: v1alpha1.InstallSucceeded, System: "Talos (v1.13.0)"}}
 		}), HostSSH{User: "root", Address: "192.0.2.17", Port: 22, Whose: "account", TerminalProblem: "no-ssh",

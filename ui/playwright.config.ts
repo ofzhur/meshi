@@ -40,6 +40,7 @@ import {
   PROXY_PORT,
   PROXY_URL,
   PROXY_USER_HEADER,
+  TERMINAL_PORT,
   VIEWER_TOKEN,
   auditLogPath,
 } from './e2e/env';
@@ -129,6 +130,14 @@ const authServers: WebServer[] = [
     ...devserver(
       'idle',
       `--auth=all --port ${IDLE_PORT} --token= --viewer-token= --auth-idle-timeout ${IDLE_MINUTES}m --audit-log ${auditLogPath(IDLE_PORT)}`,
+    ),
+    wait: { stdout: /Ctrl-C stops the dev server/ },
+    stdout: 'ignore',
+  },
+  {
+    ...devserver(
+      'terminals',
+      `--auth=all --terminals --port ${TERMINAL_PORT} --token ${ADMIN_TOKEN} --viewer-token ${VIEWER_TOKEN} --audit-log ${auditLogPath(TERMINAL_PORT)}`,
     ),
     wait: { stdout: /Ctrl-C stops the dev server/ },
     stdout: 'ignore',

@@ -382,9 +382,11 @@ func TestActivity(t *testing.T) {
 	if !got.Session.LastActivityAt.After(s.Session.LastActivityAt) || !got.Session.IdleExpiresAt.Equal(h.clock.Now().Add(15*time.Minute)) {
 		t.Errorf("activity not recorded: %v %v", got.Session.LastActivityAt, got.Session.IdleExpiresAt)
 	}
-	// A read is no activity: 14 minutes later the session ends at 15.
+	// A read is no activity: 14 minutes later the session ends at 15. Neither is
+	// the question how to prove the second factor, which a page asks by itself.
 	h.clock.Add(14 * time.Minute)
 	decode[Session](t, b.get("/api/v1/session"))
+	expectStatus(t, b.post(factorPath, map[string]string{"for": "terminal"}), http.StatusForbidden)
 	h.clock.Add(2 * time.Minute)
 	e := expectError(t, b.get("/api/v1/session"), 401, authz.CodeSessionEnded)
 	if e.Error.Reason != authz.ReasonIdle {

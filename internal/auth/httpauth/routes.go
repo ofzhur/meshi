@@ -75,7 +75,7 @@ func (s *Service) Routes() []Route {
 		{http.MethodPost, "/api/v1/auth/logout", authz.Public, s.serve(s.handleLogout)},
 		{http.MethodGet, "/api/v1/session", authz.Authenticated, s.serve(s.handleSession)},
 		{http.MethodPost, "/api/v1/session/activity", authz.Authenticated, s.serve(s.handleActivity)},
-		{http.MethodPost, "/api/v1/session/factor", authz.Authenticated, s.serve(s.handleFactor)},
+		{http.MethodPost, factorPath, authz.Authenticated, s.serve(s.handleFactor)},
 		{http.MethodPost, "/api/v1/session/password", authz.Authenticated, s.serve(s.handleOwnPassword)},
 		{http.MethodPost, "/api/v1/session/mfa/totp", authz.Authenticated, s.serve(s.handleOwnTOTP)},
 		{http.MethodPost, "/api/v1/session/mfa/totp/recovered", authz.Authenticated, s.serve(s.handleRecoveredTOTP)},

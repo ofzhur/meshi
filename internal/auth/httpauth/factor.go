@@ -352,6 +352,8 @@ func errFactorUnavailable(c *config.Config, p *authz.Principal, why string) *aut
 	return &authz.AuthError{Status: http.StatusForbidden, Code: authz.CodeSecondFactorUnavailable, Reason: why, Message: msg}
 }
 
+const factorPath = "/api/v1/session/factor"
+
 // factorRequest is POST /api/v1/session/factor.
 type factorRequest struct {
 	// Code is a code of the person's app; empty for who signed in at a

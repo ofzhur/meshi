@@ -24,6 +24,7 @@ import { keepsFromDisksText, leavesRescue, rescueUnknown } from '../../lib/waiti
 import { HoldDialog } from './HoldPanels';
 import { InstallDialog } from './InstallDialog';
 import { RescueDialog } from './RescueDialog';
+import { TerminalLink } from './TerminalLink';
 
 /** How an action is confirmed: not at all, with a dialog, or by typing the host's object name. */
 const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
@@ -165,6 +166,7 @@ export function HostActions({
           Inspect
         </Button>
       )}
+      <TerminalLink host={host} />
       {host.power !== 'on' && (
         <Button
           size="sm"

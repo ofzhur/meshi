@@ -479,7 +479,7 @@ session routes); unknown JSON fields are `400`.
   "inspectionConfigured": true,
   "ssh": {"user": "root", "address": "192.0.2.17", "port": 22, "whose": "account",
           "hostKey": "SHA256:...", "login": "root 22 SHA256:...", "lookedAt": false,
-          "terminalProblem": "", "terminalMessage": ""},
+          "confirmedLogin": "", "terminalProblem": "", "terminalMessage": ""},
   "accountExists": true,
   "history": [
     {"time": "2026-12-01T09:00:00Z", "type": "Discovered", "phase": "", "action": "", "state": "",
@@ -522,12 +522,14 @@ rescue system that the server waits in), `host` (the host's own), `installed`
 (the administrator of the system that meshi installed) or `account`. `hostKey`
 is the fingerprint that has to answer, and `login` the user, the port and that
 key in one text; both are `""` while meshi knows no host key. `lookedAt` says
-that an administrator confirmed this very login before. `terminalProblem` says
-why no terminal can open now, as far as meshi knows without asking the server,
-and `terminalMessage` says it in a sentence: `operation` (an operation of
-several steps has the server), `half-written` (an install did not finish),
-`no-ipv4`, `no-ssh` (meshi installed a system there that has none) or
-`no-login`; `""` when nothing is known.
+that an administrator confirmed this very login before. `confirmedLogin` is the
+login that one confirmed last, in the same form, or `""`: with another `login`
+it says what has changed since. `terminalProblem` says why no terminal can open
+now, as far as meshi knows without asking the server, and `terminalMessage`
+says it in a sentence: `operation` (an operation of several steps has the
+server), `half-written` (an install did not finish), `no-ipv4`, `no-ssh` (meshi
+installed a system there that has none) or `no-login`; `""` when nothing is
+known.
 
 `acquisitionRecord` is `status.acquisition`
 ([HostAcquisition](reference.md#hostacquisition)): what the provider
@@ -1647,7 +1649,8 @@ through or not, and never the password or the key.
 over a WebSocket. It is there only while `terminal.enabled` of `auth.yaml` is
 true; else the path answers `404 not_found`, as one that does not exist. [The
 terminal](security.md#the-terminal) says what it takes to get one, and what
-that is worth. meshi's UI has no page for it yet.
+that is worth. meshi's own page is [the button Terminal](ui.md#a-terminal-on-the-server)
+of the UI.
 
 **The handshake** is a `GET` with the session's cookie and an `Origin` that is
 the one of `publicURL` to the letter. Where `publicURL` is a name of this
@@ -1703,6 +1706,8 @@ is typed, and what the shell shows. The other messages:
 | the page | `{"type": "shown", "bytes": 4096}` | it has drawn so many bytes since it said so last. With 512 KiB not drawn meshi stops reading from the server |
 | the page | `{"type": "active"}` | a person pressed a key or used the mouse in the terminal; send it at most every 30 seconds. Nothing else counts against `terminal.idleTimeout`, and it counts as activity of the session |
 | the page | `{"type": "extend", "ticket": "..."}` | with a new proof the end moves to `terminal.maxDuration` from now, and `opened` comes again. Without one that counts comes `{"type": "not-extended", "factor": "code", "message": "..."}`, and the terminal goes on until the end it had |
+| the page | `{"type": "ping"}` | is meshi still there? A browser shows its page nothing of the WebSocket's own signs of life. It counts as no use of the terminal |
+| meshi | `{"type": "pong"}` | the answer to `ping`, at once |
 | meshi | `{"type": "typed", "bytes": 32768}` | so much more of what was typed went to the server; it comes with every 32 KiB. A page keeps at most 256 KiB on the way, or the terminal ends |
 | meshi | `{"type": "ended", ...}` | its last message; then it closes the connection |
 
@@ -2255,7 +2260,7 @@ token.
 | `POST /api/v1/session/mfa/totp/recovered` | `{"ticket"}` | as `totp`, right after a sign-in with a recovery code |
 | `POST /api/v1/session/mfa/totp/confirm` | `{"code"}` | `{"recoveryCodes", "factor"}`, the codes shown once; the session cookie is set again |
 | `POST /api/v1/session/mfa/recovery-codes` | `{"password", "code"}` | `{"recoveryCodes"}`, shown once |
-| `POST /api/v1/session/factor` | `{"code", "for", "host"}` | `{"ticket", "validUntil"}` ([a second factor again](#a-second-factor-again)) |
+| `POST /api/v1/session/factor` | `{"code", "for", "host"}` | `{"ticket", "validUntil"}` ([a second factor again](#a-second-factor-again)); no activity for the idle limit |
 
 Session:
 

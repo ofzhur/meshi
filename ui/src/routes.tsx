@@ -21,10 +21,13 @@ import { HostsRedirect } from './pages/HostsRedirect';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { ProfilesPage } from './pages/profiles/ProfilesPage';
 import { SignedInAgainPage } from './pages/SignedInAgainPage';
+import { TerminalRoute, TerminalRouteError } from './pages/terminal/TerminalRoute';
 
 export const routes: RouteObject[] = [
   // Where another sign-in at a provider ends that a change was waiting for.
   { path: SIGNED_IN_AGAIN, element: <SignedInAgainPage /> },
+  // A tab of its own, which the terminal fills.
+  { path: 'hosts/:namespace/:name/terminal', element: <TerminalRoute />, errorElement: <TerminalRouteError /> },
   {
     element: <AppShell />,
     children: [

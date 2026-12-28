@@ -88,6 +88,9 @@ start](#quick-start) begins with the choice.
   reboot, reset and set the reverse DNS of a server's addresses, from
   the UI, the API or a `kubectl annotate`. Every operation is recorded
   on the host with who asked, when, and how it went.
+- **Opens a shell on a server**, in the browser, for administrators with a
+  second factor, and to a host key that one of them confirmed. Off until
+  somebody [turns it on](docs/install.md#terminals-on-hosts).
 - **Is Kubernetes-native, where there is Kubernetes.** Accounts, hosts
   and your own OS profiles are custom resources: `kubectl get mhost` is
   the inventory table, labels select hosts, GitOps creates accounts, RBAC

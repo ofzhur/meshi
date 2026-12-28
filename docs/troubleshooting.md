@@ -1789,11 +1789,16 @@ connection ends after a fixed time, the proxy's timeout cut it.
 
 ### No terminal opens
 
-[Terminals on hosts](install.md#terminals-on-hosts) have no page in the UI yet, so
-this is for a program that asks [the API](api.md#a-terminal-on-a-host) for one. Two
-kinds of answers say what is missing.
+**There is no button Terminal** on a host's page: [terminals on
+hosts](install.md#terminals-on-hosts) are off, you signed in with a shared token, or
+your role in the host's namespace is not `admin`. Where the button is grey, it says why
+when the mouse is over it.
 
-**An HTTP status in place of the WebSocket:**
+**`No connection. A proxy between you and meshi may not pass WebSockets.`** meshi
+answered the page, but the terminal got no connection. Browsers do not say more. The
+page has looked whether terminals are on and whether you still may, so it is most likely
+one of the last two here. Ask as below, or look into the browser's developer tools
+(**Network**, **WS**), for the answer:
 
 | Answer | Why | What helps |
 |---|---|---|
@@ -1820,15 +1825,17 @@ not say in 5 seconds what to open.` `426` says that the request did not come thr
 whole. No terminal opens by this. The cookie opens your session: sign out
 afterwards.
 
-**A message in the WebSocket**, `ended` with the `reason` `not-opened`. Its text says
-what to do. The ones that are asked about most:
+**The page says why no terminal opened** (in [the API](api.md#a-terminal-on-a-host) it
+is `ended` with the `reason` `not-opened`), and what to do. The ones that are asked
+about most:
 
 - `You have no authenticator app in meshi.`, or that meshi cannot ask GitHub or Google
   or a provider without `maxAuthAge`: [who gets no
   terminal](authentication.md#terminals-on-hosts).
 - `Nobody has confirmed yet that this host key is the server's.` Compare the
   fingerprint with the server's, on the server through a channel you trust (`for k in
-  /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$k"; done`), then say so (`looked`).
+  /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$k"; done`), then tick it on the page
+  (`looked` in the API).
 - That meshi knows no host key yet: [inspect](hosts.md#hardware-facts) the host first.
 - `The server shows another key than the one meshi knows.` As at an inspection:
   [the host key changed](#the-host-key-changed).
@@ -1850,8 +1857,14 @@ what to do. The ones that are asked about most:
 
 **A terminal that ends by itself** says why, too: the time that the settings give, a
 session that ended, an operation that began on the server ([when it
-ends](security.md#when-it-ends)). One that ends without a word, always after the same
-time, was cut by a proxy. So was one that ends that way while meshi [is not
+ends](security.md#when-it-ends)). `The connection to meshi was cut.` means that nobody
+said anything: not meshi, not the proxy. After a computer slept, or on a phone that
+changed its network, that is all there is to it. What was typed right before may not have
+arrived. While the page still tries, `meshi does not answer now.` stands above the
+terminal, and `Nothing came from meshi any more, so this page gave the connection up.`
+below it when that did not help. One that ends so always after the same
+time was cut by a proxy or a balancer, which has a limit of its own for connections:
+[raise it](install.md#terminals-on-hosts). So was one that ends that way while meshi [is not
 ready](#readyz-says-not-ready): [a balancer](install.md#one-address-for-several-machines)
 cuts what leads there. In the audit log both are `shell.closed` with the reason `closed`.
 

@@ -574,7 +574,8 @@ is `503 auth_unavailable`. The UI keeps the session and tries again.
 | `codeValidFor` | `15m` | `15m`–`1h`; how old [a second factor](#a-second-factor-again) may be |
 
 - Only changes and `POST /api/v1/session/activity` count as activity;
-  reads and the event stream do not.
+  reads, the event stream and `POST /api/v1/session/factor`, which a page
+  sends by itself too, do not.
 - A token exchanged in the UI makes a session of its own, at most 50
   per token role.
 - Sign-out, **End** in the user's list of sessions, **Sign out
@@ -1685,7 +1686,8 @@ tell whether the answer holds it.
 
 **What a server can do to meshi.** Little: an inspection asks for no
 forwarding, no agent and no terminal ([a terminal](#the-terminal) is
-another thing, and off by default), keeps at most 4 MiB of output
+another thing, and off by default; what a server can do to its page is
+[there](#what-a-server-and-a-clipboard-can-do-to-the-page)), keeps at most 4 MiB of output
 (and 4096 bytes of error output, reading and dropping the rest), only
 parses it, and records at most 256 KiB of it. It ends when its time is
 over, whatever the server does, also where the server breaks the SSH
@@ -1981,10 +1983,9 @@ one. While `terminal.enabled` is false the path answers `404`, as one that does
 not exist, nothing logs in anywhere for it, and nothing else on this page is
 different.
 
-**meshi's UI has no page for terminals yet.** What there is by now is the side of
-the server: [the path in the API](api.md#a-terminal-on-a-host), the settings, the
-checks and the records. Until the page comes, only a program that signs in as a
-person does can open one.
+A person opens one on [a page of the UI](ui.md#a-terminal-on-the-server). What
+follows holds for that page and for [the path in the API](api.md#a-terminal-on-a-host)
+behind it.
 
 ### What it takes
 
@@ -2057,6 +2058,39 @@ work, use `tmux` on the server.
 
 A person may have 10 terminals open per session and replica.
 
+### What a server and a clipboard can do to the page
+
+What a server sends is drawn by a library, xterm.js, inside meshi's own page. The
+page keeps both apart:
+
+- **A server draws characters, and nothing else.** It sets no title of the tab and
+  of the page, moves and measures no window, makes no link, and reads and writes no
+  clipboard (OSC 0, 1, 2, 8 and 52, and the orders for windows). It gets the usual
+  answers of a terminal: what kind it is, and where the cursor stands. It could
+  draw something that looks like a question of meshi's. **meshi asks for no code
+  and no password inside the terminal**: all its fields are outside the black
+  area, and so are the name of the server, the user and the address.
+- **A server does not hold the browser up.** An order for more lines, columns or colors
+  than the terminal has is left out, a letter gets 30 marks at most, a fifth of each
+  second at most goes into how wide letters are that the browser has never drawn, and
+  the page draws in small pieces: **End** works in between. What remains is the drawing
+  itself. A large window that a server fills with other letters and colors again and
+  again takes a second or two each time, and so does **End** then.
+- **A paste loses its control characters**, all but tab and the ends of lines,
+  whether it comes from the keys, the menu, the middle button of the mouse or by
+  dropping a text there. So a web page cannot hide a mark in a text that ends the
+  paste and has the rest run. Where the shell does not say that it can tell a
+  paste from typing (`bracketed paste`), it would run each line at its end: the
+  page shows such a text first, with what cannot be seen in it, and asks.
+- **What you type and what the server shows go nowhere else**: not into a log, an
+  address or the browser's storage. The proof of the second factor stays in the
+  page's memory.
+
+What remains is a defect in the library itself: a server could then run code in
+meshi's page, with the session of an administrator. There has been one, in 2019.
+meshi has a fixed version of it, its page loads and runs only what comes from
+meshi, and only whoever opens a terminal loads the library.
+
 ### meshi's own server
 
 Whoever is root on the machine that meshi runs on can read its keys, its database
@@ -2083,9 +2117,11 @@ every server for its own.
 | The stolen session of an administrator, in another way | A shell would be the quiet way, and it is closed without the ticket | As before, such a session can install a server with a profile of its own. That restarts the server, and it is in the host's history |
 | A computer that somebody left open | 15 minutes: the code, the session and the terminal | These 15 minutes, or what you set instead |
 | Another site opens the WebSocket | The exact `Origin`, the `SameSite=Strict` cookie, the ticket | |
+| Another site sends a browser to the terminal's page while somebody types | The page opens a shell by itself only right after the button on the host's page was pressed, and once. Else it waits for a click on **Open** | |
 | Somebody between meshi and the server, or somebody who changed the host's login | The key must be known, and an administrator looked at this very login | Whoever confirms without comparing; whoever may write the [host's status and annotations with kubectl](#what-rights-on-meshis-objects-mean) |
 | A server that floods, hangs or never stops | meshi reads no more than 512 KiB ahead of the page, and takes no more than 3 MiB from the server ahead of that, in whatever pieces it comes: about 5 MiB of memory. A login gets 1 MiB and 20 seconds; signs of life go every 25 seconds. A terminal ends in time whatever the server does | A server that was changed to cost memory takes up to 40 MiB per terminal while it is open. After 1 GiB of output (64 GiB with AES) it can keep what it holds then, and the TCP connection, until meshi restarts; the log names it. A server made for it can also have about 5 MiB stay after each terminal, which the log does not name, and up to 1 MiB after a login that it refuses |
-| A server that wants into meshi's log or messages | No message about a terminal holds a word of the server's | What the server shows goes to the person's terminal as it is: the program that draws it has to be one that holds it |
+| A server that wants into meshi's log or messages | No message about a terminal holds a word of the server's. In the page [it only draws characters](#what-a-server-and-a-clipboard-can-do-to-the-page) | A defect in the library that draws them |
+| A web page puts a command into the clipboard | [What is taken out of a paste, and what is asked about](#what-a-server-and-a-clipboard-can-do-to-the-page) | Whoever pastes one line without reading it, and then presses Enter |
 | A right that is taken away | The terminal ends within seconds | What the person left on the server: a key, a user, a program. A shell is also a way to learn a password that meshi sends to that server. After a database on a PostgreSQL server has lost changes, or a backup was put back, [the right can be there again](install.md#what-is-there-again-after-a-loss) |
 
 **With several replicas**, on Kubernetes or with a PostgreSQL server, a terminal

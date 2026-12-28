@@ -617,9 +617,9 @@ commands as the user who runs meshi can do all of this
 - **Activity** is a change (`POST`, `PUT`, `PATCH`, `DELETE`) or
   `POST /api/v1/session/activity`, which the UI sends at most every 30
   seconds while someone uses the keyboard, mouse or touch. Reads in the
-  background and the event stream are not activity: a tab nobody looks
-  at ends after the idle limit. Activity in one tab counts for every
-  tab of the same browser.
+  background, the event stream and `POST /api/v1/session/factor` are not
+  activity: a tab nobody looks at ends after the idle limit. Activity in
+  one tab counts for every tab of the same browser.
 - **The idle warning.** Two minutes before the idle limit the UI asks:
   "meshi signs you out after 15 minutes without activity." **Stay
   signed in** keeps the session. When the time is up, the sign-in page
@@ -784,8 +784,8 @@ off until you turn it on:
 file within 10 seconds. Several meshis on one PostgreSQL database each read their own
 file: [write the same into all](install.md#terminals-on-hosts). The settings do
 nothing without `publicURL`: only people
-who signed in open terminals, never a shared token. **meshi's UI has no page
-for terminals yet.** What there is by now is [the API](api.md#a-terminal-on-a-host).
+who signed in open terminals, never a shared token. [The UI](ui.md#a-terminal-on-the-server)
+has a page for them.
 [Security](security.md#the-terminal) says what a terminal takes, when it ends
 and what it is worth to somebody else; [Installation](install.md#terminals-on-hosts)
 how to turn them on, and what a proxy in front of meshi has to let through.

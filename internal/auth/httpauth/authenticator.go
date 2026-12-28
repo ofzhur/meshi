@@ -43,7 +43,8 @@ var (
 // Authenticate implements authz.Authenticator. The principal comes
 // without grants (the API server gives them); a session's has its
 // SessionID. An unsafe request with a session (POST, PUT, PATCH,
-// DELETE) is activity: the session's idle limit starts again.
+// DELETE) is activity: the session's idle limit starts again. The one for a
+// ticket is none: a page sends it by itself too, to learn what to ask for.
 func (a *Authenticator) Authenticate(r *http.Request) (*authz.Principal, error) {
 	s := a.s
 	if token.HasAuthorization(r) {
@@ -65,7 +66,7 @@ func (a *Authenticator) Authenticate(r *http.Request) (*authz.Principal, error) 
 	if err := s.checkPage(r, c, sess.Record, false); err != nil {
 		return nil, err
 	}
-	if !safeMethod(r.Method) {
+	if !safeMethod(r.Method) && r.URL.Path != factorPath {
 		if err := s.sessions.Touch(r.Context(), sess); err != nil {
 			s.log.Error(err, "the activity of a session could not be recorded", "session", sess.Name())
 		}

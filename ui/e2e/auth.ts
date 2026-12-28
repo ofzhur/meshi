@@ -136,9 +136,9 @@ export async function submitPassword(page: Page, name: string, password: string)
 export const serverOf = (page: Page) => new URL(page.url()).origin;
 
 /** Sends a fresh code of secret at the two-factor step. */
-export async function submitCode(page: Page, secret: string): Promise<void> {
+export async function submitCode(page: Page, secret: string, server = serverOf(page)): Promise<void> {
   const form = page.getByRole('form', { name: 'Two-factor authentication' });
-  await form.getByLabel('Code', { exact: true }).fill(await freshCode(serverOf(page), secret));
+  await form.getByLabel('Code', { exact: true }).fill(await freshCode(server, secret));
   await form.getByRole('button', { name: 'Verify' }).click();
 }
 

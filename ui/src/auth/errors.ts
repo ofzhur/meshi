@@ -143,3 +143,16 @@ export function violationText(v: PolicyViolation): string {
   if (!m) return v.rule;
   return m.charAt(0).toUpperCase() + m.slice(1).replace(/\.$/, '');
 }
+
+/** What a person types who is asked for a code of their app again. */
+export const RECOVERY_CODE_DOES_NOT_COUNT = 'Enter the 6 digits your app shows. A recovery code does not count here.';
+
+/** The sentence for a code that meshi did not take, of a person it asks again. */
+export function codeProblem(err: unknown): string {
+  if (!(err instanceof ApiError)) return errorMessage(err);
+  // Only a meshi from before this question, during an update: another one asked.
+  if (err.status === 404) return 'The meshi that answered cannot check codes here yet: an update is under way. Try again in a minute.';
+  if (err.status === 429) return `Too many attempts. Try again ${tryAgainIn(err.retryAfter)}.`;
+  if (err.code === 'auth_unavailable') return 'meshi cannot check codes right now. Try again in a minute.';
+  return errorMessage(err);
+}

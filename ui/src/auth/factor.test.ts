@@ -112,6 +112,33 @@ describe('the ticket of a tab', () => {
     expect(a.ticket()).toBe('new');
   });
 
+  it('is looked for without a question, and forgotten once meshi refused it', async () => {
+    const b = tab();
+    const heard = vi.fn();
+    b.subscribe(heard);
+    const none = b.look();
+    await askTabs();
+    await expect(none).resolves.toBe(false);
+    expect(b.asked()).toBeNull();
+
+    // A tab that had no way to tell its ticket when this one came.
+    const a = new Factors();
+    a.keep(ticket('t-1'));
+    a.setUser('alice');
+    a.open();
+    await expect(b.look()).resolves.toBe(true);
+    expect(b.ticket()).toBe('t-1');
+    expect(heard).toHaveBeenCalled();
+
+    b.refuse('another');
+    expect(b.ticket()).toBe('t-1');
+    b.refuse('t-1');
+    expect(b.ticket()).toBeNull();
+    const refused = b.look();
+    await askTabs();
+    await expect(refused).resolves.toBe(false);
+  });
+
   it('is one question for all that wait, and an answer in another tab answers it', async () => {
     const a = tab();
     const b = tab();

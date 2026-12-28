@@ -897,6 +897,8 @@ export interface HostSSH {
   login: string;
   /** An administrator confirmed this very login for a terminal before. */
   lookedAt: boolean;
+  /** The login they confirmed last, this one or another, as login; "" for none. Absent in an older meshi's answer. */
+  confirmedLogin?: string;
   /** Why no terminal can open now; "" when nothing is known to stand in the way. */
   terminalProblem: 'operation' | 'half-written' | 'no-ipv4' | 'no-ssh' | 'no-login' | '';
   /** The problem in a sentence or two. */

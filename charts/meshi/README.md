@@ -102,7 +102,7 @@ people, or `api.auth.signIn: token` for the shared tokens alone.
 - **Terminals.** `api.auth.terminal.enabled: true` lets people whose role is
   `admin` open a shell on a server in meshi, with a second factor that they
   proved in the last 15 minutes (`api.auth.sessions.codeValidFor`). Off by
-  default; the UI has no page for it yet. While it is on, whoever meshi
+  default. While it is on, whoever meshi
   cannot ask for a second factor cannot change who may sign in either: read
   [Terminals on hosts](../../docs/install.md#terminals-on-hosts) first.
 - **Hosts.** meshi answers only requests whose `Host` is its Service's
@@ -332,7 +332,7 @@ the UI.
 | api.auth.sessions.maxPerUser | int | `5` | Sessions per user (1-50); the oldest ends when one more starts. |
 | api.auth.sessions.keyRotationInterval | string | `"720h"` | A new session signing key this often (24h-8760h). Sessions go on across a rotation. |
 | api.auth.sessions.codeValidFor | string | `"15m"` | How long a code from the authenticator app counts after it was typed (15m-1h). For what lets somebody in or gives a right meshi asks for a new one after that. |
-| api.auth.terminal.enabled | bool | `false` | Terminals on hosts: whoever signed in and has the role `admin` opens a shell on a server in meshi, with a second factor that they proved in the last 15 minutes (`sessions.codeValidFor`). Needs people who sign in (`signIn`, `publicURL`). While it is on, whoever cannot prove their second factor again cannot change who may sign in either. The UI has no page for terminals yet (docs/security.md#the-terminal). |
+| api.auth.terminal.enabled | bool | `false` | Terminals on hosts: whoever signed in and has the role `admin` opens a shell on a server in meshi, with a second factor that they proved in the last 15 minutes (`sessions.codeValidFor`). Needs people who sign in (`signIn`, `publicURL`). While it is on, whoever cannot prove their second factor again cannot change who may sign in either (docs/security.md#the-terminal). |
 | api.auth.terminal.maxDuration | string | `"1h"` | A terminal ends after this long, unless its person proves their second factor again (5m-24h). It never outlives their session. |
 | api.auth.terminal.idleTimeout | string | `""` | A terminal ends after this long without a key (1m-8h; PCI DSS 8.2.8 asks for 15m at most). Empty: as `sessions.idleTimeout`. |
 | api.auth.users.inactiveAfter | string | `"2160h"` | Deactivate users without a sign-in for this long (7 to 365 days, or 0s for never; PCI DSS 8.2.6 asks for 90 days at most). |

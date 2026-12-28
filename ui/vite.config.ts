@@ -36,7 +36,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': { target: apiTarget },
+      // ws: the terminals on hosts.
+      '/api': { target: apiTarget, ws: true },
       // Sign-in with identity providers: /auth/login/<id> and the callbacks.
       '/auth/': { target: apiTarget },
       '/healthz': { target: apiTarget },
@@ -54,6 +55,8 @@ export default defineConfig({
           if (!id.includes('/node_modules/')) return undefined;
           if (/\/node_modules\/(react|react-dom|scheduler|react-router)\//.test(id)) return 'react';
           if (id.includes('/node_modules/@tanstack/')) return 'tanstack';
+          // Only the terminal's page loads it.
+          if (id.includes('/node_modules/@xterm/')) return 'xterm';
           return 'vendor';
         },
       },

@@ -32,8 +32,6 @@ import (
 	"github.com/ofzhur/meshi/internal/secrets/memory"
 )
 
-const factorPath = "/api/v1/session/factor"
-
 // newFactorHarness is an admin harness with the user root, a user-admin of
 // auth.yaml, who has an app. It returns a browser that root signed in with the
 // password alone at a time when no app was there, the seed, and the recovery

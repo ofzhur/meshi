@@ -20,25 +20,40 @@ import {
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 
+/** Keys tell meshi at most this often that somebody is there while the warning shows, for a meshi that cannot take it now. */
+const ANSWER_EVERY_MS = 3_000;
+
 /**
  * The idle limit of a sign-in session: posts activity while the person
  * uses the page, and two minutes before the limit asks whether to stay
  * signed in. Tabs share activity through a BroadcastChannel. Nothing for
  * shared tokens without a session, or in auth mode none.
  */
-export function IdleDialog() {
+export function IdleDialog(props: IdleDialogProps) {
   const { credential, session } = useAuth();
   const info = credential === 'session' ? (session?.session ?? null) : null;
   if (!info) return null;
-  return <IdleWatch key={info.name} session={info} />;
+  return <IdleWatch key={info.name} session={info} {...props} />;
 }
 
-function IdleWatch({ session }: { session: SessionInfo }) {
+export interface IdleDialogProps {
+  /**
+   * There is an open terminal: a dialog would take the keys that are meant for
+   * it. So none comes, and what the person does stays signed in by itself. The
+   * page has to show the warning then, with onWarn.
+   */
+  quiet?: boolean;
+  /** Gets the time at which the session ends while there is a warning, else null. */
+  onWarn?: (until: number | null) => void;
+}
+
+function IdleWatch({ session, quiet = false, onWarn }: IdleDialogProps & { session: SessionInfo }) {
   const auth = useAuth();
   const latest = useRef(auth);
   useEffect(() => {
     latest.current = auth;
   });
+  const used = useRef<() => void>(() => undefined);
   const [limit] = useState(() => idleLimitMs(session));
   const [firstDeadline] = useState(() => idleDeadline(session));
   const watcher = useRef<IdleWatcher | null>(null);
@@ -71,7 +86,7 @@ function IdleWatch({ session }: { session: SessionInfo }) {
       if (m.type === 'activity') w.activityElsewhere(m.at);
     });
     watcher.current = w;
-    const onInput = () => w.input();
+    const onInput = () => used.current();
     for (const ev of ACTIVITY_EVENTS) window.addEventListener(ev, onInput, { capture: true, passive: true });
     const onVisible = () => {
       if (document.visibilityState === 'visible') w.check();
@@ -115,10 +130,25 @@ function IdleWatch({ session }: { session: SessionInfo }) {
     );
   };
 
+  // While the warning is there and no dialog, a key is the answer to it.
+  const answeredAt = useRef(0);
+  useEffect(() => {
+    used.current = () => {
+      if (!quiet || until === null) return watcher.current?.input();
+      if (Date.now() - answeredAt.current < ANSWER_EVERY_MS) return;
+      answeredAt.current = Date.now();
+      stay();
+    };
+  });
+  useEffect(() => {
+    onWarn?.(until);
+    return () => onWarn?.(null);
+  }, [until, onWarn]);
+
   const minutes = Math.round(limit / 60_000);
   return (
     <Dialog
-      open={until !== null}
+      open={until !== null && !quiet}
       onClose={stay}
       title="You will be signed out soon"
       size="sm"
