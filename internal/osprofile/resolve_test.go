@@ -420,7 +420,7 @@ func TestEntries(t *testing.T) {
 	if !slices.Equal(offered, Offered) {
 		t.Errorf("offered %q, want %q", offered, Offered)
 	}
-	if !slices.Equal(others, []string{"ubuntu-22.04", "cachyos", "freebsd-15.1", "freebsd-14.5"}) {
+	if !slices.Equal(others, []string{"ubuntu-22.04", "cachyos", "freebsd-15.1", "freebsd-14.5", "talos-1.15", "talos-1.14"}) {
 		t.Errorf("others %q", others)
 	}
 	if want := []string{"ubuntu-26.04", "ubuntu-24.04", "debian-13", "debian-12", "nixos-25.11", "archlinux"}; !slices.Equal(Offered, want) {
