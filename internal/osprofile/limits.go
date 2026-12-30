@@ -42,14 +42,17 @@ const (
 )
 
 // readProfile reads a profile from its YAML as profile.Parse does, within
-// meshi's limits: at most v1alpha1.MaxOSProfileYAML bytes and what
-// checkYAML takes. Every profile meshi reads goes through it. What it
+// meshi's limits: at most v1alpha1.MaxOSProfileYAML bytes, what checkYAML
+// takes, and one document. Every profile meshi reads goes through it. What it
 // gives is not validated yet: validate does that.
 func readProfile(text string) (*profile.Profile, error) {
 	if len(text) > v1alpha1.MaxOSProfileYAML {
 		return nil, fmt.Errorf("the profile must be at most %d bytes, not %d", v1alpha1.MaxOSProfileYAML, len(text))
 	}
 	if err := checkYAML([]byte(text)); err != nil {
+		return nil, err
+	}
+	if err := oneDocument(text); err != nil {
 		return nil, err
 	}
 	p, err := profile.Parse([]byte(text))
@@ -72,6 +75,23 @@ func checkYAML(data []byte) error {
 		return nil
 	}
 	return checkNode(&doc)
+}
+
+// oneDocument refuses a text that goes on behind its first YAML document,
+// whatever is there: checkYAML and ump read the first one only, and the rest,
+// such as a machine configuration with the secrets of a cluster, would lie
+// unread where everybody sees it who may read profiles. The error has nothing
+// of it. A first document that is no YAML is ump's to refuse.
+func oneDocument(text string) error {
+	d := yaml.NewDecoder(strings.NewReader(text))
+	var doc yaml.Node
+	if d.Decode(&doc) != nil {
+		return nil
+	}
+	if err := d.Decode(&doc); !errors.Is(err, io.EOF) {
+		return errors.New("a profile is one YAML document, and this text goes on behind it")
+	}
+	return nil
 }
 
 // checkNode is checkYAML's, of a node and all below it: its error is

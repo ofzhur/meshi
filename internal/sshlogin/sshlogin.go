@@ -68,8 +68,13 @@ func (l Logins) OwnSystem(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) (i
 // 22, with the account's key only: what only root reads stays empty there.
 // While the server may run a rescue system that it was left in, the account's
 // password goes to no new host key, whatever the account allows: it is meant
-// for the server's own system.
+// for the server's own system. Where that has no SSH
+// (v1alpha1.RunsWithoutSSH), nothing is read and nothing is offered: whatever
+// answers there is another system.
 func (l Logins) Target(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) (inspect.Target, error) {
+	if v1alpha1.RunsWithoutSSH(h) {
+		return inspect.Target{}, errors.New(v1alpha1.NoLogin(h, acct))
+	}
 	spec := acct.Spec.Inspection
 	if spec == nil && h.Spec.Login == nil {
 		return inspect.Target{}, fmt.Errorf("account %s has no inspection settings (spec.inspection)", acct.Name)

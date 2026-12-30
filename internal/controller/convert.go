@@ -323,12 +323,14 @@ func lastInspectionFailure(h *v1alpha1.MeshiHost) time.Time {
 // too), it is not claimed (a cluster's machine need not take meshi's
 // key), held (somebody left the server alone) nor archived, its server was
 // not there before (leftToPerson: a person looks first), it does not wait
-// for its acquisition (which logs in and reads the hardware itself), and its
-// last inspection did not fail within InspectionRetry.
+// for its acquisition (which logs in and reads the hardware itself), its
+// system has SSH as far as meshi knows, and its last inspection did not fail
+// within InspectionRetry.
 func inspectionDue(h *v1alpha1.MeshiHost, now time.Time) bool {
 	switch {
 	case h.Status.Power != v1alpha1.PowerOn, h.Status.Addresses.IPv4 == "", h.Status.DetailsUpdated == nil,
 		h.Spec.ConsumerRef != nil, v1alpha1.IsHeld(h), isArchived(h), leftToPerson(h), v1alpha1.AwaitsAcquisition(h), v1alpha1.OperationActive(h),
+		v1alpha1.RunsWithoutSSH(h),
 		h.Status.Hardware != nil && h.Status.Hardware.Source == v1alpha1.HardwareSourceSSH,
 		meta.IsStatusConditionFalse(h.Status.Conditions, v1alpha1.ConditionListed):
 		return false

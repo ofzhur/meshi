@@ -153,7 +153,7 @@ func waitsFor(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 		return heldWaits(h)
 	case h.Spec.Maintenance:
 		return "the host is in maintenance: meshi acquires it once it is out of it"
-	case own && v1alpha1.NoLogin(h, acct) != "":
+	case (own || v1alpha1.RunsWithoutSSH(h)) && v1alpha1.NoLogin(h, acct) != "":
 		return v1alpha1.NoLogin(h, acct)
 	case !own && v1alpha1.NoLogin(h, acct) != "":
 		return waitsForSettings

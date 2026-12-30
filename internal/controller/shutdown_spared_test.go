@@ -980,8 +980,9 @@ func TestShutDownInstalledUnseen(t *testing.T) {
 				d.s.changeHost(t, d.key.Namespace, d.key.Name, func(h *v1alpha1.MeshiHost) { h.Spec.Hold = nil })
 			}
 			h := d.run("")
-			if op := h.Status.LastOperation; (op.State == v1alpha1.OperationFailed) != fails || h.Status.Disks == nil || h.Status.Disks.Word != v1alpha1.DisksBlank || d.srv.System() != installtest.SystemInstalled {
-				t.Fatalf("the install ended %s: %s; the disks are %+v, and the server runs %s", op.State, op.Message, h.Status.Disks, d.srv.System())
+			d.once()
+			if op := h.Status.LastOperation; (op.State == v1alpha1.OperationFailed) != fails || d.host().Status.Disks.Word != v1alpha1.DisksNotLooked || d.srv.System() != installtest.SystemInstalled {
+				t.Fatalf("the install ended %s: %s; the disks are %+v, and the server runs %s", op.State, op.Message, d.host().Status.Disks, d.srv.System())
 			}
 			hidden.Store(true)
 			d.s.changeHost(t, d.key.Namespace, d.key.Name, func(h *v1alpha1.MeshiHost) { h.Spec.Hold = nil })

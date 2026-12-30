@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	umpdisks "github.com/ofzhur/ump/pkg/disks"
 	"github.com/ofzhur/ump/pkg/install"
 	"github.com/ofzhur/ump/pkg/provider"
 
@@ -931,7 +932,8 @@ func (rec *installRecord) knowDisks(ctx context.Context, s *stepRun) error {
 		return err
 	}
 	w := writtenBy(d)
-	rec.Earlier = heldHalfWritten(s.host, rec.PrevHold) || w != "" && w != cutBytes(s.id, 64) && !installSucceeded(s.host, w)
+	// (writeLost puts this install in the place of the earlier one there)
+	rec.Earlier = rec.Earlier || heldHalfWritten(s.host, rec.PrevHold) || w != "" && w != cutBytes(s.id, 64) && !installSucceeded(s.host, w)
 	if d == nil || d.Spec.Decision == nil || d.Spec.Decision.Hash != s.params()[v1alpha1.ParamDecision] {
 		return nil
 	}
@@ -941,21 +943,54 @@ func (rec *installRecord) knowDisks(ctx context.Context, s *stepRun) error {
 	return nil
 }
 
-// writeLost writes what the installer of a lost install that keeps the data was to
-// write to (status.written), where the record has that and the write itself was lost.
-// Without it the next install with the same decision finds other disks than somebody
-// decided about, and once the old root is gone nobody can decide to keep the data any
-// more. A record that has it is from ump's rescue system: that install did not stay
-// where the server waited.
+// writeLost writes that a lost install may have written to the disks (status.written),
+// where that write itself was lost: with what the record has of them, or with nothing.
+// Without it nothing says so once the host is released, and a look that found empty
+// disks counts again. As in take-decision, it takes the place of an earlier install there
+// and on the decision, and with what that one wrote to where the record has nothing: the
+// next install with that decision goes on from there. What it took the place of is
+// recorded first, for restore-hold: an install that did nothing to the server wrote
+// nothing.
+//
+// For an install that keeps the data it is written only where the record has the disks,
+// and its decision is there. Without them the next one with that decision finds other
+// disks than somebody decided about, and once the old root is gone nobody can decide to
+// keep the data any more.
 func (rec *installRecord) writeLost(ctx context.Context, s *stepRun) error {
-	if !rec.keeps() || rec.Rescue.Written() == nil {
-		return nil
-	}
 	d, err := s.r.hostDisks(ctx, s.host)
-	if err != nil || d == nil || writtenBy(d) == cutBytes(s.id, 64) || d.Spec.Decision == nil || d.Spec.Decision.Hash != rec.Decision {
+	if err != nil || d == nil || writtenBy(d) == cutBytes(s.id, 64) {
 		return err
 	}
-	return s.r.writeWritten(ctx, s, d, rec)
+	w, dec, prev := rec.writes(), d.Spec.Decision, d.Status.Written.DeepCopy()
+	if rec.keeps() && (rec.Rescue.Written() == nil || dec == nil || dec.Hash != rec.Decision) {
+		return nil
+	}
+	if prev != nil {
+		rec.PrevWritten = prev
+		if dec != nil && dec.UsedBy != s.id {
+			rec.PrevUsedBy = dec.UsedBy
+		}
+		if err := s.record(ctx, rec.String(), "recording that the install may have written to the disks"); err != nil {
+			return err
+		}
+	}
+	if prev != nil && rec.PrevUsedBy == prev.OperationID {
+		err := patchMeta(ctx, s.disks(), d, true, func(d *v1alpha1.MeshiHostDisks) {
+			if dec := d.Spec.Decision; dec != nil && dec.UsedBy == rec.PrevUsedBy {
+				dec.UsedBy = s.id
+			}
+		})
+		if err != nil {
+			return fmt.Errorf("marking the decision about the disks failed: %w", err)
+		}
+		if w == nil {
+			w = writtenOf(prev)
+		}
+	}
+	if w == nil {
+		w = &umpdisks.Written{}
+	}
+	return s.r.writeWritten(ctx, s, d, rec, w)
 }
 
 // holdLost holds the host of a lost install for it, where nothing else does: the

@@ -563,10 +563,10 @@ The API refuses a request at once:
 | `409` | `hold` on a claimed host (`... is claimed by ...: what is on it is the cluster's`) or one that is held already (`bob left worker-07 alone on 17 Dec: it is in use`) |
 | `409` | `acquire-rescue` or `install` on a host that somebody left alone (`bob left worker-07 alone on 17 Dec: it is in use. Release it first`), with `force` too |
 | `409` | `install` on a host that waits for its acquisition, failed it or is ruled out (`worker-07 is Pending: acquire or accept it first`), or one whose details nobody has read yet |
-| `409` | `install` where the [decision about the disks](#what-happens-to-a-servers-disks) does not let it: nobody decided about a server with data (`worker-07 has data, and nobody decided what happens to it`), the request names no decision and there is one (`anna decided about worker-07 2 minutes ago: install with that decision`), or another one than there is (`anna decided something else about worker-07 2 minutes ago`), the decision was taken back, it no longer holds (the condition's message, as for `Changed` and `RunOut`), or another install has taken it |
+| `409` | `install` where the [decision about the disks](#what-happens-to-a-servers-disks) does not let it: nobody decided about a server with data (`worker-07 has data, and nobody decided what happens to it`), or about one whose disks looked empty until an install wrote to them (`an install wrote to the disks of worker-07 since meshi last looked at them: look again, or decide without a look`), the request names no decision and there is one (`anna decided about worker-07 2 minutes ago: install with that decision`), or another one than there is (`anna decided something else about worker-07 2 minutes ago`), the decision was taken back, it no longer holds (the condition's message, as for `Changed` and `RunOut`), or another install has taken it |
 | `409` | `install` where the decision [keeps the data](#keeping-the-data), on a server that [waits in the rescue system](#a-server-that-waits-in-the-rescue-system) and whose old system [did not shut down before that](#keep-on-waiting), as far as meshi knows (`worker-07 waits in the rescue system, and an install that keeps its data cannot start there: nobody knows whether its old system was shut down cleanly: ...`, and what to do) |
 | `409` | `release` on a host that is not held (`... is not held`, and who released it last) |
-| `409` | `release` with `disks=free` on a host whose disks nobody looked at (`nobody has looked at the disks of worker-07: look at it first, or release it with disks=ask`), or whose disks cannot all be erased |
+| `409` | `release` with `disks=free` on a host whose disks nobody looked at (`nobody has looked at the disks of worker-07: look at it first, or release it with disks=ask`), whose disks looked empty until an install wrote to them (`an install wrote to the disks of worker-07 since meshi last looked at them: look at it first, or release it with disks=ask`), or whose disks cannot all be erased |
 | `422` | `release` with `disks=free` on a host whose [data somebody decided to keep](#keeping-the-data) (`a server whose data is kept is not for others: take the decision about the disks of worker-07 back first, or release it with disks=ask`) |
 | `409` | `hold` or `release` while an operation is requested or under way (`an operation is under way on worker-07: cancel it or wait for it`, and which, asked for by whom) |
 | `422` | an action that is not one of the fourteen |
@@ -1362,7 +1362,7 @@ $ kubectl get mhost robot-main-2345678 -o jsonpath='{.status.disks}{"\n"}' | jq 
 
 | In the UI | `status.disks.word` | In the API | Means |
 |---|---|---|---|
-| not looked at | `NotLooked`, or no `status.disks` | `not-looked` | nobody looked yet, or no look went through |
+| not looked at | `NotLooked`, or no `status.disks` | `not-looked` | nobody looked yet, or no look went through, or an install wrote to the disks since, and the look had found them empty |
 | has data | `HasData` | `has-data` | there is something besides a system: a file system, an array or a volume group that is not the system's, a folder with data on the system's disk, or more than 10 GiB used there |
 | cannot tell | `CannotTell` | `cannot-tell` | something could not be read or recognised, such as a locked volume, a file system meshi does not know, or a partition table with nothing in it. It may be data |
 | old system only | `OldSystem` | `old-system` | only a system, its boot partitions and swap |
@@ -1563,6 +1563,11 @@ A decision is checked against every later look at the server
   make it again. It holds until that system is written, or the installer
   finds nothing of the old one any more. The next install compares what
   is to stay before it writes, as always.
+- **Older than an install.** Once an install wrote to disks that the last
+  look had found empty, that look counts no more, and neither does a
+  decision that was made from it: the condition says `NotLooked`. Only the
+  decision by which that install wrote stays, for [installing
+  again](#installing-again).
 - **Taken back.** *Take back*, or a `DELETE` of the API, removes it; the
   history gets `DisksDecisionRemoved`.
 - **The rule's own.** The decision that meshi makes for a [new
@@ -1587,8 +1592,9 @@ again.
 
 ### Deciding without a look
 
-Where meshi could not look at the disks, the panel says why, offers to
-look through the rescue system, and has *Decide without looking…*:
+Where meshi could not look at the disks, or an install wrote to them since
+the look that found them empty, the panel says why, offers to look through
+the rescue system, and has *Decide without looking…*:
 
 > The server is looked at when it is installed, before anything is
 > written. Install only if
@@ -1615,7 +1621,7 @@ every look and every change of the decision:
 | `False` | `KeepsData` | its data is to be kept: it can be installed, not claimed; of a server that [waits in the rescue system](#keep-on-waiting), its data is to be kept: it can be installed from the rescue system that it waits in, not claimed; or, where that is not so, its data is to be kept, and an install cannot start in the rescue system: ..., with why, and what to do |
 | `False` | `Changed` | the disks changed since anna decided: data/mail (40 GB) is new; or, where [the data was kept](#keeping-the-data), ax41-05 was installed with this decision already: look at it and decide again |
 | `False` | `RunOut` | the decision is older than 30 days |
-| `Unknown` | `NotLooked` | meshi has not read its disks |
+| `Unknown` | `NotLooked` | meshi has not read its disks; or, where an install wrote to them since, and the look had found them empty, an install wrote to its disks since meshi last looked at them |
 
 `status.disks` of the host has it in short: `decision` (`None`,
 `Decided`, `Free`, `Changed` or `RunOut`), `way`, `by`, `decidedAt` and
@@ -1707,8 +1713,9 @@ parameter `disks`:
 - `free` decides that everything on the disks then may be erased, by
   others too (`source: Release`). It needs a look at the server, and,
   where there is data or something nobody can tell, the host's object
-  name in `confirm`. It is refused (`422`) while a decision [keeps the
-  server's data](#keeping-the-data): take that one back first.
+  name in `confirm`. A look that found the disks empty is none for it once
+  an install wrote to them (`409`). It is refused (`422`) while a decision
+  [keeps the server's data](#keeping-the-data): take that one back first.
 
 ```console
 $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -1768,7 +1775,9 @@ $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicatio
   in all.
 - `decision` is left out only for a server whose disks look empty and
   that nobody decided about. meshi then decides in your name to write
-  only to blank disks, and checks that in the rescue system.
+  only to blank disks, and checks that in the rescue system. If an install
+  wrote to the disks since that look, look again, or [decide without a
+  look](#deciding-without-a-look).
 
 It needs `hosts.operate` and `hosts.install` (`operator` and `admin` have
 both). The account needs an SSH key: the rescue system is armed with it,
@@ -1882,7 +1891,9 @@ with the same `decision`. The server is reset into the ISP's rescue
 system again for it, which ends the ump rescue system that waits; one
 that keeps the data [goes on in it
 instead](#when-it-fails-while-writing). Or [release](#releasing-a-host)
-the host and decide anew; the disks stay as they are.
+the host and decide anew; the disks stay as they are. If they looked empty
+before that install, the look counts no more: the host is as one that nobody
+looked at.
 
 What the first install wrote counts only as it left it: a disk whose
 partition table has another GUID than the install gave it, or a system

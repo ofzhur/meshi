@@ -365,7 +365,8 @@ func TestPatchOSProfileConflict(t *testing.T) {
 
 // TestHostileOSProfile: a text made to cost meshi its memory is refused
 // before anything is made of it, with a short error, and a private key
-// given for a public one is told without repeating it.
+// given for a public one, or a machine configuration of Talos behind the
+// profile, is told without repeating it.
 func TestHostileOSProfile(t *testing.T) {
 	e := newEnv(t, ownProfile(ns, "there"))
 	const secret = "c2VjcmV0LWtleS1ieXRlcw"
@@ -379,6 +380,8 @@ func TestHostileOSProfile(t *testing.T) {
 		{"repeated keys", strings.Repeat("a:\n", 1500), "is repeated"},
 		{"a huge target", "os: debian-13\nusers: [ump]\ndisks:\n  parts:\n    - {type: slice, target: ['" + strings.Repeat("a{1000}", 290) + "'], size: 1G, filesystem: none}\n", "repeats too much"},
 		{"a private key", "os: debian-13\ndisks: lvm-linear\nusers:\n  - name: ops\n    keys:\n      - |\n        " + strings.ReplaceAll(strings.TrimSpace(key), "\n", "\n        ") + "\n", "private key"},
+		{"a machine configuration behind it", webProfile + "---\nversion: v1alpha1\nmachine:\n  token: " + secret + "\n", "a profile is one YAML document, and this text goes on behind it"},
+		{"one that is cut", webProfile + "...\nmachine:\n  token: \"" + secret + "\n", "a profile is one YAML document, and this text goes on behind it"},
 		{"a long field", "os: debian-13\nusers: [ump]\ndisks: lvm-linear\n" + strings.Repeat("x", 1000) + ": 1\n" + strings.Repeat("y", 1000) + ": 1\n", "does not know"},
 	} {
 		for _, rec := range []*httptest.ResponseRecorder{

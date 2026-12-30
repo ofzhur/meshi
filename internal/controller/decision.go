@@ -5,7 +5,9 @@
 package controller
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -69,8 +71,10 @@ func (n *diskNews) apply(h *v1alpha1.MeshiHost, now time.Time) {
 // back, that ran out, or that a look found changed (changed, from
 // checkLook; without it, the differences of the check that d keeps). d is
 // nil without a MeshiHostDisks. A new server is left to a person where the decision
-// of the account's rule does not hold any more (leaveDecided). It may run more than
-// once, on fresh copies: what it records it records once.
+// of the account's rule does not hold any more (leaveDecided). A look that found empty
+// disks goes from status.disks once an install wrote to them (hostdisks.WrittenOver),
+// but for why the last look failed. It may run more than once, on fresh copies: what it
+// records it records once.
 func noteDisks(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time, changed []string) {
 	leaveDecided(h, d, now)
 	v := hostdisks.Free(h, d, now)
@@ -82,6 +86,12 @@ func noteDisks(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time,
 		}
 		prev = &v1alpha1.HostDisks{Word: v1alpha1.DisksNotLooked}
 		h.Status.Disks = prev
+	}
+	if hostdisks.WrittenOver(h, d) {
+		*prev = v1alpha1.HostDisks{
+			Word: v1alpha1.DisksNotLooked, Reason: cmp.Or(prev.Reason, hostdisks.WrittenSince),
+			Decision: prev.Decision, Way: prev.Way, By: prev.By, DecidedAt: prev.DecidedAt, Gate: prev.Gate,
+		}
 	}
 	at := metav1.NewTime(now)
 	var entries []v1alpha1.HistoryEntry
@@ -264,8 +274,9 @@ func (r *HostReconciler) ofLiveHost(ctx context.Context, o client.Object) bool {
 // disks: with disks=ask (the default) it takes the decision away, so that
 // whoever uses the server next decides again; with disks=free it writes
 // one that erases everything on the disks as the last look found them and
-// frees the server for others. A host without a look gets none: nobody
-// saw what would be lost; nor does one whose data a person decided to keep.
+// frees the server for others. A host without a look gets none, nor does one
+// whose empty disks an install wrote to since: nobody saw what would be lost;
+// nor does one whose data a person decided to keep.
 // It returns the host's MeshiHostDisks as it is then; nil without one.
 func (r *HostReconciler) decideOnRelease(ctx context.Context, h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest) (*v1alpha1.MeshiHostDisks, error) {
 	how := opReq.Params[v1alpha1.ParamDisks]
@@ -296,6 +307,9 @@ func (r *HostReconciler) decideOnRelease(ctx context.Context, h *v1alpha1.MeshiH
 	forOwn := fmt.Errorf("a server whose data is kept is not for others: take the decision about the disks of %s back first, or release it with disks=ask", v1alpha1.Title(h))
 	if d != nil && hostdisks.KeptForOwn(d.Spec.Decision) {
 		return nil, forOwn
+	}
+	if hostdisks.WrittenOver(h, d) {
+		return nil, errors.New(v1alpha1.WrittenReleaseText(h))
 	}
 	var survey *umpdisks.Survey
 	if d != nil {

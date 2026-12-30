@@ -146,6 +146,9 @@ type Verdict struct {
 	Words string
 }
 
+// WrittenSince is why a look that found empty disks counts as none (WrittenOver).
+const WrittenSince = "an install wrote to its disks since meshi last looked at them"
+
 // Free judges a host's disks by what meshi keeps of them, at now: the
 // condition DisksFree and where the decision is. d is the host's
 // MeshiHostDisks, nil without one. A decision made from a look holds only
@@ -161,6 +164,11 @@ type Verdict struct {
 //
 // The decision of the account's rule for new servers counts only while the
 // server is a new one (Void): without that, nobody decided.
+//
+// A look that found empty disks counts as none once an install wrote to them
+// (WrittenOver): it frees them for nobody, neither by itself nor by a decision that
+// was made from it. The decision that this install wrote by holds as before, for the
+// next install goes on with it.
 func Free(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) Verdict {
 	looked, word := false, disks.NotLooked
 	var kept *v1alpha1.DiskDecision
@@ -178,6 +186,10 @@ func Free(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) Verd
 	if Void(h, kept) {
 		kept = nil
 	}
+	over := WrittenOver(h, d)
+	if over && !wroteBy(h, d, kept) {
+		looked, word = false, disks.NotLooked
+	}
 	var next *time.Time
 	switch {
 	case kept == nil:
@@ -194,6 +206,9 @@ func Free(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) Verd
 	}
 	v := judge(looked, word, kept, check, now)
 	v.Again = next
+	if over && v.Reason == v1alpha1.DisksFreeNotLooked {
+		v.Message = WrittenSince
+	}
 	if v.Reason == v1alpha1.DisksFreeKeepsData && v.Way == disks.WayKeep && v1alpha1.StillInRescue(h) {
 		v.Message = "its data is to be kept: it can be installed from the rescue system that it waits in, not claimed"
 		if why := v1alpha1.WaitingKeepWhy(h, HalfWritten(h, d)); why != "" {
@@ -205,6 +220,20 @@ func Free(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) Verd
 		v.Message = v1alpha1.Title(h) + " was installed with this decision already: look at it and decide again"
 	}
 	return v
+}
+
+// wroteBy says whether kept is the decision by which an install wrote to the host's
+// disks that did not go through (status.written): the next one goes on with it.
+func wroteBy(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, kept *v1alpha1.DiskDecision) bool {
+	w := d.Status.Written
+	if kept == nil || w == nil || w.OperationID == "" || w.OperationID != kept.UsedBy {
+		return false
+	}
+	if in := v1alpha1.InstallOf(h, w.OperationID); in != nil && in.State == v1alpha1.InstallSucceeded {
+		return false
+	}
+	_, err := ReadDecision(kept)
+	return err == nil
 }
 
 // Void says of a stored decision whether it is that of the account's rule for new

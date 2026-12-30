@@ -213,6 +213,9 @@ limits is refused, or `Invalid`, with a message that says which:
 - at most 65536 bytes, the comments included;
 - no YAML aliases (`*name`): write the entry out where it is used;
 - no key twice in the same mapping, also in a section ump does not read;
+- one YAML document: after it come at most a `...` and comments, and no
+  further `---`. ump reads the first document only, and the rest would lie in
+  the profile unread;
 - the `target` expressions of a disk layout have at most 2048 bytes
   together, and no large repetitions such as `a{1000}` many times over.
 

@@ -170,7 +170,7 @@ func lookLacks(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 	switch problem := v1alpha1.NoLogin(h, acct); {
 	case h.Status.Addresses.IPv4 == "":
 		return waitsForAddress
-	case problem != "" && own:
+	case problem != "" && (own || v1alpha1.RunsWithoutSSH(h)):
 		return problem
 	case problem != "":
 		return waitsForSettings

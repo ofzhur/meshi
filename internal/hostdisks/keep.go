@@ -101,13 +101,33 @@ func StaleLook(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks) bool {
 	if d == nil || d.Status.Survey == nil {
 		return false
 	}
-	for _, in := range h.Status.Installs {
-		wrote := in.State == v1alpha1.InstallSucceeded || d.Status.Written != nil && d.Status.Written.OperationID == in.OperationID
-		if wrote && in.StartedAt != nil && !in.StartedAt.Before(&d.Status.Survey.At) {
-			return true
-		}
+	return slices.ContainsFunc(h.Status.Installs, func(in v1alpha1.HostInstall) bool { return wroteSince(d, in) })
+}
+
+// wroteSince is StaleLook for one install; d has a look.
+func wroteSince(d *v1alpha1.MeshiHostDisks, in v1alpha1.HostInstall) bool {
+	wrote := in.State == v1alpha1.InstallSucceeded || d.Status.Written != nil && d.Status.Written.OperationID == in.OperationID
+	return wrote && in.StartedAt != nil && !in.StartedAt.Before(&d.Status.Survey.At)
+}
+
+// WrittenOver says whether the look that meshi keeps found empty disks, and an
+// install wrote to them since (StaleLook): nothing of what it says is so any
+// more. One that found something still says what somebody has to decide about.
+// An install that still runs does not count: status.written has what it is to
+// write to before it writes, and goes again where it did not.
+func WrittenOver(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks) bool {
+	if d == nil || d.Status.Survey == nil {
+		return false
 	}
-	return false
+	op := h.Status.LastOperation
+	if !slices.ContainsFunc(h.Status.Installs, func(in v1alpha1.HostInstall) bool {
+		runs := in.State == v1alpha1.InstallRunning && op != nil && op.ID == in.OperationID && op.State == v1alpha1.OperationRunning
+		return wroteSince(d, in) && !runs
+	}) {
+		return false
+	}
+	s, ok := Decode(d.Status.Survey)
+	return ok && s.Word() == disks.Blank
 }
 
 // InstalledSince says whether an installer started on the server after the look

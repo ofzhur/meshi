@@ -457,6 +457,102 @@ func TestStaleLook(t *testing.T) {
 	}
 }
 
+// TestFreeWritten: a look that found empty disks counts as none once an install
+// wrote to them, with no decision and with one that somebody made from it, before the
+// install or after. Only the decision that this install wrote by holds as before,
+// until the install went through. A look that found something still says so, and an
+// install that runs has not written for sure.
+func TestFreeWritten(t *testing.T) {
+	now := time.Date(2026, 12, 17, 19, 12, 0, 0, time.UTC)
+	wrote := &v1alpha1.DisksWritten{OperationID: "op-1"}
+	blank, data := survey(t, inspecttest.DisksEmpty), survey(t, inspecttest.DisksData)
+	by := func(id string, k *v1alpha1.DiskDecision) *v1alpha1.DiskDecision {
+		k = k.DeepCopy()
+		k.UsedBy = id
+		return k
+	}
+	ifBlank := kept(t, nil, disks.Wish{Way: disks.WayErase, Allow: disks.AllowBlank}, now, false)
+	anything := kept(t, nil, disks.Wish{Way: disks.WayErase, Allow: disks.AllowAnything}, now, false)
+	listed, free := kept(t, blank, disks.Wish{Way: disks.WayErase}, now, false), kept(t, blank, disks.Wish{Way: disks.WayErase}, now, true)
+	unread := by("op-1", ifBlank)
+	unread.Hash = strings.Repeat("0", len(unread.Hash))
+	const (
+		before, since = -time.Minute, time.Minute
+		failed, went  = v1alpha1.InstallFailed, v1alpha1.InstallSucceeded
+		running       = v1alpha1.InstallRunning
+		empty, none   = v1alpha1.DisksFreeBlank, v1alpha1.DisksFreeNotLooked
+		decided, some = v1alpha1.DisksFreeDecided, v1alpha1.DisksFreeUndecided
+	)
+	for _, tc := range []struct {
+		name     string
+		survey   *disks.Survey
+		state    v1alpha1.InstallState
+		started  time.Duration // after the look
+		written  *v1alpha1.DisksWritten
+		decision *v1alpha1.DiskDecision
+		op       string // the operation that runs
+		reason   string
+		over     bool
+	}{
+		{"no install", blank, "", 0, nil, nil, "", empty, false},
+		{"one that wrote and failed", blank, failed, since, wrote, nil, "", none, true},
+		{"one that went through", blank, went, since, nil, nil, "", none, true},
+		{"one that wrote nothing", blank, failed, since, nil, nil, "", empty, false},
+		{"one before the look", blank, failed, before, wrote, nil, "", empty, false},
+		{"one that runs", blank, running, since, wrote, nil, "op-1", empty, false},
+		{"one that went through, and its operation still runs", blank, went, since, wrote, nil, "op-1", none, true},
+		{"one that runs, as its entry says, and another operation does", blank, running, since, wrote, nil, "op-2", none, true},
+
+		{"its own decision", blank, failed, since, wrote, by("op-1", ifBlank), "", decided, true},
+		{"its own decision, from the look", blank, failed, since, wrote, by("op-1", listed), "", decided, true},
+		{"its own decision, and it went through", blank, went, since, wrote, by("op-1", listed), "", none, true},
+		{"its own decision, which nobody can read", blank, failed, since, wrote, unread, "", none, true},
+
+		{"another decision for empty disks", blank, failed, since, wrote, ifBlank, "", decided, true},
+		{"one for anything", blank, failed, since, wrote, anything, "", decided, true},
+		{"one for anything, and nothing was written", blank, failed, since, nil, anything, "", decided, false},
+		{"one from the look", blank, failed, since, wrote, listed, "", none, true},
+		{"one from the look, and nothing was written", blank, failed, since, nil, listed, "", decided, false},
+		{"free for others", blank, failed, since, wrote, free, "", none, true},
+		{"free for others, and it went through", blank, went, since, nil, free, "", none, true},
+
+		{"there was something", data, failed, since, wrote, nil, "", some, false},
+		{"there was something, and it went through", data, went, since, nil, nil, "", some, false},
+	} {
+		h := &v1alpha1.MeshiHost{}
+		if tc.state != "" {
+			h = installedHost(tc.state, "", now.Add(tc.started))
+			h.Status.Installs[0].Way = disks.WayErase
+		}
+		if tc.op != "" {
+			h.Status.LastOperation = &v1alpha1.OperationStatus{ID: tc.op, State: v1alpha1.OperationRunning}
+		}
+		encoded, err := Encode(tc.survey, now, "op-0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &v1alpha1.MeshiHostDisks{Spec: v1alpha1.MeshiHostDisksSpec{Decision: tc.decision}, Status: v1alpha1.MeshiHostDisksStatus{Survey: encoded, Written: tc.written}}
+		v := Free(h, d, now)
+		if unknown := tc.reason == none; v.Reason != tc.reason || (v.Status == metav1.ConditionUnknown) != unknown || (v.Message == WrittenSince) != unknown {
+			t.Errorf("%s: %+v, want %s", tc.name, v, tc.reason)
+		}
+		if (v.Problem != "") != (tc.decision == unread) {
+			t.Errorf("%s: the problem of its decision: %q", tc.name, v.Problem)
+		}
+		if got := WrittenOver(h, d); got != tc.over {
+			t.Errorf("%s: written over: %v", tc.name, got)
+		}
+		// a survey that this meshi cannot read says nothing either way
+		d.Status.Survey.Format = 9
+		if WrittenOver(h, d) || Free(h, d, now).Message == WrittenSince {
+			t.Errorf("%s: a survey of another format counts as one of empty disks", tc.name)
+		}
+	}
+	if WrittenOver(installedHost(v1alpha1.InstallSucceeded, "", now), nil) {
+		t.Error("written over without a look")
+	}
+}
+
 // TestFreeWaiting: what the disks' condition says of a decision that keeps the
 // data, while the server waits in the rescue system: whether the install can start
 // there, and what a person does where it cannot.

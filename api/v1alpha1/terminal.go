@@ -48,11 +48,11 @@ func AppendTerminal(h *MeshiHost, e HistoryEntry) {
 
 // RunsWithoutSSH says whether a host's server runs a system that takes no SSH,
 // as far as meshi knows: it installed that system itself. A login of the host's
-// own says that something else runs there by now, and a server that waits in the
-// rescue system runs that.
+// own says that something else runs there by now, and a server that may be in a
+// rescue system may run that, which has SSH.
 func RunsWithoutSSH(h *MeshiHost) bool {
 	in := LatestInstall(h)
-	return in != nil && in.State == InstallSucceeded && h.Spec.Login == nil && !WaitsInRescue(h) && withoutSSH(in.System)
+	return in != nil && in.State == InstallSucceeded && h.Spec.Login == nil && !MayBeInRescue(h) && withoutSSH(in.System)
 }
 
 // withoutSSH says whether a system, as status.installs names it, has no SSH

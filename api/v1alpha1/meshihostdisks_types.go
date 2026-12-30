@@ -24,8 +24,9 @@ const MaxDisksText = 256
 type DisksWord string
 
 const (
-	// DisksNotLooked: every look so far failed, or what is kept of one
-	// cannot be read by this meshi.
+	// DisksNotLooked: every look so far failed, what is kept of one cannot
+	// be read by this meshi, or the last one found empty disks and an install
+	// wrote to them since.
 	DisksNotLooked DisksWord = "NotLooked"
 	// DisksHasData: something is on the disks besides a system.
 	DisksHasData DisksWord = "HasData"

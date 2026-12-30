@@ -180,12 +180,20 @@ func keysOf(keys ...string) []string {
 	return out
 }
 
+// noSSHThere is why meshi logs in to no server that runs a system without SSH
+// (RunsWithoutSSH), and what a person does instead.
+const noSSHThere = "Talos has no SSH: acquire-rescue restarts the server into the rescue system and looks at it there; " +
+	"if another system runs on it by now, set a login of its own"
+
 // NoLogin says why meshi has nothing to log in to a host's server with; ""
 // when it has something. Whether the Secrets hold what they should shows
-// only at the login.
+// only at the login. Where the system there has no SSH, what the account has is
+// not for whatever answers.
 func NoLogin(h *MeshiHost, acct *MeshiAccount) string {
 	in, login := acct.Spec.Inspection, h.Spec.Login
 	switch {
+	case RunsWithoutSSH(h):
+		return noSSHThere
 	case login != nil && LoginAuth(login) == LoginAccountKey && (in == nil || in.SSHKeyRef == nil):
 		return "the host's login uses the account's key, and the account has none"
 	case login == nil && (in == nil || in.SSHKeyRef == nil && in.PasswordRef == nil):
