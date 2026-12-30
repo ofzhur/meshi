@@ -1715,7 +1715,7 @@ that server with the account's password again.
 
 What meshi asks around a rescue system and during an install goes through ump's
 library. It ends in time in the same way, and has [bounds of its
-own](https://github.com/ofzhur/ump/blob/v0.13.1/docs/library.md#the-ssh-transport): a
+own](https://github.com/ofzhur/ump/blob/v0.14.0/docs/library.md#the-ssh-transport): a
 server made for it can have up to 5 MiB stay in meshi's memory for a connection, and up
 to 512 KiB for each try while meshi waits for a system to answer.
 
