@@ -42,6 +42,7 @@ func TestLoginUserPort(t *testing.T) {
 	installed := HostInstall{State: InstallSucceeded, Admin: "ops"}
 	failed := HostInstall{State: InstallFailed, Admin: "ops"}
 	unnamed := HostInstall{State: InstallSucceeded}
+	refused := HostInstall{State: InstallFailed, OldSystem: true}
 	full := &InspectionSpec{User: "meshi", Port: 2200}
 	for _, tt := range []struct {
 		name     string
@@ -62,6 +63,9 @@ func TestLoginUserPort(t *testing.T) {
 		{"an install that failed after one that did not", nil, []HostInstall{installed, failed}, full, "meshi", 2200},
 		{"an install after one that failed", nil, []HostInstall{failed, installed}, full, "ops", 22},
 		{"an install without an administrator", nil, []HostInstall{unnamed}, full, "meshi", 2200},
+		{"an install that left the installed system", nil, []HostInstall{installed, refused}, full, "ops", 22},
+		{"an install that left a system of somebody else's", nil, []HostInstall{refused}, full, "meshi", 2200},
+		{"an install refused after one that failed", nil, []HostInstall{installed, failed, refused}, full, "meshi", 2200},
 
 		{"the host's", &HostLogin{User: "debian", Port: 2222}, nil, full, "debian", 2222},
 		{"the host's, no settings of the account", &HostLogin{User: "debian", Port: 2222}, nil, nil, "debian", 2222},

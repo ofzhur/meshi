@@ -2002,6 +2002,13 @@ and way, how many things were lost and how much they held, and whether
 the install removed [the server's own
 login](#when-meshi-removes-the-login).
 
+An install may leave the server the system that it ran before: the
+installer refused, somebody cancelled it in time, or the server started
+its old system again. The install's entry says so then (`oldSystem`). If
+meshi installed that system, it still [logs in
+there](#logging-in-to-an-installed-server) as before, and the entry of
+that install stays, however many come after it.
+
 ### Logging in to an installed server
 
 meshi logs in to a system it installed as the profile's administrator

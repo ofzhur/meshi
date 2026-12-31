@@ -104,7 +104,7 @@ func LoginUser(h *MeshiHost, acct *MeshiAccount) string {
 	case h.Spec.Login != nil:
 		user = h.Spec.Login.User
 	case RunsInstalledSystem(h):
-		user = LatestInstall(h).Admin
+		user = SystemInstall(h).Admin
 	case in != nil:
 		user = in.User
 	}

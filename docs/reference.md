@@ -491,7 +491,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `inspection` | [InspectionStatus](#inspectionstatus) | The state of the SSH inspection; unset before the first one. |
 | `acquisition` | [HostAcquisition](#hostacquisition) | The record of the host's acquisitions. The condition `Acquired` says what holds now. |
 | `waiting` | [HostWaiting](#hostwaiting) | Whether the server waits in the ISP's rescue system, or how it left it; absent while nobody ever left it there. Only the host controller writes it. |
-| `installs` | list of [HostInstall](#hostinstall) | The installs of an operating system on the server, oldest first: at most 10; the oldest go first. An install gets its entry, `Running`, right before its installer starts; one that ends before has none. Only the host controller writes it. |
+| `installs` | list of [HostInstall](#hostinstall) | The installs of an operating system on the server, oldest first: at most 10; the oldest go first, but not the one whose system the server runs. An install gets its entry, `Running`, right before its installer starts; one that ends before has none. Only the host controller writes it. |
 | `conditions` | list of [Condition](#conditions) | `Listed`, `Described`, `Inspected`, `Acquired`, `InRescue`, `DisksFree`; one per type. |
 | `history` | list of [HistoryEntry](#historyentry) | The host's life, oldest first: at most 100 entries; the oldest go first. Only meshi writes it. |
 | `observedGeneration` | integer (int64) | The generation of the spec the status is about. |
@@ -631,12 +631,13 @@ It is meshi's record, not a credential.
 | `profileSource` | string | required; `published` or `own` | Where the profile is: ump's storage, or a `MeshiOSProfile` in the host's namespace. |
 | `hostname` | string | required; at most 253 characters | The new system's hostname. |
 | `system` | string | at most 256 characters | What the new system says it is (`Debian GNU/Linux 13`); empty until it answered. Of Talos `Talos (v1.15.0)`, the version that was written, once the install went through. |
-| `admin` | string | at most 64 characters | The user meshi logs in as on the new system, on port 22 and with the account's key only. Once the newest install has succeeded with one, inspections and acquisitions log in as this user. Empty for Talos, which has no SSH. |
+| `admin` | string | at most 64 characters | The user meshi logs in as on the new system, on port 22 and with the account's key only. Once the newest install without `oldSystem` has succeeded with one, inspections and acquisitions log in as this user. Empty for Talos, which has no SSH. |
 | `rescueVersion` | string | at most 64 characters | The version of ump's rescue image the install ran in. |
 | `imageVersion` | string | at most 64 characters | The version of the OS image the installer wrote. |
 | `way` | string | at most 32 characters | The way of the decision about the disks: `erase`, `disks` or `keep`. |
 | `kept` | integer (int32) | at least 0 | With the way `keep`, how many volumes and partitions with data the decision left as they are. |
 | `keptRoot` | string | at most 256 characters | Where the old system's files are, where the decision kept them too: the folder `/old-root-20261217-113000`, or the subvolume `NAME-old-DATE` of a btrfs. |
+| `oldSystem` | boolean | | The server runs the system that it ran before this install, or has it on its disks as it was: the install wrote nothing, or the server started that system again. How meshi logs in follows from the newest install without it. Only an install that failed has it, and only where meshi's record proves it. |
 | `decision` | string | 64 hexadecimal digits | The hash of the decision about the disks. |
 | `by` | string | at most 256 characters | Who asked for the install. |
 | `startedAt` | time | | When the installer was started. |

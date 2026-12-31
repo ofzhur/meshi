@@ -494,7 +494,7 @@ session routes); unknown JSON fields are `400`.
     {"operationID": "9d2e7a41c0b35f68", "profile": "debian-13", "profileSource": "published",
      "hostname": "web-01.example.com", "system": "Debian GNU/Linux 13", "admin": "ump",
      "rescueVersion": "2026.12.16", "imageVersion": "2026.12.16", "way": "erase", "decision": "5a0c…",
-     "kept": 0, "keptRoot": "",
+     "kept": 0, "keptRoot": "", "oldSystem": false,
      "by": "user:anna", "startedAt": "2026-12-12T11:00:00Z", "finishedAt": "2026-12-12T11:09:00Z",
      "state": "Succeeded", "message": "Debian GNU/Linux 13 is installed as web-01.example.com. Held until someone releases it"}
   ]
@@ -555,7 +555,9 @@ each ended (`Running`, `Succeeded` or `Failed`); `[]` without any.
 `system` is `""` until the new system answered. With the way `keep`,
 `kept` is how many volumes and partitions with data stayed, and
 `keptRoot` the folder with the old system's files, where they were kept
-too.
+too. `oldSystem` says that the server runs the system that it ran before
+that install, or has it on its disks as it was: the install wrote nothing,
+or the server started that system again.
 
 The record's `via` is where that acquisition read the hardware:
 `running`, the system the server runs, or `rescue`, the ISP's rescue

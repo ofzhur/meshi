@@ -157,7 +157,8 @@ spec:
                 maxLength: 256
                 type: string
               family:
-                description: 'Family is the OS''s family: image, nixos or freebsd.'
+                description: Family is the OS's family, as ump's library names it,
+                  such as image.
                 maxLength: 32
                 type: string
               observedGeneration:

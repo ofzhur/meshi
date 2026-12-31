@@ -905,7 +905,7 @@ func (rec *installRecord) markLost(h *v1alpha1.MeshiHost, op *v1alpha1.Operation
 	if hasInstall(h, id) {
 		return // (endInstall ends it)
 	}
-	h.Status.Installs = appendInstall(h.Status.Installs, v1alpha1.HostInstall{
+	appendInstall(h, v1alpha1.HostInstall{
 		OperationID:   id,
 		Profile:       op.Params[v1alpha1.ParamProfile],
 		ProfileSource: v1alpha1.ProfileSourceOf(op.Params),

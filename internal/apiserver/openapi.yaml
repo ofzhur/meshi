@@ -6823,7 +6823,7 @@ components:
           description: Of the problem `host-key`, the one that meshi knows.
     HostInstall:
       type: object
-      required: [operationID, profile, profileSource, hostname, system, admin, rescueVersion, imageVersion, way, decision, kept, keptRoot, by, startedAt, finishedAt, state, message]
+      required: [operationID, profile, profileSource, hostname, system, admin, rescueVersion, imageVersion, way, decision, kept, keptRoot, oldSystem, by, startedAt, finishedAt, state, message]
       description: |
         One install of an operating system: what meshi installed, with which
         versions and which decision about the disks, who asked, and how it
@@ -6870,6 +6870,12 @@ components:
             The folder of the new system that the old one's files are in,
             where the decision kept them too; "" otherwise.
           example: /old-root-20261217-113000
+        oldSystem:
+          type: boolean
+          description: |
+            The server runs the system that it ran before this install, or
+            has it on its disks as it was: the install wrote nothing, or the
+            server started that system again.
         by:
           type: string
           description: Who asked for the install.

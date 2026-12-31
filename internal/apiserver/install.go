@@ -45,8 +45,11 @@ type HostInstall struct {
 	// Kept is how many volumes and partitions with data the way keep left
 	// as they are, KeptRoot the folder the old system's files are in, where
 	// they were kept too.
-	Kept       int32      `json:"kept"`
-	KeptRoot   string     `json:"keptRoot"`
+	Kept     int32  `json:"kept"`
+	KeptRoot string `json:"keptRoot"`
+	// OldSystem says that the server runs the system that it ran before the
+	// install, or has it on its disks as it was.
+	OldSystem  bool       `json:"oldSystem"`
 	By         string     `json:"by"`
 	StartedAt  *time.Time `json:"startedAt"`
 	FinishedAt *time.Time `json:"finishedAt"`
@@ -92,7 +95,7 @@ func newInstalls(h *v1alpha1.MeshiHost) []HostInstall {
 		out = append(out, HostInstall{
 			OperationID: in.OperationID, Profile: in.Profile, ProfileSource: in.ProfileSource, Hostname: in.Hostname,
 			System: in.System, Admin: in.Admin, RescueVersion: in.RescueVersion, ImageVersion: in.ImageVersion,
-			Way: in.Way, Decision: in.Decision, Kept: in.Kept, KeptRoot: in.KeptRoot, By: in.By, StartedAt: timePtr(in.StartedAt), FinishedAt: timePtr(in.FinishedAt),
+			Way: in.Way, Decision: in.Decision, Kept: in.Kept, KeptRoot: in.KeptRoot, OldSystem: in.OldSystem, By: in.By, StartedAt: timePtr(in.StartedAt), FinishedAt: timePtr(in.FinishedAt),
 			State: string(in.State), Message: in.Message,
 		})
 	}

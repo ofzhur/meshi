@@ -700,7 +700,9 @@ What it brought:
   reason.
 - **Talos.** Done ([Talos](hosts.md#talos)): an install of it takes the
   machine configuration as well, which meshi keeps only until the install
-  has ended. It was tried in tests and not yet on a real server.
+  has ended. In December 2026 it was tried on two servers of Hetzner Cloud: a
+  control plane, its worker and Debian over both again; on no dedicated
+  server yet.
 - **What meshi installed, and when.** Done: each host keeps a record of
   its last 10 installations (`status.installs`): when, which profile and
   system, the host name, the administrator, the versions, the decision

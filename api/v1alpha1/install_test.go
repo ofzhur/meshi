@@ -142,25 +142,42 @@ func TestInstallProblem(t *testing.T) {
 }
 
 // A host runs a system meshi installed while its newest install
-// succeeded; an older one that did is no longer what runs.
+// succeeded; an older one that did is no longer what runs. An install that
+// left the server the system it ran before counts for neither.
 func TestRunsInstalledSystem(t *testing.T) {
-	ok := HostInstall{OperationID: "a", State: InstallSucceeded, Admin: "ump"}
-	failed := HostInstall{OperationID: "b", State: InstallFailed, Admin: "ump"}
+	ok := HostInstall{OperationID: "ok", State: InstallSucceeded, Admin: "ump"}
+	failed := HostInstall{OperationID: "failed", State: InstallFailed, Admin: "ump"}
+	refused := HostInstall{OperationID: "refused", State: InstallFailed, OldSystem: true}
+	running := HostInstall{OperationID: "running", State: InstallRunning, Admin: "ump"}
 	for _, tt := range []struct {
 		name     string
 		installs []HostInstall
+		of       string // the operation of the install whose system runs
 		want     bool
 	}{
-		{"none", nil, false},
-		{"one that succeeded", []HostInstall{ok}, true},
-		{"one that failed after one that succeeded", []HostInstall{ok, failed}, false},
-		{"one that succeeded after one that failed", []HostInstall{failed, ok}, true},
-		{"one that runs", []HostInstall{{State: InstallRunning, Admin: "ump"}}, false},
-		{"one without an administrator", []HostInstall{{State: InstallSucceeded}}, false},
+		{"none", nil, "", false},
+		{"one that succeeded", []HostInstall{ok}, "ok", true},
+		{"one that failed after one that succeeded", []HostInstall{ok, failed}, "failed", false},
+		{"one that succeeded after one that failed", []HostInstall{failed, ok}, "ok", true},
+		{"one that runs", []HostInstall{running}, "running", false},
+		{"one without an administrator", []HostInstall{{OperationID: "talos", State: InstallSucceeded}}, "talos", false},
+		{"one refused after one that succeeded", []HostInstall{ok, refused}, "ok", true},
+		{"three refused after one that succeeded", []HostInstall{ok, refused, refused, refused}, "ok", true},
+		{"one refused on a system that meshi did not install", []HostInstall{refused}, "", false},
+		{"one refused on half-written disks", []HostInstall{ok, failed, refused}, "failed", false},
+		{"one that runs after one refused", []HostInstall{ok, refused, running}, "running", false},
+		{"one that succeeded after one refused", []HostInstall{refused, ok}, "ok", true},
 	} {
 		h := &MeshiHost{Status: MeshiHostStatus{Installs: tt.installs}}
 		if got := RunsInstalledSystem(h); got != tt.want {
 			t.Errorf("%s: %v", tt.name, got)
+		}
+		of := ""
+		if in := SystemInstall(h); in != nil {
+			of = in.OperationID
+		}
+		if of != tt.of {
+			t.Errorf("%s: the server runs the system of %q, want %q", tt.name, of, tt.of)
 		}
 	}
 }
