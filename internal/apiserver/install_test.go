@@ -332,6 +332,9 @@ func TestInstallAnswers(t *testing.T) {
 			OperationID: "fedcba9876543210", Profile: "ubuntu-24.04", ProfileSource: "published", Hostname: "web-01", System: "Ubuntu 24.04.3 LTS",
 			Admin: "ump", RescueVersion: "2026.12.16", ImageVersion: "2026.12.01", Way: "erase", Decision: strings.Repeat("ab", 32), By: "user:bob",
 			StartedAt: &at, FinishedAt: &at, State: v1alpha1.InstallSucceeded, Message: "Ubuntu 24.04.3 LTS is installed as web-01. Held until someone releases it",
+		}, {
+			OperationID: "0123456789abcdef", Profile: "debian-13", ProfileSource: "published", Hostname: "web-01", By: "user:bob",
+			StartedAt: &at, FinishedAt: &at, State: v1alpha1.InstallFailed, OldSystem: true,
 		}}
 	})
 	kept.Status.Written = &v1alpha1.DisksWritten{OperationID: "fedcba9876543210", At: at, Disks: []v1alpha1.WrittenDisk{{Key: "d1", Model: "SAMSUNG", Size: 512, Use: "system"}}}
@@ -340,8 +343,8 @@ func TestInstallAnswers(t *testing.T) {
 	e := newEnvWith(t, envConfig{opts: storage}, robotAccount(withKey), h, kept, ownProfile(ns, "web"))
 
 	detail := decode[HostDetail](t, e.admin(http.MethodGet, "/api/v1/hosts/default/robot-main-2345678", nil))
-	if len(detail.Installs) != 1 || detail.Installs[0].Admin != "ump" || detail.Installs[0].Way != "erase" || detail.Installs[0].State != "Succeeded" ||
-		detail.Installs[0].StartedAt == nil {
+	if len(detail.Installs) != 2 || detail.Installs[0].Admin != "ump" || detail.Installs[0].Way != "erase" || detail.Installs[0].State != "Succeeded" ||
+		detail.Installs[0].StartedAt == nil || detail.Installs[0].OldSystem || !detail.Installs[1].OldSystem {
 		t.Errorf("installs %+v", detail.Installs)
 	}
 	answer := decode[HostDisks](t, e.admin(http.MethodGet, disksPath, nil))

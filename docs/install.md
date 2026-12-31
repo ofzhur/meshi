@@ -893,6 +893,12 @@ v0.1.0-rc.5 opens it no more. meshi puts a copy beside it first, whose name begi
   the older release refuse such a file (`auth.config.rejected` in the audit log) and go on
   with the one they have until the upgrade has replaced them.
 
+**Without Kubernetes** the database gets a new format with the first start, and
+v0.1.0-rc.6 opens it no more. Where the database is a file, meshi puts a copy beside it
+first, whose name begins with `meshi.db.for-v0.1.0-rc.6-` after an update from that release
+([update and go back](#update-and-go-back)). With PostgreSQL there is no copy: [make a
+backup before the update](#update-with-postgresql).
+
 **To go back to v0.1.0-rc.6**, take out what that release does not know, where you wrote it
 yourself: `terminal` in an `auth.yaml` of your own, or that release refuses the file and lets
 nobody sign in but with a shared token, and `--node-addresses` in the flags, or it does not
@@ -1000,8 +1006,9 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
 
   | Back to | Read |
   |---|---|
-  | v0.1.0-rc.5 | *New servers* |
-  | v0.1.0-rc.4 | that, *Servers that were there before*, *Servers that wait in the rescue system*, *The shutdown before the rescue system*, *Accounts that require the rescue system*, *The key at the ISP*, *Kept data*, *A server's own login* |
+  | v0.1.0-rc.6 | *An install that left the old system* |
+  | v0.1.0-rc.5 | that, *New servers* |
+  | v0.1.0-rc.4 | these, *Servers that were there before*, *Servers that wait in the rescue system*, *The shutdown before the rescue system*, *Accounts that require the rescue system*, *The key at the ISP*, *Kept data*, *A server's own login* |
   | v0.1.0-rc.2 | these, *Decisions about the disks*, *OS installs* |
   | v0.1.0-rc.1 | all of them |
 
@@ -1282,6 +1289,10 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   $ kubectl get mhost -A -o json | jq -r '.items[] | select(.status.disks.way == "keep")
       | "\(.metadata.namespace)/\(.metadata.name)"'
   ```
+- **An install that left the old system and `helm rollback`**: older CRDs
+  drop `oldSystem` from a host's `status.installs` at the next write. Where
+  meshi had installed that system, the older meshi logs in as the account
+  says, which the server does not take, until the next install.
 - **A server's own login and `helm rollback`**: the release with [logins
   of a server's own](hosts.md#a-server-with-a-login-of-its-own) added
   `spec.login` and `status.inspection.loginHostKey` to MeshiHost. A

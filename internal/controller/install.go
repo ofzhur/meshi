@@ -341,8 +341,21 @@ func oldSystemGone(op *v1alpha1.OperationStatus) bool {
 	if err != nil {
 		return false
 	}
-	runs := rec.OldSystem || rec.Left == leftRuns && !rec.installerDone()
-	return rec.verified() || rec.mayHaveWritten() && !runs
+	return rec.verified() || rec.mayHaveWritten() && !rec.oldSystemRuns()
+}
+
+// oldSystemRuns says whether the system that the server ran before was seen
+// there again, although the disks may have been written.
+func (rec *installRecord) oldSystemRuns() bool {
+	return rec.OldSystem || rec.Left == leftRuns && !rec.installerDone()
+}
+
+// oldSystemStays says whether the record proves that the server runs what it
+// ran before this install, or has it on its disks as it was: nothing was
+// written, or that system runs again. A record that the database lost changes
+// of proves nothing.
+func (rec *installRecord) oldSystemStays() bool {
+	return rec.Rescue != nil && !rec.rescueRecord.Lost.ends() && (!rec.mayHaveWritten() || rec.oldSystemRuns())
 }
 
 // imageMayRun says whether ump's rescue system may run on the server: this
@@ -1349,7 +1362,7 @@ func hasInstall(h *v1alpha1.MeshiHost, id string) bool {
 }
 
 // addInstall adds the install's entry to the host's status.installs,
-// Running; the oldest go beyond MaxInstalls.
+// Running (appendInstall).
 func (run *installRun) addInstall(h *v1alpha1.MeshiHost) {
 	s := run.s
 	id := cutBytes(s.id, 64)
@@ -1370,16 +1383,23 @@ func (run *installRun) addInstall(h *v1alpha1.MeshiHost) {
 		StartedAt:     ptrTime(s.r.now()),
 		State:         v1alpha1.InstallRunning,
 	}
-	h.Status.Installs = appendInstall(h.Status.Installs, in)
+	appendInstall(h, in)
 }
 
-// appendInstall adds an install to these; the oldest go beyond MaxInstalls.
-func appendInstall(installs []v1alpha1.HostInstall, in v1alpha1.HostInstall) []v1alpha1.HostInstall {
-	installs = append(slices.Clone(installs), in)
-	if n := len(installs) - v1alpha1.MaxInstalls; n > 0 {
-		installs = installs[n:]
+// appendInstall adds an install to the host's. Beyond MaxInstalls the oldest
+// go, but not the one whose system the server runs: any number of installs
+// after it may leave that system there.
+func appendInstall(h *v1alpha1.MeshiHost, in v1alpha1.HostInstall) {
+	runs, more := v1alpha1.SystemInstall(h), len(h.Status.Installs)+1-v1alpha1.MaxInstalls
+	installs := make([]v1alpha1.HostInstall, 0, len(h.Status.Installs)+1)
+	for i := range h.Status.Installs {
+		if old := &h.Status.Installs[i]; more > 0 && old != runs {
+			more--
+		} else {
+			installs = append(installs, *old)
+		}
 	}
-	return installs
+	h.Status.Installs = append(installs, in)
 }
 
 // leaveInstall disarms the provider's rescue system where this install's
@@ -1650,6 +1670,7 @@ func endInstall(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Ti
 		if op.State == v1alpha1.OperationSucceeded {
 			in.State = v1alpha1.InstallSucceeded
 		}
+		in.OldSystem = in.State == v1alpha1.InstallFailed && err == nil && rec.oldSystemStays()
 		in.FinishedAt, in.Message = ptrTime(now), cutRunes(op.Message, 1024)
 	}
 }

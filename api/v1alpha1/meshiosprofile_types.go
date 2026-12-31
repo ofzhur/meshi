@@ -45,7 +45,7 @@ type MeshiOSProfileStatus struct {
 	// +optional
 	OS string `json:"os,omitempty"`
 
-	// Family is the OS's family: image, nixos or freebsd.
+	// Family is the OS's family, as ump's library names it, such as image.
 	// +kubebuilder:validation:MaxLength=32
 	// +optional
 	Family string `json:"family,omitempty"`

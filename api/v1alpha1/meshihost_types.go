@@ -849,9 +849,10 @@ type MeshiHostStatus struct {
 	Waiting *HostWaiting `json:"waiting,omitempty"`
 
 	// Installs are the installs of an operating system on the server,
-	// oldest first, at most 10 (the oldest go; MaxInstalls). An install
-	// gets its entry, Running, right before its installer starts; one that
-	// ends before has none. Only the host controller writes it.
+	// oldest first, at most 10 (the oldest go, but for the one whose system the
+	// server runs; MaxInstalls). An install gets its entry, Running, right
+	// before its installer starts; one that ends before has none. Only the
+	// host controller writes it.
 	// +kubebuilder:validation:MaxItems=10
 	// +listType=atomic
 	// +optional

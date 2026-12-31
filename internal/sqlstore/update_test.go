@@ -394,8 +394,8 @@ func TestUpdateKilled(t *testing.T) {
 // TestUpdateRelease opens the databases that releases have written. Each of them
 // would drop what it does not know, so from here on it has to refuse the
 // database, and to open the copy. v0.1.0-rc.4 knows neither a host's own login
-// nor the servers that wait, and v0.1.0-rc.5 no new servers that meshi takes by
-// itself.
+// nor the servers that wait, v0.1.0-rc.5 no new servers that meshi takes by
+// itself, and v0.1.0-rc.6 not that an install left the server its old system.
 func TestUpdateRelease(t *testing.T) {
 	for _, tc := range []struct {
 		release string
@@ -433,6 +433,23 @@ func TestUpdateRelease(t *testing.T) {
 			must(t, c.Get(t.Context(), client.ObjectKeyFromObject(account), account))
 			if !v1alpha1.AsksForNewServers(account) {
 				t.Errorf("the account's acquisition is %+v", account.Spec.Acquisition)
+			}
+		}},
+		{"v0.1.0-rc.6", versions{1, 3}, func(t *testing.T, c client.Client, account *v1alpha1.MeshiAccount, host *v1alpha1.MeshiHost, disks *v1alpha1.MeshiHostDisks) {
+			// An install that failed says nothing of the system before it: the
+			// newest one counts, as it does for the release.
+			if in := v1alpha1.SystemInstall(host); len(host.Status.Installs) != 2 || in != v1alpha1.LatestInstall(host) || in.State != v1alpha1.InstallFailed ||
+				v1alpha1.RunsInstalledSystem(host) || v1alpha1.LoginUser(host, account) != "root" || host.Status.Phase != v1alpha1.HostHeld {
+				t.Errorf("the host is %+v", host)
+			}
+			if d := disks.Spec.Decision; d == nil || d.By != "user:alice" || disks.Status.LastCheck == nil {
+				t.Errorf("the disks are %+v", disks)
+			}
+			host.Status.Installs[1].OldSystem = true
+			must(t, c.Status().Update(t.Context(), host))
+			must(t, c.Get(t.Context(), client.ObjectKeyFromObject(host), host))
+			if !v1alpha1.RunsInstalledSystem(host) || v1alpha1.LoginUser(host, account) != "ump" {
+				t.Errorf("the installs are %+v", host.Status.Installs)
 			}
 		}},
 	} {

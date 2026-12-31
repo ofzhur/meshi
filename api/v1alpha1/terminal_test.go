@@ -59,6 +59,13 @@ func TestRunsWithoutSSH(t *testing.T) {
 		return MeshiHost{Status: MeshiHostStatus{Installs: []HostInstall{{OperationID: "i1", System: system, State: state}}}}
 	}
 	talos := installed("Talos (v1.13.0)", InstallSucceeded)
+	// then are Talos and what a later install made of it.
+	then := func(in ...HostInstall) MeshiHost {
+		h := talos.DeepCopy()
+		h.Status.Installs = append(h.Status.Installs, in...)
+		return *h
+	}
+	refused := HostInstall{OperationID: "i2", State: InstallFailed, OldSystem: true}
 	withLogin := *talos.DeepCopy()
 	withLogin.Spec.Login = &HostLogin{Auth: LoginAccountKey, User: "root", Port: 22}
 	waiting := func(w HostWaiting) MeshiHost {
@@ -78,6 +85,10 @@ func TestRunsWithoutSSH(t *testing.T) {
 		{"no system", installed("", InstallSucceeded), false},
 		{"an install that failed", installed("Talos (v1.13.0)", InstallFailed), false},
 		{"nothing installed", MeshiHost{}, false},
+		{"an install over it that was refused", then(refused), true},
+		{"one that failed while it wrote", then(HostInstall{OperationID: "i2", State: InstallFailed}), false},
+		{"one refused after that", then(HostInstall{OperationID: "i2", State: InstallFailed}, refused), false},
+		{"Debian over it", then(HostInstall{OperationID: "i2", State: InstallSucceeded, System: "Debian GNU/Linux 13", Admin: "ump"}), false},
 		{"a login that somebody set since", withLogin, false},
 		{"in the rescue system", waiting(HostWaiting{State: WaitingReady, Address: "192.0.2.17"}), false},
 		{"in the rescue system, and it does not answer", waiting(HostWaiting{State: WaitingNoAnswer}), false},

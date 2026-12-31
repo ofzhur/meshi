@@ -51,7 +51,7 @@ func AppendTerminal(h *MeshiHost, e HistoryEntry) {
 // own says that something else runs there by now, and a server that may be in a
 // rescue system may run that, which has SSH.
 func RunsWithoutSSH(h *MeshiHost) bool {
-	in := LatestInstall(h)
+	in := SystemInstall(h)
 	return in != nil && in.State == InstallSucceeded && h.Spec.Login == nil && !MayBeInRescue(h) && withoutSSH(in.System)
 }
 

@@ -193,7 +193,7 @@ const (
 )
 
 // MaxInstalls is how many installs status.installs keeps; the oldest go
-// first.
+// first, but for SystemInstall, which tells how to log in to the server.
 const MaxInstalls = 10
 
 // HostInstall is one install of an operating system on the server: what
@@ -261,6 +261,12 @@ type HostInstall struct {
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 	// State is Running, Succeeded or Failed.
 	State InstallState `json:"state"`
+	// OldSystem says that the server runs the system that it ran before this
+	// install, or has it on its disks as it was: the install wrote nothing,
+	// or the server started that system again. The newest install without it
+	// says then what the server runs.
+	// +optional
+	OldSystem bool `json:"oldSystem,omitempty"`
 	// Message says how it ended.
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
@@ -287,11 +293,25 @@ func InstallOf(h *MeshiHost, operationID string) *HostInstall {
 	return nil
 }
 
+// SystemInstall is the install whose system the host's server runs, as far as
+// meshi knows: the newest one that did not leave the server the system that it
+// ran before (OldSystem); nil without one. Where that install did not
+// succeed, nothing says what the server runs.
+func SystemInstall(h *MeshiHost) *HostInstall {
+	for i := len(h.Status.Installs) - 1; i >= 0; i-- {
+		if in := &h.Status.Installs[i]; !in.OldSystem {
+			return in
+		}
+	}
+	return nil
+}
+
 // RunsInstalledSystem says whether the host's server runs a system meshi
-// installed: its newest install succeeded. meshi then logs in to it as the
-// install's administrator, on port 22, with the account's key only.
+// installed: the install of its system (SystemInstall) succeeded. meshi then
+// logs in to it as the install's administrator, on port 22, with the account's
+// key only.
 func RunsInstalledSystem(h *MeshiHost) bool {
-	in := LatestInstall(h)
+	in := SystemInstall(h)
 	return in != nil && in.State == InstallSucceeded && in.Admin != ""
 }
 

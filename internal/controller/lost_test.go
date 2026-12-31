@@ -1021,6 +1021,9 @@ func (d *rescueHost) expectInstallLost(states *lostStates, at int) {
 	if !holdsFor(h, id) || !v1alpha1.HalfWritten(h) {
 		t.Errorf("the hold is %+v, the installs are %+v", h.Spec.Hold, h.Status.Installs)
 	}
+	if in := v1alpha1.SystemInstall(h); in == nil || in.OperationID != id {
+		t.Errorf("nobody knows what the server runs, and the installs are %+v", h.Status.Installs)
+	}
 	off := d.srv.System() == installtest.SystemOff
 	if off != (h.Status.Power == v1alpha1.PowerOff) || off && !strings.Contains(op.Message, "the server is off") {
 		t.Errorf("the server runs %s, the host's power is %s: %s", d.srv.System(), h.Status.Power, op.Message)

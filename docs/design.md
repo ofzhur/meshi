@@ -2281,8 +2281,17 @@ key becomes the new system's: of the keys ump's record lists, the one a
 login with x/crypto's default algorithms is shown, ECDSA before RSA
 before Ed25519 (`loginHostKey` in `install_disks.go`); none where the
 record lists none. The key that the [host's own
-login](#a-hosts-own-login) saw is cleared, and the login itself goes. A
-host whose newest install succeeded with an administrator
+login](#a-hosts-own-login) saw is cleared, and the login itself goes.
+
+An install that failed gets `oldSystem` where its record proves that the
+server runs what it ran before, or has it on its disks as it was
+(`oldSystemStays`): nothing was written, or that system was seen to run
+again. Where the database lost changes of the record, or the disks may have
+been written and nobody saw the old system run again, it gets none. The
+install whose system the server runs is the newest one without `oldSystem`
+(`SystemInstall`). So an install that is refused on disks which an earlier
+one left half-written brings no older system back. That entry stays when the
+oldest go (`appendInstall`). A host where that install succeeded with an administrator
 (`RunsInstalledSystem`) is logged in to as that user, on port 22, with the
 account's key only (`sshlogin.Logins.Target`), and the rescue trip scans port 22 for
 its system. A login that somebody sets on such a host later goes before
