@@ -109,8 +109,8 @@ $ helm install meshi charts/meshi --namespace meshi-system --create-namespace
 ```
 
 The chart installs the CRDs `MeshiAccount`, `MeshiHost`,
-`MeshiHostDisks` and `MeshiOSProfile`, and the three CRDs of sign-in,
-meshi's Deployment with
+`MeshiHostDisks` and `MeshiOSProfile`, the three CRDs for clusters of
+Cluster API and the three of sign-in, meshi's Deployment with
 its ServiceAccount and RBAC, the Service `meshi` (port 80 to the container's 8080), and the
 ConfigMap `meshi-auth`, which says that people sign in with a password and
 a code from an authenticator app. [Installation](install.md) covers the
@@ -122,14 +122,17 @@ Wait until meshi runs:
 $ kubectl -n meshi-system rollout status deploy/meshi
 deployment "meshi" successfully rolled out
 $ kubectl get crd -l cluster.x-k8s.io/provider=infrastructure-meshi
-NAME                                              CREATED AT
-meshiaccounts.infrastructure.cluster.x-k8s.io     2026-12-12T10:00:00Z
-meshihostdisks.infrastructure.cluster.x-k8s.io    2026-12-12T10:00:00Z
-meshihosts.infrastructure.cluster.x-k8s.io        2026-12-12T10:00:00Z
-meshiosprofiles.infrastructure.cluster.x-k8s.io   2026-12-12T10:00:00Z
-meshirolebindings.auth.meshi.zhurko.de            2026-12-12T10:00:00Z
-meshisessions.auth.meshi.zhurko.de                2026-12-12T10:00:00Z
-meshiusers.auth.meshi.zhurko.de                   2026-12-12T10:00:00Z
+NAME                                                    CREATED AT
+meshiaccounts.infrastructure.cluster.x-k8s.io           2026-12-12T10:00:00Z
+meshiclusters.infrastructure.cluster.x-k8s.io           2026-12-12T10:00:00Z
+meshihostdisks.infrastructure.cluster.x-k8s.io          2026-12-12T10:00:00Z
+meshihosts.infrastructure.cluster.x-k8s.io              2026-12-12T10:00:00Z
+meshimachines.infrastructure.cluster.x-k8s.io           2026-12-12T10:00:00Z
+meshimachinetemplates.infrastructure.cluster.x-k8s.io   2026-12-12T10:00:00Z
+meshiosprofiles.infrastructure.cluster.x-k8s.io         2026-12-12T10:00:00Z
+meshirolebindings.auth.meshi.zhurko.de                  2026-12-12T10:00:00Z
+meshisessions.auth.meshi.zhurko.de                      2026-12-12T10:00:00Z
+meshiusers.auth.meshi.zhurko.de                         2026-12-12T10:00:00Z
 ```
 
 The inventory is empty for now: `kubectl get macct,mhost -A` finds no

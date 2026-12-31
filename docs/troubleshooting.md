@@ -1329,6 +1329,78 @@ A Robot reset does nothing to a server that is off, so a `reboot` or
 Robot). Check `status.power` before you reboot a server you expect to be
 off.
 
+## Clusters
+
+meshi [checks the files of a
+cluster](cluster-api.md#7-check-the-files-of-a-cluster) and takes no server yet.
+A machine says in its conditions what it waits for:
+
+```console
+$ kubectl -n clusters get mmachine \
+    -o custom-columns='NAME:.metadata.name,WAITS FOR:.status.conditions[?(@.type=="HostClaimed")].reason,WHY:.status.conditions[?(@.type=="HostClaimed")].message'
+```
+
+### A MeshiCluster or MeshiMachine has no conditions
+
+| Cause | How you see it | Fix |
+|---|---|---|
+| Its namespace is not listed. meshi looks at nothing in there. | `kubectl -n meshi-system get deploy meshi -o yaml` has no `--cluster-namespaces`, or not with this one | [List it](cluster-api.md#list-a-namespace) |
+| Cluster API is not installed, or one of its kinds is gone. | The log of the leader has `the controllers for clusters wait for kinds that are not there: meshi looks for them`, with the kinds in `missing` | Install it (`clusterctl init`). meshi begins within a minute, without a restart |
+| meshi's own CRDs are older than meshi. | The same line names `MeshiCluster` or `MeshiMachine` | [Upgrade the CRDs](install.md#crds-and-new-fields) |
+| meshi may not read there: `rbac.create: false`, Roles of your own, or a namespace that somebody deleted and made again, without its Role. | The log has `meshi does not look after the clusters of a listed namespace`, once, with the namespace and what is refused. The other namespaces go on | Give it [the rights](helm.md#rights), with the chart by `helm upgrade`. meshi begins within a minute, without a restart |
+| The namespace was on the list, and somebody took it off. | The conditions are there and do not change any more. Where the namespace has servers, the log says at each start `a namespace that is not listed for clusters has servers` | List it again, or delete the cluster |
+
+meshi does not start, with a line about `--cluster-namespaces`, when the list
+has something that is no namespace name, or a namespace of the inventory
+(`--default-namespace`, `--watch-namespaces`): clusters need one of their own.
+With `--database` it takes no list at all: `clusters need a meshi that runs in
+Kubernetes`.
+
+### A machine of a cluster waits
+
+| `HostClaimed` says | Fix |
+|---|---|
+| `WaitingForCluster`, `the Cluster's infrastructure is not provisioned yet: its MeshiCluster says why` | `kubectl describe mcluster`. With `NoEndpoint`, give its `spec.controlPlaneEndpoint` a host and a port |
+| `WaitingForCluster`, `no Machine of Cluster API owns it yet` | Wait a moment. If it stays, somebody made the `MeshiMachine` by hand: Cluster API makes them, from a `MeshiMachineTemplate` |
+| `WaitingForBootstrapData` | Look at the `TalosConfig` of the machine: its conditions say what is wrong with it. With `meshi may not read the Secret`, meshi lacks the right to get Secrets there: [the rights](helm.md#rights) |
+| `WaitingForControlPlane` | Nothing, in this version: the control plane takes no server, so it never answers |
+| `WrongConfig` | The message says what Talos or meshi would not take, with the line in the machine configuration. Correct the `TalosControlPlane` or the `TalosConfigTemplate`, in `strategicPatches` where you change Talos's configuration. A file with a host name that has a dot is refused as well: Cluster API would not find the node |
+| `WrongProfile` | The name in `osProfile` is not one of the [published profiles](profiles.md), or with `source: own` not a `MeshiOSProfile` in the inventory's namespace; or it is not Talos, ump does not take it, or ump's storage does not have its version of Talos. Of a `MeshiOSProfile` the message does not say what is wrong, as it is the inventory's: `kubectl describe mosp` there does. The profile of a template cannot be changed: make a new template, or correct the `MeshiOSProfile` |
+| `WaitingForStorage` | [The published profiles do not show](#the-published-profiles-do-not-show) |
+| `ForeignProviderID` | Somebody wrote `spec.providerID` of the `MeshiMachine`. Delete its `Machine`; Cluster API makes a new one |
+| `ClaimsNone` | Nothing: meshi and ump found nothing wrong, and a server is there; this version of meshi does not take it. [Talos's own check](cluster-api.md#read-the-conditions) of the machine configuration has not run yet |
+
+### A machine of a cluster waits for a host
+
+`NoHost` counts the hosts that have the labels, and why each of them does not
+fit: `5 hosts have these labels: 3 claimed, 2 pending`. Only the first reason
+of a host counts. `no host has these labels` means that the selector finds
+nothing in the inventory's namespace (`kubectl -n default get mhost -l
+role=worker`).
+
+| The word | Why | Fix |
+|---|---|---|
+| `claimed` | Another machine or person has it (`spec.consumerRef`) | Nothing |
+| `pending` | It is not acquired, or waits for something | [Hosts stay Pending](#hosts-stay-pending) |
+| `held` | Somebody left it alone | [A host stays Held](#a-host-stays-held) |
+| `in maintenance` | Somebody flagged it | Switch maintenance off |
+| `busy` | An operation is asked for or runs | Wait |
+| `missing at the provider`, `archived`, `being deleted` | The server is gone, or on its way out | [Hosts are Missing](#hosts-are-missing), [an archived host](#an-archived-host) |
+| `in another location` | Cluster API chose a failure domain for the machine, which the message names | Label hosts there, or change `failureDomains` of the `MeshiCluster` |
+| `of a paused account`, `of an account that is gone or going` | meshi runs nothing on hosts of such an account | Resume it |
+| `of an account that cannot install` | The account's type has no rescue system or power, it has no SSH key, or the server has no host key that somebody trusts | [ISP accounts](accounts.md) |
+| `without an IPv4 address` | An install needs one | Give the server one |
+| `of another architecture` | The profile is for `amd64` or `arm64`, and the server is the other | Take another profile, or select by `meshi.zhurko.de/arch` |
+| `whose address is not in the network of the machine configuration` | The file sets up the network and does not name the server's address, so the server might not come back | Leave the network out, or say with `networkFromConfig` that it is right |
+| `that the OS profile does not fit` | ump does not install this profile at this provider, or its storage has no Talos of this version for the server's architecture | Take another profile |
+| `that cannot be checked without ump's storage` | The storage does not answer, so nobody knows whether it has the system for this server | [The published profiles do not show](#the-published-profiles-do-not-show) |
+| `whose disks nobody looked at` | There is no look at the disks, or something was written to them since | Ask for `inspect` or [look through the rescue system](hosts.md#looking-again-and-through-the-rescue-system) |
+| `whose disks are not free` | Something is on them, and nobody said that others may erase it (`DisksFree`) | [There is something on its disks](#a-host-stays-pending-there-is-something-on-its-disks) |
+| `not in the rescue system` | The disks may be erased only while the server waits in the rescue system, and it does not | [Not in the rescue system](#a-host-stays-pending-not-in-the-rescue-system) |
+| `with something on a disk that is not erased` | The decision leaves a disk alone that has something on it. A cluster gets the whole server, and Talos may use its other disks as well | Decide again, with every disk |
+| `whose decision gives Talos several disks` | Talos goes on one disk | Decide again, with one disk for the system |
+| `in the inventory twice` | Another host stands for the same server, from another account or namespace. meshi cannot know which of them is right | Archive or delete one; an archived host does not count |
+
 ## Inspections
 
 An inspection's error is in the host's `status.inspection.lastError`,

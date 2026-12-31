@@ -241,8 +241,8 @@ func TestFormats(t *testing.T) {
 	}
 }
 
-// hashCRDs is the SHA-256 of what the CRDs say about the objects: without
-// the descriptions, and without what controller-gen notes about itself.
+// hashCRDs is the SHA-256 of what the CRDs say about the objects that a database
+// keeps: without the descriptions, and without what controller-gen notes about itself.
 func hashCRDs(t *testing.T, crds fs.FS) string {
 	t.Helper()
 	files, err := fs.Glob(crds, "*.yaml")
@@ -256,6 +256,11 @@ func hashCRDs(t *testing.T, crds fs.FS) string {
 		must(t, err)
 		var c map[string]any
 		must(t, yaml.Unmarshal(b, &c))
+		if meta, _ := c["metadata"].(map[string]any); meta != nil {
+			if name, _ := meta["name"].(string); notKept[name] {
+				continue
+			}
+		}
 		must(t, json.NewEncoder(sum).Encode(withoutDescriptions(c["spec"], false)))
 	}
 	return hex.EncodeToString(sum.Sum(nil))

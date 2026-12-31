@@ -71,6 +71,10 @@ type Options struct {
 	// DefaultNamespace is the namespace of new accounts that name none;
 	// empty: "default", or the first of WatchNamespaces.
 	DefaultNamespace string
+	// ClusterNamespaces are the namespaces whose clusters may take servers of
+	// the inventory, which is DefaultNamespace: Cluster API's objects and
+	// meshi's kinds for them are there. Empty: no clusters.
+	ClusterNamespaces []string
 	// MultiNamespace has the UI show namespaces even while one is in use
 	// (GET /api/v1/info's multiNamespace). Without it, the UI shows them
 	// once meshi watches several namespaces or accounts, hosts and OS
@@ -199,6 +203,9 @@ type Options struct {
 	// authConfigInterval is how often auth.yaml is read again; zero is
 	// config.DefaultWatchInterval.
 	authConfigInterval time.Duration
+	// clusterInterval is how often the controllers for clusters look for what no
+	// watch tells them of; zero is clusters.DefaultInterval.
+	clusterInterval time.Duration
 	// passwordHash are the parameters of local users' password hashes;
 	// the tests make them cheap. The zero value is the default.
 	passwordHash password.Options
@@ -237,6 +244,7 @@ func (o *Options) BindFlags(fs *flag.FlagSet) {
 	fs.StringVar(&o.LeaderElectionNamespace, "leader-election-namespace", o.LeaderElectionNamespace, "namespace of the leader election Lease (default: the pod's namespace)")
 	fs.Var((*listFlag)(&o.WatchNamespaces), "watch-namespaces", "comma-separated namespaces to watch (default: all)")
 	fs.StringVar(&o.DefaultNamespace, "default-namespace", o.DefaultNamespace, `namespace of new accounts that name none (default: "default", or the first of --watch-namespaces)`)
+	fs.Var((*listFlag)(&o.ClusterNamespaces), "cluster-namespaces", "comma-separated namespaces whose clusters (Cluster API) may take servers of --default-namespace; none of the inventory's, and not with --database (default: none, no clusters)")
 	fs.BoolVar(&o.MultiNamespace, "multi-namespace", o.MultiNamespace, "show namespaces in the UI even while accounts, hosts and OS profiles are in one (default: only once they are in several)")
 	fs.DurationVar(&o.DefaultSyncInterval, "default-sync-interval", o.DefaultSyncInterval, "sync interval of accounts that set none (at least 1m)")
 	fs.IntVar(&o.MaxConcurrentOperations, "max-concurrent-operations", o.MaxConcurrentOperations, "host operation steps that run at once")
@@ -371,6 +379,7 @@ func (o Options) validate() error {
 	} else if len(o.WatchNamespaces) > 0 && !slices.Contains(o.WatchNamespaces, o.DefaultNamespace) {
 		errs = append(errs, fmt.Errorf("--default-namespace %q is not one of --watch-namespaces %s: meshi would not see the accounts added there", o.DefaultNamespace, strings.Join(o.WatchNamespaces, ",")))
 	}
+	errs = append(errs, o.validateClusters()...)
 	if o.LeaderElectionNamespace != "" {
 		if msgs := validation.IsDNS1123Label(o.LeaderElectionNamespace); len(msgs) > 0 {
 			errs = append(errs, fmt.Errorf("--leader-election-namespace: %q is not a namespace name: %s", o.LeaderElectionNamespace, strings.Join(msgs, "; ")))

@@ -242,8 +242,14 @@ func testDiscovery(h *harness) {
 		names = append(names, r.Name+":"+r.SingularName)
 	}
 	slices.Sort(names)
-	if want := []string{"meshiaccounts/status:", "meshiaccounts:meshiaccount", "meshihostdisks/status:", "meshihostdisks:meshihostdisks",
-		"meshihosts/status:", "meshihosts:meshihost", "meshiosprofiles/status:", "meshiosprofiles:meshiosprofile"}; !slices.Equal(names, want) {
+	want := []string{"meshiaccounts/status:", "meshiaccounts:meshiaccount", "meshihostdisks/status:", "meshihostdisks:meshihostdisks",
+		"meshihosts/status:", "meshihosts:meshihost", "meshiosprofiles/status:", "meshiosprofiles:meshiosprofile"}
+	if !h.database() {
+		// a database has no clusters, and none of their kinds
+		want = append(want, "meshiclusters/status:", "meshiclusters:meshicluster", "meshimachines/status:", "meshimachines:meshimachine", "meshimachinetemplates:meshimachinetemplate")
+		slices.Sort(want)
+	}
+	if !slices.Equal(names, want) {
 		h.Errorf("resources %v, want %v", names, want)
 	}
 	if r := h.raw(http.MethodGet, "/apis/"+v1alpha1.GroupVersion.Group, "", ""); r.code != http.StatusOK || !strings.Contains(string(r.body), `"kind":"APIGroup"`) {
@@ -257,6 +263,9 @@ func testUnknownKinds(h *harness) {
 	if h.database() {
 		// Kubernetes has these, the database only what meshi keeps.
 		paths = append(paths, "/api/v1/namespaces/"+h.ns, "/api/v1/namespaces/"+h.ns+"/configmaps/x", "/apis/apps/v1/namespaces/x/deployments", "/version", "/", "/healthz/x")
+		for _, clusters := range []string{"meshiclusters", "meshimachines", "meshimachinetemplates"} {
+			paths = append(paths, "/apis/"+v1alpha1.GroupVersion.String()+"/namespaces/"+h.ns+"/"+clusters)
+		}
 	}
 	for _, path := range paths {
 		if r := h.raw(http.MethodGet, path, "", ""); r.code != http.StatusNotFound {

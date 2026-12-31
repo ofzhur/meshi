@@ -328,6 +328,38 @@ events.
 {{- end }}
 
 {{/*
+The namespaces whose clusters may take servers (clusters.namespaces), as JSON:
+helm upgrade --reuse-values keeps an older release's values, which have none.
+*/}}
+{{- define "meshi.clusterNamespaces" -}}
+{{- (.Values.clusters | default dict).namespaces | default list | toJson }}
+{{- end }}
+
+{{/*
+The rules meshi needs where clusters are (the markers in internal/clusters, the
+ClusterRole meshi-clusters in config/rbac): it reads Cluster API's objects,
+watches and changes its own three kinds, and reads Secrets by name, never
+listed. It makes and deletes nothing there.
+*/}}
+{{- define "meshi.clusterRules" -}}
+- apiGroups: ["cluster.x-k8s.io"]
+  resources: ["clusters", "machines"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["infrastructure.cluster.x-k8s.io"]
+  resources: ["meshiclusters", "meshimachines", "meshimachinetemplates"]
+  verbs: ["get", "list", "watch", "update", "patch"]
+- apiGroups: ["infrastructure.cluster.x-k8s.io"]
+  resources: ["meshiclusters/status", "meshimachines/status"]
+  verbs: ["get", "update", "patch"]
+- apiGroups: ["infrastructure.cluster.x-k8s.io"]
+  resources: ["meshiclusters/finalizers", "meshimachines/finalizers", "meshimachinetemplates/finalizers"]
+  verbs: ["update"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get"]
+{{- end }}
+
+{{/*
 Checks of values that the schema cannot express. Included by the
 Deployment, so they run once per render.
 */}}
@@ -346,6 +378,11 @@ Deployment, so they run once per render.
 {{- $acctNs := default $ns .namespace }}
 {{- if and $.Values.watchNamespaces (not (has $acctNs $.Values.watchNamespaces)) }}
 {{- fail (printf "accounts: %s is in namespace %q, which is not one of watchNamespaces %v" .name $acctNs $.Values.watchNamespaces) }}
+{{- end }}
+{{- end }}
+{{- range include "meshi.clusterNamespaces" . | fromJsonArray }}
+{{- if or (eq . $ns) (has . $.Values.watchNamespaces) }}
+{{- fail (printf "clusters.namespaces: %s is a namespace of the inventory (defaultNamespace, watchNamespaces), with the credentials of its accounts: who works with a cluster may read the Secrets beside it. Give clusters a namespace of their own" .) }}
 {{- end }}
 {{- end }}
 {{- include "meshi.validateAuth" . }}

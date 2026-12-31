@@ -119,7 +119,9 @@ people, or `api.auth.signIn: token` for the shared tokens alone.
   Secrets and events are granted cluster-wide (a ClusterRole). With
   `watchNamespaces`, a Role in each of them instead (`rbac.scope`).
   meshi reads Secrets by name and never lists them. Leader election's
-  Lease is in the release's namespace. With `serviceAccount.create:
+  Lease is in the release's namespace. With `clusters.namespaces`, the
+  rights for clusters are in the ClusterRole, or in a Role in each of
+  those namespaces. With `serviceAccount.create:
   false`, name the ServiceAccount meshi runs as in `serviceAccount.name`;
   the chart refuses to bind meshi's rights to the namespace's `default`
   one.

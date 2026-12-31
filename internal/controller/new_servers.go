@@ -963,8 +963,7 @@ func (r *HostReconciler) sameServer(ctx context.Context, h *v1alpha1.MeshiHost, 
 		return false, err
 	}
 	for i := range hosts.Items {
-		o := &hosts.Items[i]
-		if o.Spec.ServerID == h.Spec.ServerID && accountOf(o) != accountOf(h) && sameISP(o, acct) {
+		if v1alpha1.SameServer(h, acct, &hosts.Items[i]) {
 			return true, nil
 		}
 	}

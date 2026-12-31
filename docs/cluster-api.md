@@ -15,10 +15,12 @@ once step 2 is done.
 > **What works today.** meshi v0.1 is step 1, the inventory. clusterctl
 > installs, upgrades and deletes meshi like any other provider, and
 > meshi keeps the inventory of your ISP accounts' servers and operates
-> them. You cannot create a workload cluster on meshi's hosts yet:
-> the kinds Cluster API needs for that (`MeshiCluster`,
-> `MeshiMachine`, `MeshiMachineTemplate`) and cluster templates come
-> in step 2 ([roadmap](roadmap.md#step-2-provisioning)). Until then,
+> them. You cannot create a workload cluster on meshi's hosts yet. The
+> kinds Cluster API needs for that (`MeshiCluster`, `MeshiMachine`,
+> `MeshiMachineTemplate`) are there, and meshi [checks a cluster's
+> files](#7-check-the-files-of-a-cluster) and says which servers fit. It
+> takes none of them: that, and cluster templates, come with the rest of
+> step 2 ([roadmap](roadmap.md#step-2-provisioning)). Until then,
 > `clusterctl generate cluster --infrastructure meshi` has no template
 > to render.
 
@@ -27,6 +29,7 @@ once step 2 is done.
 | `clusterctl init --infrastructure meshi`, `upgrade`, `delete` | yes | yes |
 | Accounts, hosts, the UI, the API, operations | yes | yes |
 | Labels, maintenance and holds to prepare hosts for clusters | yes | used by host selectors |
+| The files of a cluster are checked, and each machine says which host fits | yes, takes none | yes |
 | `clusterctl generate cluster --infrastructure meshi` | no | yes |
 | A `Cluster` whose machines are inventory hosts | no | yes |
 
@@ -257,6 +260,263 @@ take a held host or one in maintenance. What you do now carries over:
 [Hosts](hosts.md) has selectors, held hosts, maintenance and operations
 in depth.
 
+## 7. Check the files of a cluster
+
+meshi knows the three kinds that a cluster on your servers needs, and
+checks them before anything happens: whether the endpoint is there, whether
+the machine configuration and the OS profile are right, and which servers
+fit. A machine says all of that in its conditions.
+
+> **No server is taken yet.** A machine ends at "the host … fits and is
+> free". meshi claims no host for it, installs nothing, and starts, stops
+> and erases no server. The cluster gets no further, and you can delete it
+> at any time.
+
+Only machines with Talos are checked, so the management cluster needs
+Talos's providers as well. This adds them to the ones of
+[step 2](#2-initialise-the-management-cluster):
+
+```console
+$ clusterctl init --bootstrap talos --control-plane talos
+```
+
+Cluster API v1.15 asks for Kubernetes 1.34 or later in the management
+cluster ([versions](https://cluster-api.sigs.k8s.io/reference/versions));
+meshi alone runs from 1.31 on. meshi looks once a minute whether Cluster
+API is there, so it does not matter which of the two you install first.
+
+### List a namespace
+
+meshi looks after clusters only in the namespaces that its own
+configuration lists. Without a list it does nothing for clusters.
+
+> **Whoever may create a `MeshiMachine` in a listed namespace may take every
+> free server that a selector finds**, once meshi takes servers. That is what
+> "listed" means. So list namespaces that hold clusters and nothing else, and
+> let in only people who may have the servers
+> ([security](security.md#clusters-and-who-may-take-servers)).
+
+A namespace of the inventory, where your accounts are, cannot be listed:
+meshi does not start then. Give clusters one of their own:
+
+```console
+$ kubectl create namespace clusters
+```
+
+With the chart, set `clusters.namespaces`:
+
+```yaml
+clusters:
+  namespaces: [clusters]
+```
+
+With clusterctl, the components take the variable
+`MESHI_CLUSTER_NAMESPACES`, namespaces separated by commas. Write it into
+`~/.cluster-api/clusterctl.yaml`, since clusterctl reads it again at
+every upgrade, and an upgrade without it empties the list:
+
+```yaml
+MESHI_CLUSTER_NAMESPACES: "clusters"
+```
+
+`clusterctl init` and `clusterctl upgrade apply` put it in. To change the
+list of a meshi that runs already:
+
+```console
+$ kubectl -n meshi-system set env deploy/meshi MESHI_CLUSTER_NAMESPACES=clusters
+```
+
+Take a namespace off the list, and meshi no longer looks at anything in it:
+the objects there keep the conditions they had, and new ones get none.
+
+### The files
+
+A cluster with one control plane server and one worker. The hosts carry
+the labels of [step 6](#6-get-hosts-ready-for-clusters), and `talos-1.15`
+is one of [ump's published profiles](profiles.md#talos):
+
+```yaml
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: first
+  namespace: clusters
+spec:
+  clusterNetwork:
+    pods:
+      cidrBlocks: [10.244.0.0/16]
+    services:
+      cidrBlocks: [10.96.0.0/12]
+  infrastructureRef:
+    apiGroup: infrastructure.cluster.x-k8s.io
+    kind: MeshiCluster
+    name: first
+  controlPlaneRef:
+    apiGroup: controlplane.cluster.x-k8s.io
+    kind: TalosControlPlane
+    name: first
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiCluster
+metadata:
+  name: first
+  namespace: clusters
+spec:
+  controlPlaneEndpoint:         # a name or an address that leads to the control plane
+    host: first.k8s.example.com
+    port: 6443
+---
+apiVersion: controlplane.cluster.x-k8s.io/v1beta1
+kind: TalosControlPlane
+metadata:
+  name: first
+  namespace: clusters
+spec:
+  replicas: 1
+  version: v1.38.0              # one that this Talos supports
+  machineTemplate:
+    spec:
+      infrastructureRef:
+        apiGroup: infrastructure.cluster.x-k8s.io
+        kind: MeshiMachineTemplate
+        name: first-control-plane
+  controlPlaneConfig:
+    controlplane:
+      generateType: controlplane
+      talosVersion: v1.15       # the same as the profile's
+      hostname:
+        source: MachineName
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiMachineTemplate
+metadata:
+  name: first-control-plane
+  namespace: clusters
+spec:
+  template:
+    spec:
+      hostSelector:
+        matchLabels:
+          role: control-plane
+      osProfile:
+        name: talos-1.15
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiMachineTemplate
+metadata:
+  name: first-workers
+  namespace: clusters
+spec:
+  template:
+    spec:
+      hostSelector:
+        matchLabels:
+          role: worker
+      osProfile:
+        name: talos-1.15
+---
+apiVersion: bootstrap.cluster.x-k8s.io/v1beta1
+kind: TalosConfigTemplate
+metadata:
+  name: first-workers
+  namespace: clusters
+spec:
+  template:
+    spec:
+      generateType: worker
+      talosVersion: v1.15
+      hostname:
+        source: MachineName
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: MachineDeployment
+metadata:
+  name: first-workers
+  namespace: clusters
+spec:
+  clusterName: first
+  replicas: 1
+  template:
+    spec:
+      clusterName: first
+      version: v1.38.0
+      infrastructureRef:
+        apiGroup: infrastructure.cluster.x-k8s.io
+        kind: MeshiMachineTemplate
+        name: first-workers
+      bootstrap:
+        configRef:
+          apiGroup: bootstrap.cluster.x-k8s.io
+          kind: TalosConfigTemplate
+          name: first-workers
+```
+
+Every field of meshi's kinds is in the
+[reference](reference.md#meshicluster). `disksOnReturn` in a template says
+what is to happen to a server's disks when its machine goes. It does
+nothing yet, as no machine has a server.
+
+### Read the conditions
+
+```console
+$ kubectl -n clusters get mcluster,mmachine
+NAME                                                 CLUSTER   ENDPOINT                READY   AGE
+meshicluster.infrastructure.cluster.x-k8s.io/first   first     first.k8s.example.com   True    2m
+
+NAME                                                               CLUSTER   PROVIDER ID   READY   AGE
+meshimachine.infrastructure.cluster.x-k8s.io/first-7xk2p           first                   False   1m
+meshimachine.infrastructure.cluster.x-k8s.io/first-workers-9d4wq   first                   False   1m
+$ kubectl -n clusters get mmachine \
+    -o custom-columns='NAME:.metadata.name,WAITS FOR:.status.conditions[?(@.type=="HostClaimed")].reason,WHY:.status.conditions[?(@.type=="HostClaimed")].message'
+NAME                  WAITS FOR                WHY
+first-7xk2p           ClaimsNone               the host robot-main-2345678 fits and is free. This version of meshi claims no host yet, and installs nothing for a cluster
+first-workers-9d4wq   WaitingForControlPlane   a worker takes no server before the cluster's control plane answers
+```
+
+`HostClaimed` says what a machine waits for, and `Ready` says the same.
+meshi asks in this order, and a machine shows the first thing that is
+missing:
+
+| `HostClaimed` is `False` with | It waits for |
+|---|---|
+| `WaitingForCluster` | Cluster API: no `Machine` owns it yet, or the `MeshiCluster` has no endpoint |
+| `WaitingForBootstrapData` | the bootstrap provider, which has not written the machine configuration yet; or the right to read it, which the message says |
+| `WaitingForControlPlane` | the cluster's control plane; only workers wait for it |
+| `WrongConfig` | a machine configuration that is right. The message says what is wrong, with the keys and the line numbers of the file, and never with a value of it |
+| `WrongProfile` | an OS profile that is right: one that exists, is Talos, and whose version of Talos ump's storage has |
+| `WaitingForStorage` | ump's storage, which has the published profiles and cannot be read now |
+| `ForeignProviderID` | nothing: somebody else wrote its `spec.providerID`. Delete its `Machine` |
+| `NoHost` | a host. The message counts why those with the labels do not fit: "5 hosts have these labels: 3 claimed, 2 pending" |
+| `ClaimsNone` | a version of meshi that takes servers. The message names the host that this one would take. Two machines may name the same one, as nobody claims it |
+
+meshi and ump check the machine configuration as far as that goes without a
+server. **Talos's own check of it comes on the server**, in ump's rescue system
+before anything is written to the disks. So a mistake that only Talos knows,
+such as a document of a kind that it does not have, does not show here.
+
+As no control plane comes up yet, workers stay at `WaitingForControlPlane`,
+and nobody checks their files or looks for their servers.
+[Troubleshooting](troubleshooting.md#a-machine-of-a-cluster-waits-for-a-host)
+says what to do about each word of `NoHost`.
+
+A free host is one that an install would accept without a question: it is
+`Available`, in the inventory's namespace, has disks that [are
+free](concepts.md#what-happens-to-the-disks) and nothing on a disk that the
+install would leave alone, and belongs to an account that meshi may
+restart servers of. Of several, meshi names first one whose server waits in
+the rescue system, then the first by name.
+
+`cluster.x-k8s.io/paused` on an object, or `paused: true` on its `Cluster`,
+stops all of this: meshi then writes nothing but the condition `Paused`.
+
+### Delete it again
+
+```console
+$ kubectl -n clusters delete cluster first
+```
+
+Nothing of it is on a server.
+
 ## Sign-in with clusterctl
 
 meshi reads `auth.yaml` from the ConfigMap `meshi-auth` in
@@ -377,9 +637,9 @@ the image and the release steps.
 ## Step 2: a cluster from the inventory (planned)
 
 > **Not in v0.1.** This is how clusters on meshi's hosts are meant to
-> work once step 2 is done. meshi's kinds and fields below, and the
-> flavor names, are a draft and will change; none of it can be applied
-> today.
+> work once step 2 is done. The flavor names are a draft and will change.
+> Of all this, meshi [checks the files](#7-check-the-files-of-a-cluster)
+> of clusters with Talos on its hosts today.
 
 meshi gives a cluster its machines. Cluster API's control plane and
 bootstrap providers decide how the control plane runs and how a server
@@ -500,7 +760,7 @@ spec:
     kind: KubeadmControlPlane
     name: example-cluster-control-plane
 ---
-apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1   # planned meshi kind
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
 kind: MeshiCluster
 metadata:
   name: example-cluster
@@ -512,7 +772,7 @@ spec:
 # Referenced by the KubeadmControlPlane's
 # spec.machineTemplate.spec.infrastructureRef; the workers' template
 # is referenced by the MachineDeployment the same way.
-apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1   # planned meshi kind
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
 kind: MeshiMachineTemplate
 metadata:
   name: example-cluster-control-plane
@@ -523,7 +783,8 @@ spec:
         matchLabels:
           role: control-plane
           meshi.zhurko.de/location: fsn1-dc14   # one location: no failure domains
-      osProfile: ubuntu-24.04-cloud-init   # planned: ump has no cloud-init profile yet
+      osProfile:
+        name: ubuntu-24.04-cloud-init   # planned: ump has no cloud-init profile yet
 ```
 
 ### Kamaji control plane and Talos workers
@@ -542,7 +803,7 @@ The sketch uses fields these kinds have today:
 | `Cluster`, `MachineDeployment` | Cluster API v1.11 or later ([Cluster](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/api/core/v1beta2/cluster_types.go), [MachineDeployment](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/api/core/v1beta2/machinedeployment_types.go)) | `cluster.x-k8s.io/v1beta2` |
 | `KamajiControlPlane` | Kamaji's provider, release v0.22.0 ([KamajiControlPlane](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/api/v1alpha2/kamajicontrolplane_types.go#L107-L246)) | `controlplane.cluster.x-k8s.io/v1alpha2` |
 | `TalosConfigTemplate` | Talos's bootstrap provider, release v0.7.0, the version for contract `v1beta2` ([TalosConfigTemplate](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/92063a3d219472350017f7ab01e1186660fcbf3a/api/v1beta1/talosconfig_types.go#L17-L40)) | `bootstrap.cluster.x-k8s.io/v1beta1` |
-| `MeshiCluster`, `MeshiMachineTemplate` | meshi, planned; the fields are a draft | `infrastructure.cluster.x-k8s.io/v1alpha1` |
+| `MeshiCluster`, `MeshiMachineTemplate` | meshi ([reference](reference.md#meshicluster)) | `infrastructure.cluster.x-k8s.io/v1alpha1` |
 
 ```yaml
 apiVersion: cluster.x-k8s.io/v1beta2
@@ -609,7 +870,7 @@ spec:
         secret:
           secretName: example-cluster-talos-tls-cert
 ---
-apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1   # planned meshi kind
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
 kind: MeshiCluster
 metadata:
   name: example-cluster
@@ -652,7 +913,7 @@ spec:
       # in the tenant cluster.
       data: "<Talos worker configuration>"
 ---
-apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1   # planned meshi kind
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
 kind: MeshiMachineTemplate
 metadata:
   name: example-cluster-workers
@@ -662,8 +923,8 @@ spec:
       hostSelector:
         matchLabels:
           role: worker
-      osProfile: talos-1.15         # ump's profile of Talos
-      bootstrapFormat: talos        # Talos's provider writes no format key
+      osProfile:
+        name: talos-1.15          # ump's profile of Talos
 ```
 
 What the YAML does not show, and the template and its docs will carry:
@@ -879,12 +1140,13 @@ checks an annotation.
 
 The bootstrap provider writes each machine's bootstrap data into a
 Secret: cloud-config for kubeadm, RKE2 or K3s, Ignition for kubeadm on
-Flatcar, a Talos machine configuration for Talos. meshi does not read
-or change it, and does not guess its kind. The Secret's `format` key
-says it where the provider writes one, and the machine template's
-`bootstrapFormat` where it does not: Talos's provider writes only the
-data itself
-([source](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/controllers/secrets.go#L168-L204)).
+Flatcar, a Talos machine configuration for Talos. meshi does not guess
+its kind. The Secret's `format` key says it where the provider writes one.
+Talos's provider writes only the data itself
+([source](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/controllers/secrets.go#L168-L204)),
+and there the machine's OS profile says it. So far a profile that is not
+Talos is refused. meshi changes no bootstrap data; it reads a Talos
+configuration to check it before a server is taken.
 
 For cloud-init, ump writes it next to the new system as a NoCloud
 seed. NoCloud is how cloud-init reads its data from the machine itself:
@@ -988,8 +1250,8 @@ and Talos control plane providers pick them from the `Cluster`'s list
 [Talos](https://github.com/siderolabs/cluster-api-control-plane-provider-talos/blob/d0a543f08d50374496c46fca6eedf702de037af3/controllers/controlplane.go#L119-L160)),
 which Cluster API copies from the infrastructure cluster
 ([Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/core/reconcilers/cluster/cluster_controller_phases.go#L230-L239)).
-So a `MeshiCluster` is meant to list the locations its control planes
-may use as failure domains
+So a `MeshiCluster` lists the locations its control planes may use as
+failure domains, in `spec.failureDomains`
 ([contract](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/book/src/developer/providers/contracts/infra-cluster.md#L280-L306)).
 A `MeshiMachine` must be placed in the failure domain its `Machine`
 names

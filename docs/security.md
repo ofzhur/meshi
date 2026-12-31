@@ -983,14 +983,16 @@ more:
 | `""` | `secrets` | get, create, update, patch, delete | Read the credentials and SSH key Secrets the accounts name, the login Secrets of the hosts and the machine configurations of their installs; create, rotate and delete the Secrets the API manages. |
 | `""`, `events.k8s.io` | `events` | create, patch | Events about accounts, hosts and operations, and about its leader election. |
 | `coordination.k8s.io` | `leases` | get, list, watch, create, update, patch, delete | Leader election, in `meshi-system`. |
+| `cluster.x-k8s.io`, `infrastructure.cluster.x-k8s.io`, `""` | `clusters` and `machines`; `meshiclusters`, `meshimachines`, `meshimachinetemplates`; `secrets` | read; read and change; get by name | [Clusters](#clusters-and-who-may-take-servers), only with `clusters.namespaces`. meshi makes and deletes nothing there. [All of them](helm.md#rights) |
 | `auth.meshi.zhurko.de` | `meshiusers`, `meshirolebindings`, `meshisessions` (and their status, and users' finalizers) | get, list, watch, create, update, patch, delete | Sign-in, in `meshi-system` only, with the Role `meshi-auth`; only when sessions can be on |
 | `""` | `secrets` in `meshi-system` | get, create, update, patch, delete | The keyring, local users' credentials, the bootstrap and reset passwords, client secrets; in the Role `meshi-auth` |
 
 `helm get manifest meshi -n meshi-system` shows the exact roles.
 
 **Secrets.** meshi reads a Secret only by name, when an account or
-`auth.yaml` names it or when it is a host's `<host>-login` or
-`<host>-install`, and never lists or watches Secrets: its cache holds
+`auth.yaml` names it, when it is a host's `<host>-login` or
+`<host>-install`, or when a `Machine` in a namespace listed for clusters
+names it as its bootstrap data, and never lists or watches Secrets: its cache holds
 none. But the right to `get` Secrets is a right to read any Secret it can
 name. Where the chart grants it cluster-wide, whoever can act as
 meshi's ServiceAccount can read every Secret in the cluster. So:
@@ -1076,6 +1078,49 @@ rules:
     resources: ["meshiaccounts", "meshihosts", "meshihostdisks", "meshiosprofiles"]
     verbs: ["get", "list", "watch"]
 ```
+
+### Clusters and who may take servers
+
+meshi looks after clusters only in the namespaces that
+`--cluster-namespaces` lists (`clusters.namespaces` of the chart,
+`MESHI_CLUSTER_NAMESPACES` with clusterctl), by default in none ([list a
+namespace](cluster-api.md#list-a-namespace)). This version takes no server
+for a cluster. A later one will, so list a namespace as if it did:
+
+- **Whoever may create a `MeshiMachine` in a listed namespace may take every
+  free server that a selector finds.** So may whoever creates a
+  `MeshiMachineTemplate` and something of Cluster API that uses it. The
+  servers that a person [left alone](hosts.md#held-hosts-and-release), whose
+  disks nobody freed, or that somebody else has are not free. To keep servers
+  from clusters altogether, hold them, or use a meshi of their own.
+- **Only who may change meshi's installation changes the list.** The API and
+  the UI show it nowhere and have no way to change it.
+- **Never a namespace of the inventory.** The Secrets with the credentials of
+  the ISP accounts are there, and whoever works with a cluster may often read
+  the Secrets beside it. meshi does not start with such a list. Leave
+  `meshi-system` out as well, for the same reason: meshi does not check that.
+- **A machine tells something of the inventory.** Its conditions say how many
+  hosts have the labels that it asks for, what keeps them from being free, and
+  the name of one that fits. Nothing else of a host is in there: no address,
+  no reason of a hold, no name of who has it. A machine with `source: own`
+  learns whether the inventory has a `MeshiOSProfile` of that name, and
+  whether it is valid and for Talos; what is in it stays there, also where
+  it is wrong.
+- **The machine configuration** of a cluster holds its keys. meshi reads it
+  from the Secret that the `Machine` names, checks it, and forgets it. Its
+  words about it are keys and line numbers. The conditions of Talos's
+  bootstrap provider, which can quote a value of the file, are not repeated.
+
+**What Cluster API may do to meshi's objects.** Cluster API's own controllers
+have the right to read, change and delete every object of the group
+`infrastructure.cluster.x-k8s.io`, whatever the kind
+([role](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/core/config/rbac/role.yaml)).
+meshi's accounts, hosts and what is known of their disks are in this group
+too. So as soon as Cluster API is installed beside meshi, whoever can act as
+its ServiceAccount has [the rights on meshi's
+objects](#what-rights-on-meshis-objects-mean) in every namespace, and with
+them your servers. Cluster API itself touches only what its own objects name.
+Treat its namespace, `capi-system`, as you treat `meshi-system`.
 
 ### Rights in meshi's namespace
 

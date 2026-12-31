@@ -32,7 +32,7 @@ wait for them:
 | [Two-factor sign-in from the start](#soon-two-factor-sign-in-from-the-start) | a new meshi asks for a person with a password and an app code instead of a shared token; can be turned off on purpose, and an update changes nobody's sign-in | done, in releases from v0.1.0-rc.6 on: a new meshi starts with it, with the chart, with clusterctl and without Kubernetes, and asks for a code again before somebody is let in or gets a right; the UI says what an installation from before lacks |
 | [Terminals on hosts](#soon-terminals-on-hosts) | a shell on a server with one click in the UI, for administrators with a second factor; off until somebody turns it on | done, in releases from v0.1.0-rc.7 on: a button on the host's page opens it, with the limits, the records and the ways out |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
-| [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
+| [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, clusters with Talos on your own servers first | in progress: meshi has the kinds for Cluster API, checks the files of a cluster and says which servers fit; it takes none yet |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
 | [Add-ons](#add-ons) | CNI, DNS, authentication, backups, ingress and Cloudflare on those clusters, with their upgrades, once step 2 provisions | planned |
 | [Monitoring and self-recovery](#monitoring-and-self-recovery) | vital signs from a central monitoring system; power-cycling hung servers and alerts, off by default; once add-ons work | planned |
@@ -1009,9 +1009,15 @@ files ([security](security.md#secrets)).
 
 ## Step 2: provisioning
 
-Planned. The aim: `clusterctl init --infrastructure meshi` together
+In progress. The aim: `clusterctl init --infrastructure meshi` together
 with the control plane and bootstrap providers you choose, then a
 Cluster API cluster whose machines are servers from the inventory.
+
+Built so far: the kinds `MeshiCluster`, `MeshiMachineTemplate` and
+`MeshiMachine`, in the namespaces that somebody lists. meshi [checks the files
+of a cluster](cluster-api.md#7-check-the-files-of-a-cluster) with Talos and
+says which servers fit. Next: taking a server, installing it, and giving it
+back.
 
 meshi becomes an infrastructure provider in Cluster API's sense (see
 the [Cluster API book](https://cluster-api.sigs.k8s.io/)): it gives a
@@ -1135,9 +1141,7 @@ clusterctl next to meshi ([Cluster API](cluster-api.md#step-2-a-cluster-from-the
   MachineDeployment: a **host selector** over the hosts' labels, an
   **OS profile** that says what ump installs (the operating system and
   the disk layout, in terms of ump's
-  [profiles](https://github.com/ofzhur/ump/blob/main/docs/profiles.md)),
-  and, where the bootstrap provider does not say it, the kind of
-  bootstrap data.
+  [profiles](https://github.com/ofzhur/ump/blob/main/docs/profiles.md)).
 - **One machine kind for every ISP.** CAPH has a machine kind for
   Hetzner Cloud and one for Robot servers, and flavors that mix them,
   such as Cloud control planes with Robot workers
@@ -1323,7 +1327,9 @@ Once the first targets work:
   machine claims a host in the inventory namespace. Answered: only
   clusters in namespaces that meshi's own configuration lists may do so.
   Whoever may create a `MeshiMachine` in a listed namespace may take every
-  free server that its selector finds. Not built yet.
+  free server that its selector finds. The list is there
+  ([security](security.md#clusters-and-who-may-take-servers)), the claims are
+  not built yet.
 - **`clusterctl move`.** It moves a cluster's `MeshiMachine`s but not
   the hosts they hold, nor the accounts. Refuse the move for clusters
   on meshi hosts, or let the new management cluster claim the hosts
@@ -1333,9 +1339,8 @@ Once the first targets work:
   cluster template at the first boot?
 - **OS profiles of your own** are a kind of their own,
   `MeshiOSProfile`, and belong to a namespace
-  ([OS profiles](profiles.md#profiles-of-your-own)). Open: does a
-  machine template name one in its own namespace or in the inventory's?
-  That goes with claims across namespaces.
+  ([OS profiles](profiles.md#profiles-of-your-own)). Answered: a machine
+  template names one of the inventory's namespace, not of its own.
 - **Bootstrap data that does not stay on the disk**, served once per
   machine from a short-lived address, once Talos and cloud-init have
   been shown to fetch it that way.

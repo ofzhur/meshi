@@ -46,7 +46,7 @@ func TestFlagsAll(t *testing.T) {
 	o, err := parse(t,
 		"--api-bind-address=127.0.0.1:9080", "--health-probe-bind-address=:9081", "--metrics-bind-address=0",
 		"--leader-elect", "--leader-election-namespace=meshi-system", "--watch-namespaces= team-a,team-b,,team-a ",
-		"--default-namespace=team-b", "--multi-namespace", "--default-sync-interval=30m", "--max-concurrent-operations=8",
+		"--default-namespace=team-b", "--cluster-namespaces=clusters, clusters-test,", "--multi-namespace", "--default-sync-interval=30m", "--max-concurrent-operations=8",
 		"--max-automatic-operations-per-account=5", "--acquisition-for-new-accounts=false",
 		"--auth-mode=none", "--tokens-dir=/run/tokens", "--ui-dir=/srv/ui", "--ump-storage=https://mirror.example.com/dl",
 	).Complete()
@@ -56,7 +56,7 @@ func TestFlagsAll(t *testing.T) {
 	want := Options{
 		APIBindAddress: "127.0.0.1:9080", HealthProbeBindAddress: ":9081", MetricsBindAddress: "0",
 		LeaderElect: true, LeaderElectionNamespace: "meshi-system", WatchNamespaces: []string{"team-a", "team-b"},
-		DefaultNamespace: "team-b", MultiNamespace: true, DefaultSyncInterval: 30 * time.Minute, MaxConcurrentOperations: 8,
+		DefaultNamespace: "team-b", ClusterNamespaces: []string{"clusters", "clusters-test"}, MultiNamespace: true, DefaultSyncInterval: 30 * time.Minute, MaxConcurrentOperations: 8,
 		AuthMode: "none", TokensDir: "/run/tokens", UIDir: "/srv/ui", UmpStorage: "https://mirror.example.com/dl",
 		MaxAutomaticOperationsPerAccount: 5,
 	}
@@ -99,6 +99,10 @@ func TestOptionsRefused(t *testing.T) {
 		{[]string{"--default-namespace=a.b"}, `--default-namespace: "a.b" is not a namespace name`},
 		{[]string{"--leader-election-namespace=-x"}, `--leader-election-namespace: "-x" is not a namespace name`},
 		{[]string{"--watch-namespaces=team-a", "--default-namespace=default"}, `--default-namespace "default" is not one of --watch-namespaces team-a`},
+		{[]string{"--cluster-namespaces=clusters,Team_A"}, `--cluster-namespaces: "Team_A" is not a namespace name`},
+		{[]string{"--cluster-namespaces=clusters,default"}, "--cluster-namespaces: default is a namespace of the inventory"},
+		{[]string{"--cluster-namespaces=team-a", "--default-namespace=team-a"}, "--cluster-namespaces: team-a is a namespace of the inventory"},
+		{[]string{"--cluster-namespaces=team-b", "--watch-namespaces=team-a,team-b"}, "--cluster-namespaces: team-b is a namespace of the inventory"},
 	} {
 		_, err := parse(t, tc.args...).Complete()
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
