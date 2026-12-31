@@ -38,15 +38,16 @@ it does the same to your servers.
 > the binaries are in the
 > [releases](https://github.com/ofzhur/meshi/releases) from v0.1.0-rc.2
 > on; v0.1.0-rc.1 runs on Kubernetes only. All are pre-releases, which
-> Helm takes only by their version: add `--version 0.1.0-rc.6`, the newest, to the
+> Helm takes only by their version: add `--version 0.1.0-rc.7`, the newest, to the
 > `helm` commands that name the chart `oci://ghcr.io/ofzhur/charts/meshi`.
 >
-> **v0.1.0-rc.6 on Hetzner Robot.** What v0.1.0-rc.5 brought and what is new in this
-> one was tried on servers of Hetzner Cloud, but on none of Hetzner Robot yet: servers that
+> **v0.1.0-rc.7 on Hetzner Robot.** These were tried on servers of Hetzner Cloud, but on
+> none of Hetzner Robot yet: servers that
 > [wait in the rescue system](hosts.md#a-server-that-waits-in-the-rescue-system), [new
 > servers](accounts.md#new-servers-by-themselves) that meshi moves there by itself, the [clean
-> shutdown](hosts.md#the-old-system-shuts-down-first) before a move, installs that
-> [keep the data](hosts.md#keeping-the-data), and the [account's key at the
+> shutdown](hosts.md#the-old-system-shuts-down-first) before a move, installs, those
+> that [keep the data](hosts.md#keeping-the-data) and those of [Talos](hosts.md#talos)
+> among them, and the [account's key at the
 > ISP](accounts.md#the-key-at-the-isp). Begin with a server that nobody needs, and
 > have a backup of the data that is to stay. Several meshis [with
 > PostgreSQL](#with-postgresql) ran on test machines only.
@@ -92,7 +93,8 @@ what it renders and why.
   (`ump.zhurko.de`, or what `ump.storage` names) for the published [OS
   profiles](profiles.md), and SSH to your servers if you use [hardware
   inspection](accounts.md) or [install](hosts.md#installing-an-operating-system)
-  on them. Servers that are installed fetch from the storage themselves.
+  on them, for [Talos](hosts.md#talos) port 50000 too. Servers that are installed
+  fetch from the storage themselves.
 - Nodes for `linux/amd64` or `linux/arm64`.
 
 ## Install with Helm
@@ -479,10 +481,10 @@ takes and what it is worth](security.md#the-terminal) first.
 **Before you turn it on**, look that one of your user-admins has an authenticator
 app, or signs in at a provider with a `maxAuthAge` of at most
 `sessions.codeValidFor`. While terminals are on, nobody else changes who may sign
-in and what they may do: not a local user without an app, and nobody from GitHub
-or Google ([whom that is](authentication.md#terminals-on-hosts)). If
-nobody is left who can, nothing is lost: turn terminals off again, or write a
-role binding into the file.
+in and what they may do: not a local user without an app, nobody from GitHub or
+Google, and nobody from another provider that has no `maxAuthAge` in `auth.yaml`
+([whom that is](authentication.md#terminals-on-hosts)). If nobody is left who can,
+nothing is lost: turn terminals off again, or write a role binding into the file.
 
 **With the chart:**
 
@@ -859,8 +861,7 @@ servers into the rescue system by itself now:
   replicas of the older release refuse such a file (`auth.config.rejected` in the audit
   log) and go on with the one they have until the upgrade has replaced them.
 
-**Without Kubernetes** the database gets a new format with the first start, and
-v0.1.0-rc.5 opens it no more. meshi puts a copy beside it first, whose name begins with
+**Without Kubernetes** the copy that meshi makes of the database has a name that begins with
 `meshi.db.for-v0.1.0-rc.5-` after an update from that release. The package has a new
 `/etc/meshi/meshi.env`, for which apt asks when you have changed yours, and stops in a script
 ([update and go back](#update-and-go-back)).
@@ -886,23 +887,68 @@ v0.1.0-rc.5 opens it no more. meshi puts a copy beside it first, whose name begi
 
 ### Upgrading from v0.1.0-rc.6 or older
 
-- **[Terminals on hosts](#terminals-on-hosts) are off**, and the upgrade changes nothing
-  about how people work. The role `admin` has one permission more, `hosts.shell`, which
-  does nothing until you turn terminals on.
-- **`auth.yaml` has a new setting**, `terminal`, and the chart writes it. The replicas of
-  the older release refuse such a file (`auth.config.rejected` in the audit log) and go on
-  with the one they have until the upgrade has replaced them.
+**[Talos](hosts.md#talos)** is one of the systems that meshi installs now, when somebody
+who may install asks for it. meshi has to reach port 50000 of these servers: the chart's
+[network policy](helm.md#network-policy) lets it, and a policy or a firewall of your own
+has to. A [storage of your own](profiles.md#the-storage) needs Talos for it, and the
+installer of ump v0.14.0 or newer.
 
-**Without Kubernetes** the database gets a new format with the first start, and
-v0.1.0-rc.6 opens it no more. Where the database is a file, meshi puts a copy beside it
+**[Terminals on hosts](#terminals-on-hosts) are off**, and the upgrade changes nothing
+about how people work. The role `admin` has one permission more, `hosts.shell`, which
+does nothing until you turn terminals on.
+
+**Disks that looked empty before an install wrote to them** count as [not looked
+at](hosts.md#the-condition-disksfree) now. An older meshi went on to say `its disks look
+empty` when the install broke off, or when nobody could look at the disks after it.
+
+- **Where meshi had acquired such a host, it goes from `Available` to `Pending`** with the
+  first start, also when it was released with its disks free. The reason is `an install
+  wrote to its disks since meshi last looked at them`.
+- [Look at the server again](hosts.md#looking-again-and-through-the-rescue-system), or
+  [decide without a look](hosts.md#deciding-without-a-look). Until then the API answers
+  `409` to an install without a decision, to a decision made from the old look, and to a
+  release with `disks=free`.
+
+**An OS profile of your own is one YAML document** ([limits](profiles.md#limits)). One with
+a second document behind it becomes `Invalid`, and nothing is installed with it. meshi never
+read that text, but everybody who may see profiles sees it. So remove it, and change the
+passwords and keys that are in it. A `---` alone at the end has to go too.
+
+**Servers whose install was refused before the upgrade** stay as they are. When meshi
+had installed the system that runs there, its inspections may go on to fail, as meshi logs
+in as the account says. Give such a server [a login of its
+own](hosts.md#a-server-with-a-login-of-its-own), with the user `ump` or the administrator of
+your own profile, port 22 and the account's key. Or install it again. After an install that
+is refused from now on, meshi logs in as it did before it.
+
+**`auth.yaml` has a new setting**, `terminal`. An upgrade with a values file writes it into
+the chart's. The replicas of the older release refuse such a file (`auth.config.rejected` in
+the audit log) and go on with the one they have until the upgrade has replaced them.
+
+**A service that you set up from an archive** needs the new `meshi.service` besides the
+program ([as a service on another Linux](#with-the-binary)). The older unit does not let
+meshi read the addresses of its machine. Once terminals are on, meshi then takes every server
+for [its own](security.md#meshis-own-server), and only who is `admin` in all namespaces gets a
+terminal. The packages bring the unit along.
+
+**Without Kubernetes** the database gets a new format with the first start, and no older
+release opens it any more. Where the database is a file, meshi puts a copy beside it
 first, whose name begins with `meshi.db.for-v0.1.0-rc.6-` after an update from that release
-([update and go back](#update-and-go-back)). With PostgreSQL there is no copy: [make a
-backup before the update](#update-with-postgresql).
+([update and go back](#update-and-go-back)). With PostgreSQL there is no copy, and every
+older meshi on the database ends: [make a backup, and update all of
+them](#update-with-postgresql), one right after the other.
 
-**To go back to v0.1.0-rc.6**, take out what that release does not know, where you wrote it
-yourself: `terminal` in an `auth.yaml` of your own, or that release refuses the file and lets
-nobody sign in but with a shared token, and `--node-addresses` in the flags, or it does not
-start. `helm rollback` puts the older chart's file and flags back by itself.
+**To go back to v0.1.0-rc.6:**
+
+- **On Kubernetes**, read *Disks that an install wrote to* and *Talos*
+  [below](#crds-and-new-fields) first. `helm rollback` then puts the older chart's
+  `auth.yaml` and flags back too. To install the older chart in place of that, take
+  `api.auth.terminal` out of your values file, and pass the file with `--reset-values`.
+- **Without Kubernetes** you go back to the [copy of the database](#update-and-go-back), or
+  with PostgreSQL to [your backup](#update-with-postgresql).
+- **Take out what that release does not know**, where you wrote it yourself: `terminal` in an
+  `auth.yaml` of your own, or it refuses the file and lets nobody sign in but with a shared
+  token; and `--node-addresses` in the flags, or it does not start.
 
 ### Shared tokens and people after an upgrade
 
@@ -976,7 +1022,10 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   [`acquisition.rescue.newServers`](accounts.md#new-servers-by-themselves) alone: the API and
   the UI answer `500`, and the UI also as it adds an account, unless **Take new servers with this key
   by itself** is not ticked; from the chart's values or with kubectl, Kubernetes drops
-  it. A whole CRD that is missing is different: the release with [OS
+  it. With those of v0.1.0-rc.6 or older Kubernetes drops `oldSystem` from the record of an
+  install that was refused, without a word, and meshi then logs in to that server as the
+  account says, which it may not take. A whole CRD that is missing is different: the
+  release with [OS
   profiles](profiles.md) added the kind `MeshiOSProfile`, and without
   its CRD meshi stops two minutes after each start, with `failed to wait
   for meshiosprofile caches to sync` in its log. The release that looks at
@@ -1006,8 +1055,8 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
 
   | Back to | Read |
   |---|---|
-  | v0.1.0-rc.6 | *An install that left the old system* |
-  | v0.1.0-rc.5 | that, *New servers* |
+  | v0.1.0-rc.6 | *An install that left the old system*, *Disks that an install wrote to*, *Talos* |
+  | v0.1.0-rc.5 | these, *New servers* |
   | v0.1.0-rc.4 | these, *Servers that were there before*, *Servers that wait in the rescue system*, *The shutdown before the rescue system*, *Accounts that require the rescue system*, *The key at the ISP*, *Kept data*, *A server's own login* |
   | v0.1.0-rc.2 | these, *Decisions about the disks*, *OS installs* |
   | v0.1.0-rc.1 | all of them |
@@ -1293,6 +1342,25 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   drop `oldSystem` from a host's `status.installs` at the next write. Where
   meshi had installed that system, the older meshi logs in as the account
   says, which the server does not take, until the next install.
+- **Disks that an install wrote to and `helm rollback`**: v0.1.0-rc.6 and older
+  releases still go by a look that found the disks empty when an install has
+  written to them since. A host that is `Pending` for that alone becomes
+  `Available` there, whatever is on its disks. Look at the server again, or leave
+  it alone (`hold`), before you roll back. This lists them:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[]
+      | select(any(.status.conditions[]?; .type == "DisksFree"
+          and .message == "an install wrote to its disks since meshi last looked at them"))
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+- **Talos and `helm rollback`**: the release with [Talos](hosts.md#talos) added the
+  machine configuration to an install, in the Secret `<host>-install`. A release
+  before it cannot go on with such an install, and does not delete the Secret, which
+  holds the secrets of a cluster. So let these installs end, or cancel them and
+  wait for their cleanup, before you roll back; *OS installs* above has the line that
+  lists what runs. The older release does not know that a server with Talos has
+  no SSH: its `inspect` and `acquire` try a login there, and fail.
 - **A server's own login and `helm rollback`**: the release with [logins
   of a server's own](hosts.md#a-server-with-a-login-of-its-own) added
   `spec.login` and `status.inspection.loginHostKey` to MeshiHost. A
@@ -1940,9 +2008,18 @@ $ sudo meshi user initial-password
 ```
 
 From then on it is as [with the package](#with-a-package), except for two
-things. For an update, replace `/usr/bin/meshi` yourself, and run `sudo
-systemctl restart meshi`. To remove meshi, take away what you have
-installed:
+things. For an update, take the program and the unit from the new archive,
+after a [backup](#update-and-go-back):
+
+```console
+$ sudo install -m 0755 meshi /usr/bin/meshi
+$ sudo install -m 0644 meshi.service /etc/systemd/system/meshi.service
+$ sudo systemctl daemon-reload
+$ sudo systemctl restart meshi
+```
+
+What you have changed with `systemctl edit meshi` stays. To remove meshi, take
+away what you have installed:
 
 ```console
 $ sudo systemctl disable --now meshi
@@ -2244,7 +2321,7 @@ works on a running meshi too.
 A newer meshi may bring the database up to date when it opens it for the
 first time. An older one then refuses it: `a newer meshi wrote it`. So the
 newer meshi first puts a copy beside the database, such as
-`meshi.db.for-v0.1.0-rc.5-20261228T101500Z`. The name says which version
+`meshi.db.for-v0.1.0-rc.6-20270104T101500Z`. The name says which version
 opens it, the newest one that does, and when it was made, in UTC. Its log
 says so once, in a line that begins with `WARNING: this meshi has brought
 the database up to date`. A [command](#commands) that you run before the
@@ -2359,8 +2436,8 @@ What you have then is the state from right before the update:
   the servers from their
   disks](hosts.md#a-server-that-waits-in-the-rescue-system) that wait in
   the rescue system. Keys that meshi has registered at an ISP stay there.
-- **Servers left alone since the update** (`hold`) are not marked any more.
-  Note them before you go back, and leave them alone again after it. Where
+- **Servers left alone (`hold`) or installed since the update** are not marked any
+  more. Note them before you go back, and leave them alone again after it. Where
   their account has [acquisition](accounts.md#acquisition) or `auto`
   inspections, the older version may log in to them as soon as it starts.
 - **After `database rotate-key`**, the copy needs the key file from before

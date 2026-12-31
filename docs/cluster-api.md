@@ -306,9 +306,9 @@ $ clusterctl upgrade plan
 $ clusterctl upgrade apply --infrastructure meshi-system/meshi:v0.2.0
 ```
 
-`upgrade plan` leaves out pre-releases, such as v0.1.0-rc.6, and says `You are
+`upgrade plan` leaves out pre-releases, such as v0.1.0-rc.7, and says `You are
 already up to date!`. `upgrade apply` takes one that you name:
-`--infrastructure meshi-system/meshi:v0.1.0-rc.6`.
+`--infrastructure meshi-system/meshi:v0.1.0-rc.7`.
 
 `clusterctl delete --infrastructure meshi` removes meshi's controllers
 and RBAC, and keeps its namespace and CRDs, so your accounts, hosts and

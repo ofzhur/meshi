@@ -147,13 +147,20 @@ Use ump's or a mirror that you control
 An install needs more of the storage than the list does: ump's rescue
 image of the version `--ump-rescue-version` names (`ump.rescueVersion` in
 the chart; empty: the one this meshi was built with), the installer, and
-`install/capabilities.json`, which says what the installer can do. A
-storage of your own must hold an installer at least as new as the ump
-this meshi is built with; an older one is refused before the server is
-touched, with a message that names the version to publish (`the
-installer in ump's storage is too old for this: ...`). The server
-fetches the image and the installer from there itself, so it must reach
-the storage too.
+`install/capabilities.json`, which says what the installer can do. How
+new the installer in a storage of your own must be depends on the
+install:
+
+| Install | Installer of |
+|---|---|
+| any | ump v0.11.1 or newer |
+| one that [keeps the data](hosts.md#keeping-the-data) | ump v0.12.0 or newer |
+| [Talos](#talos) | ump v0.14.0 or newer, and ump's image of that Talos beside it |
+
+An older one is refused before the server is touched, with a message that
+says what to publish (`the installer in ump's storage is too old for this:
+...`). The server fetches the image and the installer from there itself, so
+it must reach the storage too.
 
 meshi reads the storage when someone lists the published profiles or
 looks at one, and when it checks a profile of your own. Each replica

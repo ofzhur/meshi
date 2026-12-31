@@ -44,6 +44,10 @@ type Postgres struct {
 
 // onServer finds the way for cmd to a database on a server.
 func (s *Site) onServer(ctx context.Context, cmd *Command, args []string) (*way, error) {
+	args, err := cmd.absolute(args)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.becomeOwner(cmd, args); err != nil {
 		return nil, err
 	}
@@ -56,8 +60,28 @@ func (s *Site) onServer(ctx context.Context, cmd *Command, args []string) (*way,
 		}
 		env, w.close = open, closeStore
 	}
-	w.do = func(ctx context.Context, c Call) (Answer, error) { return cmd.do(ctx, env, c), nil }
+	w.do = func(ctx context.Context, c Call) (Answer, error) {
+		c.Args = args
+		return cmd.do(ctx, env, c), nil
+	}
 	return w, nil
+}
+
+// absolute are args with the whole names of the files among them. Somebody else
+// than who typed them may not enter the directory that they are typed in, such as
+// the home of root (becomeOwner).
+func (c *Command) absolute(args []string) ([]string, error) {
+	args = slices.Clone(args)
+	for i, name := range c.Args {
+		if name != fileArg {
+			continue
+		}
+		var err error
+		if args[i], err = filepath.Abs(args[i]); err != nil {
+			return nil, err
+		}
+	}
+	return args, nil
 }
 
 // openServer opens the database on the server for cmd. It waits a little for
@@ -124,23 +148,15 @@ func (s *Site) becomeOwner(cmd *Command, args []string) error {
 var errPostgresTools = errors.New("nothing has changed: a database on a PostgreSQL server is copied and put back with PostgreSQL's own programs, as above")
 
 func postgresBackup(e *Env, c Call, a *Answer) error {
-	target, err := filepath.Abs(c.Args[0])
-	if err != nil {
-		return err
-	}
 	p := e.Postgres
 	a.line("This writes a backup, also while meshi runs. pg_dump must not be older than the server:")
-	p.dump(a, target)
+	p.dump(a, c.Args[0])
 	a.line("The key of the secrets is not in it: it is in %s on every machine with a meshi. Keep a copy of that file, in another place than the backup: without it, nobody can read the secrets again.", e.KeyFile)
 	a.line("Which key a backup needs, and whether all is well: %s", p.line("database check"))
 	return errPostgresTools
 }
 
 func postgresRestore(ctx context.Context, e *Env, c Call, a *Answer) error {
-	from, err := filepath.Abs(c.Args[0])
-	if err != nil {
-		return err
-	}
 	p := e.Postgres
 	name := p.At.Database
 	before, restored := name+"_before", name+"_restored"
@@ -162,7 +178,7 @@ func postgresRestore(ctx context.Context, e *Env, c Call, a *Answer) error {
 	a.line("   When the first line fails although every meshi is stopped, end what a machine that lost its power or its network has left there, and type them again:")
 	a.line("     SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '%s';", strings.ReplaceAll(name, "'", "''"))
 	a.line("3. Put the backup there, all of it or nothing. pg_restore must not be older than the pg_dump that has written it:")
-	a.line("     pg_restore --exit-on-error --single-transaction --no-owner --dbname=%s %s", shellQuoted(p.At.ClientURL(restored)), shellQuoted(from))
+	a.line("     pg_restore --exit-on-error --single-transaction --no-owner --dbname=%s %s", shellQuoted(p.At.ClientURL(restored)), shellQuoted(c.Args[0]))
 	p.systemRoots(a)
 	a.line("4. Look at it, and at its key:")
 	a.line("     %s", p.Line(restored, "database check"))
