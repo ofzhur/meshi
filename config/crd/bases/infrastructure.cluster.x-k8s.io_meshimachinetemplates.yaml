@@ -1,0 +1,199 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  labels:
+    cluster.x-k8s.io/provider: infrastructure-meshi
+    cluster.x-k8s.io/v1beta2: v1alpha1
+    clusterctl.cluster.x-k8s.io: ""
+  name: meshimachinetemplates.infrastructure.cluster.x-k8s.io
+spec:
+  group: infrastructure.cluster.x-k8s.io
+  names:
+    categories:
+    - cluster-api
+    - meshi
+    kind: MeshiMachineTemplate
+    listKind: MeshiMachineTemplateList
+    plural: meshimachinetemplates
+    shortNames:
+    - mmtemplate
+    singular: meshimachinetemplate
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.template.spec.osProfile.name
+      name: Profile
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          MeshiMachineTemplate is what Cluster API makes MeshiMachines from: a
+          control plane or a MachineDeployment names it.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: MeshiMachineTemplateSpec holds the template.
+            properties:
+              template:
+                description: Template is what Cluster API copies for every new machine.
+                properties:
+                  metadata:
+                    description: Metadata are the labels and annotations of the MeshiMachines.
+                    properties:
+                      annotations:
+                        additionalProperties:
+                          type: string
+                        description: Annotations of the objects.
+                        type: object
+                      labels:
+                        additionalProperties:
+                          type: string
+                        description: Labels of the objects.
+                        type: object
+                    type: object
+                  spec:
+                    description: |-
+                      Spec is the spec of the MeshiMachines. It cannot be changed: make a new
+                      template, and name it where the old one is named.
+                    properties:
+                      disksOnReturn:
+                        default: Erase
+                        description: |-
+                          DisksOnReturn is what happens to the server's disks when the machine
+                          goes: Erase (the default) or Keep.
+                        enum:
+                        - Erase
+                        - Keep
+                        type: string
+                      hostSelector:
+                        description: |-
+                          HostSelector says which hosts of the inventory may become the machine,
+                          by their labels. An empty one, which would take any, is refused.
+                        properties:
+                          matchExpressions:
+                            description: matchExpressions is a list of label selector
+                              requirements. The requirements are ANDed.
+                            items:
+                              description: |-
+                                A label selector requirement is a selector that contains values, a key, and an operator that
+                                relates the key and values.
+                              properties:
+                                key:
+                                  description: key is the label key that the selector
+                                    applies to.
+                                  type: string
+                                operator:
+                                  description: |-
+                                    operator represents a key's relationship to a set of values.
+                                    Valid operators are In, NotIn, Exists and DoesNotExist.
+                                  type: string
+                                values:
+                                  description: |-
+                                    values is an array of string values. If the operator is In or NotIn,
+                                    the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                    the values array must be empty. This array is replaced during a strategic
+                                    merge patch.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: atomic
+                              required:
+                              - key
+                              - operator
+                              type: object
+                            type: array
+                            x-kubernetes-list-type: atomic
+                          matchLabels:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                              map is equivalent to an element of matchExpressions, whose key field is "key", the
+                              operator is "In", and the values array contains only "value". The requirements are ANDed.
+                            type: object
+                        type: object
+                        x-kubernetes-map-type: atomic
+                        x-kubernetes-validations:
+                        - message: 'an empty selector would take any host: say which
+                            in matchLabels or matchExpressions'
+                          rule: (has(self.matchLabels) && self.matchLabels.size()
+                            > 0) || (has(self.matchExpressions) && self.matchExpressions.size()
+                            > 0)
+                        - message: an operator is In or NotIn, with values, or Exists
+                            or DoesNotExist, without values
+                          rule: '!has(self.matchExpressions) || self.matchExpressions.all(e,
+                            e.operator in [''In'', ''NotIn''] ? has(e.values) && e.values.size()
+                            > 0 : e.operator in [''Exists'', ''DoesNotExist''] &&
+                            (!has(e.values) || e.values.size() == 0))'
+                      networkFromConfig:
+                        default: false
+                        description: |-
+                          NetworkFromConfig says that the network in the machine configuration is
+                          right as it is, also where it does not name the server's address.
+                        type: boolean
+                      osProfile:
+                        description: 'OSProfile is what the server is installed with:
+                          a Talos profile.'
+                        properties:
+                          name:
+                            description: |-
+                              Name is the profile's name: one of ump's published Talos profiles, or a
+                              MeshiOSProfile of your own.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          source:
+                            default: published
+                            description: |-
+                              Source says where the profile is: published (the default), or own, a
+                              MeshiOSProfile in the namespace of the inventory.
+                            enum:
+                            - published
+                            - own
+                            type: string
+                        required:
+                        - name
+                        type: object
+                    required:
+                    - hostSelector
+                    - osProfile
+                    type: object
+                    x-kubernetes-validations:
+                    - message: 'spec.template.spec is immutable: make a new template
+                        and name that one'
+                      rule: self == oldSelf
+                required:
+                - spec
+                type: object
+            required:
+            - template
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

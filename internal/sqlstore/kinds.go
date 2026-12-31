@@ -86,7 +86,15 @@ const statusSubresource = "status"
 // kinds are the kinds of a store, by id.
 type kinds map[string]*kind
 
-// loadKinds returns the kinds meshi uses: those of the CRD files in crds,
+// notKept are the CRDs whose kinds a database does not keep: those for Cluster API, which
+// lives in Kubernetes. A meshi with a database has no clusters.
+var notKept = map[string]bool{
+	"meshiclusters.infrastructure.cluster.x-k8s.io":         true,
+	"meshimachines.infrastructure.cluster.x-k8s.io":         true,
+	"meshimachinetemplates.infrastructure.cluster.x-k8s.io": true,
+}
+
+// loadKinds returns the kinds a database keeps: those of the CRD files in crds but notKept,
 // and the few of Kubernetes itself (builtinKinds).
 func loadKinds(crds fs.FS) (kinds, error) {
 	all := builtinKinds()
@@ -95,6 +103,9 @@ func loadKinds(crds fs.FS) (kinds, error) {
 		return nil, err
 	}
 	for _, f := range files {
+		if notKept[f.crd.Name] {
+			continue
+		}
 		k, err := newCustomKind(&f.crd)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f.path, err)

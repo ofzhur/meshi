@@ -22,8 +22,12 @@
 # (hack/kind-test.sh tests a local image this way). Without HELM the script
 # takes bin/helm (make tool-helm), else helm on PATH.
 #
-# How people sign in is not in the components, and takes no clusterctl
-# variables: published components carry no address of an installation, and no
+# The components take one variable of clusterctl, MESHI_CLUSTER_NAMESPACES: the
+# namespaces whose clusters may take servers, by default none
+# (--cluster-namespaces, docs/cluster-api.md).
+#
+# How people sign in is not in the components, and takes no variables:
+# published components carry no address of an installation, and no
 # password or token, which everyone would know. Whoever installs them creates
 # the ConfigMap meshi-auth (key auth.yaml: publicURL, local users, identity
 # providers and role bindings), or the Secret meshi-api-tokens with shared
@@ -71,6 +75,16 @@ printf '*\n' >"$OUT/.gitignore"
 
 "$HELM" package "$CHART" --version "$version" --app-version "$version" -d "$work" >/dev/null
 
+# The list of namespaces is a variable. clusterctl puts a value in whole only
+# where it is all of a YAML value (inside an argument the quotes of an empty
+# default would stay), so it goes through the environment, and the kubelet puts it
+# into the flag. The chart renders the names below, and the script then writes the
+# variable in their place.
+VARIABLE=MESHI_CLUSTER_NAMESPACES
+PLACE=value-of-meshi-cluster-namespaces
+# shellcheck disable=SC2016 # for clusterctl, not for this script
+AS_VALUE='${'$VARIABLE':=""}'
+
 args=(
 	--namespace "$NAMESPACE"
 	--kube-version "$KUBE_VERSION"
@@ -78,6 +92,8 @@ args=(
 	--set createNamespace=true
 	--set api.auth.existingSecret=meshi-api-tokens
 	--set api.auth.existingConfigMap=meshi-auth
+	--set "clusters.namespaces={$PLACE}"
+	--set "extraEnv[0].name=$VARIABLE" --set "extraEnv[0].value=$PLACE"
 )
 if [[ -n $IMAGE_REPOSITORY ]]; then
 	args+=(--set "image.repository=$IMAGE_REPOSITORY")
@@ -91,21 +107,29 @@ components=$OUT/infrastructure-components.yaml
 	echo "# CAPSHI, the Cluster API infrastructure provider meshi, $version:"
 	echo "# clusterctl init --infrastructure meshi. Rendered by hack/release-manifests.sh"
 	echo "# from the Helm chart charts/meshi; the chart is the other way to install it."
-	"$HELM" template "$RELEASE" "$work/meshi-$version.tgz" "${args[@]}"
+	"$HELM" template "$RELEASE" "$work/meshi-$version.tgz" "${args[@]}" |
+		sed -e "s/^\( *- --cluster-namespaces=\)$PLACE\$/\1\$($VARIABLE)/" -e "s/^\( *value: \)$PLACE\$/\1$AS_VALUE/"
 } >"$components"
 
 # clusterctl replaces ${VAR} and ${VAR:=default} with variables; the
-# components take none, so none may look like one.
+# components take the one, so nothing else may look like one.
 # shellcheck disable=SC2016 # a literal ${, not an expansion
-if grep -n '\${' "$components"; then
+if grep '\${' "$components" | grep -vxF "              value: $AS_VALUE"; then
 	fail "$components holds \${...}, which clusterctl would take for a variable"
 fi
+grep -A1 -xF "            - name: $VARIABLE" "$components" | grep -qxF "              value: $AS_VALUE" ||
+	fail "$components does not take the variable $VARIABLE"
+[[ $(grep -c "$VARIABLE" "$components") == 3 ]] || fail "$components: want $VARIABLE in its flag, and in its environment"
+grep -qxF -- "            - --cluster-namespaces=\$($VARIABLE)" "$components" || fail "$components lacks --cluster-namespaces=\$($VARIABLE)"
+if grep -q "$PLACE" "$components"; then fail "$components still has $PLACE"; fi
+# The list may be given, so the ClusterRole has the rights for clusters.
+grep -qxF '    resources: ["meshiclusters", "meshimachines", "meshimachinetemplates"]' "$components" || fail "$components lacks the rights for clusters"
 # clusterctl installs a provider into one namespace.
 if grep -E '^  namespace: ' "$components" | grep -v "^  namespace: $NAMESPACE\$"; then
 	fail "$components has objects outside the namespace $NAMESPACE"
 fi
 grep -q '^kind: Namespace$' "$components" || fail "$components has no Namespace"
-[[ $(grep -c '^kind: CustomResourceDefinition$' "$components") == 7 ]] || fail "$components: want seven CRDs"
+[[ $(grep -c '^kind: CustomResourceDefinition$' "$components") == 10 ]] || fail "$components: want ten CRDs"
 if grep -q '^kind: Secret$' "$components"; then
 	fail "$components holds a Secret; published components must not carry tokens"
 fi

@@ -322,6 +322,17 @@
       "anyOf": [{ "const": "" }, { "$ref": "#/definitions/dnsLabel" }]
     },
     "multiNamespace": { "type": "boolean" },
+    "clusters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "namespaces": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/dnsLabel" },
+          "uniqueItems": true
+        }
+      }
+    },
     "defaultSyncInterval": { "$ref": "#/definitions/duration" },
     "maxConcurrentOperations": { "type": "integer", "minimum": 1 },
     "maxAutomaticOperationsPerAccount": { "type": "integer", "minimum": 1 },

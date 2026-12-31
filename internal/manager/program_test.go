@@ -129,20 +129,27 @@ type served struct {
 // serve starts a meshi with args beside its addresses.
 func (i *installation) serve(args ...string) *served {
 	i.t.Helper()
-	p := &served{t: i.t, api: "http://" + testport.Addr(i.t), log: &syncBuffer{}, done: make(chan struct{})}
-	p.cmd = exec.Command(buildProgram(i.t), append([]string{"--api-bind-address=" + strings.TrimPrefix(p.api, "http://"), "--health-probe-bind-address=0", "--metrics-bind-address=0",
-		"--ump-storage=" + noStorage}, args...)...)
-	p.cmd.Env, p.cmd.Stdout, p.cmd.Stderr, p.cmd.Dir = i.env, p.log, p.log, i.dir
+	p := startProgram(i.t, i.dir, i.env, args...)
 	i.said = append(i.said, p.log)
+	return p
+}
+
+// startProgram starts the program in dir, with args beside its addresses.
+func startProgram(t *testing.T, dir string, env []string, args ...string) *served {
+	t.Helper()
+	p := &served{t: t, api: "http://" + testport.Addr(t), log: &syncBuffer{}, done: make(chan struct{})}
+	p.cmd = exec.Command(buildProgram(t), append([]string{"--api-bind-address=" + strings.TrimPrefix(p.api, "http://"), "--health-probe-bind-address=0", "--metrics-bind-address=0",
+		"--ump-storage=" + noStorage}, args...)...)
+	p.cmd.Env, p.cmd.Stdout, p.cmd.Stderr, p.cmd.Dir = env, p.log, p.log, dir
 	if err := p.cmd.Start(); err != nil {
-		i.t.Fatal(err)
+		t.Fatal(err)
 	}
 	go func() { _ = p.cmd.Wait(); close(p.done) }()
-	i.t.Cleanup(func() {
+	t.Cleanup(func() {
 		_ = p.cmd.Process.Kill()
 		<-p.done
-		if i.t.Failed() {
-			i.t.Logf("the log of the meshi at %s:\n%s", p.api, p.log)
+		if t.Failed() {
+			t.Logf("the log of the meshi at %s:\n%s", p.api, p.log)
 		}
 	})
 	return p

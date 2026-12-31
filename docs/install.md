@@ -68,10 +68,11 @@ Kubernetes](#without-kubernetes) has the other ways.
 
 > **Step 1 installs the inventory only.** meshi keeps the inventory of
 > your ISP accounts' servers and operates them (refresh, inspection,
-> power). It does not provision clusters yet: there are no
-> `MeshiCluster` or `MeshiMachine` objects, and Cluster API does not use
-> meshi's hosts until step 2 ([roadmap](roadmap.md)). Installing it next
-> to Cluster API is safe: it touches nothing of Cluster API's.
+> power). It does not provision clusters yet: it [checks the files of a
+> cluster](cluster-api.md#7-check-the-files-of-a-cluster) and says which
+> servers fit, and takes none until the rest of step 2 is there
+> ([roadmap](roadmap.md)). Installing it next to Cluster API is safe: it
+> writes to nothing of Cluster API's.
 > [Cluster API](cluster-api.md) walks through a management cluster with
 > meshi and shows what step 2 will add.
 
@@ -192,6 +193,7 @@ tokens and turning a role off; upgrades keep whatever the Secret holds.
 | `defaultNamespace` | first watched, else `default` | The namespace of meshi's accounts, hosts and OS profiles: the UI and the API put new accounts and profiles there ([below](#one-namespace-or-several)). |
 | `multiNamespace` | `false` | Show namespaces in the UI even while accounts, hosts and OS profiles are in one ([below](#one-namespace-or-several)). |
 | `watchNamespaces` | all | Namespaces meshi watches for accounts, hosts and OS profiles. With some, meshi's rights become Roles in them ([below](#restricting-meshi-to-namespaces)). |
+| `clusters.namespaces` | none | Namespaces whose Cluster API clusters may take servers ([a listed namespace](cluster-api.md#list-a-namespace)). This version checks their files and takes no server yet. |
 | `defaultSyncInterval` | `15m` | The sync interval of accounts that set none. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
 | `maxConcurrentOperations` | `4` | Host operation steps that run at once: an operation of one step (refresh, inspect, acquire, power) is one step. |
 | `acquisition.enabledForNewAccounts` | `true` | Accounts added in the UI or through the API have meshi log in to each server and check it before its host is `Available`, unless they say otherwise ([acquisition](accounts.md#acquisition)). With an SSH key they also have their servers [wait in the rescue system](accounts.md#what-a-new-account-starts-with): a host is `Available` only there, and meshi moves its server back after a restart. `false` turns both off. |
@@ -623,6 +625,9 @@ the ClusterRole, `namespaced` insists on Roles). The namespaces must
 exist before the install. Leader election's Lease and events stay in
 `meshi-system`. `defaultNamespace` and every account from values must
 be among `watchNamespaces`; the chart refuses values that are not.
+The namespaces of clusters (`clusters.namespaces`) are not among them, and
+get a Role of their own; they, too, must exist. Take one off the list before
+you delete it, as the next upgrade has nowhere to put its Role.
 
 People's sign-in adds three ClusterRoles, with which you let people manage
 meshi's users with kubectl ([Rights](helm.md#rights)), and to know whether a
@@ -1426,7 +1431,8 @@ one, and the chart's ConfigMap `meshi-auth`. It **keeps**:
 
 - the CRDs (`crds.keep`), and so every `MeshiAccount` and `MeshiHost`
   with the operators' labels, descriptions and maintenance flags, every
-  `MeshiHostDisks` and `MeshiOSProfile`, and every `MeshiUser`,
+  `MeshiHostDisks` and `MeshiOSProfile`, every `MeshiCluster`,
+  `MeshiMachineTemplate` and `MeshiMachine`, and every `MeshiUser`,
   `MeshiRoleBinding` and `MeshiSession`: a later install finds them
   again;
 - the sign-in Secrets meshi made in `meshi-system`: the keyring, the
@@ -1438,13 +1444,16 @@ one, and the chart's ConfigMap `meshi-auth`. It **keeps**:
 Your servers at the ISPs are not touched either way.
 
 To remove everything, delete the users first, while meshi still runs, and
-uninstall it then:
+uninstall it then. If you have clusters of Cluster API with meshi's kinds,
+delete those before (`kubectl delete cluster`), while Cluster API still
+finds what belongs to them:
 
 ```console
 $ kubectl -n meshi-system delete muser,mrb --all
 $ helm uninstall meshi -n meshi-system
 $ kubectl delete macct --all -A        # the hosts go with their accounts
 $ kubectl delete crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io meshihostdisks.infrastructure.cluster.x-k8s.io meshiosprofiles.infrastructure.cluster.x-k8s.io
+$ kubectl delete crd meshiclusters.infrastructure.cluster.x-k8s.io meshimachines.infrastructure.cluster.x-k8s.io meshimachinetemplates.infrastructure.cluster.x-k8s.io
 $ kubectl delete crd meshiusers.auth.meshi.zhurko.de meshirolebindings.auth.meshi.zhurko.de meshisessions.auth.meshi.zhurko.de
 $ kubectl delete namespace meshi-system
 ```
@@ -1533,6 +1542,13 @@ CRDs, RBAC, the Service and the Deployment, as the chart renders them
 with its defaults. `--target-namespace` puts them into another
 namespace. clusterctl upgrades and deletes the provider as any other
 (`clusterctl upgrade apply`, `clusterctl delete --infrastructure meshi`).
+
+They take one variable, `MESHI_CLUSTER_NAMESPACES`: the namespaces whose
+clusters may take servers, separated by commas, by default none ([a listed
+namespace](cluster-api.md#list-a-namespace)). Keep it in
+`~/.cluster-api/clusterctl.yaml`, as an upgrade reads it again. Whether it is
+set or not, meshi's ClusterRole has the [rights for
+clusters](helm.md#rights) there.
 
 The components say nothing of how people sign in: a published file must not
 hold a password or a token, which everyone would know, and it cannot know
@@ -2102,7 +2118,8 @@ of this: people sign in there with the shared tokens, as before the update
   8080:127.0.0.1:8080 <machine>`), or a web server with TLS in front on
   the same machine ([TLS](security.md#tls)).
 - **It reaches no cluster** and reads no kubeconfig, whatever
-  `$KUBECONFIG` or `~/.kube/config` say. `--kubeconfig` is refused.
+  `$KUBECONFIG` or `~/.kube/config` say. `--kubeconfig` is refused, and so is
+  `--cluster-namespaces`: Cluster API needs a meshi in Kubernetes.
 - **One meshi has the database open.** A second one with the same file is
   refused, and so are `--leader-elect` and
   `--leader-election-namespace`. Several work on one database [on a

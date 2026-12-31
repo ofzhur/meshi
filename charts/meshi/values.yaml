@@ -58,6 +58,13 @@ defaultNamespace: ""
 # permission and nothing meshi watches.
 multiNamespace: false
 
+clusters:
+  # -- Namespaces whose clusters (Cluster API) may take servers of `defaultNamespace` (`--cluster-namespaces`); empty: no
+  # clusters. Whoever may create a MeshiMachine in one of them may take every free server, so list namespaces that hold
+  # clusters and nothing else: never one of the inventory. This version says which servers fit, and takes none yet. Where
+  # meshi's rights are Roles (`rbac.scope`), the chart writes one into each of them, which must exist.
+  namespaces: []
+
 # -- The sync interval of an account that sets none
 # (`--default-sync-interval`), a Go duration of at least 1m.
 defaultSyncInterval: 15m
@@ -377,7 +384,8 @@ rbac:
 
 crds:
   # -- Install and upgrade the CRDs with the release: `MeshiAccount`,
-  # `MeshiHost`, `MeshiHostDisks` and `MeshiOSProfile`, and `MeshiUser`,
+  # `MeshiHost`, `MeshiHostDisks` and `MeshiOSProfile`, `MeshiCluster`,
+  # `MeshiMachine` and `MeshiMachineTemplate` for Cluster API, and `MeshiUser`,
   # `MeshiRoleBinding` and `MeshiSession` of sign-in. They are templates, not in `crds/`, so
   # `helm upgrade` updates them.
   install: true

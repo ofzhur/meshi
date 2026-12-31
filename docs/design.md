@@ -15,9 +15,10 @@ clusters that Cluster API operates.
 Step 1, this document, is the **inventory**: meshi learns which servers
 the customers' ISP accounts hold and what hardware they have, keeps them
 as Kubernetes objects, and serves an API and a web UI to see and operate
-them. Step 2 adds `MeshiCluster`, `MeshiMachine` and
-`MeshiMachineTemplate`: a machine claims an available host from the
-inventory and ump installs it. [Authentication](#authentication) says
+them. Step 2 has a machine of Cluster API claim an available host from the
+inventory, and ump installs it. Its kinds, `MeshiCluster`, `MeshiMachine` and
+`MeshiMachineTemplate`, are there, with [controllers that check and claim
+nothing yet](#clusters). [Authentication](#authentication) says
 how people sign in and what they may do.
 
 ## Principles
@@ -247,6 +248,14 @@ A profile belongs to a namespace and is for the hosts there. The
 published profiles are not copied into objects; every replica reads them
 from ump's storage.
 
+### MeshiCluster, MeshiMachineTemplate, MeshiMachine
+
+The kinds for Cluster API ([reference](reference.md#meshicluster)). They live
+in the namespaces of clusters, not in the inventory's, and only on
+Kubernetes. Their CRDs carry two more labels: which of their versions is for
+which contract of Cluster API, and the one by which clusterctl knows the
+objects of a cluster.
+
 ## Components
 
 ```
@@ -261,6 +270,7 @@ internal/controller/    MeshiAccount (sync worker), MeshiHost (operations) and M
 internal/osprofile/     OS profiles: ump's storage (cached), the profiles meshi offers, key references, checks
 internal/inspect/       SSH hardware inspection: run read-only commands, parse; ump's look at the disks
 internal/hostdisks/     what is on a server's disks, between ump's survey and what meshi keeps of it
+internal/clusters/      MeshiCluster and MeshiMachine reconcilers, for Cluster API
 internal/sshkey/        account SSH keys: generate, describe (public line, fingerprints), load from the Secret
 internal/sshlogin/      what meshi logs in to a server with: whose login, with which key or password; the shell of a terminal
 internal/fakehetzner/   fake Hetzner Robot and Cloud APIs (tests, dev server)
@@ -2809,6 +2819,60 @@ A Secret whose own write got no answer is not deleted, only named: it may be
 somebody else's. A Secret is deleted only as meshi wrote it. What cannot be
 deleted is named in the answer and in the log.
 
+### Clusters
+
+`internal/clusters` has the controllers of `MeshiCluster` and `MeshiMachine`,
+for the namespaces that `--cluster-namespaces` lists ([Cluster
+API](cluster-api.md#7-check-the-files-of-a-cluster)). They check and say. They
+write to their own kinds alone: no host is claimed, no operation is asked for,
+and there is no finalizer.
+
+- **They run beside the manager's controllers, not among them.** Cluster API
+  may come after meshi and go before it, and a watch on a kind that is not
+  there ends the manager after two minutes. So `clusters.Setup` adds one thing
+  to the manager, in the leader: it looks once a minute whether the kinds are
+  there, runs the controllers for as long as they are, and says in the log when
+  it waits, starts and stops.
+- **Each listed namespace has a cache and controllers of its own**
+  (`namespace.go`). meshi's rights may be a Role in each, which goes when
+  somebody deletes the namespace, and a cache of several namespaces is there
+  only once it could read all of them. So before the controllers of a
+  namespace start, and once a minute, meshi asks whether it may read what they
+  watch. If not, it says so once, stops them, and asks again; the others go on.
+  Hosts, accounts and OS profiles come from the manager's cache.
+- **Of Cluster API only its types are imported** (`sigs.k8s.io/cluster-api/api`).
+  What meshi needs besides them, such as the `Machine` that owns a
+  `MeshiMachine`, is in `clusterapi.go`. An owner counts only with the UID that
+  the owner reference has. One question goes further: Cluster API links nothing
+  of a `Cluster` that is paused, so whether a pause holds is also read from the
+  `Cluster` or `Machine` that names the object.
+- **The order of a machine's questions** is that of its life: Cluster API, the
+  bootstrap data, the control plane, the machine configuration and the profile,
+  the host. Nothing is to take a server while something else is missing.
+- **The Secret with the machine configuration** is read by its name, past the
+  cache, never listed and never watched; so a machine that waits for it looks
+  once a minute. What is said about the file goes through
+  `machineconfig.Words`: keys and line numbers, no value.
+- **What is wrong with a `MeshiOSProfile`** of the inventory is not repeated:
+  ump's words quote it, and who reads a machine may not see the inventory. Those
+  about a published profile are repeated.
+- **Whether ump's storage has the profile's version of Talos**, and an installer
+  that knows it, says `osprofile.CheckStorage`: first for any server, then for
+  the one that is looked at. It keeps the answer as the profiles are kept.
+- **The choice of a host** is one function, `inventory.choose`, which writes
+  nothing. It takes from the cache what is plainly not free, and judges the
+  others past the cache, one by one: the account, whether another host stands
+  for the same server (an archived one does not count: nobody can claim it), and
+  the disks. There an install's own questions are
+  asked before the claim: `DisksFree` alone does not say that anybody looked at
+  the disks, that they are free outside the rescue system too, or that a disk
+  which the install leaves alone is empty. Each reason has a word that the
+  condition counts. People read it who may not see the inventory, so it says
+  what kind of obstacle there is, and nothing of a host.
+- **A namespace taken off the list**: nobody looks after its machines, and
+  nothing happens to their servers. At its start the leader writes one line for
+  each such namespace that has servers.
+
 ### API server
 
 Described in [api.md](api.md). Runs in every replica (not leader
@@ -3118,6 +3182,10 @@ every file in `config/crd/bases`.
 
 ### What it leaves out
 
+- **No clusters.** Cluster API needs Kubernetes, so the store does not have
+  the kinds `MeshiCluster`, `MeshiMachineTemplate` and `MeshiMachine`
+  (`notKept` in `kinds.go`), and meshi refuses `--cluster-namespaces`
+  there.
 - **No namespaces as objects, no users, no RBAC.** An object's namespace
   is a part of its name. Whoever has the store may do everything.
 - **No garbage collector.** The dependents of an owner go with it, in
@@ -4039,6 +4107,7 @@ begins with a word is [a command](#the-commands), with flags of its own
 | `--leader-election-namespace` | | where the lease is; in-cluster: the pod's namespace; refused with a database |
 | `--watch-namespaces` | all | comma-separated namespaces to watch |
 | `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts, hosts and OS profiles: new accounts and profiles that name none go there |
+| `--cluster-namespaces` | none | comma-separated namespaces whose clusters may take servers of `--default-namespace` ([clusters](#clusters)); none of the inventory's; refused with a database |
 | `--multi-namespace` | false | the UI shows namespaces even while accounts, hosts and OS profiles are in one; without it, only once they are in several or `--watch-namespaces` names several |
 | `--default-sync-interval` | `15m` | an account's syncInterval when it sets none |
 | `--max-concurrent-operations` | `4` | host operation steps that run at once |
@@ -4116,6 +4185,12 @@ with `-ldflags -X`.
   rules for changing access, and a leak test that seeds secrets through
   every sign-in path and searches logs, audit lines, answers, events and
   objects for them.
+- [Clusters](#clusters) (`internal/clusters`): on envtest alone, with the CRDs
+  of a release of Cluster API, packed in `testdata`. The tests play Cluster API,
+  and meshi runs as a user with the rights of `config/rbac` and no others. One
+  compares what it asks for with what the role gives; another takes Cluster API's
+  kinds away while it runs. In `internal/manager` the binary itself starts with
+  the flag, first without Cluster API.
 - Integration tests with the fake Hetzner APIs: an account syncs, hosts
   appear with hardware, a server that goes is Missing, operations run.
 - The rescue system: `installtest.Machine` of ump's library plays a

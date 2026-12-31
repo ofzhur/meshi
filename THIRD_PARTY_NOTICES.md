@@ -230,6 +230,19 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
+## Cluster API
+
+The tests of `internal/clusters` need the kinds Cluster and Machine of Cluster
+API. `internal/clusters/testdata/cluster.x-k8s.io_clusters.yaml.gz` and
+`cluster.x-k8s.io_machines.yaml.gz` are the two files of the same names in
+`core/config/crd/bases` of its release v1.15.1 (SHA-256 of the texts
+`de63e46097b6ea117578cd3bdf72f43aaf4aa12aa2f3e7a3fcd669185fa2ac43` and
+`e933ec01c8bee03d13b2376cbfc7e64cfe86a1431da95b2f375184903a236e81`),
+unchanged and compressed with `gzip -9 -n`. No build of meshi has them.
+They are Copyright The Kubernetes Authors, under the Apache License 2.0, whose
+text is in [LICENSE](LICENSE).
+Source: <https://github.com/kubernetes-sigs/cluster-api>.
+
 ## Simple Icons
 
 The marks on the sign-in buttons for GitHub, GitLab, Keycloak and Okta

@@ -90,6 +90,9 @@ spec:
             {{- if .Values.multiNamespace }}
             - --multi-namespace
             {{- end }}
+            {{- with include "meshi.clusterNamespaces" . | fromJsonArray }}
+            - --cluster-namespaces={{ join "," . }}
+            {{- end }}
             - --default-sync-interval={{ .Values.defaultSyncInterval }}
             - --max-concurrent-operations={{ .Values.maxConcurrentOperations }}
             {{- /* An upgrade with --reuse-values from a release before
