@@ -281,15 +281,22 @@ describe('the end of a server that did not go off', () => {
     expect(screen.queryByRole('button', { name: 'Try again…' })).not.toBeInTheDocument();
   });
 
-  it('has a button for who may do both, and none on an archived host', async () => {
+  it('has a button for who may do both, and none on an archived host or a claimed one', async () => {
     const op = failed(RUNS_ON);
     const first = await open(op, { overrides: [holding('hosts.operate', 'hosts.update')] });
     expect(screen.getByRole('button', { name: 'Try again…' })).toBeEnabled();
     first.unmount();
-    await open(op, {}, {
+    const archived = await open(op, {}, {
       phase: 'Archived',
       archive: { reason: '', archivedBy: 'user:anna', archivedAt: '2026-12-12T15:30:00Z', price: null, since: null, sinceSource: 'firstSeen' },
     });
+    expect(screen.queryByRole('button', { name: 'Try again…' })).not.toBeInTheDocument();
+    archived.unmount();
+    await open(op, {}, {
+      phase: 'Claimed',
+      consumer: { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'md-0-abc' },
+    });
+    expect(screen.getByTestId('shutdown-end')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Try again…' })).not.toBeInTheDocument();
   });
 

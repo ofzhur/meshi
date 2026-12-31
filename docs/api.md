@@ -161,7 +161,7 @@ A `401` carries `WWW-Authenticate: Bearer realm="meshi"`; a `429` and a
 | 403 | `forbidden`, `escalation`, `self_grant`, `csrf_header_missing`, `second_factor_required`, `second_factor_unavailable` |
 | 404 | `not_found` |
 | 405 | `method_not_allowed` (a known path, another method; `Allow` names the methods it takes) |
-| 409 | `conflict` (already exists, an operation request is not done, a host is claimed or held (or, to release it, is not held), a host is archived (or, to restore it, is not), its account does not list the server any more, the account is paused or missing, the Secret is not meshi's, a stale `resourceVersion`, a binding of `auth.yaml`), `last_user_admin`, `code_used` |
+| 409 | `conflict` (already exists, an operation request is not done, a host is claimed or held (or, to release it, is claimed or not held), a host is archived (or, to restore it, is not), its account does not list the server any more, the account is paused or missing, the Secret is not meshi's, a stale `resourceVersion`, a binding of `auth.yaml`), `last_user_admin`, `code_used` |
 | 421 | `misdirected_host` |
 | 422 | `invalid` (validation: the message names the field), `unknown_user`, `password_policy` |
 | 426 | `bad_request` (a request to [a terminal's path](#a-terminal-on-a-host) that is not the handshake of a WebSocket) |
@@ -1247,7 +1247,7 @@ unavailable` when the storage cannot be read.
 | `DELETE /api/v1/hosts/{namespace}/{name}/login` | `hosts.update` | | HostDetail |
 | `GET /api/v1/hosts/{namespace}/{name}/terminal` | `hosts.shell`, a signed-in person | | [a WebSocket](#a-terminal-on-a-host); `404` while terminals are off |
 | `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and `hold`; `hosts.install` too for `install`, `release` and `inspect` with `folders`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}`; `200` for an `install` with [`?dryRun=true`](#checking-an-install) |
-| `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `install` and `release`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
+| `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `install` and `release`); `hosts.force` too on a claimed host | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
 | `POST /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | `{"reason": "..."}`, optional | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | | HostDetail |
 
@@ -1992,9 +1992,10 @@ read: that event has only the method, path and status. It answers:
   what to do,
 - `409` for `accept` unless the host's acquisition is `waiting`,
   `failed` or `ruledOut` (`... needs no accept: it is acquired`),
-- `409` for `hold` on a claimed host (`worker-07 is claimed by
-  meshimachine default/md-0-abc: what is on it is the cluster's`) and on
-  one that is held (`bob left worker-07 alone on 12 Dec: it is in use`),
+- `409` for `hold` and `release` on a claimed host, whatever `force` says
+  (`worker-07 is claimed by meshimachine default/md-0-abc: what is on it is
+  the cluster's`), and for `hold` on one that is held (`bob left worker-07
+  alone on 12 Dec: it is in use`),
 - `409` for `release` on a host that is not held (`worker-07 is not
   held`, and where its history knows who released it last `: bob released
   it on 12 Dec`), and for one with `disks` `free` whose disks nobody
@@ -2110,7 +2111,8 @@ the request from the annotation, with a patch locked to the host it
 read, after the action's own permission checks: `hosts.operate`, and
 `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and
 `hold`, `hosts.install` for `install` and `release` (`403` otherwise). It does not
-need `hosts.force`, also for a request that had `force`. A request the controller holds `Pending`
+need `hosts.force`, also for a request that had `force`; on a [claimed
+host](hosts.md#claimed-hosts) it does, whatever the operation. A request the controller holds `Pending`
 ends `Failed` (`cancelled: ...`); one it never took up is gone, and
 `lastOperation` shows the operation before it again. An operation of
 several steps stops after the step under way and runs its cleanup, then

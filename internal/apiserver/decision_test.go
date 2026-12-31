@@ -20,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
@@ -389,6 +390,21 @@ func TestReleaseFree(t *testing.T) {
 		e := newEnv(t, robotAccount(), h, kept)
 		expectStatus(t, e.admin(http.MethodPost, actions, free("")), http.StatusAccepted)
 	})
+	// the claim is said first: no name typed helps, and no look
+	claim := func(h *v1alpha1.MeshiHost) {
+		h.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: "clusters", Name: "worker-1"}
+	}
+	const claimed = "worker-2345678 is claimed by meshimachine clusters/worker-1: what is on it is the cluster's"
+	t.Run("claimed, with data", func(t *testing.T) {
+		h, kept := decisionHost(t, inspecttest.DisksData, claim)
+		e := newEnv(t, robotAccount(), h, kept)
+		expectError(t, e.admin(http.MethodPost, actions, free("")), http.StatusConflict, CodeConflict, claimed)
+		expectError(t, e.admin(http.MethodPost, actions, free(hostName)), http.StatusConflict, CodeConflict, claimed)
+	})
+	t.Run("claimed, without a look", func(t *testing.T) {
+		e := newEnv(t, robotAccount(), robotHost("2345678", claim))
+		expectError(t, e.admin(http.MethodPost, actions, free(hostName)), http.StatusConflict, CodeConflict, claimed)
+	})
 }
 
 // TestDecisionAnswersAsText: what a server or a person said stands in
@@ -590,6 +606,73 @@ func TestDecisionOnTheStore(t *testing.T) {
 	}
 	expectError(t, e.admin(http.MethodPut, base+"/decision", saveBody(eraseAll, seen, nil)), http.StatusConflict, CodeConflict,
 		"bob left worker-2345678 alone", "Release it first")
+
+	// and a cluster that claims the host: nobody decides any more, nor takes
+	// back what was decided before
+	if err := c.Get(ctx, client.ObjectKeyFromObject(h), held); err != nil {
+		t.Fatal(err)
+	}
+	held.Spec.Hold, held.Spec.ConsumerRef = nil, &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: "clusters", Name: "worker-1"}
+	if err := c.Update(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	const claimed = "worker-2345678 is claimed by meshimachine clusters/worker-1: what is on it is the cluster's"
+	expectError(t, e.admin(http.MethodPut, base+"/decision", saveBody(eraseAll, seen, nil)), http.StatusConflict, CodeConflict, claimed)
+	expectError(t, e.admin(http.MethodDelete, base+"/decision?resourceVersion="+seen.ResourceVersion, nil), http.StatusConflict, CodeConflict, claimed)
+	before := stored.Spec.Decision.DeepCopy()
+	if err := c.Get(ctx, client.ObjectKeyFromObject(d), &stored); err != nil {
+		t.Fatal(err)
+	}
+	if got := stored.Spec.Decision; got == nil || got.Hash != before.Hash || !got.At.Equal(&before.At) {
+		t.Errorf("the decision of a claimed host is %+v, was %+v", got, before)
+	}
+}
+
+// TestDecisionClaimedMeanwhile: a cluster claims the host after a person's
+// decision about its disks was checked, and before it is written, or taken
+// back: neither is.
+func TestDecisionClaimedMeanwhile(t *testing.T) {
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			armed, claimed := false, false
+			funcs := interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*v1alpha1.MeshiHostDisks); ok && armed && !claimed {
+					claimed = true
+					fresh := &v1alpha1.MeshiHost{}
+					if err := c.Get(ctx, key, fresh); err != nil {
+						return err
+					}
+					fresh.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: "clusters", Name: "worker-1"}
+					if err := c.Update(ctx, fresh); err != nil {
+						return err
+					}
+				}
+				return c.Get(ctx, key, obj, opts...)
+			}}
+			h, kept := decisionHost(t, inspecttest.DisksData)
+			e := newEnvWith(t, envConfig{interceptors: &funcs}, robotAccount(), h, kept)
+			path, body, before := decisionPath, any(saveBody(eraseAll, e.plan(eraseAll), nil)), ""
+			if method == http.MethodDelete {
+				expectStatus(t, e.admin(http.MethodPut, decisionPath, body), http.StatusOK)
+				before = e.stored().Spec.Decision.Hash
+				path, body = decisionPath+"?resourceVersion="+url.QueryEscape(e.stored().ResourceVersion), nil
+			}
+			written := len(e.audit.Named(audit.DisksDecided)) + len(e.audit.Named(audit.DisksDecisionRemoved))
+			armed = true
+			expectError(t, e.admin(method, path, body), http.StatusConflict, CodeConflict,
+				"worker-2345678 is claimed by meshimachine clusters/worker-1: what is on it is the cluster's")
+			after := ""
+			if d := e.stored().Spec.Decision; d != nil {
+				after = d.Hash
+			}
+			if !claimed || after != before {
+				t.Errorf("claimed %v; the decision is %q, was %q", claimed, after, before)
+			}
+			if n := len(e.audit.Named(audit.DisksDecided)) + len(e.audit.Named(audit.DisksDecisionRemoved)); n != written {
+				t.Errorf("%d decisions in the audit log more", n-written)
+			}
+		})
+	}
 }
 
 // TestWrittenOverOnTheStore: an install wrote to disks that the last look found

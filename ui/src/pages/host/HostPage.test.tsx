@@ -538,15 +538,19 @@ describe('host page with permissions per namespace', () => {
     );
   });
 
-  it('gives an admin of all namespaces deletion and force', async () => {
+  it('gives an admin of all namespaces deletion, and force on a claimed host', async () => {
     const state = createMockState();
+    const { unmount } = await openHost(LAB_HOST, { state, signedInAs: 'alice' });
+    expect(screen.getByRole('button', { name: 'Delete from inventory' })).toBeInTheDocument();
+    unmount();
+
     const h = state.hosts.find((x) => x.name === 'robot-lab-777001');
     if (h) {
       h.consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'lab', name: 'lab-md-0-abcde' };
       h.phase = 'Claimed';
     }
     const { user } = await openHost(LAB_HOST, { state, signedInAs: 'alice' });
-    expect(screen.getByRole('button', { name: 'Delete from inventory' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete from inventory' })).not.toBeInTheDocument();
     await user.click(within(screen.getByRole('group', { name: 'Host actions' })).getByRole('button', { name: 'Reboot' }));
     const dialog = screen.getByRole('dialog', { name: 'Reboot old-box?' });
     expect(within(dialog).getByRole('checkbox', { name: /Force it/ })).toBeInTheDocument();
@@ -684,19 +688,10 @@ describe('archiving a host', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('a claimed host cannot be archived');
   });
 
-  it('cannot archive a claimed host or one with an operation under way', async () => {
+  it('cannot archive a host with an operation under way', async () => {
     const state = createMockState();
     const robot = state.hosts.find((h) => h.name === 'robot-main-2345678');
     if (!robot) throw new Error('no robot-main-2345678 in the fixtures');
-    robot.consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1alpha1', kind: 'MeshiMachine', namespace: 'default', name: 'example-md-0-abcde' };
-    robot.phase = 'Claimed';
-    const { unmount } = await openHost(ROBOT, { state });
-    expect(screen.getByRole('button', { name: 'Archive…' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Archive…' })).toHaveAttribute('title', 'A claimed host cannot be archived');
-    unmount();
-
-    robot.consumer = null;
-    robot.phase = 'Available';
     robot.lastOperation = { ...ONE_STEP, id: 'op-1', action: 'reboot', state: 'Running', requestedBy: 'token:admin', requestedAt: '2026-12-15T08:00:00Z', startedAt: '2026-12-15T08:00:01Z', finishedAt: null, message: '' };
     await openHost(ROBOT, { state });
     expect(screen.getByRole('button', { name: 'Archive…' })).toBeDisabled();

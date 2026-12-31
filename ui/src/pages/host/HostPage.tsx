@@ -22,6 +22,7 @@ import { hostTitle, showsObjectName } from '../../lib/host';
 import { newServerComes } from '../../lib/newServers';
 import { hostsListPath, useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
 import { ACQUISITION_PLACE, DECISION_PLACE, RESCUE_PLACE } from '../../lib/phaseWords';
+import { isClaimed } from '../../lib/power';
 import { takesNewServers } from '../../lib/rescueSetting';
 import { ACTION_LABEL, ACTION_PERMISSION, stepsActive } from '../../lib/status';
 import { objectKey } from '../../lib/util';
@@ -130,11 +131,14 @@ function HostView({ host }: { host: HostDetail }) {
   const canDelete = can('hosts.delete', host.namespace);
   const canInstall = can('hosts.install', host.namespace);
   const readOnly = !canOperate && !canUpdate && !canDelete;
-  // Cancelling needs hosts.operate and the action's own permission (not
-  // hosts.force, also for a forced request), as the API checks.
+  const canForce = can('hosts.force', host.namespace);
+  const claimed = isClaimed(host);
+  // Cancelling needs hosts.operate and the action's own permission, and
+  // hosts.force only on a claimed host (not for a forced request), as the API
+  // checks.
   const canCancel = (op: Operation) => {
     const own = ACTION_PERMISSION[op.action];
-    return canOperate && (own === null || own === undefined || can(own, host.namespace));
+    return canOperate && (own === null || own === undefined || can(own, host.namespace)) && (!claimed || canForce);
   };
   const title = hostTitle(host);
   const archived = host.phase === 'Archived';
@@ -224,7 +228,7 @@ function HostView({ host }: { host: HostDetail }) {
             <HostActions
               host={host}
               canUpdate={canUpdate}
-              canForce={can('hosts.force', host.namespace)}
+              canForce={canForce}
               canInstall={canInstall}
               canWriteAccount={can('accounts.write', host.namespace)}
             />
@@ -238,7 +242,7 @@ function HostView({ host }: { host: HostDetail }) {
               op={host.lastOperation}
               canCancel={canCancel(host.lastOperation)}
               detail={host}
-              canInstall={canOperate && canInstall && !archived}
+              canInstall={canOperate && canInstall && !archived && !claimed}
             />
           </div>
         )}
@@ -259,7 +263,7 @@ function HostView({ host }: { host: HostDetail }) {
                 host={host}
                 canOperate={canOperate}
                 canUpdate={canUpdate}
-                canForce={can('hosts.force', host.namespace)}
+                canForce={canForce}
                 canInstall={canInstall}
                 canWriteAccount={can('accounts.write', host.namespace)}
               />
@@ -269,7 +273,7 @@ function HostView({ host }: { host: HostDetail }) {
             <AcquisitionPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
           </Place>
           <DisksPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
-          {!host.consumer && !archived && (
+          {!claimed && !archived && (
             <Place id={DECISION_PLACE}>
               <DisksDecision host={host} canInstall={canInstall} canUpdate={canUpdate} canHold={canOperate && canUpdate} />
             </Place>
@@ -295,8 +299,8 @@ function HostView({ host }: { host: HostDetail }) {
           />
           <InspectionPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
           <TimesPanel host={host} canUpdate={canUpdate} />
-          {canUpdate && !archived && <ArchivePanel host={host} onArchived={() => setFocusAfter('banner')} />}
-          {canDelete && <DeleteHostPanel host={host} />}
+          {canUpdate && !archived && !claimed && <ArchivePanel host={host} onArchived={() => setFocusAfter('banner')} />}
+          {canDelete && !claimed && <DeleteHostPanel host={host} />}
         </div>
       </div>
     </div>
@@ -314,8 +318,8 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
   const remembers = takesNewServers(accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account));
   // Back where the host was listed: an archived host in the archive.
   const back = host.phase === 'Archived' ? withNamespace('/archive', ns) : hostsListPath();
-  // As the API: a claimed or held host stays, and so does one whose
-  // operation of several steps is under way (its cleanup needs the host).
+  // As the API: a held host stays, and so does one whose operation of
+  // several steps is under way (its cleanup needs the host).
   const op = host.lastOperation;
   const label = op ? (ACTION_LABEL[op.action] ?? op.action) : '';
   // A cleanup cannot be cancelled: then only waiting helps.
@@ -325,7 +329,7 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
       : `${label} is under way in steps: cancel it and wait for its cleanup, or wait for it to end`
     : undefined;
   const held = heldRefusal(host);
-  const disabledReason = host.phase === 'Claimed' ? 'A claimed host cannot be deleted' : (held ?? busy);
+  const disabledReason = held ?? busy;
   return (
     <Panel title="Remove from inventory" className="border-rose-200 dark:border-rose-900/60">
       <p className="text-sm text-muted">
@@ -363,7 +367,7 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
       >
         Delete from inventory
       </Button>
-      {(held ?? busy) && <p className="mt-2 text-xs break-words text-muted">{held ?? busy}.</p>}
+      {disabledReason && <p className="mt-2 text-xs break-words text-muted">{disabledReason}.</p>}
       <ConfirmDialog
         open={open}
         onClose={() => setOpen(false)}

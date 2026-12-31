@@ -276,24 +276,38 @@ func (r *HostReconciler) ofLiveHost(ctx context.Context, o client.Object) bool {
 // one that erases everything on the disks as the last look found them and
 // frees the server for others. A host without a look gets none, nor does one
 // whose empty disks an install wrote to since: nobody saw what would be lost;
-// nor does one whose data a person decided to keep.
+// nor does one whose data a person decided to keep. On a host that a cluster
+// claimed neither is done: what is on its disks is the cluster's.
 // It returns the host's MeshiHostDisks as it is then; nil without one.
 func (r *HostReconciler) decideOnRelease(ctx context.Context, h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest) (*v1alpha1.MeshiHostDisks, error) {
+	if why := v1alpha1.ClaimedRefusal(h); why != "" {
+		return nil, errors.New(why)
+	}
 	how := opReq.Params[v1alpha1.ParamDisks]
 	d, err := r.hostDisks(ctx, h)
 	if err != nil {
 		return nil, err
 	}
+	// A host that nobody holds can be claimed at any time, and the claim is
+	// not on the object that is written here: so it is looked for before each
+	// write.
+	claimed := ""
+	unclaimed := r.disksPatcher(h, func(h *v1alpha1.MeshiHost) bool {
+		claimed = v1alpha1.ClaimedRefusal(h)
+		return claimed == "" && runs(h, opReq.ID)
+	})
 	if how != v1alpha1.ReleaseFree {
 		if d == nil || d.Spec.Decision == nil {
 			return d, nil
 		}
 		var gone *v1alpha1.DiskDecision
-		err := patchMeta(ctx, r.disksOf(h, opReq.ID), d, true, func(d *v1alpha1.MeshiHostDisks) {
+		err := patchMeta(ctx, unclaimed, d, true, func(d *v1alpha1.MeshiHostDisks) {
 			gone = d.Spec.Decision.DeepCopy()
 			d.Spec.Decision = nil
 		})
 		switch {
+		case claimed != "":
+			return nil, errors.New(claimed)
 		case apierrors.IsNotFound(err):
 			return nil, nil
 		case err != nil:
@@ -336,7 +350,7 @@ func (r *HostReconciler) decideOnRelease(ctx context.Context, h *v1alpha1.MeshiH
 		By: cutBytes(opReq.RequestedBy, v1alpha1.MaxDecisionBy), At: metav1.NewTime(now), Expires: hostdisks.Expires(decision, now),
 	}
 	lookedAgain, keptSince := false, false
-	err = patchMeta(ctx, r.disksOf(h, opReq.ID), d, true, func(d *v1alpha1.MeshiHostDisks) {
+	err = patchMeta(ctx, unclaimed, d, true, func(d *v1alpha1.MeshiHostDisks) {
 		// the decision is of the survey that was read: a look that came
 		// in between found what nobody saw; and a person may have decided
 		// in between to keep the data
@@ -346,6 +360,8 @@ func (r *HostReconciler) decideOnRelease(ctx context.Context, h *v1alpha1.MeshiH
 		}
 	})
 	switch {
+	case claimed != "":
+		return nil, errors.New(claimed)
 	case err != nil:
 		return nil, fmt.Errorf("writing the decision about the disks failed: %w", err)
 	case keptSince:

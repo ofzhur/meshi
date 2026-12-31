@@ -420,12 +420,14 @@ describe('why a host takes no install', () => {
   const host = state.hosts.find((h) => h.name === 'robot-main-2345678') as HostDetail;
   const robot = state.accounts.find((a) => a.name === 'robot-main') as Account;
   const held = (reason: string) => ({ reason, operationID: 'r1', by: 'user:bob', at: '2026-12-12T10:00:00Z', note: '' });
+  const consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'md-0-abc' };
   const cloud = { ...robot, type: 'hetzner-cloud' };
   const cases: { name: string; host?: Partial<HostDetail>; account?: Account; canWriteAccount?: boolean; want: RegExp | null }[] = [
     { name: 'nothing in the way', account: robot, want: null },
     { name: 'the account not read yet', want: null },
     { name: 'an operation running', host: { lastOperation: op() }, account: robot, want: /^An operation is running on this host$/ },
-    { name: 'claimed', host: { phase: 'Claimed' }, account: robot, want: /^Never on a claimed host, also not with force$/ },
+    { name: 'claimed', host: { phase: 'Claimed', consumer }, account: robot, want: /^Never on a claimed host, also not with force$/ },
+    { name: 'claimed, and missing', host: { phase: 'Missing', consumer }, account: robot, want: /^Never on a claimed host, also not with force$/ },
     { name: 'missing', host: { phase: 'Missing' }, account: robot, want: /does not list the server/ },
     { name: 'left alone', host: { phase: 'Held', hold: held('InUse') }, account: robot, want: /^bob left worker-07 alone on 12 Dec(?: 2026)?: it is in use\. Release it first$/ },
     { name: 'held after an install: installed again', host: { phase: 'Held', hold: held('Install') }, account: robot, want: null },

@@ -95,7 +95,9 @@ const (
 	// happens to its disks, and releases held hosts (the action release;
 	// all there is of the three yet), with hosts.operate.
 	HostsInstall Permission = "hosts.install"
-	// HostsForce runs host actions with force.
+	// HostsForce runs host actions with force, and cancels an operation on
+	// a host that a cluster claimed, with hosts.operate and the action's own
+	// permission.
 	HostsForce Permission = "hosts.force"
 	// HostsShell opens a terminal on a host: a shell on its server, in the
 	// browser. In a namespace it is for the hosts there; the host that is

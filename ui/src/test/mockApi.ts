@@ -321,11 +321,17 @@ function disksAnswer(h: HostDetail, kept: HostDisks | undefined, mayInstall: boo
   return out;
 }
 
+/** As the API: a claimed host takes no decision about its disks, no hold and no release. */
+function claimedRefusal(h: HostDetail): Response {
+  const by = h.consumer ? `${h.consumer.kind.toLowerCase()} ${h.consumer.namespace}/${h.consumer.name}` : '';
+  return apiError(409, 'conflict', `${hostTitle(h)} is claimed by ${by}: what is on it is the cluster's`);
+}
+
 /** As the API: a decision, or taking one back, on a host whose disks are not the person's to decide about now. */
 function decisionRefusal(h: HostDetail): Response | null {
   const title = hostTitle(h);
   if (h.archive) return apiError(409, 'conflict', `${title} is archived: restore it first`);
-  if (h.consumer) return apiError(409, 'conflict', `${title} is claimed by ${h.consumer.kind.toLowerCase()} ${h.consumer.namespace}/${h.consumer.name}: what is on it is the cluster's`);
+  if (h.consumer) return claimedRefusal(h);
   const op = h.lastOperation;
   if (op && (op.state === 'Running' || (op.state === 'Pending' && !isOwnMove(op)))) return apiError(409, 'conflict', `an operation is under way on ${title}: cancel it first`);
   return null;
@@ -374,14 +380,11 @@ function holdRefusal(h: HostDetail, action: Operation['action'], waiting: Operat
       `an operation is under way on ${title}: cancel it or wait for it (${busy.action}, asked for by ${holderText(busy.requestedBy)})`,
     );
   }
+  if (h.consumer) return claimedRefusal(h);
   if (action === 'release') {
     if (h.hold) return null;
     const last = h.history.filter((e) => e.action === 'release' && e.state === 'Succeeded').at(-1);
     return apiError(409, 'conflict', `${title} is not held${last ? `: ${holderText(last.by)} released it on ${holdDay(last.time)}` : ''}`);
-  }
-  if (h.consumer) {
-    const c = h.consumer;
-    return apiError(409, 'conflict', `${title} is claimed by ${c.kind.toLowerCase()} ${c.namespace}/${c.name}: what is on it is the cluster's`);
   }
   return h.hold ? apiError(409, 'conflict', heldText(h)) : null;
 }
@@ -1058,7 +1061,8 @@ export function handlers(state: MockState) {
       if (body.machineConfig && body.action !== 'install') problems.push('machineConfig: only install takes one');
       if (problems.length) return apiError(422, 'invalid', problems.join('; '));
       if (body.action === 'release' && body.params?.disks === 'free') {
-        // As the API: freeing the disks needs a look, and the name typed where something known is lost.
+        // As the API: freeing the disks is no person's on a claimed host, needs a look, and the name typed where something known is lost.
+        if (h.consumer) return claimedRefusal(h);
         const kept = state.disks[`${h.namespace}/${h.name}`];
         if (!kept?.survey) return apiError(409, 'conflict', `nobody has looked at the disks of ${hostTitle(h)}: look at it first, or release it with disks=ask`);
         if (kept.decision?.way === 'keep') {
@@ -1179,10 +1183,13 @@ export function handlers(state: MockState) {
       const waiting = state.operationRequests[key];
       const req = waiting?.id === id ? waiting : undefined;
       const last = h.lastOperation?.id === id ? h.lastOperation : null;
-      // As the API: hosts.operate, and what the action needs besides.
+      // As the API: hosts.operate, what the action needs besides, and hosts.force on a claimed host.
       const action = req?.action ?? last?.action;
       const own = action ? ACTION_PERMISSION[action] : null;
-      const no = need(caller, 'hosts.operate', h.namespace) ?? (own ? need(caller, own, h.namespace) : null);
+      const no =
+        need(caller, 'hosts.operate', h.namespace) ??
+        (own ? need(caller, own, h.namespace) : null) ??
+        (action && h.consumer ? need(caller, 'hosts.force', h.namespace) : null);
       if (no) return no;
       if (last && stepsActive(last) && last.cleanup) {
         return apiError(409, 'conflict', `meshihost ${key}: ${last.action} (id ${id}) is cleaning up; its cleanup cannot be cancelled`);

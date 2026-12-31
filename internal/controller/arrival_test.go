@@ -198,7 +198,7 @@ func TestOldServerWaits(t *testing.T) {
 		{name: "no address and no settings", acct: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection = nil },
 			host: func(h *v1alpha1.MeshiHost) { h.Status.Addresses.IPv4 = "" }, want: lookFirst + "; no IPv4 address: accept the host"},
 		{name: "no details", host: func(h *v1alpha1.MeshiHost) { h.Status.DetailsUpdated = nil }, want: "the server's details are not read yet"},
-		{name: "claimed", host: func(h *v1alpha1.MeshiHost) { h.Spec.ConsumerRef = &corev1.ObjectReference{Name: "m"} }, want: "the host is claimed: it waits until it is released"},
+		{name: "claimed", host: func(h *v1alpha1.MeshiHost) { h.Spec.ConsumerRef = &corev1.ObjectReference{Name: "m"} }, want: "the host is claimed: it waits until the cluster gives it back"},
 		{name: "left alone", host: func(h *v1alpha1.MeshiHost) { h.Spec.Hold = &v1alpha1.HostHold{Reason: v1alpha1.HoldInUse} },
 			want: "the server is left alone, as it is in use: it waits until it is released"},
 		{name: "archived", host: func(h *v1alpha1.MeshiHost) { h.Spec.Archive = &v1alpha1.HostArchive{Reason: "spare"} }, want: "the host is archived: it waits until it is restored"},
@@ -418,7 +418,7 @@ func TestArrivalSwitch(t *testing.T) {
 		t.Fatalf("arrivals %q, want all marked", got)
 	}
 	g.want(available, v1alpha1.HostAvailable, v1alpha1.AcquiredGrandfathered)
-	g.want(claimed, v1alpha1.HostClaimed, v1alpha1.AcquiredWaiting, "the host is claimed: it waits until it is released")
+	g.want(claimed, v1alpha1.HostClaimed, v1alpha1.AcquiredWaiting, "the host is claimed: it waits until the cluster gives it back")
 	g.want(maintenance, v1alpha1.HostMaintenance, v1alpha1.AcquiredWaiting, lookFirst)
 	g.want(archived, v1alpha1.HostArchived, v1alpha1.AcquiredWaiting, "the host is archived: it waits until it is restored")
 	g.want(held, v1alpha1.HostHeld, v1alpha1.AcquiredWaiting, "it waits until it is released")

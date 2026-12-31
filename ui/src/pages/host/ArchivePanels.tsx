@@ -133,10 +133,7 @@ export function ArchivePanel({ host, onArchived }: { host: HostDetail; onArchive
   const [open, setOpen] = useState(false);
   const busy = busyProblem(host, true) !== undefined;
   const held = heldRefusal(host);
-  const why =
-    host.phase === 'Claimed'
-      ? 'A claimed host cannot be archived'
-      : (held ?? (busy ? 'Wait for the operation to finish' : undefined));
+  const why = held ?? (busy ? 'Wait for the operation to finish' : undefined);
   return (
     <Panel title="Archive" data-testid="archive-panel">
       <p className="text-sm text-muted">

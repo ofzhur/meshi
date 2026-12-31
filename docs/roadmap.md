@@ -108,8 +108,11 @@ them. [Design](design.md) describes how.
 
 Step 1 does not provision anything. The fields step 2 needs are in the
 types already: a host's `spec.consumerRef` and the phase `Claimed`.
-Nothing sets them yet, but the API refuses to delete a claimed host
-and power actions on one need `force`.
+meshi claims no host yet. Where somebody claims a host with kubectl, what is
+on the server is the cluster's: meshi refuses to install it, to move it to the
+rescue system, to hold or release it, and to decide about its disks, the API
+refuses to archive or delete it, and power actions need `force` ([claimed
+hosts](hosts.md#claimed-hosts)).
 
 ## First: inventory fixes
 
@@ -782,7 +785,9 @@ parts](#the-parts-in-order).
 - **After a standalone install**: answered: held until someone with the
   right to install releases it; the disks stay as they are unless that
   person chooses to erase them. The hold, the release and the install
-  are built; the choice to erase on release is not.
+  are built; the choice to erase on release is not. A server that a
+  *cluster* gives back is another matter: it is to be erased by default
+  ([releasing hosts](#what-meshi-provides)).
 - **Keys meshi generates**: answered: one Ed25519 key per account, a
   new key only when someone asks for one (**New key…**, `POST
   .../ssh-key`), and no download of the private half: only meshi uses
@@ -1077,10 +1082,10 @@ its own system for running Talos clusters; without a support
 contract, support for the providers comes from the community
 ([README](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/README.md)).
 Their versions for Cluster API's contract `v1beta2`, 0.7 of the
-bootstrap provider and 0.6 of the control plane provider, are release
-candidates so far
-([bootstrap](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/tags),
-[control plane](https://github.com/siderolabs/cluster-api-control-plane-provider-talos/tags)).
+bootstrap provider and 0.6 of the control plane provider, are final
+since 28 December 2026
+([bootstrap](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/releases/tag/v0.7.0),
+[control plane](https://github.com/siderolabs/cluster-api-control-plane-provider-talos/releases/tag/v0.6.0)).
 Kamaji's authors publish only edge releases of Kamaji itself
 ([Cluster API](cluster-api.md#kamaji-control-plane-and-talos-workers)).
 
@@ -1198,7 +1203,9 @@ clusterctl next to meshi ([Cluster API](cluster-api.md#step-2-a-cluster-from-the
   the new system is up that needs no SSH. Images you build yourself
   become OS profiles of your own.
 - **Provider IDs** that name the server, not the Kubernetes object, so
-  that they stay the same when a host object is created again. Cluster
+  that they stay the same when a host object is created again:
+  `meshi://<type>/<server-id>`, such as `meshi://hetzner-robot/2345678`,
+  on every host. Cluster
   API matches a node to its machine by the node's `spec.providerID`.
   The kubelet sets it where the bootstrap data can give each machine
   its own value, as kubeadm's can through cloud-init's meta-data; a
@@ -1234,9 +1241,13 @@ clusterctl next to meshi ([Cluster API](cluster-api.md#step-2-a-cluster-from-the
   workers are replaced; the control plane is upgraded as pods
   ([Kamaji](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/docs/content/guides/upgrade.md#L3-L13)).
   The cluster templates are meant to say which they use.
-- **Releasing hosts**: deleting a machine clears the host's
-  `consumerRef` and gives the host back to the inventory: `Available`
-  again, or `Maintenance` if it was flagged. A machine releases
+- **Releasing hosts**: when a machine is deleted, meshi erases what the
+  cluster left on the server's disks, as the bootstrap data on them
+  holds the cluster's secrets. That is the default, and whoever writes
+  the machine or its template can turn it off; the host is then `Held`
+  until a person looks at the server. The host keeps its `consumerRef`
+  until the disks are erased, and only then goes back to the inventory:
+  `Available` again, or `Maintenance` if it was flagged. A machine releases
   nothing while its cluster is paused, or while `clusterctl move`
   deletes it from the old management cluster (it marks such objects
   with `clusterctl.cluster.x-k8s.io/delete-for-move`:
@@ -1275,16 +1286,18 @@ Once the first targets work:
 
 ### Open questions
 
-- **The provider ID format**: `meshi://<type>/<server-id>`
-  (`meshi://hetzner-robot/2345678`) everywhere, or Hetzner's own on
-  Hetzner hosts, which Hetzner's cloud controller manager needs,
-  together with node names equal to the servers' names ([provider IDs](cluster-api.md#provider-ids)).
+- **The provider ID format**: answered: `meshi://<type>/<server-id>`
+  (`meshi://hetzner-robot/2345678`) everywhere, not built yet. Hetzner's
+  cloud controller manager needs IDs of its own, together with node names
+  equal to the servers' names ([provider IDs](cluster-api.md#provider-ids)):
+  whether a cluster may choose those as it is made is open.
 - **An endpoint meshi makes itself**, for example a Hetzner Cloud load
   balancer through ump: whether, and how.
-- **What a release does to the server first**: nothing, a power-off,
-  or erasing the disks. Today the inventory never erases anything; a
-  released disk still holds the machine's bootstrap data with the
-  cluster's secrets, which speaks for erasing it.
+- **What happens to a server that a cluster gives back**: answered: its
+  disks are erased by default, as they still hold the machine's bootstrap
+  data with the cluster's secrets, and that can be turned off. Not built
+  yet: today meshi never erases anything by itself, and the action
+  `release`, which is a person's, goes on erasing nothing.
 - **Upgrades without a spare host.** Should a host released during an
   upgrade go back to the same MachineDeployment or control plane
   first, as the Metal3 provider's `nodeReuse` does
@@ -1307,9 +1320,10 @@ Once the first targets work:
   The inventory is one namespace by default
   ([one namespace](#one-namespace-unless-you-want-more)), and clusters
   live in namespaces of their own, so claims will cross namespaces: a
-  machine claims a host in the inventory namespace. Open is who allows
-  it: which namespaces' clusters may claim hosts from the inventory,
-  and where that is written.
+  machine claims a host in the inventory namespace. Answered: only
+  clusters in namespaces that meshi's own configuration lists may do so.
+  Whoever may create a `MeshiMachine` in a listed namespace may take every
+  free server that its selector finds. Not built yet.
 - **`clusterctl move`.** It moves a cluster's `MeshiMachine`s but not
   the hosts they hold, nor the accounts. Refuse the move for clusters
   on meshi hosts, or let the new management cluster claim the hosts
@@ -1325,9 +1339,7 @@ Once the first targets work:
 - **Bootstrap data that does not stay on the disk**, served once per
   machine from a short-lived address, once Talos and cloud-init have
   been shown to fetch it that way.
-- **Versions**: ship the Talos combinations on the release candidates
-  of Talos's providers or wait for their final releases, and which of
-  Kamaji's edge releases the templates pin.
+- **Versions**: which of Kamaji's edge releases the templates pin.
 - **The certificate signer** for Talos workers under Kamaji:
   talos-csr-signer or kamaji-trustd. The template is meant to ship one
   only after a review of its code.

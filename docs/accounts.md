@@ -1580,7 +1580,7 @@ UI and the API off.
 unless you also have the servers [wait in the rescue
 system](#servers-that-wait-in-the-rescue-system). Every other host waits for its acquisition: those that are `Pending`,
 and those claimed, [held](hosts.md#held-hosts-and-release), in
-maintenance, archived or missing once they are released, out of
+maintenance, archived or missing once they are given back, released, out of
 maintenance, restored or listed again. New hosts wait from the start.
 The first sync that goes through marks every host the account has then
 (`status.acquisition.arrival: Before`): its server was there before, so
@@ -1691,8 +1691,8 @@ why.
 their servers do not wait there become `Pending`, at once, and each says so
 (`nobody moved it to the rescue system yet`). A server that waits there already is
 [moved back](#moved-back-after-a-restart) from then on when it restarts. Hosts that are claimed, held
-or in maintenance keep their phase; once released, or out of maintenance,
-the same holds for them. meshi logs in to no server because of it.
+or in maintenance keep their phase; once given back, released or out of
+maintenance, the same holds for them. meshi logs in to no server because of it.
 
 **Making servers ready** is a person's work. The hosts page and the account's
 card say how many hosts are `Pending` for that, and **Make them ready for an

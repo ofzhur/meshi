@@ -16,7 +16,7 @@ import { formatDiskSize, plural } from './format';
 import { heldRefusal, holderText } from './hold';
 import { PROJECT_URL } from './project';
 import { newHostKeyProblem } from './rescue';
-import { busyProblem } from './power';
+import { busyProblem, isClaimed } from './power';
 import { isOperationActive } from './status';
 import { mayBeInRescue, stillInRescue } from './waiting';
 
@@ -249,7 +249,7 @@ export function installProblem(host: HostDetail, account: Account | undefined, c
   const caps = host.accountCapabilities;
   const busy = busyProblem(host, true);
   if (busy) return busy;
-  if (host.phase === 'Claimed') return 'Never on a claimed host, also not with force';
+  if (isClaimed(host)) return 'Never on a claimed host, also not with force';
   if (host.phase === 'Missing') return 'The account does not list the server';
   // held after an install it can be installed again
   if (host.hold && host.hold.reason !== 'Install') return heldRefusal(host) ?? null;

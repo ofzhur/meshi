@@ -176,6 +176,39 @@ describe('the moves of a selection that wait for their turn', () => {
   });
 });
 
+describe('a move that waits, of a host that a cluster claimed since', () => {
+  const consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'md-0-abc' };
+  const claimedOne = () => {
+    const state = requiredFleet([null, null]);
+    for (const n of [1, 2]) restartedAt(state, hostIn(state, n), '2026-12-12T03:10:00Z');
+    Object.assign(hostIn(state, 2), { consumer, phase: 'Claimed' });
+    return state;
+  };
+
+  it('is withdrawn with hosts.force only, and the others without', async () => {
+    const state = claimedOne();
+    const { user } = renderApp({ state, overrides: [holding('hosts.operate', 'hosts.update')] });
+    await selectAll(user, 2);
+    await user.click(bar().getByRole('button', { name: 'Withdraw moves…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Withdraw the move to the rescue system?' }));
+    expect(dialog.getByRole('list', { name: 'Skipped hosts' })).toHaveTextContent(/^1 claimed host skipped: no permission hosts\.force/);
+    await user.click(dialog.getByRole('button', { name: 'Withdraw' }));
+    expect(await screen.findByText('Withdrew the move: 1 host')).toBeInTheDocument();
+    expect(mutations(state)).toHaveLength(1);
+    expect(mutations(state)[0]!.path).toContain(fleetHost(1));
+  });
+
+  it('is withdrawn with the others by whoever has it', async () => {
+    const state = claimedOne();
+    const { user } = renderApp({ state });
+    await selectAll(user, 2);
+    await user.click(bar().getByRole('button', { name: 'Withdraw moves…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Withdraw 2 moves to the rescue system?' }));
+    await user.click(dialog.getByRole('button', { name: 'Withdraw' }));
+    expect(await screen.findByText('Withdrew the move: 2 hosts')).toBeInTheDocument();
+  });
+});
+
 describe('a server that restarted, and that meshi is to move back by itself', () => {
   const restarted = () => {
     const state = requiredFleet([null, null]);

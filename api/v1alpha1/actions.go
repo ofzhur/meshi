@@ -207,7 +207,8 @@ type ActionInfo struct {
 	// it skips the API's permissions.
 	Confirm bool
 	// Unclaimed says that the action never runs on a claimed host,
-	// whatever the request's force says.
+	// whatever the request's force says. Nor do hold and release, which look
+	// for a claim themselves, on the copy that they write to.
 	Unclaimed bool
 	// SparesHeld says that the action never runs on a server that
 	// somebody left alone (LeftAlone), whatever the request's force says.

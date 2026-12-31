@@ -534,7 +534,7 @@ func TestAcquisitionSwitch(t *testing.T) {
 	if rec := h.Status.Acquisition; rec == nil || rec.GrandfatheredAt == nil || rec.Result != "" {
 		t.Errorf("record %+v", rec)
 	}
-	g.want(claimed, v1alpha1.HostClaimed, v1alpha1.AcquiredWaiting, "until it is released")
+	g.want(claimed, v1alpha1.HostClaimed, v1alpha1.AcquiredWaiting, "until the cluster gives it back")
 	g.want(maintenance, v1alpha1.HostMaintenance, v1alpha1.AcquiredWaiting, "this server was there before")
 	g.want(archived, v1alpha1.HostArchived, v1alpha1.AcquiredWaiting, "until it is restored")
 	g.want(pending, v1alpha1.HostPending, v1alpha1.AcquiredWaiting, "details are not read yet")
@@ -647,7 +647,7 @@ func TestWaitingMessages(t *testing.T) {
 			h.Status.Acquisition = &v1alpha1.HostAcquisition{Arrival: v1alpha1.ArrivalBefore}
 			powerless("ready")(h)
 		}, want: lookFirst},
-		{name: "claimed", host: func(h *v1alpha1.MeshiHost) { h.Spec.ConsumerRef = &corev1.ObjectReference{Name: "m"} }, want: "once it is released", phase: v1alpha1.HostClaimed},
+		{name: "claimed", host: func(h *v1alpha1.MeshiHost) { h.Spec.ConsumerRef = &corev1.ObjectReference{Name: "m"} }, want: "the host is claimed: meshi acquires it once the cluster gives it back", phase: v1alpha1.HostClaimed},
 		{name: "left alone", host: func(h *v1alpha1.MeshiHost) {
 			h.Spec.Hold, h.Spec.Maintenance = &v1alpha1.HostHold{Reason: v1alpha1.HoldInUse}, true
 		}, want: "the server is left alone, as it is in use: it waits until it is released", phase: v1alpha1.HostHeld},

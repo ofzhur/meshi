@@ -141,7 +141,7 @@ func beforeWaits(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 	case v1alpha1.ComputePhase(h) == v1alpha1.HostMissing:
 		return "the account does not list the server: it waits until it is listed again"
 	case h.Spec.ConsumerRef != nil:
-		return "the host is claimed: it waits until it is released"
+		return "the host is claimed: it waits until the cluster gives it back"
 	case v1alpha1.IsHeld(h):
 		return heldWaits(h)
 	case h.Status.DetailsUpdated == nil:

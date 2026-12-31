@@ -553,6 +553,183 @@ func TestReleaseFreeKeptMeanwhile(t *testing.T) {
 	}
 }
 
+// TestReleaseOfAClaimedHost: a release asked for with kubectl does nothing on
+// a host that a cluster claimed: neither the decision about its disks changes
+// nor the claim, whether the claim was there before, or comes while the release
+// reads what is known of the disks, or right before it removes a hold that
+// somebody took off with kubectl.
+func TestReleaseOfAClaimedHost(t *testing.T) {
+	s := needSuite(t)
+	const refused = "node-1 is claimed by meshimachine clusters/worker-1: what is on it is the cluster's"
+	const before, reads, writes = "claimed before", "claimed while it reads the disks", "claimed right before it writes the host"
+	for _, disks := range []string{v1alpha1.ReleaseAsk, v1alpha1.ReleaseFree} {
+		for _, when := range []string{before, reads, writes} {
+			if when == writes && disks == v1alpha1.ReleaseAsk {
+				continue // the decision was taken back by then, while nobody had the host
+			}
+			t.Run(disks+", "+when, func(t *testing.T) {
+				d := s.lookHost(t)
+				d.look(inspecttest.DisksOldSystem)
+				d.gate()
+				dec := d.decide(eraseAll, true)
+				d.reconcile()
+				if when == writes {
+					d.ask(v1alpha1.ActionHold, nil)
+					d.reconcile()
+				}
+				if when == before {
+					if err := d.claim(""); err != nil {
+						t.Fatal(err)
+					}
+				}
+				req, claimed := v1alpha1.OperationRequest{}, when == before
+				claimNow := func() error {
+					claimed = true
+					if d.host().Spec.Hold != nil {
+						s.changeHost(t, d.key.Namespace, d.key.Name, func(h *v1alpha1.MeshiHost) { h.Spec.Hold = nil })
+					}
+					return d.claim("")
+				}
+				runs := func() bool {
+					op := d.host().Status.LastOperation
+					return op != nil && op.ID == req.ID && op.State == v1alpha1.OperationRunning
+				}
+				d.r.APIReader = interceptor.NewClient(s.c.(client.WithWatch), interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if _, ok := obj.(*v1alpha1.MeshiHostDisks); ok && when == reads && !claimed && runs() {
+							if err := claimNow(); err != nil {
+								return err
+							}
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				})
+				d.r.Client = interceptor.NewClient(d.c.(client.WithWatch), interceptor.Funcs{
+					Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+						if h, ok := obj.(*v1alpha1.MeshiHost); ok && when == writes && !claimed && h.Spec.Hold == nil && runs() {
+							if err := claimNow(); err != nil {
+								return err
+							}
+						}
+						return c.Patch(ctx, obj, patch, opts...)
+					},
+				})
+				req = d.ask(v1alpha1.ActionRelease, map[string]string{v1alpha1.ParamDisks: disks})
+				d.reconcile()
+				h := d.host()
+				if op := h.Status.LastOperation; op.ID != req.ID || op.State != v1alpha1.OperationFailed || op.Message != refused {
+					t.Errorf("last operation %+v, want it refused", op)
+				}
+				if !claimed || h.Spec.ConsumerRef == nil || h.Status.Phase != v1alpha1.HostClaimed || h.Annotations[v1alpha1.AnnotationOperation] != "" {
+					t.Errorf("claimed %v, consumer %+v, phase %s, still requested %q", claimed, h.Spec.ConsumerRef, h.Status.Phase, h.Annotations[v1alpha1.AnnotationOperation])
+				}
+				got, changed := s.hostDisks(t, d.key).Spec.Decision, len(d.audit.Named(audit.DisksDecided))+len(d.audit.Named(audit.DisksDecisionRemoved))
+				if when == writes {
+					// nobody had the host when the release freed its disks
+					if got == nil || got.Source != v1alpha1.DecisionByRelease || changed != 1 {
+						t.Errorf("decision %+v, %d in the audit log", got, changed)
+					}
+					return
+				}
+				if got == nil || got.Hash != dec.Hash || got.Source != v1alpha1.DecisionByPerson || got.By != "user:anna" || changed != 0 {
+					t.Errorf("the decision is %+v, was %+v; %d in the audit log", got, dec, changed)
+				}
+			})
+		}
+	}
+}
+
+// TestReleaseClaimedWhileMeshiWasStopped: meshi stops right after a release ended the
+// hold, and a cluster claims the host, which is free by then. The release runs again and
+// is refused. What it had written stays: with disks=free its decision, with disks=ask
+// that nobody decided.
+func TestReleaseClaimedWhileMeshiWasStopped(t *testing.T) {
+	s := needSuite(t)
+	for disks, free := range map[string]metav1.ConditionStatus{v1alpha1.ReleaseAsk: metav1.ConditionFalse, v1alpha1.ReleaseFree: metav1.ConditionTrue} {
+		t.Run(disks, func(t *testing.T) {
+			d := s.lookHost(t)
+			d.look(inspecttest.DisksOldSystem)
+			d.gate()
+			d.decide(eraseAll, false)
+			d.ask(v1alpha1.ActionHold, nil)
+			d.reconcile()
+			req := d.ask(v1alpha1.ActionRelease, map[string]string{v1alpha1.ParamDisks: disks})
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			d.r.Client = interceptor.NewClient(d.c.(client.WithWatch), interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					err := c.Patch(ctx, obj, patch, opts...)
+					if _, ok := obj.(*v1alpha1.MeshiHost); ok {
+						stop()
+					}
+					return err
+				},
+			})
+			if _, err := d.r.Reconcile(ctx, ctrl.Request{NamespacedName: d.key}); err == nil {
+				t.Fatal("the controller did not stop")
+			}
+			if h := d.host(); h.Spec.Hold != nil || h.Status.LastOperation.ID != req.ID || h.Status.LastOperation.State != v1alpha1.OperationRunning {
+				t.Fatalf("stopped: hold %+v, last operation %+v", h.Spec.Hold, h.Status.LastOperation)
+			}
+			if err := d.claim(""); err != nil {
+				t.Fatal(err)
+			}
+			d.restart()
+			d.reconcile()
+			d.reconcile()
+			h := d.host()
+			if op := h.Status.LastOperation; op.ID != req.ID || op.State != v1alpha1.OperationFailed || op.Message != "node-1 is claimed by meshimachine clusters/worker-1: what is on it is the cluster's" {
+				t.Errorf("last operation %+v", op)
+			}
+			if h.Spec.Hold != nil || h.Spec.ConsumerRef == nil || h.Status.Phase != v1alpha1.HostClaimed {
+				t.Errorf("hold %+v, consumer %+v, phase %s", h.Spec.Hold, h.Spec.ConsumerRef, h.Status.Phase)
+			}
+			got := s.hostDisks(t, d.key).Spec.Decision
+			if free == metav1.ConditionTrue && (got == nil || got.Source != v1alpha1.DecisionByRelease) || free == metav1.ConditionFalse && got != nil {
+				t.Errorf("decision %+v", got)
+			}
+			if c := v1alpha1.DisksFreeCondition(h); c == nil || c.Status != free {
+				t.Errorf("DisksFree %+v, want %s", c, free)
+			}
+			if n := len(d.audit.Named(audit.DisksDecided)) + len(d.audit.Named(audit.DisksDecisionRemoved)); n != 1 {
+				t.Errorf("%d decisions in the audit log, want 1", n)
+			}
+		})
+	}
+}
+
+// TestHostGivenBack: a claimed host whose claim somebody takes away with kubectl is as it
+// was before: nobody holds it, and what a person decided about its disks stands. So there
+// is nothing to release, and a release asked for all the same takes that decision back.
+func TestHostGivenBack(t *testing.T) {
+	s := needSuite(t)
+	d := s.lookHost(t)
+	d.look(inspecttest.DisksOldSystem)
+	d.gate()
+	dec := d.decide(eraseAll, true)
+	d.reconcile()
+	if err := d.claim(""); err != nil {
+		t.Fatal(err)
+	}
+	d.reconcile()
+	if h := d.host(); h.Status.Phase != v1alpha1.HostClaimed {
+		t.Fatalf("phase %s", h.Status.Phase)
+	}
+	s.changeHost(t, d.key.Namespace, d.key.Name, func(h *v1alpha1.MeshiHost) { h.Spec.ConsumerRef = nil })
+	d.reconcile()
+	h, got := d.host(), s.hostDisks(t, d.key).Spec.Decision
+	if h.Spec.Hold != nil || h.Status.Phase != v1alpha1.HostAvailable || got == nil || got.Hash != dec.Hash || got.By != "user:anna" {
+		t.Fatalf("given back: hold %+v, phase %s, decision %+v", h.Spec.Hold, h.Status.Phase, got)
+	}
+	d.ask(v1alpha1.ActionRelease, nil)
+	d.reconcile()
+	h, got = d.host(), s.hostDisks(t, d.key).Spec.Decision
+	if op := h.Status.LastOperation; op.State != v1alpha1.OperationSucceeded || op.Message != "not held any more: the disks are kept; node-1 is Pending" ||
+		h.Status.Phase != v1alpha1.HostPending || got != nil {
+		t.Errorf("released: last operation %+v, phase %s, decision %+v", op, h.Status.Phase, got)
+	}
+}
+
 // TestDecisionSeenByTheManager: the suite's running manager notes a
 // decision about the disks on the host as it is made, changed and goes
 // away: one that the API makes together with the object (a decision

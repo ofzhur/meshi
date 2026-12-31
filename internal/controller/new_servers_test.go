@@ -855,6 +855,61 @@ func TestNewServerTaken(t *testing.T) {
 	}
 }
 
+// TestNewServerTakenAsTheRuleDecides: somebody takes a new server right before one of
+// meshi's looks past the cache at its host, up to the one right before the account's rule
+// decides about its disks. That decision, which has others erase them, is never written.
+func TestNewServerTakenAsTheRuleDecides(t *testing.T) {
+	undecided := func(g *arrivalGate) bool { return len(g.audit.Named(audit.DisksDecided)) == 0 }
+	looks, alone := 0, newArrivals(t)
+	alone.arrives(comes)
+	alone.pausedAtLook(func(n int) {
+		if undecided(alone) {
+			looks = n
+		}
+	})
+	alone.sync()
+	alone.quiets(comes)
+	alone.expectWaits(comes, v1alpha1.DisksFreePolicy)
+	if looks == 0 || undecided(alone) {
+		t.Fatalf("%d looks before the rule decided", looks)
+	}
+	tested := 0
+	for _, tc := range arrivalTakings {
+		if !slices.Contains([]string{"somebody leaves it alone", "a cluster claims it", "it goes into maintenance", "its host is archived"}, tc.name) {
+			continue // (what the host does not say, or what is not there yet)
+		}
+		tested++
+		for n := 1; n <= looks; n++ {
+			t.Run(fmt.Sprintf("%s before look %d", tc.name, n), func(t *testing.T) {
+				t.Parallel()
+				g, taken := newArrivals(t), false
+				g.arrives(comes)
+				g.pausedAtLook(func(at int) {
+					if at == n {
+						taken = true
+						tc.do(g)
+					}
+				})
+				g.sync()
+				h := g.quiets(comes)
+				if left := v1alpha1.ArrivalLeft(h); !taken || v1alpha1.CameNew(h) || !strings.Contains(left, tc.why) {
+					t.Errorf("taken: %t, new: %t, left as %q, want %q", taken, v1alpha1.CameNew(h), left, tc.why)
+				}
+				if got := g.audit.Named(audit.DisksDecided); len(got) > 0 || g.decision(comes) != nil {
+					t.Errorf("the rule decided all the same: %+v, now %+v", got, g.decision(comes))
+				}
+				if got := ownMoves(h); len(got) > 0 || len(g.arrivals[comes].srv.Effects()) > 0 {
+					t.Errorf("moves %q, the server saw %q", got, g.arrivals[comes].srv.Effects())
+				}
+				expectOwnSystem(t, g.arrivals[comes])
+			})
+		}
+	}
+	if tested != 4 {
+		t.Errorf("%d ways to take it, want 4", tested)
+	}
+}
+
 // expectOwnSystem checks that a server runs the system on its disks, or starts it, and
 // that its rescue system is not armed.
 func expectOwnSystem(t *testing.T, a *arrival) {

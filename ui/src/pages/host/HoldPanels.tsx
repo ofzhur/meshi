@@ -15,7 +15,7 @@ import { useToast } from '../../components/ui/toast-context';
 import { afterRelease, holdLine, releasedHold } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
 import { endsOwnMove } from '../../lib/newServers';
-import { busyProblem } from '../../lib/power';
+import { busyProblem, isClaimed } from '../../lib/power';
 import { ACTION_HELP } from '../../lib/status';
 
 /** Leaves a server alone: nothing is installed on it until someone releases it. */
@@ -78,7 +78,7 @@ export function HeldBanner({ host, canRelease }: { host: HostDetail; canRelease:
             {!canRelease && ' Releasing it needs the permission hosts.install.'}
           </p>
         </div>
-        {canRelease && (
+        {canRelease && !isClaimed(host) && (
           <Button
             size="sm"
             icon={<LockOpen className="size-3.5" />}

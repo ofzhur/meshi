@@ -158,16 +158,27 @@ func HeldRefusal(h *MeshiHost, now time.Time) string {
 	return HeldText(h, now) + "; release it first"
 }
 
+// ClaimedRefusal refuses what nobody does with a host while a cluster has
+// it (leaving it alone, releasing it, deciding about its disks): it names
+// the cluster's object; "" for a host that nobody claimed.
+func ClaimedRefusal(h *MeshiHost) string {
+	c := h.Spec.ConsumerRef
+	if c == nil {
+		return ""
+	}
+	ns := c.Namespace
+	if ns == "" {
+		ns = h.Namespace
+	}
+	return fmt.Sprintf("%s is claimed by %s %s/%s: what is on it is the cluster's", Title(h), strings.ToLower(c.Kind), ns, c.Name)
+}
+
 // HoldProblem says why a host cannot be left alone as it is now: a
 // cluster claimed it, or somebody holds it; "" when it can. An archived
 // host takes no operation at all.
 func HoldProblem(h *MeshiHost, now time.Time) string {
-	if c := h.Spec.ConsumerRef; c != nil {
-		ns := c.Namespace
-		if ns == "" {
-			ns = h.Namespace
-		}
-		return fmt.Sprintf("%s is claimed by %s %s/%s: what is on it is the cluster's", Title(h), strings.ToLower(c.Kind), ns, c.Name)
+	if why := ClaimedRefusal(h); why != "" {
+		return why
 	}
 	return HeldText(h, now)
 }
