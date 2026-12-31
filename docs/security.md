@@ -1487,7 +1487,8 @@ meshi takes only an absolute `http` or `https` URL with a host. So:
   `api.hetzner.cloud`), to ump's storage (`ump.zhurko.de`) and to your
   identity providers, and SSH to your servers' addresses on the
   inspection port and on the ports of servers with a [login of their
-  own](#a-login-of-the-servers-own). A NetworkPolicy matches
+  own](#a-login-of-the-servers-own), and port 50000 of those that it installs
+  [Talos](hosts.md#talos) on. A NetworkPolicy matches
   addresses, not host names; at the least, deny meshi the link-local
   range (169.254.0.0/16) and the cluster's and your internal networks'
   ranges other than the Kubernetes API (`networkPolicy.egress` in the
@@ -1926,9 +1927,11 @@ nothing, as with the hardware.
 activates, unlocks and mounts nothing. Only in the rescue system that an
 `acquire-rescue` booted itself it starts arrays and activates volumes
 read-only, mounts file systems read-only and without their journal, and
-takes all of it back. The script refuses to do that where the system
-does not run from memory. meshi never does it in a rescue system that
-somebody else booted.
+takes all of it back. An array or a volume that would write to the disks
+all the same [stays
+closed](hosts.md#looking-again-and-through-the-rescue-system). The script
+refuses to start or mount anything where the system does not run from
+memory. meshi never does it in a rescue system that somebody else booted.
 
 **Limits.** meshi reads at most 1 MiB of the script's answer and takes
 nothing of a longer one. It keeps at most 64 disks and 512 things on

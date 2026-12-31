@@ -1446,6 +1446,15 @@ in an earlier one that [left the server
 there](#a-server-that-waits-in-the-rescue-system). It never does in one
 that somebody else booted.
 
+**What would write to the disks when it is started stays closed**, there
+too. meshi then does not see what is in it, and a note in the panel says
+which one it is:
+
+- an array with a journal or a partial parity log, or one whose shape was
+  being changed;
+- in LVM, a RAID, mirrored or cached volume, one with snapshots, one that
+  `pvmove` was moving, and a thin volume whose pool lies on such a one.
+
 **A look that fails fails nothing else.** The operation goes on and ends
 as it would without it, and `status.disks.reason` says why the look
 failed. What the last look found that went through stays, with its time,

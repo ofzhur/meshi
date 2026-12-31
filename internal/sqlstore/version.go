@@ -39,7 +39,7 @@ type format struct {
 // tests fail when that was resolved with a number that was decided before
 // the release, or with a release's line changed or lost.
 var formats = []format{
-	{versions{1, 4}, "97913b799a0565c64561cdd8a5251d7d0ed4607f2a47f4322ba6f635d8d5ff25", "v0.1.0-rc.6", ""},
+	{versions{1, 4}, "97913b799a0565c64561cdd8a5251d7d0ed4607f2a47f4322ba6f635d8d5ff25", "v0.1.0-rc.6", "v0.1.0-rc.7"},
 	{versions{1, 3}, "74749d616b3e8046c2b3f1aff824baba922288b4a2b38544e123f6a043b74659", "v0.1.0-rc.5", "v0.1.0-rc.6"},
 	{versions{1, 2}, "7c09103e8f304a48a73aa86316c108ce145f587b1a280699c1af05b51da299d5", "v0.1.0-rc.4", "v0.1.0-rc.5"},
 	{versions{1, 1}, "b8e4b6169dba2c37f8373593d79b89ccbdbdedaeb012a72de8a008624eaf5ae5", "v0.1.0-rc.3", "v0.1.0-rc.4"},

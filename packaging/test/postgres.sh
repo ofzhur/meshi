@@ -401,6 +401,10 @@ for n in 3 4 5 6; do
 	ok "meshi database restore prints block $n of the guide" same "sudo meshi database restore meshi.dump" "$n"
 done
 ok "and names both machines" grep -E 'Connected now: one .*two ' "$said/printed"
+# The user meshi, as whom root goes on, may not enter this directory.
+at_home() { docker exec -w /root "$one" bash -c "[ \$(stat -c %a .) = 700 ] && $1"; }
+ok "root gets the line for a backup in its own home too" fails "--file='/root/meshi.dump'" at_home "meshi database backup meshi.dump"
+ok "and the steps of a restore" fails " '/root/meshi.dump'" at_home "meshi database restore meshi.dump"
 ok "the account is deleted, which the backup has" api "$everybody" DELETE accounts/default/robot-main
 ok "it is gone" soon no_account "$everybody"
 

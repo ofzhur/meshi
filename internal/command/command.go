@@ -280,6 +280,9 @@ func (c *Command) Usage() string {
 // in Command.Kubernetes.
 const roleArg, roleWord = "admin|viewer", "ROLE"
 
+// fileArg is in Command.Args for the name of a file.
+const fileArg = "FILE"
+
 // onKubernetes is Kubernetes for a call with args, which are valid: with
 // the role that was typed, as a person copies the line. The line of one
 // role does the wrong thing for the other.
@@ -412,13 +415,13 @@ var Commands = []*Command{
 		Kubernetes: `kubectl -n meshi-system delete secret meshi-auth-keyring && kubectl -n meshi-system delete meshisessions --all`,
 	},
 	{
-		Name: "database backup", Args: []string{"FILE"}, needs: needsFile, run: databaseBackup,
+		Name: "database backup", Args: []string{fileArg}, needs: needsFile, run: databaseBackup,
 		Summary:    "write a copy of the database to a new file, also while meshi runs",
 		Details:    "The key of the secrets in it is not in the copy: keep the key file too, in another place. With a database on a PostgreSQL server, it prints the line for pg_dump instead.",
 		Kubernetes: noDatabase,
 	},
 	{
-		Name: "database restore", Args: []string{"FILE"}, needs: needsStopped, run: databaseRestore, yes: true, makesDatabase: true,
+		Name: "database restore", Args: []string{fileArg}, needs: needsStopped, run: databaseRestore, yes: true, makesDatabase: true,
 		stopped:    func(Files) string { return "this puts another database in its place" },
 		Summary:    "put a backup in the place of the database, while meshi is stopped",
 		Details:    "It checks the backup and its key first, and keeps the database until now beside it. With a database on a PostgreSQL server, it prints the steps with pg_restore instead.",

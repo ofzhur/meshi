@@ -1048,6 +1048,8 @@ both: at every sync the account's value replaces the host's.
   and mounts file systems read-only there, and takes all of it back.
   It does so only in a rescue system that this very operation started, or
   that an earlier one left the server in because somebody asked for that.
+  What would write to the disks when it is started [stays
+  closed](hosts.md#looking-again-and-through-the-rescue-system).
   In such a system, before the server stays there, meshi turns password
   logins off. That changes the rescue system in the server's memory, and
   no disk; meshi asks it first what it runs from. An `install` that keeps the

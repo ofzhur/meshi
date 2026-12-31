@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/leaderelection"
+	"k8s.io/client-go/util/retry"
 
 	"github.com/ofzhur/meshi/config/crd"
 	"github.com/ofzhur/meshi/internal/sqlstore"
@@ -186,16 +187,21 @@ func holder(t *testing.T, s *sqlstore.Store) string {
 	return *lease.Spec.HolderIdentity
 }
 
-// renew renews the Lease for whoever holds it.
+// renew renews the Lease for whoever holds it. An elector that was stopped in the
+// middle of a renewal may have that stored in between.
 func renew(t *testing.T, s *sqlstore.Store) {
 	t.Helper()
 	c, err := kubernetes.NewForConfig(s.RESTConfig("test"))
 	must(t, err)
-	lease, err := c.CoordinationV1().Leases(namespace).Get(t.Context(), name, metav1.GetOptions{})
-	must(t, err)
-	lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
-	_, err = c.CoordinationV1().Leases(namespace).Update(t.Context(), lease, metav1.UpdateOptions{})
-	must(t, err)
+	must(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		lease, err := c.CoordinationV1().Leases(namespace).Get(t.Context(), name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
+		_, err = c.CoordinationV1().Leases(namespace).Update(t.Context(), lease, metav1.UpdateOptions{})
+		return err
+	}))
 }
 
 type roundTripper func(r *http.Request) (*http.Response, error)

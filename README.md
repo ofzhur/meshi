@@ -60,7 +60,8 @@ start](#quick-start) begins with the choice.
   for a new server that nobody has used may an account decide this ahead
   (below).
 - **Installs an operating system** on a server outside any cluster,
-  when a person asks for it on the host's page: it erases only what the
+  when a person asks for it on the host's page: Ubuntu, Debian, NixOS,
+  Arch Linux or Talos. It erases only what the
   decision about the disks lists, checks once more in the rescue system
   before it writes, and holds the server afterwards until someone
   releases it. Where the data is kept, the new system takes the old
@@ -194,17 +195,18 @@ yet, or back
 changes adds the accounts again. meshi finds the servers again, but the
 labels, the notes, the prices and the history of the hosts stay behind.
 
-> **Which release?** The newest is v0.1.0-rc.6, a pre-release, the first that
-> asks for a password and the code of an app from the start. Its moves into the
-> ISP's rescue system and its installs were tried on servers of Hetzner Cloud, but
-> on none of Hetzner Robot yet: with Robot, begin with a server that nobody needs.
+> **Which release?** The newest is v0.1.0-rc.7, a pre-release. A new meshi asks
+> for a password and the code of an app from the start, since v0.1.0-rc.6. Its moves
+> into the ISP's rescue system and its installs, those of Talos too, were tried on
+> servers of Hetzner Cloud, but on none of Hetzner Robot yet: with Robot, begin with a
+> server that nobody needs.
 > The packages, the files for Docker Compose and the binaries are in the
 > [releases](https://github.com/ofzhur/meshi/releases) from v0.1.0-rc.2 on;
 > v0.1.0-rc.1 runs on Kubernetes only. Up to v0.1.0-rc.5 all of them begin
 > with a shared token and no people: without Kubernetes `meshi token show
 > admin` prints it, in the place of `meshi user initial-password`; after an
 > install with Helm the notes show how to read it. Helm takes a pre-release
-> only by its version: add `--version 0.1.0-rc.6` to the command below. You can also
+> only by its version: add `--version 0.1.0-rc.7` to the command below. You can also
 > [build all of it yourself](docs/install.md#build-them-yourself).
 
 ### With Helm
