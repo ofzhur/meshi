@@ -24,6 +24,7 @@ import type {
   HostLoginInput,
   HostPatch,
   Info,
+  InstallCheck,
   LogoutAnswer,
   MfaAnswer,
   OperationAnswer,
@@ -517,6 +518,13 @@ export class ApiClient {
   }
   hostAction(namespace: string, name: string, action: ActionRequest) {
     return this.request<OperationAnswer>('POST', `/hosts/${seg(namespace)}/${seg(name)}/actions`, action);
+  }
+  /**
+   * Checks an install as the request would be, and starts nothing. It never carries
+   * confirm: a meshi that does not know the check refuses it for want of that.
+   */
+  checkInstall(namespace: string, name: string, request: Omit<ActionRequest, 'confirm'>, signal?: AbortSignal) {
+    return this.request<InstallCheck>('POST', `/hosts/${seg(namespace)}/${seg(name)}/actions?dryRun=true`, request, signal);
   }
   /** Cancels an operation: withdraws a waiting request, or stops one of several steps after its current step. */
   cancelOperation(namespace: string, name: string, id: string) {

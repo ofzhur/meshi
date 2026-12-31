@@ -74,6 +74,18 @@ users:
     keys: [ump]
 `;
 
+/** As ump writes it, shortened: Talos on one disk, with a layout that stands in the profile. */
+const TALOS = `# The profile for Talos 1.15, the system for Kubernetes: no SSH and no users.
+name: talos-1.15
+description: Talos 1.15, the system for Kubernetes, on one disk; no SSH and no users. Each installation needs a machine configuration.
+
+os: talos-1.15
+
+disks:
+  parts:
+    - {type: image, target: [first], size: all}
+`;
+
 const TALOS_PROBLEM = "this meshi's ump does not know the family talos of talos-1.14; a newer meshi may";
 
 /** As ump's installation library refuses FreeBSD (ErrNotCovered). */
@@ -102,7 +114,7 @@ const own = (namespace: string, name: string, valid: OSProfile['valid'], extra: 
  * Profiles in each state: web is valid, db is not, edge (in lab) waits
  * for the storage, fresh is not checked yet, and arch is for amd64 only.
  * The storage publishes offered profiles, a FreeBSD, one for amd64 only,
- * and talos-1.14, which meshi's ump does not know.
+ * talos-1.15, and talos-1.14, which meshi's ump does not know.
  */
 export function createMockProfiles(): MockProfiles {
   const names = ['ubuntu-26.04', 'ubuntu-24.04', 'debian-13', 'archlinux', 'freebsd-15.1', 'cachyos'];
@@ -133,12 +145,16 @@ export function createMockProfiles(): MockProfiles {
         published('ubuntu-24.04', true),
         published('debian-13', true),
         published('archlinux', true, { archs: ['amd64'] }),
+        published('talos-1.15', true, {
+          family: 'talos',
+          description: 'Talos 1.15, the system for Kubernetes, on one disk; no SSH and no users. Each installation needs a machine configuration.',
+        }),
         published('freebsd-15.1', false, { family: 'freebsd', installable: false, reason: FREEBSD_REASON }),
         published('cachyos', false, { archs: [] }),
         published('talos-1.14', false, { family: 'talos', problem: TALOS_PROBLEM, installable: false, reason: TALOS_PROBLEM }),
       ],
     },
-    files: Object.fromEntries(names.map((n) => [n, file(n)])),
+    files: { ...Object.fromEntries(names.map((n) => [n, file(n)])), 'talos-1.15': TALOS },
     unreadable: { 'talos-1.14': "this meshi's ump does not know the field talos" },
   };
 }
@@ -154,7 +170,7 @@ const field = (yaml: string, name: string) => new RegExp(`^${name}:[ \\t]*(.*)$`
 
 function summary(yaml: string): Pick<OSProfile, 'os' | 'family' | 'archs' | 'description'> {
   const os = field(yaml, 'os');
-  return { os, family: os.startsWith('freebsd') ? 'freebsd' : 'image', archs: ['amd64', 'arm64'], description: field(yaml, 'description') };
+  return { os, family: os.startsWith('freebsd') ? 'freebsd' : os.startsWith('talos') ? 'talos' : 'image', archs: ['amd64', 'arm64'], description: field(yaml, 'description') };
 }
 
 /** As ump's Resolve, roughly: a user the storage does not have is one it refuses. */

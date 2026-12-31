@@ -1601,6 +1601,11 @@ export interface ActionRequest {
    * acquire-rescue those of AcquireRescueParams; the others none.
    */
   params?: Record<string, string>;
+  /**
+   * For install of Talos only: the text of the machine configuration, which holds
+   * the secrets of its cluster. It is in no answer, and no parameter names it.
+   */
+  machineConfig?: string;
 }
 
 /** The parameters of acquire-rescue. */
@@ -1625,6 +1630,25 @@ export interface InstallParams {
   hostname: string;
   /** The hash of the decision about the disks the person saw; left out for a server whose disks look empty and that nobody decided about. */
   decision?: string;
+  /** For Talos: a person says that the network in the machine configuration is right as it is. */
+  networkFromConfig?: 'true';
+}
+
+/** What a machine configuration says of its machine: nothing in it is secret. */
+export interface MachineConfigFacts {
+  type: 'controlplane' | 'worker';
+  /** The cluster's name; "" when the file has none. */
+  cluster: string;
+  /** Where the cluster's API answers, https://203.0.113.10:6443; "" when the file has none. */
+  endpoint: string;
+  /** The file gives Talos volumes of its own, which may lie on other disks. */
+  volumes: boolean;
+}
+
+/** POST …/actions?dryRun=true for install: what the install would do, and nothing started. */
+export interface InstallCheck {
+  /** null without a machine configuration in the request. */
+  machineConfig: MachineConfigFacts | null;
 }
 
 /** The parameters of set-rdns. */

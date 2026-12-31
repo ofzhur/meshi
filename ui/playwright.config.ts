@@ -89,7 +89,9 @@ const tokenServer: WebServer = {
   // The banner comes once meshi answers, and says how to restart a server at
   // its fake ISP, and how to order one: make-ready.spec.ts reads where that is
   // from MESHI_E2E_RESCUE_ISP, and new-servers.spec.ts from MESHI_E2E_ARRIVAL_ISP.
-  wait: { stdout: / -d type=hw (?<meshi_e2e_rescue_isp>http:\S+)\/reset\/[\s\S]*' (?<meshi_e2e_arrival_isp>http:\S+)\/servers\n/ },
+  // The file that Talos needs there stands before both: talos.spec.ts has its path
+  // from MESHI_E2E_TALOS_FILE.
+  wait: { stdout: /the file\n\n {2}(?<meshi_e2e_talos_file>\S+)\n[\s\S]* -d type=hw (?<meshi_e2e_rescue_isp>http:\S+)\/reset\/[\s\S]*' (?<meshi_e2e_arrival_isp>http:\S+)\/servers\n/ },
   reuseExistingServer: false,
   timeout: 180_000,
   gracefulShutdown,
@@ -139,7 +141,7 @@ const authServers: WebServer[] = [
       'terminals',
       `--auth=all --terminals --port ${TERMINAL_PORT} --token ${ADMIN_TOKEN} --viewer-token ${VIEWER_TOKEN} --audit-log ${auditLogPath(TERMINAL_PORT)}`,
     ),
-    wait: { stdout: /Ctrl-C stops the dev server/ },
+    wait: { stdout: /the file\n\n {2}(?<meshi_e2e_terminal_talos_file>\S+)\n[\s\S]*Ctrl-C stops the dev server/ },
     stdout: 'ignore',
   },
   {

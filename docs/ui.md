@@ -985,6 +985,16 @@ shows what happens on its last page:
    old one's place. **Host name of the new system** starts as the server's name where that is
    a host name: letters `a-z`, digits and `-` between the dots, at most
    253 characters.
+   Talos needs one thing more, its **Machine configuration**: the file for
+   this machine, as `talosctl gen config` writes one for each kind of machine.
+   Paste it, or take it with **Choose a file…**. **Next** has meshi check it
+   first, which starts nothing, and what is wrong stands at its field. Where
+   meshi doubts that the server keeps its address with the network in the
+   file, it says why, and a checkbox appears below: **The network in this
+   file is right as it is**. Tick it if you know that it is. The file holds
+   the secrets of its cluster: the browser has it only while the dialog is
+   open, so **Install again…** asks for it again, and meshi deletes it when
+   the installation ends.
 3. **The last page**, such as `Install Debian 13 on ax41-05`. It shows
    what is gone and what stays, and then **What happens now**: meshi
    looks at the disks again; the server restarts into a rescue system,
@@ -1008,6 +1018,12 @@ shows what happens on its last page:
    place, and what stays is mounted where it was; and `Keeping data is
    no backup.` What is different for a server that waits in the rescue
    system is [below](#a-server-that-waits-in-the-rescue-system).
+   Of Talos it says that it goes on one disk, and what the file makes of the
+   server: `as a worker of the cluster "example" at
+   https://203.0.113.10:6443`. Where the whole server is erased and has more
+   disks, it adds `Its other disks are erased.` Where the file gives Talos
+   volumes of its own, it says that Talos may take space on the other disks
+   when it starts, also on one that stays.
 
 The last page wants the host's object name typed (`Type
 robot-main-2345678 to confirm`), also for empty disks. Its button says
@@ -1053,9 +1069,10 @@ message, and offers the next step:
 | Nothing was written: the disks were not as decided, something failed before the installer wrote, or the installer stopped before it wrote | `Not installed.` | **Look at it and decide again** where the disks changed, else **Install again…**; after an earlier install that may have half-written the disks, with its system filled in |
 | Writing had begun, and failed: the server waits in the rescue system | `Failed while writing.` | **Install again…**, with the same decision and system filled in; or **Release…** of the held host. **Look at it and decide again** where the data was to be kept and [no install with that decision gets further](hosts.md#when-it-fails-while-writing) |
 | The data was to be kept, the installer was done, and the new system did not answer | `Written, but meshi did not see the new system run.` | **Look at it and decide again**, or **Release…** where it runs ([written, but not seen](hosts.md#when-it-fails-while-writing)) |
+| Talos is written completely, and meshi did not see it run | the same | Look at it with `talosctl`. Then **Release…** where it runs, or **Install again…**, with the same decision, profile and host name filled in |
 | The new system is installed, and the server started the old one | `Installed, but the old system started.` | **How to change the start order** ([troubleshooting](troubleshooting.md#the-old-system-started-again)), **Release…** |
 | Installed, and something that was to stay is not mounted or not there | `Installed, but not everything that was to stay is there.`, and what is missing | **Release…** |
-| Installed | `Debian 13 is installed.`, and for a decision that kept something, `Everything that was to stay is there.` | **Release…** |
+| Installed | `Debian 13 is installed.`, and for a decision that kept something, `Everything that was to stay is there.` Of Talos it says that nobody could look, as it has no SSH | **Release…** |
 
 The strip tells a failure while writing by the message, which then says
 that the disks, or the new system alone, may be half-written. The
@@ -1649,7 +1666,9 @@ port.
   server's own login](#a-servers-own-login), also before anybody
   inspected the host; on a `Missing` host **Remove login…** is all that
   is left. The row **ssh command** is [for a terminal of your
-  own](#the-ssh-command).
+  own](#the-ssh-command). On a server that meshi installed Talos on, the
+  panel says `Talos has no SSH. Acquire through rescue… restarts the server
+  and looks at it there.`, and has neither a host key nor an ssh command.
 - **Timeline**: **Since**, the day the server came to you, when its
   server was first and last seen, and when its details were read.
   Since has a badge: `yours` for a date you set, `first seen` for the
@@ -1665,7 +1684,9 @@ port.
   and `hosts.update`, on an account whose provider keeps reverse DNS,
   and for a fully qualified host name: **Point 203.0.113.10's reverse
   DNS to web-01.example.com…** opens **Reverse DNS of ...** with that
-  name filled in. It is not there when the entry has the name already.
+  name filled in. It is not there when the entry has the name already. An
+  install of Talos has a link too: **How to go on with talosctl**, to [ump's
+  guide](https://ump.zhurko.de/docs/talos/).
 - **History**: the host's life, newest first: when it was discovered,
   its phase changes, when it went missing and was listed again, the
   operations people asked for (who, and how they ended, a failure in
@@ -2126,6 +2147,8 @@ its family, the architectures and the description.
   description.
 - **View** shows the file as it is in the storage, with its comments.
   **New from this** starts a profile of your own from it.
+- A profile of Talos says nothing of a cluster, and holds no secret of one:
+  each install [asks for the machine configuration](#installing-a-system).
 
 **Yours** shows your own profiles in the chosen namespace, each with
 what ump says of it:

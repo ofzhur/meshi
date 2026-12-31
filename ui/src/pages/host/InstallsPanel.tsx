@@ -2,6 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
+import { ExternalLink } from 'lucide-react';
 import { useState } from 'react';
 import type { HostDetail, HostInstall } from '../../api/types';
 import { RelativeTime } from '../../components/RelativeTime';
@@ -10,7 +11,8 @@ import { Button } from '../../components/ui/Button';
 import { Panel } from '../../components/ui/misc';
 import { plural } from '../../lib/format';
 import { holderText } from '../../lib/hold';
-import { latestInstall } from '../../lib/install';
+import { isTalos, latestInstall } from '../../lib/install';
+import { TALOS_DOCS } from '../../lib/profiles';
 import { ptrOf, sameName } from '../../lib/rdns';
 import { ReverseDNSDialog } from './ReverseDNSDialog';
 
@@ -121,6 +123,11 @@ function Install({ install: i }: { install: HostInstall }) {
         <p className={i.state === 'Failed' ? 'text-xs break-words text-rose-700 dark:text-rose-300' : 'text-xs break-words text-muted'}>
           <bdi>{i.message}</bdi>
         </p>
+      )}
+      {isTalos(i.system) && (
+        <a href={TALOS_DOCS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline">
+          How to go on with talosctl <ExternalLink className="size-3" aria-hidden />
+        </a>
       )}
     </li>
   );

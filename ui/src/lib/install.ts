@@ -8,9 +8,10 @@
 // The host controller runs it, and the API refuses what these sentences
 // say first: they are what the UI can see before it asks.
 
+import type { ApiError } from '../api/client';
 import type { Account, DiskDecision, DiskItem, DisksAfterwards, DiskSurvey, DisksWritten, HostDetail, HostDisks, HostInstall, Operation } from '../api/types';
 import { ACQUISITION_LABEL, byteLength, isNotAcquired } from './acquisition';
-import { isUsed, USED_DECISION } from './decision';
+import { fixedDisk, isUsed, providerVolume, USED_DECISION } from './decision';
 import { formatDiskSize, plural } from './format';
 import { heldRefusal, holderText } from './hold';
 import { PROJECT_URL } from './project';
@@ -97,10 +98,14 @@ const HALF_WRITTEN_NOTE = '; the disks may be half-written: install again, or re
 const DECIDE_AGAIN = 'the new system may be half-written: decide about its disks again, disk by disk, or release';
 
 /**
- * What it adds to an install that keeps the data and ended between its
- * installer and the new system's first answer.
+ * What it adds to an install that ended between its installer and the new
+ * system's first answer: one that keeps the data, and one of Talos. What to
+ * do follows, and is not the same for both.
  */
-const NOT_SEEN = 'the new system is written completely, but meshi did not see it run: look at the server; to install again, decide about its disks again; or release';
+const NOT_SEEN = 'the new system is written completely, but meshi did not see it run';
+
+/** The whole note of an install that keeps the data. */
+const NOT_SEEN_KEPT = `${NOT_SEEN}: look at the server; to install again, decide about its disks again; or release`;
 
 /**
  * The host controller cuts a host's entry of an install to this many
@@ -112,10 +117,10 @@ const ENTRY_CUT = 1024;
  * The host controller cuts an operation's message to 4096 bytes after it
  * appended the note: a message longer than this may have lost it, and a
  * shorter one without it had none. The longest note of an install that
- * keeps the data is NOT_SEEN.
+ * keeps the data is NOT_SEEN_KEPT.
  */
 function operationCut(keeps: boolean): number {
-  return 4096 - (keeps ? `; ${NOT_SEEN}`.length : HALF_WRITTEN_NOTE.length);
+  return 4096 - (keeps ? `; ${NOT_SEEN_KEPT}`.length : HALF_WRITTEN_NOTE.length);
 }
 
 /**
@@ -139,7 +144,7 @@ function operationSaysWritten(message: string, keeps = false): boolean {
  * disk; or the new system stands in the old one's place already.
  */
 export function mustDecideAgain(op: Operation): boolean {
-  return op.action === 'install' && (op.message.includes(DECIDE_AGAIN) || op.message.includes(NOT_SEEN));
+  return op.action === 'install' && (op.message.includes(DECIDE_AGAIN) || op.message.includes(NOT_SEEN_KEPT));
 }
 
 /**
@@ -321,6 +326,37 @@ export function installLabel(decision: Pick<DiskDecision, 'allow' | 'disks'> & P
   return n === 0 ? 'Install' : `Erase ${plural(n, 'disk')} and install`;
 }
 
+/**
+ * The problems of a refused install by field (machineConfig, params.hostname, …);
+ * {} for an answer that names none. The sentences about a machine configuration are
+ * ump's, and may hold "; " and "word: " themselves: only a field of the request
+ * begins a new problem.
+ */
+export function installProblems(err: ApiError): Record<string, string> {
+  if (err.status !== 422) return {};
+  const found = [...err.message.matchAll(/(?:^|; )(action|confirm|machineConfig|params\.[A-Za-z]+): /g)];
+  const out: Record<string, string> = {};
+  found.forEach((m, i) => (out[m[1] ?? ''] = err.message.slice(m.index + m[0].length, found[i + 1]?.index)));
+  return out;
+}
+
+/** Whether a system that an installer named is Talos: "Talos (v1.15.0)". */
+export function isTalos(system: string): boolean {
+  return system.startsWith('Talos');
+}
+
+/**
+ * Whether an install of Talos, which takes one disk, erases other disks of its
+ * server too: with the way erase, and on a server whose disks look empty, unless
+ * nothing but one disk is there to erase. USB disks, disks that cannot be written
+ * and the provider's volumes stay with that way.
+ */
+export function erasesOthers(chosen: Pick<DiskDecision, 'way' | 'allow' | 'disks'> | null, survey: Pick<DiskSurvey, 'disks'> | null): boolean {
+  if (chosen && chosen.way !== 'erase') return false;
+  if (chosen?.allow === 'listed') return chosen.disks.length !== 1;
+  return survey?.disks.filter((d) => !fixedDisk(d) && !providerVolume(d)).length !== 1;
+}
+
 const KINDS: Record<string, [string, string]> = {
   partition: ['partition', 'partitions'],
   array: ['array', 'arrays'],
@@ -481,7 +517,13 @@ export function afterwardsText(afterwards: DisksAfterwards | null | undefined, e
     case 'Failed':
       return { text: 'Not mounted or not there:', missing: afterwards.missing };
     case 'NotLooked':
-      return kept ? { text: 'Nobody could look whether what was to stay is there; the message says why.', missing: [] } : none;
+      if (!kept) return none;
+      return {
+        text: isTalos(entry.system)
+          ? 'Talos has no SSH: nobody could look whether what was to stay is there.'
+          : 'Nobody could look whether what was to stay is there; the message says why.',
+        missing: [],
+      };
   }
   return none;
 }

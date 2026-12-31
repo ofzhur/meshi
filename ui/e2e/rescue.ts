@@ -69,3 +69,18 @@ export async function nobodyAnswered(request: APIRequestContext) {
     await expect.poll(async () => (await read(request, host)).phase, { timeout: RESCUE_TIMEOUT }).toBe('Available');
   }
 }
+
+/** Has everything on a server's disks erased by the next install, whatever a test before left there; answers the decision's hash. */
+export async function eraseDecided(request: APIRequestContext, host = SPARE): Promise<string> {
+  // After a look a decision is about what that found; without one, about anything.
+  for (const wish of [{ way: 'erase' }, { way: 'erase', allow: 'anything' }]) {
+    const planned = await request.post(`${apiOf(host)}/disks/plan`, { headers, data: wish });
+    expect(planned.ok()).toBe(true);
+    const { hash, resourceVersion } = (await planned.json()) as { hash: string; resourceVersion: string };
+    if (!hash) continue;
+    const decided = await request.put(`${apiOf(host)}/disks/decision`, { headers, data: { ...wish, hash, resourceVersion, confirm: host.name } });
+    expect(decided.status(), await decided.text()).toBe(200);
+    return hash;
+  }
+  throw new Error(`nothing can be decided about the disks of ${host.title}`);
+}

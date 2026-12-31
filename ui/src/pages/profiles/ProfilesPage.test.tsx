@@ -29,7 +29,7 @@ const yamlField = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name:
 describe('published profiles', () => {
   it('lists what meshi offers first, and the others closed', async () => {
     await openProfiles();
-    expect(rowsOf('Published profiles')).toEqual(['ubuntu-26.04', 'ubuntu-24.04', 'debian-13', 'archlinux'].map((n) => `Profile ${n}`));
+    expect(rowsOf('Published profiles')).toEqual(['ubuntu-26.04', 'ubuntu-24.04', 'debian-13', 'archlinux', 'talos-1.15'].map((n) => `Profile ${n}`));
     expect(rowsOf('Other published profiles')).toEqual(['freebsd-15.1', 'cachyos', 'talos-1.14'].map((n) => `Profile ${n}`));
     const others = screen.getByTestId('other-published');
     expect(others).not.toHaveAttribute('open');

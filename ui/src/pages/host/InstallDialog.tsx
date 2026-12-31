@@ -5,22 +5,44 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, TriangleAlert } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { ApiError, errorMessage } from '../../api/client';
 import { useProfile } from '../../api/profiles';
-import { useAccounts, useHostAction, useHostDisks } from '../../api/queries';
-import type { DecisionAllow, DiskDecision, DiskSurvey, HostDetail, HostDisks, HostInstall, InstallParams, ProfileRef } from '../../api/types';
+import { useAccounts, useHostDisks, useInstall } from '../../api/queries';
+import type {
+  DecisionAllow,
+  DiskDecision,
+  DiskSurvey,
+  HostDetail,
+  HostDisks,
+  HostInstall,
+  InstallParams,
+  MachineConfigFacts,
+  ProfileRef,
+} from '../../api/types';
 import { ProfilePicker } from '../../components/ProfilePicker';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { fieldAria } from '../../components/ui/field';
-import { Field, Input } from '../../components/ui/form';
+import { Checkbox, Field, Input, Textarea } from '../../components/ui/form';
 import { Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { decidedByRule, decisionLine, isUsed, ruleElsewhere, USED_DECISION, whatChanged } from '../../lib/decision';
 import { disksVersion } from '../../lib/disks';
 import { holderText } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
-import { changedMeanwhile, checkHostname, defaultHostname, goneSummary, installLabel, staysNames, systemTitle, writtenBefore } from '../../lib/install';
+import {
+  changedMeanwhile,
+  checkHostname,
+  defaultHostname,
+  erasesOthers,
+  goneSummary,
+  installLabel,
+  installProblems,
+  staysNames,
+  systemTitle,
+  writtenBefore,
+} from '../../lib/install';
 import { showsStaying } from '../../lib/keep';
 import { mayLetOldKeyIn } from '../../lib/rescueSetting';
 import { takesOwnMove } from '../../lib/newServers';
@@ -28,6 +50,14 @@ import { keepsThere, rescueUnknown, stillInRescue, waitsInRescue, whyNotKept, wh
 import { DecideForInstall, DecisionColumns, type InstallStep } from './DisksDecision';
 
 type Page = 'disks' | 'system' | 'confirm';
+
+/** What is wrong with the fields of the second page, as meshi says it. */
+type Problems = { profile?: string | undefined; hostname?: string | undefined; config?: string | undefined };
+
+/** Those fields, in their order on the page. */
+const FIELDS = ['profile', 'hostname', 'config'] as const;
+
+const refKey = (p: ProfileRef | null) => (p ? `${p.profileSource}/${p.profile}` : '');
 
 /**
  * Installs an operating system on a host, in three pages: what happens to
@@ -38,6 +68,11 @@ type Page = 'disks' | 'system' | 'confirm';
  * host name; decideAgain chooses afresh over the decision there is, which
  * no installation gets further with. A refusal (409) keeps the dialog
  * open: it says why and offers to look again.
+ *
+ * Talos needs a machine configuration too, a file with the secrets of its
+ * cluster: the second page asks for it, and has meshi check it before the
+ * third one. The file is nowhere but in the state of this component, and in
+ * the requests while they run.
  *
  * Everything the server named is text in a <bdi> of its own.
  */
@@ -54,7 +89,8 @@ export function InstallDialog({
 }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const install = useHostAction();
+  const id = useId();
+  const { check, dropCheck, send } = useInstall(host);
   const query = useHostDisks(host.namespace, host.name, disksVersion(host));
   // A host of which meshi knows nothing asks nothing: no look, no decision.
   const known = host.disks !== null;
@@ -63,10 +99,18 @@ export function InstallDialog({
   const [editing, setEditing] = useState(decideAgain);
   // The decision the person saw when they went on; null for disks that look empty, undecided.
   const [chosen, setChosen] = useState<DiskDecision | null>(null);
-  const [refused, setRefused] = useState<string | null>(null);
+  // What meshi refused at the top of the dialog; again where looking at the disks once more helps.
+  const [refused, setRefused] = useState<{ text: string; again: boolean } | null>(null);
   const [profile, setProfile] = useState<ProfileRef | null>(again ? { profile: again.profile, profileSource: again.profileSource } : null);
   const [hostname, setHostname] = useState(again?.hostname ?? defaultHostname(host));
   const [typed, setTyped] = useState('');
+  const [problems, setProblems] = useState<Problems>({});
+  const [config, setConfig] = useState('');
+  // Whether the person says that the network in the file is right; null while meshi did not ask.
+  const [network, setNetwork] = useState<boolean | null>(null);
+  const [facts, setFacts] = useState<MachineConfigFacts | null>(null);
+  // The profile that turned out to need a file: one of your own has no family before its first check.
+  const [needsFile, setNeedsFile] = useState('');
 
   const keeps = chosen?.way === 'keep';
 
@@ -84,36 +128,106 @@ export function InstallDialog({
   });
   const step = useMemo<InstallStep>(() => ({ report: setStepState, submit, saved: (a) => saved.current(a) }), []);
 
+  /** Keeps nothing of a request, nor what it said was wrong with the fields. An answer that comes later counts for nothing. */
+  const forget = () => {
+    setProblems({});
+    dropCheck();
+    send.reset();
+  };
+
+  /**
+   * Shows what meshi refused, and puts it in sight and in focus: the button
+   * that asked is off until the answer comes, and a button that is off loses
+   * the focus.
+   */
+  const showAt = (what: 'refused' | (typeof FIELDS)[number], change: () => void) => {
+    flushSync(change);
+    const place = document.getElementById(`${id}-${what}`);
+    place?.focus({ preventScroll: true });
+    (document.getElementById(`${id}-${what}-error`) ?? place)?.scrollIntoView?.({ block: 'center' });
+  };
+
   const lookAgain = () => {
     setRefused(null);
     setTyped('');
-    install.reset();
+    forget();
     setPage('disks');
     void qc.invalidateQueries({ queryKey: ['host-disks', host.namespace, host.name] });
   };
 
   const title = hostTitle(host);
   const picked = useProfile(host.namespace, profile);
-  const system = picked ? systemTitle(picked.os) : (profile?.profile ?? '');
+  const system = (picked && systemTitle(picked.os)) || (profile?.profile ?? '');
+  // What was checked is what is sent: the last page, which says what the file makes
+  // of the server, keeps it when nobody can read the profiles any more.
+  const takesFile = picked?.family === 'talos' || (needsFile !== '' && needsFile === refKey(profile)) || (page === 'confirm' && facts !== null);
 
-  const send = () => {
-    if (!profile || typed !== host.name) return;
-    setRefused(null);
-    const params = {
-      profile: profile.profile,
-      profileSource: profile.profileSource,
+  const request = (p: ProfileRef) => ({
+    params: {
+      profile: p.profile,
+      profileSource: p.profileSource,
       hostname,
       ...(chosen ? { decision: chosen.hash } : {}),
-    } satisfies InstallParams;
-    install.mutate(
-      { host, action: 'install', confirm: host.name, params: { ...params } },
+      ...(takesFile && network ? { networkFromConfig: 'true' } : {}),
+    } satisfies InstallParams,
+    ...(takesFile ? { machineConfig: config } : {}),
+  });
+
+  /** Shows what of a refusal is about the fields of the second page, at the first of them; says whether anything is. also is what else changes then. */
+  const showProblems = (err: unknown, also?: () => void): boolean => {
+    const fields = err instanceof ApiError ? installProblems(err) : {};
+    const network = fields['params.networkFromConfig'];
+    const found: Problems = { profile: fields['params.profile'], hostname: fields['params.hostname'], config: fields.machineConfig ?? network };
+    const first = FIELDS.find((field) => found[field]);
+    if (!first) return false;
+    showAt(first, () => {
+      setProblems(found);
+      // only this one asks the person about the network in the file
+      if (network) setNetwork((n) => n ?? false);
+      also?.();
+    });
+    return true;
+  };
+
+  const runCheck = () => {
+    if (!profile) return;
+    forget();
+    check.mutate(request(profile), {
+      onSuccess: (answer) => {
+        check.reset();
+        setFacts(answer.machineConfig);
+        setPage('confirm');
+      },
+      onError: (err) => {
+        if (!showProblems(err)) showAt('refused', () => setRefused({ text: errorMessage(err), again: err instanceof ApiError && err.status === 409 }));
+      },
+    });
+  };
+
+  const install = () => {
+    if (!profile || typed !== host.name) return;
+    setRefused(null);
+    forget();
+    send.mutate(
+      { confirm: host.name, ...request(profile) },
       {
         onSuccess: () => {
+          send.reset();
           toast.success('Install requested', `${title}: the operation runs in the background.`);
           onClose();
         },
         onError: (err) => {
-          if (err instanceof ApiError && err.status === 409) setRefused(errorMessage(err));
+          if (!(err instanceof ApiError)) return;
+          if (err.status === 409) showAt('refused', () => setRefused({ text: errorMessage(err), again: true }));
+          // what is wrong with the file is said where it is given; the rest stands here
+          const fields = installProblems(err);
+          if (!fields.machineConfig && !fields['params.networkFromConfig']) return;
+          send.reset();
+          showProblems(err, () => {
+            setNeedsFile(refKey(profile));
+            setTyped('');
+            setPage('system');
+          });
         },
       },
     );
@@ -124,7 +238,7 @@ export function InstallDialog({
       open
       size="lg"
       onClose={onClose}
-      busy={install.isPending || stepState?.busy}
+      busy={send.isPending || stepState?.busy}
       title={
         page === 'confirm' ? (
           <>
@@ -139,14 +253,22 @@ export function InstallDialog({
     >
       <div className="space-y-4 text-sm" data-testid="install-dialog" data-page={page}>
         {refused && (
-          <div role="alert" className="rounded-md bg-rose-50 px-3 py-2 text-rose-800 dark:bg-rose-500/10 dark:text-rose-300" data-testid="install-refused">
+          <div
+            id={`${id}-refused`}
+            role="alert"
+            tabIndex={-1}
+            className="rounded-md bg-rose-50 px-3 py-2 text-rose-800 dark:bg-rose-500/10 dark:text-rose-300"
+            data-testid="install-refused"
+          >
             <p className="flex items-start gap-2 break-words">
               <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-              <span className="min-w-0">{refused}</span>
+              <span className="min-w-0">{refused.text}</span>
             </p>
-            <Button size="sm" className="mt-2" onClick={lookAgain}>
-              Look again
-            </Button>
+            {refused.again && (
+              <Button size="sm" className="mt-2" onClick={lookAgain}>
+                Look again
+              </Button>
+            )}
           </div>
         )}
         {page === 'disks' && (
@@ -158,7 +280,7 @@ export function InstallDialog({
             editing={editing}
             step={step}
             stepState={stepState}
-            onRefused={setRefused}
+            onRefused={(text) => setRefused(text === null ? null : { text, again: true })}
             onEdit={setEditing}
             onClose={onClose}
             onNext={(decision) => {
@@ -171,14 +293,56 @@ export function InstallDialog({
         )}
         {page === 'system' && (
           <SystemPage
+            id={id}
             host={host}
             profile={profile}
-            onProfile={setProfile}
+            onProfile={(p) => {
+              forget();
+              setProfile(p);
+            }}
             hostname={hostname}
-            onHostname={setHostname}
+            onHostname={(name) => {
+              forget();
+              setHostname(name);
+            }}
             keeps={keeps}
-            onBack={() => setPage('disks')}
-            onNext={() => setPage('confirm')}
+            problems={problems}
+            file={
+              takesFile && (
+                <MachineConfigField
+                  id={`${id}-config`}
+                  value={config}
+                  onChange={(text) => {
+                    forget();
+                    setNetwork(null);
+                    setConfig(text);
+                  }}
+                  network={network}
+                  onNetwork={(right) => {
+                    forget();
+                    setNetwork(right);
+                  }}
+                  problem={problems.config}
+                  onProblem={(text) => {
+                    forget();
+                    setProblems({ config: text });
+                  }}
+                />
+              )
+            }
+            busy={check.isPending}
+            onBack={() => {
+              forget();
+              setPage('disks');
+            }}
+            onNext={() => {
+              setRefused(null);
+              if (!takesFile) {
+                setFacts(null);
+                setPage('confirm');
+              } else if (config.trim() === '') showAt('config', () => setProblems({ config: 'is required' }));
+              else runCheck();
+            }}
           />
         )}
         {page === 'confirm' && profile && (
@@ -187,18 +351,19 @@ export function InstallDialog({
             answer={answer}
             chosen={chosen}
             system={system}
+            facts={facts}
             typed={typed}
             onTyped={setTyped}
-            busy={install.isPending}
-            error={install.error && !refused ? errorMessage(install.error) : null}
+            busy={send.isPending}
+            error={send.error && !refused ? errorMessage(send.error) : null}
             onBack={() => {
               // the name confirms what the page says: a new page, a new confirmation
               setTyped('');
-              install.reset();
+              forget();
               setPage('system');
             }}
             onLookAgain={lookAgain}
-            onInstall={send}
+            onInstall={install}
           />
         )}
       </div>
@@ -373,28 +538,38 @@ function NoLongerHolds({ host, answer, decision: d }: { host: HostDetail; answer
 
 /** The system to install and the new system's host name; keeps where it takes the old one's place and the data stays. */
 function SystemPage({
+  id,
   host,
   profile,
   onProfile,
   hostname,
   onHostname,
   keeps,
+  problems,
+  file,
+  busy,
   onBack,
   onNext,
 }: {
+  /** What the ids of its fields begin with. */
+  id: string;
   host: HostDetail;
   profile: ProfileRef | null;
   onProfile: (p: ProfileRef) => void;
   hostname: string;
   onHostname: (name: string) => void;
   keeps: boolean;
+  problems: Problems;
+  /** The field of the machine configuration, for a system that needs one. */
+  file: ReactNode;
+  /** meshi checks what stands here. */
+  busy: boolean;
   onBack: () => void;
   onNext: () => void;
 }) {
-  const id = useId();
   const [tried, setTried] = useState(false);
   const problem = checkHostname(hostname);
-  const shown = tried || hostname !== '' ? problem : null;
+  const shown = (tried || hostname !== '' ? problem : null) ?? problems.hostname;
   // A profile filled in from an earlier installation may be one that cannot be installed now.
   const picked = useProfile(host.namespace, profile);
   const unfit = keeps && picked ? picked.keepReason : '';
@@ -406,13 +581,14 @@ function SystemPage({
       onSubmit={(e) => {
         e.preventDefault();
         setTried(true);
-        if (usable && problem === null) onNext();
+        if (usable && problem === null && !busy) onNext();
       }}
     >
       <ProfilePicker namespace={host.namespace} arch={host.arch || host.hardware?.arch || ''} value={profile} onChange={onProfile} keeps={keeps} />
-      {profile && picked && !usable && (
-        <p role="alert" className="text-rose-600 dark:text-rose-400" data-testid="install-profile-problem">
-          <bdi className="font-mono">{profile.profile}</bdi> cannot be installed: {picked.reason || ('problem' in picked ? picked.problem : '') || unfit}
+      {profile && picked && (!usable || problems.profile) && (
+        <p id={`${id}-profile`} role="alert" tabIndex={-1} className="text-rose-600 dark:text-rose-400" data-testid="install-profile-problem">
+          <bdi className="font-mono">{profile.profile}</bdi> cannot be installed:{' '}
+          {usable ? problems.profile : picked.reason || ('problem' in picked ? picked.problem : '') || unfit}
         </p>
       )}
       <Field
@@ -430,15 +606,86 @@ function SystemPage({
           {...fieldAria(`${id}-hostname`, shown, true)}
         />
       </Field>
+      {file}
       <Footer>
         <Button className="mr-auto" variant="ghost" onClick={onBack}>
           Back
         </Button>
-        <Button type="submit" variant="primary" disabled={!usable || problem !== null}>
-          Next
+        <Button type="submit" variant="primary" disabled={!usable || problem !== null} loading={busy}>
+          {busy ? 'Checking…' : 'Next'}
         </Button>
       </Footer>
     </form>
+  );
+}
+
+/** The largest file that the dialog reads: with JSON's escapes it has to fit into a request of 1 MiB. */
+const MAX_CONFIG = 900 * 1024;
+
+/**
+ * The machine configuration of Talos, typed, pasted or read from a file, and
+ * once meshi asked for it whether the network in it is right.
+ */
+function MachineConfigField({
+  id,
+  value,
+  onChange,
+  network,
+  onNetwork,
+  problem,
+  onProblem,
+}: {
+  id: string;
+  value: string;
+  onChange: (text: string) => void;
+  network: boolean | null;
+  onNetwork: (right: boolean) => void;
+  problem: string | undefined;
+  onProblem: (text: string) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const chosen = useRef<File>(null);
+  const read = async (file: File) => {
+    chosen.current = file;
+    if (file.size > MAX_CONFIG) {
+      onProblem('This file has more than 900 KiB: a machine configuration has a few.');
+      return;
+    }
+    const text = await file.text().catch(() => null);
+    // A slow one, such as from a network drive, comes too late once another was
+    // chosen, or once the last page says what the file in the field is.
+    if (chosen.current !== file || !input.current) return;
+    if (text === null) onProblem('This file cannot be read.');
+    else onChange(text);
+  };
+  return (
+    <div className="space-y-2">
+      <Field id={id} label="Machine configuration" help="The file for this machine, with the cluster's secrets. meshi deletes it when the installation ends." error={problem}>
+        <Textarea mono rows={6} value={value} onChange={(e) => onChange(e.target.value)} autoComplete="off" spellCheck={false} {...fieldAria(id, problem, true)} />
+        <Button size="sm" className="self-start" onClick={() => input.current?.click()}>
+          Choose a file…
+        </Button>
+      </Field>
+      <input
+        ref={input}
+        type="file"
+        accept=".yaml,.yml"
+        hidden
+        data-testid="machine-config-file"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          // the same file, changed meanwhile, can be chosen again
+          e.target.value = '';
+          if (file) void read(file);
+        }}
+      />
+      {network !== null && (
+        <label className="flex cursor-pointer items-start gap-2">
+          <Checkbox checked={network} onChange={(e) => onNetwork(e.target.checked)} className="mt-0.5" />
+          <span>The network in this file is right as it is</span>
+        </label>
+      )}
+    </div>
   );
 }
 
@@ -452,6 +699,7 @@ function ConfirmPage({
   answer,
   chosen,
   system,
+  facts,
   typed,
   onTyped,
   busy,
@@ -464,6 +712,8 @@ function ConfirmPage({
   answer: HostDisks | null;
   chosen: DiskDecision | null;
   system: string;
+  /** What the machine configuration says of its machine, for Talos. */
+  facts: MachineConfigFacts | null;
   typed: string;
   onTyped: (t: string) => void;
   busy: boolean;
@@ -543,8 +793,13 @@ function ConfirmPage({
                     : `There it is checked once more. If its disks are not empty after all, nothing is written and the server ${stays ? 'stays in the rescue system' : 'starts as before'}.`}
             </li>
             <li>
-              <bdi>{system}</bdi> is installed{keeps && (chosen.keepRoot ? " beside the old system's files" : " in the old root's place")}, and the server starts it.
+              <bdi>{system}</bdi> is installed{keeps && (chosen.keepRoot ? " beside the old system's files" : " in the old root's place")}
+              {facts && <MachineText facts={facts} />}, and the server starts it.
               {keeps && ' What stays is mounted where the old system had it.'}
+              {facts && erasesOthers(chosen, answer?.survey ?? null) && <p>Its other disks are erased.</p>}
+              {facts?.volumes && answer?.survey?.disks.length !== 1 && (
+                <p>The file gives Talos volumes of its own: when it starts, it may take space on the other disks, also on one that stays.</p>
+              )}
             </li>
           </ol>
           <p>Afterwards the server is held until someone releases it.</p>
@@ -622,6 +877,30 @@ function ConfirmPage({
         </Button>
       </Footer>
     </form>
+  );
+}
+
+/** Where Talos goes, and what the machine becomes in which cluster: what the file names is in a <bdi> each. */
+function MachineText({ facts }: { facts: MachineConfigFacts }) {
+  const { type, cluster, endpoint } = facts;
+  return (
+    <span className="wrap-anywhere">
+      {' '}
+      on one disk, as a {type === 'controlplane' ? 'control plane' : 'worker'}
+      {(cluster || endpoint) && ' of the cluster'}
+      {cluster && (
+        <>
+          {' '}
+          "<bdi>{cluster}</bdi>"
+        </>
+      )}
+      {endpoint && (
+        <>
+          {' '}
+          at <bdi>{endpoint}</bdi>
+        </>
+      )}
+    </span>
   );
 }
 

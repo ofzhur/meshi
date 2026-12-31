@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/ofzhur/ump/pkg/disks"
@@ -19,6 +21,7 @@ import (
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/controller"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
+	"github.com/ofzhur/meshi/internal/hostdisks"
 	"github.com/ofzhur/meshi/internal/inspect"
 	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
 	"github.com/ofzhur/meshi/internal/sshkey"
@@ -84,18 +87,31 @@ func accountKey(ctx context.Context, c client.Client, name string) (ssh.PublicKe
 
 // startRescue starts what plays the rescueServers, and has their fake Robot
 // restart them. The rescue system lets in the keys that it was armed with, as
-// the ISP's does.
-func (s *sshServers) startRescue(robot *fakehetzner.Robot, accountKey ssh.PublicKey) error {
+// the ISP's does. With Talos on it, each becomes a control plane of the same
+// made-up cluster, whose machine configuration goes into the directory dir.
+func (s *sshServers) startRescue(robot *fakehetzner.Robot, accountKey ssh.PublicKey, dir string) error {
+	talos, err := installtest.NewTalos("controlplane")
+	if err != nil {
+		return fmt.Errorf("the cluster of %s: %w", rescueAccount, err)
+	}
+	file, err := talos.MachineConfig()
+	if err != nil {
+		return fmt.Errorf("the machine configuration for %s: %w", rescueAccount, err)
+	}
+	s.talosFile = filepath.Join(dir, "talos-controlplane.yaml")
+	if err := os.WriteFile(s.talosFile, file, 0o600); err != nil {
+		return fmt.Errorf("writing the machine configuration for %s: %w", rescueAccount, err)
+	}
 	for _, srv := range rescueServers() {
 		addr, err := netip.ParseAddr(srv.ipv4)
 		if err != nil {
 			return fmt.Errorf("the address of %s: %w", srv.name, err)
 		}
-		survey, err := inspecttest.SurveyOf(srv.disks)
+		survey, err := surveyOf(srv)
 		if err != nil {
 			return fmt.Errorf("the disks of %s: %w", srv.name, err)
 		}
-		m, err := installtest.Start(installtest.Options{Address: srv.ipv4, ImageVersion: controller.DefaultRescueVersion, Exec: answers(srv.facts)})
+		m, err := installtest.Start(installtest.Options{Address: srv.ipv4, ImageVersion: controller.DefaultRescueVersion, Exec: answers(srv.facts), Talos: talos})
 		if err != nil {
 			return fmt.Errorf("starting what plays %s: %w", srv.name, err)
 		}
@@ -114,6 +130,23 @@ func (s *sshServers) startRescue(robot *fakehetzner.Robot, accountKey ssh.Public
 		}
 	}
 	return nil
+}
+
+// surveyOf is what a look finds on a server's disks. Its two recordings come
+// from different machines, so the look takes over which one the facts name: a
+// decision without a look, the only one there is while Talos runs, holds for
+// the machine that an inspection saw.
+func surveyOf(srv existingServer) (*disks.Survey, error) {
+	survey, err := inspecttest.SurveyOf(srv.disks)
+	if err != nil {
+		return nil, err
+	}
+	hw, err := inspect.Parse(srv.facts)
+	if err != nil {
+		return nil, err
+	}
+	survey.Machine = hostdisks.MachineOf(&v1alpha1.MeshiHost{Status: v1alpha1.MeshiHostStatus{Hardware: hw}})
+	return survey, nil
 }
 
 // answers has a machine answer meshi's own scripts: those that read the
@@ -148,8 +181,9 @@ func answers(facts string) func(*installtest.Command) (int, bool) {
 }
 
 // printRescue says in the banner what the rescueServers are there for, and how
-// to restart one at its fake ISP, which is at url.
-func printRescue(w io.Writer, url string) {
+// to restart one at its fake ISP, which is at url; talosFile is the machine
+// configuration that Talos takes there.
+func printRescue(w io.Writer, url, talosFile string) {
 	for _, srv := range rescueServers() {
 		if srv.ignoresButton {
 			fmt.Fprintf(w, `
@@ -163,7 +197,12 @@ and ends after 15 if you do not.
 The server %s of %s restarts when meshi tells its ISP to, and starts
 the rescue system where that is armed: Acquire through rescue… goes through on
 its host's page, and leaves the server there if you ask for that. Install OS…
-goes through too, and starts from there while the server waits.
+goes through too, and starts from there while the server waits. Talos needs a
+machine configuration for it: one of a made-up cluster, for a control plane, is
+the file
+
+  %s
+
 The UI asks what Available is to mean in %s: have its servers wait in the
 rescue system, and the host is Pending until you make the server ready for an
 install. Nobody asked for it in meshi when somebody restarts it at its ISP:
@@ -172,6 +211,6 @@ install. Nobody asked for it in meshi when somebody restarts it at its ISP:
 
 Where Available means that here, meshi moves a server back that waited: Check
 again on its host's page has it see the restart sooner.
-`, srv.name, rescueAccount, rescueAccount, RobotLogin, RobotPassword, url, srv.number)
+`, srv.name, rescueAccount, talosFile, rescueAccount, RobotLogin, RobotPassword, url, srv.number)
 	}
 }

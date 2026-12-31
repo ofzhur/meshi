@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
 import { useApi } from '../auth/auth-context';
 import { historyBehind } from '../lib/archive';
 import { KEEP_ALL, keepWish } from '../lib/keep';
@@ -16,6 +17,7 @@ import type {
   AccountCreate,
   AccountList,
   AccountPatch,
+  ActionRequest,
   DiskDecisionRequest,
   Host,
   HostAction,
@@ -511,6 +513,42 @@ export function useHostAction() {
       void qc.invalidateQueries({ queryKey: qk.host(host.namespace, host.name) });
     },
   });
+}
+
+/**
+ * Checks an install, and starts one. Both may carry a machine configuration
+ * with a cluster's secrets: they keep nothing once nobody shows them, and
+ * whoever uses them resets them as soon as they are done with it. A request
+ * that runs keeps it, so dropCheck, and leaving the page, end the check. An
+ * install is never ended so: meshi may have started it.
+ */
+export function useInstall(host: HostRef) {
+  const api = useApi();
+  const qc = useQueryClient();
+  const running = useRef<AbortController>(null);
+  const check = useMutation({
+    mutationFn: (request: Omit<ActionRequest, 'action' | 'confirm'>) => {
+      running.current = new AbortController();
+      return api.checkInstall(host.namespace, host.name, { action: 'install', ...request }, running.current.signal);
+    },
+    gcTime: 0,
+    // without a network it fails at once, instead of keeping the request until there is one
+    networkMode: 'always',
+  });
+  useEffect(() => () => running.current?.abort(), []);
+  const send = useMutation({
+    mutationFn: (request: Omit<ActionRequest, 'action'>) => api.hostAction(host.namespace, host.name, { action: 'install', ...request }),
+    onSuccess: (answer) => {
+      recordOperation(qc, host, answer.operation);
+      void qc.invalidateQueries({ queryKey: qk.host(host.namespace, host.name) });
+    },
+    gcTime: 0,
+  });
+  const dropCheck = () => {
+    running.current?.abort();
+    check.reset();
+  };
+  return { check, dropCheck, send };
 }
 
 /**

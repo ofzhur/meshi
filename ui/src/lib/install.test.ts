@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import type { Account, DiskDecision, DiskItem, DisksAfterwards, HostDetail, HostDisks, Operation } from '../api/types';
+import { ApiError } from '../api/client';
+import type { Account, DiskDecision, DiskItem, DisksAfterwards, HostDetail, HostDisks, HostInstall, Operation, SurveyDisk } from '../api/types';
 import { installEntry, looked, ONE_STEP } from '../test/fixtures';
 import { createMockState } from '../test/mockApi';
 import {
@@ -12,6 +13,7 @@ import {
   checkHostname,
   clockTime,
   defaultHostname,
+  erasesOthers,
   goneSummary,
   INSTALL_GROUPS,
   INSTALL_STEPS,
@@ -23,6 +25,7 @@ import {
   installKeeps,
   installLabel,
   installProblem,
+  installProblems,
   installStaysThere,
   mayHaveWritten,
   mustDecideAgain,
@@ -534,5 +537,57 @@ describe('an install that keeps the data', () => {
     expect(mustDecideAgain(failed(LOST))).toBe(true);
     expect(mustDecideAgain(failed(HALF))).toBe(false);
     expect(mustDecideAgain({ ...failed(LOST), action: 'reboot' })).toBe(false);
+  });
+});
+
+describe('an install of Talos', () => {
+  const NOTE = 'the new system is written completely, but meshi did not see it run: look at it with talosctl, install again, or release';
+  const failed = (message: string) => op({ state: 'Failed', step: '', stepIndex: 0, stepCount: 0, message });
+
+  it('is written completely where nobody saw it run, and can be installed again with the same decision', () => {
+    for (const end of ['', '; the server stays in the rescue system: a reset starts the new system']) {
+      const message = `verify of install failed: nothing answers on port 50000; cleanup: done; ${NOTE}${end}`;
+      const installs = [installEntry({ operationID: ID, state: 'Failed', profile: 'talos-1.15', system: '', message })];
+      expect(installEnd(failed(message), { installs }, null)).toBe('not-seen');
+      expect(mustDecideAgain(failed(message))).toBe(false);
+      expect(installAgainFrom(failed(message), { installs }, 'not-seen')).toBe(installs[0]);
+      expect(writtenBefore({ installs }, 'op-2', null)).toBe(true);
+    }
+  });
+
+  it('says why nobody could look at its disks afterwards, where something was to stay', () => {
+    const afterwards: DisksAfterwards = { operationID: ID, at: null, result: 'NotLooked', missing: [] };
+    const talos = (way: HostInstall['way']) => installEntry({ operationID: ID, system: 'Talos (v1.15.0)', way });
+    expect(afterwardsText(afterwards, talos('disks')).text).toBe('Talos has no SSH: nobody could look whether what was to stay is there.');
+    expect(afterwardsText(afterwards, talos('erase')).text).toBe('');
+  });
+
+  it('erases the other disks with the way erase, as far as that touches them', () => {
+    const disk = (over: Partial<SurveyDisk> = {}) => ({ ...looked('empty').answer.survey!.disks[0]!, kind: 'nvme' as const, readOnly: false, ...over });
+    const erased = { key: 'd', use: 'system' as const, text: '' };
+    const listed = (n: number) => decision({ disks: Array.from({ length: n }, () => erased) });
+    expect(erasesOthers(listed(2), null)).toBe(true);
+    expect(erasesOthers(listed(1), { disks: [disk(), disk({ kind: 'usb' })] })).toBe(false);
+    expect(erasesOthers({ ...listed(2), way: 'disks' }, null)).toBe(false);
+    // decided without a look, or not at all: what the look saw, if there was one
+    const blind = decision({ allow: 'anything' });
+    for (const chosen of [null, blind]) {
+      expect(erasesOthers(chosen, null)).toBe(true);
+      expect(erasesOthers(chosen, { disks: [disk(), disk()] })).toBe(true);
+      expect(erasesOthers(chosen, { disks: [disk()] })).toBe(false);
+      expect(erasesOthers(chosen, { disks: [disk(), disk({ kind: 'usb' }), disk({ readOnly: true }), disk({ kind: 'volume' })] })).toBe(false);
+    }
+  });
+
+  it("says a refusal's problems by field, and leaves ump's sentence about a file whole", () => {
+    const problems = (message: string, status = 422) => installProblems(new ApiError(status, 'invalid', message));
+    const ump = 'the machine configuration: machine.type is neither controlplane nor worker (line 3); cluster.name: is fine; machine: too';
+    expect(problems(`machineConfig: ${ump}`)).toEqual({ machineConfig: ump });
+    expect(problems('params.hostname: is required; params.networkFromConfig: "no" is not true')).toEqual({
+      'params.hostname': 'is required',
+      'params.networkFromConfig': '"no" is not true',
+    });
+    expect(problems('something is wrong: machineConfig: this names no field first')).toEqual({});
+    expect(problems('machineConfig: only a 422 names fields', 409)).toEqual({});
   });
 });

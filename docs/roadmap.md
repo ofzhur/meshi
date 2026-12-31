@@ -282,8 +282,8 @@ operating system on a server outside any cluster, from the UI and the
 API ([installing an operating
 system](hosts.md#installing-an-operating-system)), also in an old
 system's place while its data stays ([keeping the
-data](hosts.md#keeping-the-data)), and Talos through the API
-([Talos](hosts.md#talos)), are done; the rest is not built yet.
+data](hosts.md#keeping-the-data)), and [Talos](hosts.md#talos), are done;
+the rest is not built yet.
 Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
@@ -338,7 +338,7 @@ for a rescue system and an install a person asks for, they are.
 | An install starts in the rescue system where the server waits | done |
 | Replacing the system and keeping the data | done |
 | Keeping the data on a server that waits in the rescue system | done |
-| Talos, with its machine configuration | done through the API and kubectl; the dialog of the UI asks for the file next |
+| Talos, with its machine configuration | done |
 | Erasing the disks on release | planned |
 
 What ump adds for these parts is in its releases v0.11.0, v0.11.1,
@@ -698,11 +698,9 @@ What it brought:
   installs both, and the lists say which ump's installer covers
   (`installable`); one that meshi cannot install is shown with the
   reason.
-- **Talos.** Done through the API and kubectl
-  ([Talos](hosts.md#talos)): an install of it takes the machine
-  configuration as well, which meshi keeps only until the install has
-  ended. The dialog of the UI asks for it next. It was tried in tests and
-  not yet on a real server.
+- **Talos.** Done ([Talos](hosts.md#talos)): an install of it takes the
+  machine configuration as well, which meshi keeps only until the install
+  has ended. It was tried in tests and not yet on a real server.
 - **What meshi installed, and when.** Done: each host keeps a record of
   its last 10 installations (`status.installs`): when, which profile and
   system, the host name, the administrator, the versions, the decision
