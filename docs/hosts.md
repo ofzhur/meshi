@@ -1803,8 +1803,9 @@ storage.
 
 [Talos](profiles.md#talos) is the system for Kubernetes. An install of it
 needs a machine configuration as well: the file that `talosctl gen config`
-writes for a control plane or for a worker. The API takes its text beside
-`params`:
+writes for a control plane or for a worker. The
+[dialog](#installing-a-system-from-the-ui) has a field for it, and the API
+takes its text beside `params`:
 
 ```console
 $ jq -n --rawfile config worker.yaml '{action: "install", confirm: "robot-main-2345678", machineConfig: $config,
@@ -2540,9 +2541,9 @@ A profile meshi cannot install is greyed out, with the reason under it,
 such as a system ump installs in two steps, or, where the data is kept,
 one that [cannot take the old one's place](#which-systems-can). Under the list, **Host name
 of the new system** starts as the server's name, where that is a host
-name. The dialog has no field for Talos's machine configuration yet:
-install Talos [with the API](#talos), and take how it ended from the
-operation's message.
+name. [Talos](#talos) has one field more, **Machine configuration**: paste
+the file, or take it with **Choose a file…**. **Next** has meshi check it
+first, which starts nothing.
 
 **Then one page with everything.** Its title is `Install Debian 13 on
 ax41-05`. Two columns say what is gone (`5 volumes, about 740 GB` and

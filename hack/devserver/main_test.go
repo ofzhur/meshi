@@ -447,6 +447,7 @@ func TestPrintBanner(t *testing.T) {
 		"private key   " + sshd.keyFile + "\n",
 		"shop-web-01   has the account's key: Inspect gets in\n",
 		"The server rack-spare-01 of rescue-demo restarts when meshi tells its ISP to",
+		"for a control plane, is\nthe file\n\n  " + sshd.talosFile + "\n",
 		"The server rack-spare-02 of rescue-demo does the same, but does not shut down",
 		"The UI asks what Available is to mean in rescue-demo",
 		"  curl -u dev-robot-login:dev-robot-password -d type=hw http://q/reset/2345721\n",

@@ -61,7 +61,7 @@ describe('ProfilePicker', () => {
       within(screen.getByRole('group', { name: group }))
         .getAllByRole('radio', { hidden: true })
         .map((r) => document.getElementById(r.getAttribute('aria-labelledby') ?? '')?.textContent);
-    expect(names('Published')).toEqual(['ubuntu-26.04', 'ubuntu-24.04', 'debian-13', 'archlinux', 'freebsd-15.1', 'cachyos', 'talos-1.14']);
+    expect(names('Published')).toEqual(['ubuntu-26.04', 'ubuntu-24.04', 'debian-13', 'archlinux', 'talos-1.15', 'freebsd-15.1', 'cachyos', 'talos-1.14']);
     expect(names('Yours')).toEqual(['arch', 'db', 'fresh', 'web']);
 
     await user.click(radio('debian-13'));

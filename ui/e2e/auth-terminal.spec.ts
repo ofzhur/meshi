@@ -7,11 +7,13 @@
 // tests follow each other: the first one confirms the host key of the project's
 // server, and the last but one gives it another.
 
+import { readFile } from 'node:fs/promises';
 import net from 'node:net';
 import { devices, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { aliceOf, auditSince, currentSession, expect, localForm, pageHeader, providerSignIn, signOutFromMenu, submitCode, submitPassword, test } from './auth';
-import { ADMIN_TOKEN, SHELL_NODE, SHELL_STRICT, SHELL_TALOS, SHELL_WEB, shellOf, TERMINAL_PORT, TERMINAL_URL } from './env';
+import { ADMIN_TOKEN, SHELL_NODE, SHELL_STRICT, SHELL_TALOS, SHELL_WEB, shellOf, SPARE, TERMINAL_PORT, TERMINAL_URL, terminalTalosFile } from './env';
 import { PHONE, signInAs } from './helpers';
+import { apiOf, ended, eraseDecided, pageOf, RESCUE_TIMEOUT } from './rescue';
 import { freshCode } from './totp';
 
 // Some wait for the next code of the app, which comes every 30 seconds.
@@ -369,6 +371,30 @@ test('a server without SSH, one that gives no terminal, and one of a cluster say
   await page.keyboard.press('Enter');
   await page.getByRole('button', { name: 'Open again' }).click();
   await expect(name).toHaveValue('');
+});
+
+test('a server on which meshi installed Talos says so, before anybody asks for a terminal', async ({ page, request, browserName }) => {
+  test.setTimeout(RESCUE_TIMEOUT + 150_000);
+  // Another browser's test here may have installed it.
+  const { ssh } = (await (await request.get(apiOf(SPARE), { headers: bearer })).json()) as { ssh: { terminalProblem: string } };
+  if (ssh.terminalProblem !== 'no-ssh') {
+    await ended(request);
+    const params = { profile: 'talos-1.15', hostname: 'cp-01', decision: await eraseDecided(request) };
+    const machineConfig = await readFile(terminalTalosFile(), 'utf8');
+    const asked = await request.post(`${apiOf(SPARE)}/actions`, { headers: bearer, data: { action: 'install', confirm: SPARE.name, params, machineConfig } });
+    expect(asked.status()).toBe(202);
+    const { operation } = (await asked.json()) as { operation: { id: string } };
+    expect(await ended(request, SPARE, operation.id)).toBe('install Succeeded');
+  }
+  await signInAs(page, aliceOf(browserName));
+  await page.goto(pageOf(SPARE));
+  await expect(page.getByTestId('inspection-panel')).toContainText('Talos has no SSH.');
+  await expect(page.getByRole('link', { name: 'Terminal', exact: true })).toBeVisible();
+  await page.goto(`${pageOf(SPARE)}/terminal`);
+  const why = page.getByTestId('terminal-blocked');
+  await expect(why).toContainText('This server does not accept SSH, so there is no terminal for it.');
+  await expect(why).toContainText('talosctl');
+  await expect(openButton(page)).toHaveCount(0);
 });
 
 test('a sign-out in another tab ends the terminal', async ({ page, browserName }) => {

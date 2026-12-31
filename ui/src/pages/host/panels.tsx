@@ -693,18 +693,20 @@ export function InspectionPanel({ host, canOperate, canUpdate }: { host: HostDet
   const canOnlyRemove = missing && host.login !== null;
   const problem = canOnlyRemove ? removeLoginProblem(host) : loginProblem(host);
   const noLogin = noLoginText(host, canUpdate);
+  // Talos, which meshi installed: what a login saw before is of the system that was there before
+  const noSSH = host.ssh?.terminalProblem === 'no-ssh';
   const items = [
     ...(host.login ? [{ label: 'Login', value: <bdi data-testid="host-login">{loginText(host.login)}</bdi> }] : []),
     ...(ins && !inspecting
       ? [
           { label: 'Last inspected', value: <RelativeTime time={ins.lastInspected} /> },
-          { label: 'Host key', value: <CopyValue value={ins.hostKey} what="host key fingerprint" /> },
+          ...(noSSH ? [] : [{ label: 'Host key', value: <CopyValue value={ins.hostKey} what="host key fingerprint" /> }]),
           ...(ins.lastError
             ? [{ label: 'Last error', value: <span className="text-rose-600 dark:text-rose-400">{ins.lastError}</span> }]
             : []),
         ]
       : []),
-    ...(host.ssh?.address ? [{ label: 'ssh command', value: <SSHCommand ssh={host.ssh} /> }] : []),
+    ...(host.ssh?.address && !noSSH ? [{ label: 'ssh command', value: <SSHCommand ssh={host.ssh} /> }] : []),
   ];
   return (
     <Panel
@@ -732,6 +734,8 @@ export function InspectionPanel({ host, canOperate, canUpdate }: { host: HostDet
               Benihime is logged in over SSH, reads the hardware and looks at the disks. This takes up to two minutes.
             </p>
           </div>
+        ) : noSSH ? (
+          <p className="text-sm text-muted">Talos has no SSH. Acquire through rescue… restarts the server and looks at it there.</p>
         ) : (
           !ins && (
             <p className="text-sm text-muted">

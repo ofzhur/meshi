@@ -7,7 +7,7 @@
 // records when an installation ends well. The steps between are set by
 // the tests, on the host's lastOperation.
 
-import type { Account, HostDetail, HostDisks, InstallParams, Operation } from '../api/types';
+import type { Account, HostDetail, HostDisks, InstallCheck, InstallParams, MachineConfigFacts, Operation, OSProfile, PublishedProfile } from '../api/types';
 import { isNotAcquired } from '../lib/acquisition';
 import { ruleElsewhere } from '../lib/decision';
 import { heldRefusal, holdDay, holderText } from '../lib/hold';
@@ -22,14 +22,14 @@ import { waitsInRescue } from './mockRescue';
 /** The parameters of the install requests waiting, by request. */
 export const installParams = new WeakMap<Operation, InstallParams>();
 
-const TAKES = ['decision', 'hostname', 'profile', 'profileSource'];
+const TAKES = ['decision', 'hostname', 'networkFromConfig', 'profile', 'profileSource'];
 
 /** As v1alpha1.CheckParams for install: "field: problem". */
 export function installParamProblems(params: Record<string, string>): string[] {
   const out = Object.keys(params)
     .sort()
     .filter((k) => !TAKES.includes(k))
-    .map((k) => `params.${k}: install takes no parameter ${k} (it takes profile, profileSource, hostname and decision)`);
+    .map((k) => `params.${k}: install takes no parameter ${k} (it takes profile, profileSource, hostname, decision and networkFromConfig)`);
   if (!params.profile) out.push('params.profile: is required');
   if (params.profileSource !== 'published' && params.profileSource !== 'own') {
     out.push(`params.profileSource: "${params.profileSource ?? ''}" is neither published nor own`);
@@ -37,7 +37,42 @@ export function installParamProblems(params: Record<string, string>): string[] {
   const hostname = checkHostname(params.hostname ?? '');
   if (hostname) out.push(`params.hostname: ${hostname}`);
   if ('decision' in params && !/^[0-9a-f]{64}$/.test(params.decision ?? '')) out.push('params.decision: is not the hash of a decision (64 hex digits)');
+  if ('networkFromConfig' in params && params.networkFromConfig !== 'true') {
+    out.push(`params.networkFromConfig: "${params.networkFromConfig ?? ''}" is not true: leave it out to have the network in the machine configuration checked`);
+  }
   return out;
+}
+
+const line = (text: string, key: string) => new RegExp(`^ *${key}: *(\\S+) *$`, 'm').exec(text)?.[1] ?? '';
+
+/** What ump reads from a machine configuration, by a few of its lines. */
+function machineFacts(text: string): MachineConfigFacts {
+  return {
+    type: line(text, 'type') === 'controlplane' ? 'controlplane' : 'worker',
+    cluster: line(text, 'clusterName'),
+    endpoint: line(text, 'endpoint'),
+    volumes: /^kind: (?:UserVolumeConfig|RawVolumeConfig)$/m.test(text),
+  };
+}
+
+/** Why meshi does not take a machine configuration, or the want of one, for an install, as "field: problem"; null when it does. */
+function configProblem(h: HostDetail, params: Record<string, string>, os: string, config: string): string | null {
+  if (!os.startsWith('talos')) {
+    if (config) return `machineConfig: only Talos takes a machine configuration, and the profile ${params.profileSource}/${params.profile} is for ${os}`;
+    return params.networkFromConfig ? 'params.networkFromConfig: only Talos takes it' : null;
+  }
+  if (!config) return 'machineConfig: is required: Talos needs a machine configuration, as talosctl gen config writes one for each kind of machine';
+  if (!/^version: v1alpha1$/m.test(config) || !/^machine:$/m.test(config)) {
+    return 'machineConfig: the machine configuration is not complete: no document has version: v1alpha1 and machine, and Talos would wait in its maintenance mode for one that has';
+  }
+  const name = line(config, 'hostname');
+  if (name && name.toLowerCase() !== params.hostname?.toLowerCase()) {
+    return `params.hostname: the machine configuration names the host "${name}", and the request "${params.hostname}": change one of them; each machine of a cluster needs a name of its own`;
+  }
+  if (/^ *interfaces:$/m.test(config) && !config.includes(h.ipv4) && !params.networkFromConfig) {
+    return `params.networkFromConfig: the machine configuration sets up the network itself and does not name ${h.ipv4}: the server may not come back. Give the address to one of its links, or say that its network is right as it is (networkFromConfig)`;
+  }
+  return null;
 }
 
 /** How long ago a time was, as the API says it in a refusal: "2 minutes ago"; a day ago or longer by its day. */
@@ -58,7 +93,8 @@ export function newHostKeyRefusal(): string {
 
 /**
  * As the API: why a host takes no install now, before anything is
- * written; null when it does. kept is what GET …/disks answers from.
+ * written; null when it does. kept is what GET …/disks answers from, and
+ * config the machine configuration of the request.
  */
 export function installRefusal(
   h: HostDetail,
@@ -67,6 +103,7 @@ export function installRefusal(
   kept: HostDisks | undefined,
   params: Record<string, string>,
   confirm: string | undefined,
+  config = '',
   now: number = Date.now(),
 ): Response | null {
   const title = hostTitle(h);
@@ -110,6 +147,9 @@ export function installRefusal(
     );
   }
   if (!profile.installable) return apiError(422, 'invalid', `params.profile: ${profile.reason || 'meshi cannot install it'}`);
+  const os = profileOS(profile);
+  const file = configProblem(h, params, os, config);
+  if (file) return apiError(422, 'invalid', file);
   // In the API's order: without params.decision only blank disks nobody
   // decided about are installed on.
   const d = kept?.decision ?? null;
@@ -134,7 +174,21 @@ export function installRefusal(
     return apiError(409, 'conflict', `${title} ${waitsInRescue(h) ? 'waits' : 'is still'} in the rescue system, and an install that keeps its data cannot start there: ${why}`);
   }
   if (d.way === 'keep' && profile.keepReason) return apiError(422, 'invalid', `params.profile: ${profile.keepReason}`);
+  const systems = d.disks.filter((x) => x.use === 'system').length;
+  if (os.startsWith('talos') && d.way === 'disks' && systems > 1) {
+    return apiError(409, 'conflict', `Talos takes one disk, and the decision about the disks of ${title} gives it ${systems}: decide again`);
+  }
   return null;
+}
+
+/** The system of a profile: of one of your own that nobody checked yet, what its YAML says, as the API reads it. */
+function profileOS(p: OSProfile | PublishedProfile): string {
+  return p.os || (p.source === 'own' ? (/^os:[ \t]*(.*)$/m.exec(p.yaml)?.[1]?.trim() ?? '') : '');
+}
+
+/** What the check of an install answers, where nothing stands in its way. */
+export function installCheck(config = ''): InstallCheck {
+  return { machineConfig: config ? machineFacts(config) : null };
 }
 
 /**
@@ -150,7 +204,8 @@ export function installed(h: HostDetail, disks: Record<string, HostDisks>, req: 
     p.profileSource === 'own'
       ? profiles.own.find((x) => x.namespace === h.namespace && x.name === p.profile)
       : profiles.catalogue.profiles.find((x) => x.name === p.profile);
-  const system = systemTitle(profile?.os ?? p.profile);
+  const talos = !!profile && profileOS(profile).startsWith('talos');
+  const system = talos ? 'Talos (v1.15.0)' : systemTitle(profile?.os ?? p.profile);
   const kept = disks[key];
   const message = `${system} is installed as ${p.hostname}. Held until someone releases it`;
   h.hold = { reason: 'Install', operationID: req.id, by: req.requestedBy, at: now, note: '' };
@@ -162,7 +217,7 @@ export function installed(h: HostDetail, disks: Record<string, HostDisks>, req: 
       profileSource: p.profileSource,
       hostname: p.hostname,
       system,
-      admin: 'ump',
+      admin: talos ? '' : 'ump',
       rescueVersion: '2026.12.16',
       imageVersion: '2026.12.16',
       by: req.requestedBy,
@@ -181,16 +236,21 @@ export function installed(h: HostDetail, disks: Record<string, HostDisks>, req: 
       ...kept,
       decision: null,
       written: null,
-      afterwards: { operationID: req.id, at: now, result: 'Passed', missing: [] },
+      afterwards: { operationID: req.id, at: now, result: talos ? 'NotLooked' : 'Passed', missing: [] },
+      ...(talos ? { survey: null, lastCheck: null } : {}),
       resourceVersion: String(Number(kept.resourceVersion || '0') + 1),
     };
     noteDisks(h, disks[key]);
+  }
+  if (talos) {
+    if (h.disks) h.disks = { ...h.disks, word: 'not-looked', sentence: '', reason: 'Talos has no SSH, so nobody can look at its disks while it runs' };
+    if (h.ssh) h.ssh = { ...h.ssh, terminalProblem: 'no-ssh', terminalMessage: 'This server does not accept SSH, so there is no terminal for it. Some systems have no SSH at all, Talos for example: use talosctl there.' };
   }
   op.message = message;
   const { id, action, requestedBy: by } = op;
   h.history = [
     ...h.history,
-    { time: now, type: 'Installed', phase: '', action: '', state: '', operationID: id, by, message: `${system} as ${p.hostname}, profile ${p.profileSource}/${p.profile}` },
+    { time: now, type: 'Installed', phase: '', action: '', state: '', operationID: id, by, message: `${system} as ${p.hostname}, profile ${p.profileSource}/${p.profile}${talos ? '; no SSH' : ''}` },
     { time: now, type: 'Operation', phase: '', action, state: 'Succeeded', operationID: id, by, message },
   ];
   h.historyAt = now;

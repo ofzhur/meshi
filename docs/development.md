@@ -264,6 +264,11 @@ and on, and which starts the rescue system where that is armed:
   there](hosts.md#an-install-on-a-server-that-waits). The machine answers as
   ump's installer does, and has the new system on its disks afterwards. The
   host is held then, as after every install.
+- **Talos** goes on both servers too. The machine configuration that it needs
+  is a file in the dev server's temporary directory, whose path is in the
+  banner: of a made-up cluster, for a control plane, and new in each run. Take
+  it with **Choose a file…**. The server answers as an installed Talos does
+  then: on port 50000 alone, and to nobody over SSH.
 - **What `Available` is to mean** is open for this account alone, so the UI
   asks: on the hosts page and on the account's card. **Have them wait in the
   rescue system…** leads to the box; saved, the host is `Pending` until you

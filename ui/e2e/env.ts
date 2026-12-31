@@ -62,6 +62,12 @@ export const rescueISP = () => process.env.MESHI_E2E_RESCUE_ISP ?? '';
 export const ROBOT_LOGIN = 'dev-robot-login';
 export const ROBOT_PASSWORD = 'dev-robot-password';
 
+// The machine configuration that Talos takes on the servers of rescue-demo, a
+// file that each dev server writes and names in its banner: that of the token
+// suite, and that of auth-terminal.spec.ts.
+export const talosFile = () => process.env.MESHI_E2E_TALOS_FILE ?? '';
+export const terminalTalosFile = () => process.env.MESHI_E2E_TERMINAL_TALOS_FILE ?? '';
+
 // The account new-servers-demo (hack/devserver/arrival.go): meshi moves its new
 // servers to the rescue system by itself. Its fake project, whose address comes
 // from the banner too, takes orders: whoever has its token gets a server.

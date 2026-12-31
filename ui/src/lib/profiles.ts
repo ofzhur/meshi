@@ -7,6 +7,9 @@ import { parseFieldErrors, type ApiError } from '../api/client';
 /** ump's description of every field of a profile. */
 export const PROFILE_DOCS = 'https://ump.zhurko.de/docs/profiles/';
 
+/** ump's guide to a Talos that is installed: the first steps with talosctl. */
+export const TALOS_DOCS = 'https://ump.zhurko.de/docs/talos/';
+
 /**
  * A published profile's YAML to start one of your own from: without its
  * top-level name, which is the published one's. Everything else stays,

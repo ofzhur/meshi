@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/apiserver"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
+	"github.com/ofzhur/meshi/internal/inspect"
 )
 
 // TestRescueServers: the servers are no others of the fakes.
@@ -42,11 +45,28 @@ func TestRescueServers(t *testing.T) {
 	}
 }
 
+// TestRescueServersOneMachine: an inspection and a look see the same machine,
+// so that an install goes on with a decision that somebody made without a look.
+func TestRescueServersOneMachine(t *testing.T) {
+	s := startTestSSH(t)
+	for _, srv := range rescueServers() {
+		hw, err := inspect.Parse(srv.facts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		looked := s.machines[netip.MustParseAddr(srv.ipv4)].Disks().Machine
+		if hw.DMI == nil || hw.DMI.SystemUUID == "" || looked.UUID != hw.DMI.SystemUUID || looked.Serial != hw.DMI.SystemSerial {
+			t.Errorf("%s: a look sees %+v, and an inspection %+v", srv.name, looked, hw.DMI)
+		}
+	}
+}
+
 // TestServeRescue: in the running dev server an acquisition through the rescue
 // system shuts the first server of rescue-demo down, and leaves it there. An
 // inspection says that it is ready there, and a reset starts it from its disks.
 // An install starts from there, without another restart before the new system.
-// The second one runs on when its button is pressed.
+// Talos goes on it afterwards with the file that the banner names, which nobody
+// but its owner can read. The second one runs on when its button is pressed.
 func TestServeRescue(t *testing.T) {
 	d := startDevserver(t)
 	b := newBrowser(t, d.base)
@@ -59,6 +79,11 @@ func TestServeRescue(t *testing.T) {
 			Word string `json:"word"`
 			From string `json:"from"`
 		} `json:"disks"`
+		Installs []struct {
+			System  string `json:"system"`
+			Message string `json:"message"`
+		} `json:"installs"`
+		SSH *apiserver.HostSSH `json:"ssh"`
 	}
 	for _, srv := range rescueServers() {
 		path := fmt.Sprintf("/api/v1/hosts/%s/%s-%d", namespace, rescueAccount, srv.number)
@@ -131,27 +156,56 @@ func TestServeRescue(t *testing.T) {
 			return nil
 		})
 
+		// decide erases everything there, and answers the decision's hash.
+		decide := func() string {
+			t.Helper()
+			var plan struct {
+				Hash            string `json:"hash"`
+				ResourceVersion string `json:"resourceVersion"`
+			}
+			wish := map[string]any{"way": "erase"}
+			if code, _, out := b.do(http.MethodPost, path+"/disks/plan", wish); code != http.StatusOK || json.Unmarshal([]byte(out), &plan) != nil || plan.Hash == "" {
+				t.Fatalf("the plan for %s: %d %s", srv.name, code, out)
+			}
+			wish["hash"], wish["resourceVersion"] = plan.Hash, plan.ResourceVersion
+			if code, _, out := b.do(http.MethodPut, path+"/disks/decision", wish); code != http.StatusOK {
+				t.Fatalf("deciding about %s: %d %s", srv.name, code, out)
+			}
+			return plan.Hash
+		}
+
 		do(map[string]any{"action": v1alpha1.ActionAcquireRescue, "confirm": name, "params": map[string]string{"then": "wait"}})
-		var plan struct {
-			Hash            string `json:"hash"`
-			ResourceVersion string `json:"resourceVersion"`
-		}
-		wish := map[string]any{"way": "erase"}
-		if code, _, out := b.do(http.MethodPost, path+"/disks/plan", wish); code != http.StatusOK || json.Unmarshal([]byte(out), &plan) != nil || plan.Hash == "" {
-			t.Fatalf("the plan for %s: %d %s", srv.name, code, out)
-		}
-		wish["hash"], wish["resourceVersion"] = plan.Hash, plan.ResourceVersion
-		if code, _, out := b.do(http.MethodPut, path+"/disks/decision", wish); code != http.StatusOK {
-			t.Fatalf("deciding about %s: %d %s", srv.name, code, out)
-		}
+		decision := decide()
 		before := len(machine.Effects())
 		h = do(map[string]any{"action": v1alpha1.ActionInstall, "confirm": name,
-			"params": map[string]string{"profile": "ubuntu-24.04", "hostname": srv.name, "decision": plan.Hash}})
+			"params": map[string]string{"profile": "ubuntu-24.04", "hostname": srv.name, "decision": decision}})
 		if h.Phase != v1alpha1.HostHeld || h.Rescue == nil || h.Rescue.State != string(v1alpha1.WaitingNotThere) {
 			t.Errorf("%s after an install: %s, %+v", srv.name, h.Phase, h.Rescue)
 		}
 		if got, want := machine.Effects()[before:], []string{"entry", "install", "reboot"}; !slices.Equal(got, want) {
 			t.Errorf("the install did %q to %s, want %q", got, srv.name, want)
+		}
+
+		file, err := os.ReadFile(d.ssh.talosFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st, err := os.Stat(d.ssh.talosFile); err != nil {
+			t.Error(err)
+		} else if st.Mode().Perm() != 0o600 {
+			t.Errorf("the machine configuration can be read by others: %s", st.Mode())
+		}
+		h = do(map[string]any{"action": v1alpha1.ActionInstall, "confirm": name, "machineConfig": string(file),
+			"params": map[string]string{"profile": "talos-1.15", "hostname": srv.name, "decision": decide()}})
+		last := h.Installs[len(h.Installs)-1]
+		if want := "Talos (v1.15.0) is installed as " + srv.name + ". Held until someone releases it"; last.System != "Talos (v1.15.0)" || last.Message != want {
+			t.Errorf("%s after an install of Talos: %+v, want %q", srv.name, last, want)
+		}
+		if h.SSH == nil || h.SSH.TerminalProblem != "no-ssh" {
+			t.Errorf("the way to %s over SSH: %+v", srv.name, h.SSH)
+		}
+		if strings.Contains(d.stderr.String()+d.stdout.String(), installtest.PlantedToken) {
+			t.Error("the dev server prints a secret of the machine configuration")
 		}
 	}
 }

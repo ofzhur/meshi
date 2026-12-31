@@ -41,7 +41,7 @@ func startTestSSH(t *testing.T) *sshServers {
 	if err := s.startTakeover(key); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.startRescue(newExistingRobot(rescueServers()), key); err != nil {
+	if err := s.startRescue(newExistingRobot(rescueServers()), key, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

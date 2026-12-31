@@ -380,7 +380,7 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 	if err != nil {
 		return err
 	}
-	if err := sshd.startRescue(rescueRobot, rescueKey); err != nil {
+	if err := sshd.startRescue(rescueRobot, rescueKey, tmp); err != nil {
 		return err
 	}
 	arrivalKey, err := accountKey(ctx, c, arrivalAccount)
@@ -837,7 +837,7 @@ real server.
 `, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, auditLog, syncInterval, rescueSyncInterval)
 	logins.printLogins(w)
 	logins.printTakeover(w)
-	printRescue(w, rescueURL)
+	printRescue(w, rescueURL, logins.talosFile)
 	printArrivals(w, arrivalURL)
 	if cfg.terminals {
 		logins.printTerminals(w)

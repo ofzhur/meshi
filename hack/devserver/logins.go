@@ -105,6 +105,9 @@ type sshServers struct {
 	// keyFile is a file with a private key that each of the existingServers
 	// takes for its user besides the password; a new key each time.
 	keyFile string
+	// talosFile is a machine configuration for a Talos on one of the
+	// rescueServers; a new cluster each time.
+	talosFile string
 }
 
 // startSSH starts the SSH servers of the existingServers, and writes the key

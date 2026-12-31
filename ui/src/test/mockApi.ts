@@ -64,7 +64,7 @@ import {
   type RecordedRequest,
 } from './mockAuth';
 import { mockDecision, mockFree, mockNothingToLose, mockPlan, noteDisks } from './mockDisks';
-import { installed, installParamProblems, installParams, installRefusal, newHostKeyRefusal } from './mockInstall';
+import { installCheck, installed, installParamProblems, installParams, installRefusal, newHostKeyRefusal } from './mockInstall';
 import { createMockLogins, dropLogin, knownKey, loginHandlers, noLogin, type MockLogins } from './mockLogin';
 import { createMockProfiles, profileHandlers, type MockProfiles } from './mockProfiles';
 import { noteRescue, rescueParamProblems, rescueThen } from './mockRescue';
@@ -1041,7 +1041,9 @@ export function handlers(state: MockState) {
     http.post(`${API}/hosts/:ns/:name/actions`, async ({ request, params }) => {
       const { denied, body: raw, caller } = await accept(request);
       if (denied) return denied;
-      const body = raw as { action: Operation['action']; force?: boolean; confirm?: string; params?: Record<string, string> | null };
+      const body = raw as { action: Operation['action']; force?: boolean; confirm?: string; params?: Record<string, string> | null; machineConfig?: string };
+      const dryRun = new URL(request.url).searchParams.get('dryRun') === 'true';
+      if (dryRun && body.action !== 'install') return apiError(400, 'bad_request', 'dryRun: only install can be checked without starting it');
       const h = findHost(String(params.ns), String(params.name));
       if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', 'not found');
       // As the API: the route needs hosts.operate, some actions a
@@ -1053,6 +1055,7 @@ export function handlers(state: MockState) {
         (body.force ? need(caller, 'hosts.force', h.namespace) : null);
       if (no) return no;
       const problems = paramProblems(body.action, body.params ?? {});
+      if (body.machineConfig && body.action !== 'install') problems.push('machineConfig: only install takes one');
       if (problems.length) return apiError(422, 'invalid', problems.join('; '));
       if (body.action === 'release' && body.params?.disks === 'free') {
         // As the API: freeing the disks needs a look, and the name typed where something known is lost.
@@ -1097,8 +1100,11 @@ export function handlers(state: MockState) {
       const busy = cleaningUp(h);
       if (busy) return busy;
       if (body.action === 'install') {
-        const refusal = installRefusal(h, findAccount(h.namespace, h.account), state.profiles, state.disks[key], body.params ?? {}, body.confirm);
+        // the check does not ask for the name
+        const confirm = dryRun ? h.name : body.confirm;
+        const refusal = installRefusal(h, findAccount(h.namespace, h.account), state.profiles, state.disks[key], body.params ?? {}, confirm, body.machineConfig);
         if (refusal) return refusal;
+        if (dryRun) return HttpResponse.json(installCheck(body.machineConfig));
       }
       if (h.consumer && body.action === 'acquire-rescue') {
         return apiError(
