@@ -394,9 +394,9 @@ To use a Secret you created yourself, send `"existingSecret":
 two is required.
 
 The API refuses (`422`) an account whose Secret is one meshi writes for
-itself (labeled `meshi.zhurko.de/system-secret`) or made for a host's own
-login (labeled `meshi.zhurko.de/host`), and, while sign-in sessions are
-on, an account in meshi's own namespace, where its users, sessions and
+itself (labeled `meshi.zhurko.de/system-secret`) or made for a host
+(labeled `meshi.zhurko.de/host`), and, while sign-in sessions are on, an
+account in meshi's own namespace, where its users, sessions and
 keys live ([REST API](api.md#accounts)). An account made with kubectl that
 names a Secret with one of these labels is not `Ready`, with the reason
 `SecretNotAllowed`.
@@ -2021,7 +2021,11 @@ spec:
 by `Available`. No password goes to a rescue system: meshi logs in there
 with the account's key only. The risk is another one: someone between meshi
 and the server at that moment could answer in its place and make up the
-hardware that meshi records ([security](security.md#ssh-inspection)).
+hardware that meshi records ([security](security.md#ssh-inspection)). For
+an install of Talos the risk is larger: the [machine
+configuration](profiles.md#talos) goes to the server that answers there, and
+with it the keys of the cluster
+([security](security.md#the-machine-configuration-of-talos)).
 
 In the UI it is the box **Trust a rescue system's first host key**. An
 account with the older

@@ -6,7 +6,8 @@ SPDX-License-Identifier: Apache-2.0
 Who may reach meshi (the API and the UI, the probes, the metrics) and,
 with networkPolicy.egress.enabled, where meshi may go: DNS, the
 Kubernetes API, HTTPS to the ISP APIs and to the storage of the published
-OS profiles, and SSH to the servers it inspects.
+OS profiles, SSH to the servers it inspects, and Talos's port of those that
+it installs Talos on.
 */}}
 {{- $np := .Values.networkPolicy }}
 {{- if $np.enabled }}
@@ -76,6 +77,10 @@ spec:
         - port: {{ . }}
           protocol: TCP
         {{- end }}
+        # Talos has no SSH: an install of it ends once the server shows a
+        # certificate of its cluster on this port.
+        - port: 50000
+          protocol: TCP
       {{- with $np.egress.to }}
       to:
         {{- toYaml . | nindent 8 }}

@@ -239,7 +239,7 @@ func TestHostileStorage(t *testing.T) {
 		}
 	}
 	// the list works all the same
-	if s := c.Catalogue(ctx); s.Err != nil || len(s.Catalogue.Profiles) != 3 {
+	if s := c.Catalogue(ctx); s.Err != nil || len(s.Catalogue.Profiles) != 4 {
 		t.Errorf("the list: %+v", s)
 	}
 

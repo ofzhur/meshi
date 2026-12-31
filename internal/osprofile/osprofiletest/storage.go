@@ -4,12 +4,13 @@
 
 // Package osprofiletest fakes ump's storage, as far as meshi reads it:
 // the files below profiles/ (the index, the files of named entries and
-// three profiles: ubuntu-24.04, archlinux for amd64 alone, and
-// freebsd-15.1), shortened from those ump publishes, and what the
-// installer below install/ can do (capabilities.json). Tests serve it with
-// httptest, the dev server with an http.Server. Its methods are safe for
-// concurrent use: a test changes a file, makes the storage fail and
-// counts the requests while it serves.
+// four profiles: ubuntu-24.04, archlinux for amd64 alone, freebsd-15.1 and
+// talos-1.15), shortened from those ump publishes, what the installer below
+// install/ can do (capabilities.json), and what there is of Talos below os/
+// (manifest.json, without an image). Tests serve it with httptest, the dev
+// server with an http.Server. Its methods are safe for concurrent use: a
+// test changes a file, makes the storage fail and counts the requests while
+// it serves.
 package osprofiletest
 
 import (

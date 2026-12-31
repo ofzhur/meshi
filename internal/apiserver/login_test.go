@@ -766,13 +766,14 @@ func TestRemoveLogin(t *testing.T) {
 		}
 	}
 
-	// the Secret cannot be deleted: the login is gone all the same
+	// the Secret cannot be deleted: the login is gone all the same. The log has
+	// the reason alone, as the words of an API server may quote the Secret
 	funcs := interceptor.Funcs{Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
 		return apierrors.NewInternalError(errors.New("the store is full"))
 	}}
 	e := newEnvWith(t, envConfig{interceptors: &funcs}, robotAccount(), robotHost("2345678", withUID("uid-host"), ownLogin("Key", "")), made.DeepCopy())
 	expectStatus(t, e.admin(http.MethodDelete, loginPath, nil), http.StatusOK)
-	if log := strings.Join(e.logs.all(), "\n"); e.getHost(ns, loginHost).Spec.Login != nil || !strings.Contains(log, "the Secret of a host's removed login is not deleted") || !strings.Contains(log, "the store is full") {
+	if log := strings.Join(e.logs.all(), "\n"); e.getHost(ns, loginHost).Spec.Login != nil || !strings.Contains(log, "the Secret of a host's removed login is not deleted") || !strings.Contains(log, "the API server refused it (InternalError)") || strings.Contains(log, "the store is full") {
 		t.Errorf("login %+v, log %s", e.getHost(ns, loginHost).Spec.Login, log)
 	}
 }
@@ -929,7 +930,7 @@ func TestArchiveRemovesLogin(t *testing.T) {
 func TestAccountRefusesHostLogin(t *testing.T) {
 	e := newEnv(t, robotAccount(), robotHost("2345678", withUID("uid-host"), ownLogin("Password", fingerprint("a"))),
 		loginSecretOf("uid-host", map[string]string{"login": "Password root 22 " + fingerprint("a"), "password": hostPassword}))
-	const why = ": secret default/" + loginSecret + " is the one of a host's own login (label meshi.zhurko.de/host); an account cannot use it"
+	const why = ": secret default/" + loginSecret + " is a Secret that meshi made for a host (label meshi.zhurko.de/host); an account cannot use it"
 	for _, tt := range []struct {
 		method, path string
 		body         map[string]any
@@ -971,12 +972,16 @@ func storeNamespace(t *testing.T, c client.Client) string {
 }
 
 // storeServer is an API server on a store.
-func storeServer(t *testing.T, c client.WithWatch, namespace string) *testEnv {
+func storeServer(t *testing.T, c client.WithWatch, namespace string, mods ...func(*Options)) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "admin"), adminToken)
 	rec, logs := &audit.MemoryRecorder{}, &lineLog{}
-	srv, err := New(Options{Client: c, TokensDir: dir, DefaultNamespace: namespace, Version: "v0.1.0-test", Recorder: rec, Log: logs.logger()})
+	opts := Options{Client: c, TokensDir: dir, DefaultNamespace: namespace, Version: "v0.1.0-test", Recorder: rec, Log: logs.logger()}
+	for _, m := range mods {
+		m(&opts)
+	}
+	srv, err := New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}

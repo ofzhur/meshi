@@ -552,11 +552,13 @@ networkPolicy:
   metricsFrom: []
   egress:
     # -- Restrict meshi's outbound traffic too: DNS, the Kubernetes API,
-    # HTTPS (the ISP APIs and the storage of the published OS profiles) and
-    # SSH (inspection) to `to`, plus `extraRules`.
+    # HTTPS (the ISP APIs and the storage of the published OS profiles), SSH
+    # (inspection) and port 50000 (the end of an install of Talos) to `to`,
+    # plus `extraRules`.
     enabled: false
-    # -- Where HTTPS and SSH may go. Everywhere but the link-local range by
-    # default; narrow it to your servers' and the APIs' ranges.
+    # -- Where HTTPS, SSH and port 50000 may go. Everywhere but the
+    # link-local range by default; narrow it to your servers' and the APIs'
+    # ranges.
     to:
       - ipBlock:
           cidr: 0.0.0.0/0

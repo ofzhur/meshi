@@ -89,7 +89,7 @@ func TestCatalogue(t *testing.T) {
 	if s.Err != nil || s.Catalogue.Builtin || !s.FetchedAt.Equal(first) {
 		t.Fatalf("snapshot %+v", s)
 	}
-	if got := names(s.Catalogue); !slices.Equal(got, []string{"freebsd-15.1", "archlinux", "ubuntu-24.04"}) {
+	if got := names(s.Catalogue); !slices.Equal(got, []string{"freebsd-15.1", "archlinux", "ubuntu-24.04", "talos-1.15"}) {
 		t.Errorf("profiles %q", got)
 	}
 

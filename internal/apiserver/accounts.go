@@ -472,8 +472,8 @@ func isSystemSecret(sec *corev1.Secret) bool {
 
 // checkAccountSecret adds a problem when the Secret an account names
 // (existingSecret, inspection.existingSecret) is a Secret meshi writes
-// for itself, or the one it made for a host's own login. A Secret that is
-// not there passes: the account controller reports it.
+// for itself, or one that it made for a host. A Secret that is not there
+// passes: the account controller reports it.
 func (s *Server) checkAccountSecret(ctx context.Context, p *problems, field, ns, name string) error {
 	var sec corev1.Secret
 	if err := s.reader.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &sec); err != nil {
@@ -486,7 +486,7 @@ func (s *Server) checkAccountSecret(ctx context.Context, p *problems, field, ns,
 	case isSystemSecret(&sec):
 		p.add(field, "%s is a Secret meshi writes for itself (label %s); an account cannot use it", secretRef(ns, name), secrets.LabelSystemSecret)
 	case hostlogin.OfHost(&sec):
-		p.add(field, "%s is the one of a host's own login (label %s); an account cannot use it", secretRef(ns, name), v1alpha1.LabelHost)
+		p.add(field, "%s is a Secret that meshi made for a host (label %s); an account cannot use it", secretRef(ns, name), v1alpha1.LabelHost)
 	}
 	return nil
 }

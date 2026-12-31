@@ -13,12 +13,14 @@ import (
 	"time"
 
 	"github.com/ofzhur/ump/pkg/disks"
+	"github.com/ofzhur/ump/pkg/install"
 	"github.com/ofzhur/ump/pkg/profile"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/hostdisks"
+	"github.com/ofzhur/meshi/internal/machineconfig"
 	"github.com/ofzhur/meshi/internal/osprofile"
 )
 
@@ -121,10 +123,12 @@ func newDisksAfterwards(a *v1alpha1.DisksAfterwards) *DisksAfterwards {
 // anything is written and without asking an ISP or the server: a host
 // that is not listed or not ready, an account without what the install
 // needs, a profile that is not there, does not fit the server or that
-// ump's installer does not take, and a decision about the disks that is
+// ump's installer does not take, a machine configuration that Talos cannot
+// have, or that is for another system, a decision about the disks that is
 // not the one the person saw, or none on a server with something on its
-// disks. The host controller checks all of it again.
-func (s *Server) checkInstall(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, params map[string]string) error {
+// disks, and a Secret in the way of the one for the machine configuration.
+// The host controller checks all of it again.
+func (s *Server) checkInstall(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, in *actionRequest) error {
 	title := v1alpha1.Title(h)
 	switch {
 	case v1alpha1.ComputePhase(h) == v1alpha1.HostMissing:
@@ -137,19 +141,27 @@ func (s *Server) checkInstall(ctx context.Context, h *v1alpha1.MeshiHost, acct *
 	if problem := v1alpha1.InstallProblem(h, acct); problem != "" {
 		return errInvalid("action: %s", problem)
 	}
-	if err := s.checkInstallProfile(ctx, h, params); err != nil {
+	if err := s.checkInstallProfile(ctx, h, acct, in); err != nil {
 		return err
 	}
-	return s.checkInstallDisks(ctx, h, params)
+	if err := s.checkInstallDisks(ctx, h, in.Params); err != nil {
+		return err
+	}
+	if in.MachineConfig == "" {
+		return nil
+	}
+	return s.checkConfigSecret(ctx, h)
 }
 
 // checkInstallProfile refuses a profile that is not there, whose
 // architectures lack the server's, or that ump's installer does not take
-// for this host (osprofile.CheckInstall). A storage that does not answer
+// for this host (osprofile.CheckInstall), and a machine configuration that
+// does not go with it (checkMachineConfig). A storage that does not answer
 // refuses nothing: the install's check reads the profile again.
-func (s *Server) checkInstallProfile(ctx context.Context, h *v1alpha1.MeshiHost, params map[string]string) error {
+func (s *Server) checkInstallProfile(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, in *actionRequest) error {
 	ctx, cancel := context.WithTimeout(ctx, storageWait)
 	defer cancel()
+	params := in.Params
 	name, source := params[v1alpha1.ParamProfile], v1alpha1.ProfileSourceOf(params)
 	field := "params." + v1alpha1.ParamProfile
 	var p *profile.Profile
@@ -167,7 +179,7 @@ func (s *Server) checkInstallProfile(ctx context.Context, h *v1alpha1.MeshiHost,
 		case errors.Is(err, osprofile.ErrNotFound), errors.Is(err, osprofile.ErrUnreadable):
 			return errInvalid("%s: %s", field, err)
 		case err != nil:
-			return nil
+			return checkMachineConfig(in, "", "")
 		}
 		p = f.Profile
 	} else {
@@ -180,12 +192,20 @@ func (s *Server) checkInstallProfile(ctx context.Context, h *v1alpha1.MeshiHost,
 	if arch := hostArch(h); arch != "" && len(archs) > 0 && !slices.Contains(archs, arch) {
 		return errInvalid("%s: the profile %s/%s is for %s, and %s is %s", field, source, name, strings.Join(archs, ", "), v1alpha1.Title(h), arch)
 	}
-	err := osprofile.CheckInstall(ctx, s.opts.Profiles, p, params[v1alpha1.ParamHostname], h.Status.Addresses.IPv4)
+	if err := checkMachineConfig(in, p.OS, source+"/"+name); err != nil {
+		return err
+	}
+	err := osprofile.CheckInstall(ctx, s.opts.Profiles, p, osprofile.InstallCheck{
+		Provider: string(acct.Spec.Type), Hostname: params[v1alpha1.ParamHostname], Address: h.Status.Addresses.IPv4,
+		MachineConfig: install.MachineConfig(in.MachineConfig), NetworkFromConfig: params[v1alpha1.ParamNetworkFromConfig] != "",
+	})
 	switch {
 	case err == nil, errors.Is(err, osprofile.ErrStorage), errors.Is(err, osprofile.ErrEntries):
 		return nil
+	case errors.Is(err, install.ErrMachineConfigNetwork):
+		field = "params." + v1alpha1.ParamNetworkFromConfig
 	}
-	return errInvalid("%s: %s", field, err)
+	return errInvalid("%s: %s", field, machineconfig.Words(err))
 }
 
 // ownProfile is a profile of your own, read; field names it in a refusal.
@@ -260,6 +280,15 @@ func (s *Server) checkInstallDisks(ctx context.Context, h *v1alpha1.MeshiHost, p
 			return errConflict("%s", problem)
 		}
 		return s.checkKeepProfile(ctx, h, params)
+	}
+	if v.Way == disks.WayDisks {
+		needs, err := s.profileNeeds(ctx, h.Namespace, params[v1alpha1.ParamProfile], v1alpha1.ProfileSourceOf(params), "params.")
+		if err != nil {
+			return err
+		}
+		if profile.Family(needs.OS) == "talos" {
+			return checkTalosDisks(h, dec)
+		}
 	}
 	return nil
 }

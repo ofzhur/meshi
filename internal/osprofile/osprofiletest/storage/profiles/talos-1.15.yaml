@@ -1,0 +1,16 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# The profile for Talos 1.15: what a server becomes with --profile
+# talos-1.15. Talos has no SSH, no shell and no users: ump writes its disk
+# image to one disk, and everything else is in the machine configuration, a
+# file that each installation brings.
+name: talos-1.15
+description: Talos 1.15, the system for Kubernetes, on one disk; no SSH and no users. Each installation needs a machine configuration.
+
+os: talos-1.15
+
+disks:
+  parts:
+    - {type: image, target: [first], size: all}

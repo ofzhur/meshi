@@ -400,8 +400,8 @@ the UI.
 | networkPolicy.enabled | bool | `false` | Make a NetworkPolicy for meshi's pods. |
 | networkPolicy.apiFrom | list | `[]` | Who may reach the API and the UI (port 8080): NetworkPolicy peers (`podSelector`, `namespaceSelector`, `ipBlock`). Empty: everyone. With `api.auth.mode` `none`, allow the authenticating proxy only. |
 | networkPolicy.metricsFrom | list | `[]` | Who may scrape the metrics (port 8082). Empty: everyone. |
-| networkPolicy.egress.enabled | bool | `false` | Restrict meshi's outbound traffic too: DNS, the Kubernetes API, HTTPS (the ISP APIs and the storage of the published OS profiles) and SSH (inspection) to `to`, plus `extraRules`. |
-| networkPolicy.egress.to | list | `[{"ipBlock":{"cidr":"0.0.0.0/0","except":["169.254.0.0/16"]}},{"ipBlock":{"cidr":"::/0","except":["fe80::/10"]}}]` | Where HTTPS and SSH may go. Everywhere but the link-local range by default; narrow it to your servers' and the APIs' ranges. |
+| networkPolicy.egress.enabled | bool | `false` | Restrict meshi's outbound traffic too: DNS, the Kubernetes API, HTTPS (the ISP APIs and the storage of the published OS profiles), SSH (inspection) and port 50000 (the end of an install of Talos) to `to`, plus `extraRules`. |
+| networkPolicy.egress.to | list | `[{"ipBlock":{"cidr":"0.0.0.0/0","except":["169.254.0.0/16"]}},{"ipBlock":{"cidr":"::/0","except":["fe80::/10"]}}]` | Where HTTPS, SSH and port 50000 may go. Everywhere but the link-local range by default; narrow it to your servers' and the APIs' ranges. |
 | networkPolicy.egress.apiServerTo | list | `[]` | Where the Kubernetes API server is (peers). Empty: anywhere on `apiServerPorts`, which lets HTTPS go anywhere too; set it to the API server's addresses (`kubectl get endpointslices -l kubernetes.io/service-name=kubernetes`) to make `to` count. |
 | networkPolicy.egress.apiServerPorts | list | `[443,6443]` | Ports of the Kubernetes API server: the Service's 443 and the API server's own (6443 mostly), which NetworkPolicies see after the Service's translation. |
 | networkPolicy.egress.sshPorts | list | `[22]` | SSH ports of the servers meshi inspects. |

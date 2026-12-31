@@ -380,6 +380,9 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 	if err := r.tidyLogin(ctx, h); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.tidyConfig(ctx, h); err != nil {
+		return ctrl.Result{}, err
+	}
 	again := due(h, disks, r.now())
 	next, err := r.syncNew(ctx, h, disks)
 	if next > 0 && (again == 0 || next < again) {

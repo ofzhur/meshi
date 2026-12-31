@@ -27,12 +27,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/hostsecret"
 	"github.com/ofzhur/meshi/internal/ispclient"
 	"github.com/ofzhur/meshi/internal/secrets"
 	"github.com/ofzhur/meshi/internal/sshkey"
@@ -48,7 +47,7 @@ var (
 	// does not say for which.
 	ErrOtherLogin = errors.New("the secret is not for this login")
 	// ErrNotManaged: meshi did not make the Secret, and leaves it alone.
-	ErrNotManaged = errors.New("the secret was not made by meshi")
+	ErrNotManaged = hostsecret.ErrNotManaged
 )
 
 // problem is an error with its own message, and what it is for errors.Is
@@ -69,62 +68,22 @@ func NeedsSecret(host *v1alpha1.MeshiHost) bool {
 	return l != nil && v1alpha1.LoginAuth(l) != v1alpha1.LoginAccountKey
 }
 
-// labeled says whether a Secret is the one of the host's name and carries
-// the labels of those meshi makes for a host, and not the one of those it
-// writes for itself.
-func labeled(sec *corev1.Secret, host *v1alpha1.MeshiHost) bool {
-	return sec != nil && sec.Namespace == host.Namespace && sec.Name == v1alpha1.HostLoginSecretName(host.Name) &&
-		sec.Labels[v1alpha1.LabelManagedBy] == v1alpha1.ManagedByMeshi && sec.Labels[v1alpha1.LabelHost] == v1alpha1.LabelValue(host.Name) &&
-		!ofMeshi(sec)
-}
-
-// ofMeshi says whether a Secret is one that meshi writes for itself.
-func ofMeshi(sec *corev1.Secret) bool {
-	_, ok := sec.Labels[secrets.LabelSystemSecret]
-	return ok
-}
-
-// owners are the UIDs of the hosts of the host's name that own a Secret.
-func owners(sec *corev1.Secret, host *v1alpha1.MeshiHost) []types.UID {
-	var out []types.UID
-	for _, ref := range sec.OwnerReferences {
-		gv, err := schema.ParseGroupVersion(ref.APIVersion)
-		if err == nil && gv.Group == v1alpha1.GroupVersion.Group && ref.Kind == "MeshiHost" && ref.Name == host.Name {
-			out = append(out, ref.UID)
-		}
-	}
-	return out
-}
-
-// Managed says whether a Secret is the one meshi made for this host, so
-// that meshi may overwrite and delete it: it has the labels of one and is
-// owned by this host, not only by one of its name.
+// Managed says whether a Secret is the one meshi made for this host's login,
+// so that meshi may overwrite and delete it (hostsecret.Managed).
 func Managed(sec *corev1.Secret, host *v1alpha1.MeshiHost) bool {
-	if !labeled(sec, host) {
-		return false
-	}
-	for _, uid := range owners(sec, host) {
-		if uid == host.UID {
-			return true
-		}
-	}
-	return false
+	return hostsecret.Managed(sec, host, v1alpha1.HostLoginSecretName(host.Name))
 }
 
-// Leftover says whether a Secret is one meshi made for an earlier host of
-// this name, which is gone: the garbage collector has not come yet.
+// Leftover says whether a Secret is one meshi made for the login of an earlier
+// host of this name, which is gone (hostsecret.Leftover). One that no host of
+// the name owns is left alone, with the password in it.
 func Leftover(sec *corev1.Secret, host *v1alpha1.MeshiHost) bool {
-	return labeled(sec, host) && len(owners(sec, host)) > 0 && !Managed(sec, host)
+	return hostsecret.Leftover(sec, host, v1alpha1.HostLoginSecretName(host.Name)) && len(hostsecret.Owners(sec, host)) > 0
 }
 
-// OfHost says whether meshi made a Secret for the login of a host, whatever
-// host that is. An account must not use one: its password would go to the
-// servers of the account, and not only to the host key that somebody
-// confirmed for the one server.
-func OfHost(sec *corev1.Secret) bool {
-	_, ok := sec.Labels[v1alpha1.LabelHost]
-	return ok
-}
+// OfHost says whether meshi made a Secret for a host, whatever host that is
+// (hostsecret.OfHost). An account must not use one.
+func OfHost(sec *corev1.Secret) bool { return hostsecret.OfHost(sec) }
 
 // Check says why meshi does not write over a Secret (ErrNotManaged): it is
 // one that somebody made by hand under this name. nil for no Secret, one
@@ -133,21 +92,13 @@ func Check(sec *corev1.Secret, host *v1alpha1.MeshiHost) error {
 	if sec == nil || Managed(sec, host) || Leftover(sec, host) {
 		return nil
 	}
-	return &problem{msg: fmt.Sprintf("the Secret %s was not made by meshi: change it there, or delete it", sec.Name), err: ErrNotManaged}
+	return hostsecret.NotManaged(sec.Name)
 }
 
 // Read reads the Secret of the host's login, whoever made it; nil when there
 // is none.
 func Read(ctx context.Context, reader client.Reader, host *v1alpha1.MeshiHost) (*corev1.Secret, error) {
-	key := types.NamespacedName{Namespace: host.Namespace, Name: v1alpha1.HostLoginSecretName(host.Name)}
-	var sec corev1.Secret
-	if err := reader.Get(ctx, key, &sec); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("reading the Secret %s: %w", key.Name, err)
-	}
-	return &sec, nil
+	return hostsecret.Read(ctx, reader, host, v1alpha1.HostLoginSecretName(host.Name))
 }
 
 // Load is what the host's own login logs in with: the private key of a
@@ -204,7 +155,7 @@ func forLogin(ctx context.Context, reader client.Reader, host *v1alpha1.MeshiHos
 	case sec == nil:
 		return nil, &problem{msg: fmt.Sprintf("the Secret %s of this host's login is not there: set the login again", name),
 			err: apierrors.NewNotFound(corev1.Resource("secrets"), name)}
-	case ofMeshi(sec):
+	case hostsecret.OfMeshi(sec):
 		return nil, &ispclient.Error{Reason: ispclient.ReasonSecretNotAllowed, Err: &problem{
 			msg: fmt.Sprintf("the Secret %s is one meshi writes for itself (label %s); a host's login cannot use it", name, secrets.LabelSystemSecret),
 			err: ispclient.ErrSystemSecret}}
@@ -258,15 +209,13 @@ func Put(ctx context.Context, c client.Client, host *v1alpha1.MeshiHost, have *c
 	if have != nil {
 		sec := have.DeepCopy()
 		sec.Data, sec.StringData = data, nil
-		if err := c.Update(ctx, sec); err != nil {
-			return fmt.Errorf("writing the Secret %s: %w", name, quiet(err))
+		if err := c.Update(hostsecret.Unlogged(ctx), sec); err != nil {
+			return fmt.Errorf("writing the Secret %s: %w", name, hostsecret.Quiet(err))
 		}
 		return nil
 	}
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: host.Namespace, Name: name, Labels: map[string]string{
-			v1alpha1.LabelManagedBy: v1alpha1.ManagedByMeshi, v1alpha1.LabelHost: v1alpha1.LabelValue(host.Name),
-		}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: host.Namespace, Name: name, Labels: hostsecret.Labels(host)},
 		// not a type that names its data: a Secret's type cannot change, and
 		// the kind of the login can
 		Type: corev1.SecretTypeOpaque,
@@ -275,8 +224,8 @@ func Put(ctx context.Context, c client.Client, host *v1alpha1.MeshiHost, have *c
 	if err := controllerutil.SetOwnerReference(host, sec, c.Scheme()); err != nil {
 		return fmt.Errorf("owning the Secret %s: %w", name, err)
 	}
-	if err := c.Create(ctx, sec); err != nil {
-		return fmt.Errorf("making the Secret %s: %w", name, quiet(err))
+	if err := c.Create(hostsecret.Unlogged(ctx), sec); err != nil {
+		return fmt.Errorf("making the Secret %s: %w", name, hostsecret.Quiet(err))
 	}
 	return nil
 }
@@ -284,11 +233,7 @@ func Put(ctx context.Context, c client.Client, host *v1alpha1.MeshiHost, have *c
 // Delete deletes a Secret as it was read, one that is Managed or a Leftover:
 // a write in between is a Conflict. One that is gone is no error.
 func Delete(ctx context.Context, c client.Writer, sec *corev1.Secret) error {
-	err := c.Delete(ctx, sec, client.Preconditions{UID: &sec.UID, ResourceVersion: &sec.ResourceVersion})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("deleting the Secret %s: %w", sec.Name, err)
-	}
-	return nil
+	return hostsecret.Delete(ctx, c, sec)
 }
 
 // Tidy deletes the Secret that meshi made for a login which the host does
@@ -311,13 +256,4 @@ func Tidy(ctx context.Context, reader client.Reader, c client.Writer, host *v1al
 		return nil
 	}
 	return Delete(ctx, c, sec)
-}
-
-// quiet is an error of a write without the words of an API server that
-// refused the Secret itself: they may quote it.
-func quiet(err error) error {
-	if reason := apierrors.ReasonForError(err); reason == metav1.StatusReasonInvalid || reason == metav1.StatusReasonBadRequest {
-		return fmt.Errorf("the API server refused it (%s)", reason)
-	}
-	return err
 }

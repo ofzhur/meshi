@@ -15,10 +15,10 @@ import (
 )
 
 // ActionInstall installs an operating system on a server through ump's
-// installation library (parameters profile, profileSource, hostname and
-// decision): only the disks the decision about them names are written,
-// and the host is held afterwards (spec.hold, reason Install) until
-// somebody releases it.
+// installation library (parameters profile, profileSource, hostname,
+// decision and networkFromConfig): only the disks the decision about them
+// names are written, and the host is held afterwards (spec.hold, reason
+// Install) until somebody releases it.
 const ActionInstall = "install"
 
 // The steps of install, in order; StepLeaveRescue, StepBootBack and
@@ -76,6 +76,11 @@ const (
 	// person saw; absent for a server that looks empty and that nobody
 	// decided about.
 	ParamDecision = "decision"
+	// ParamNetworkFromConfig ("true") says that the network in the machine
+	// configuration of an install of Talos is right as it is, also where it
+	// does not name the server's address. The file itself is no parameter:
+	// parameters are recorded, and it holds the cluster's secrets.
+	ParamNetworkFromConfig = "networkFromConfig"
 )
 
 // The values of ParamProfileSource.
@@ -140,6 +145,32 @@ func CheckDecisionHash(v string) (string, error) {
 	}
 	return v, nil
 }
+
+// CheckNetworkFromConfig checks install's networkFromConfig: true, or
+// nothing.
+func CheckNetworkFromConfig(v string) (string, error) {
+	if v != "true" {
+		return "", fmt.Errorf("%q is not true: leave it out to have the network in the machine configuration checked", truncateText(v, 64))
+	}
+	return v, nil
+}
+
+// The keys of a host's install Secret (HostInstallSecretName).
+const (
+	// InstallSecretConfig is the machine configuration, byte for byte as it
+	// was given.
+	InstallSecretConfig = "machineConfig"
+	// InstallSecretOperation is the ID of the one operation that the file is
+	// for: meshi uses it for no other.
+	InstallSecretOperation = "operation"
+)
+
+// HostInstallSecretName is the name of the Secret with the machine
+// configuration of the install of Talos that waits or runs on a host:
+// <host>-install. The name is fixed, so that whoever may change a host, but
+// not read Secrets, cannot have meshi send another Secret of the namespace to
+// the server.
+func HostInstallSecretName(host string) string { return cutName(host + "-install") }
 
 // ProfileSourceOf is where an install's profile is: its parameter, or
 // ProfilePublished without one.

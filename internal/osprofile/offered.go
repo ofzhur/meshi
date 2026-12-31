@@ -22,6 +22,7 @@ var Offered = []string{
 	"debian-12",
 	"nixos-25.11",
 	"archlinux",
+	"talos-1.15",
 }
 
 // Entry is a published profile as meshi lists it.
@@ -77,21 +78,24 @@ var families = sync.OnceValue(func() []string {
 	return out
 })
 
-// checkFamily refuses a published profile of an OS that meshi does not
-// install (checkInstalled), or that this meshi's ump would install as
-// another family than the storage says: ump takes every OS it does not
-// know for an image to unpack, and a newer storage may publish systems
-// that are none.
+// checkFamily refuses a published profile that this meshi's ump would
+// install as another family than the storage says, or that needs something
+// of each installation that it does not know: ump takes every OS it does
+// not know for an image to unpack, and a newer storage may publish systems
+// that are none, or that want more than a profile.
 func checkFamily(p profile.Published) error {
-	if err := checkInstalled(p.OS); err != nil {
-		return err
-	}
 	family := profile.Family(p.OS)
 	switch {
 	case p.Family == "" || p.Family == family:
-		return nil
 	case !slices.Contains(families(), p.Family):
 		return fmt.Errorf("this meshi's ump does not know the family %s of %s; a newer meshi may", p.Family, p.OS)
+	default:
+		return fmt.Errorf("the storage says that %s is of the family %s, and this meshi's ump takes it for %s", p.OS, p.Family, family)
 	}
-	return fmt.Errorf("the storage says that %s is of the family %s, and this meshi's ump takes it for %s", p.OS, p.Family, family)
+	for _, need := range p.Needs {
+		if need != profile.NeedsMachineConfig {
+			return fmt.Errorf("this meshi's ump does not know what %s needs (%s); a newer meshi may", p.OS, need)
+		}
+	}
+	return nil
 }

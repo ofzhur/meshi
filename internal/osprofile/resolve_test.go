@@ -116,7 +116,7 @@ func TestResolve(t *testing.T) {
 	}
 
 	// every published profile, whose user has the keys ump and local
-	for _, name := range []string{"ubuntu-24.04", "archlinux", "freebsd-15.1"} {
+	for _, name := range []string{"ubuntu-24.04", "archlinux", "freebsd-15.1", "talos-1.15"} {
 		f, err := c.Profile(ctx, name)
 		if err != nil {
 			t.Fatal(err)
@@ -124,6 +124,12 @@ func TestResolve(t *testing.T) {
 		spec, err := Resolve(ctx, c, f.Profile, StandIn())
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if name == "talos-1.15" { // (which has no users)
+			if len(spec.Users) != 0 || spec.Admin() != "" {
+				t.Errorf("%s: users %+v", name, spec.Users)
+			}
 			continue
 		}
 		if spec.Admin() != "ump" || !slices.Equal(spec.Users[0].Keys, []string{StandIn()}) {
@@ -306,22 +312,25 @@ func TestCheck(t *testing.T) {
 }
 
 // TestNewerStorage: a storage that publishes what this meshi's ump does
-// not know (a family, a field, a type of userdata) still lists, and each
-// entry says what is wrong with it. A Talos profile, which ump knows and
-// meshi does not install, says that.
+// not know (a family, a need, a field, a type of userdata) still lists, and
+// each entry says what is wrong with it. An older Talos than the offered one
+// is a profile as any other.
 func TestNewerStorage(t *testing.T) {
 	ctx := context.Background()
 	st := osprofiletest.New()
 	st.Set(osprofiletest.Index, `{"schema":2,"profiles":[
 		{"name":"plan9-5","os":"plan9-5","family":"plan9","archs":["amd64"],"description":"Plan 9","api":true},
 		{"name":"talos-1.11","os":"talos-1.11","family":"talos","archs":["amd64"],"description":"Talos","needs":["machine-config"]},
+		{"name":"talos-9","os":"talos-9","family":"talos","archs":["amd64"],"needs":["machine-config","join-token"]},
 		{"name":"field","os":"debian-13","family":"image","archs":["amd64"]},
 		{"name":"type","os":"debian-12","family":"image","archs":["amd64"]},
 		{"name":"family","os":"nixos-26.05","family":"image"},
 		{"name":"ubuntu-24.04","os":"ubuntu-24.04","family":"image","archs":["amd64","arm64"]}],
 		"sets":["layouts.yaml"],"signatures":{}}`)
 	st.Set("/profiles/plan9-5.yaml", "# Plan 9\nos: plan9-5\ndisks: lvm-linear\nusers: [ump]\n")
-	st.Set("/profiles/talos-1.11.yaml", "# Talos\nos: talos-1.11\ndisks: lvm-linear\nusers: [ump]\n")
+	const image = "disks:\n  parts:\n    - {type: image, target: [first], size: all}\n"
+	st.Set("/profiles/talos-1.11.yaml", "# Talos\nos: talos-1.11\n"+image)
+	st.Set("/profiles/talos-9.yaml", "# Talos 9\nos: talos-9\n"+image)
 	st.Set("/profiles/field.yaml", "# a field of a newer ump\nos: debian-13\nmachineconfig: {}\ndisks: lvm-linear\nusers: [ump]\n")
 	st.Set("/profiles/type.yaml", "# a type of a newer ump\nos: debian-12\ndisks: lvm-linear\nusers: [ump]\nuserdata:\n  - {name: boot, type: talos, script: x}\n")
 	st.Set("/profiles/family.yaml", "os: nixos-26.05\ndisks: lvm-linear\nusers: [ump]\n")
@@ -337,15 +346,18 @@ func TestNewerStorage(t *testing.T) {
 		entries[e.Name] = e
 		order = append(order, e.Name)
 	}
-	if !slices.Equal(order, []string{"ubuntu-24.04", "plan9-5", "talos-1.11", "field", "type", "family"}) {
+	if !slices.Equal(order, []string{"ubuntu-24.04", "plan9-5", "talos-1.11", "talos-9", "field", "type", "family"}) {
 		t.Errorf("order %q", order)
 	}
 	if e := entries["plan9-5"]; e.Offered || e.Family != "plan9" || e.Description != "Plan 9" || !strings.Contains(e.Problem, "this meshi's ump does not know the family plan9 of plan9-5") {
 		t.Errorf("an unknown family %+v", e)
 	}
-	const noTalos = "meshi does not install Talos yet"
-	if e := entries["talos-1.11"]; e.Offered || e.Family != "talos" || e.Description != "Talos" || e.Problem != noTalos {
+	if e := entries["talos-1.11"]; e.Offered || e.Family != "talos" || e.Description != "Talos" || e.Problem != "" {
 		t.Errorf("talos %+v", e)
+	}
+	const newNeed = "this meshi's ump does not know what talos-9 needs (join-token); a newer meshi may"
+	if e := entries["talos-9"]; e.Problem != newNeed {
+		t.Errorf("an unknown need %+v", e)
 	}
 	if e := entries["family"]; !strings.Contains(e.Problem, "takes it for nixos") {
 		t.Errorf("another family than ump's: %+v", e)
@@ -356,7 +368,8 @@ func TestNewerStorage(t *testing.T) {
 
 	for name, want := range map[string]struct{ problem, yaml string }{
 		"plan9-5":      {"this meshi's ump does not know the family plan9 of plan9-5", "# Plan 9\n"},
-		"talos-1.11":   {noTalos, "# Talos\n"},
+		"talos-1.11":   {"", "# Talos\n"},
+		"talos-9":      {newNeed, "# Talos 9\n"},
 		"field":        {"line 3: this meshi's ump does not know the field machineconfig", ""},
 		"type":         {`this meshi's ump does not know the type "talos" (it knows bash, nix)`, "# a type of a newer ump\n"},
 		"ubuntu-24.04": {"", "# Copyright"},
@@ -372,14 +385,18 @@ func TestNewerStorage(t *testing.T) {
 	}
 
 	// a profile of one's own with such an OS is not valid either
-	for os, want := range map[string]struct{ family, message string }{
-		"plan9-5":    {"plan9", "does not know the family plan9"},
-		"talos-1.11": {"talos", noTalos},
+	for os, want := range map[string]struct{ family, rest, message string }{
+		"plan9-5":    {"plan9", "disks: lvm-linear\nusers: [ump]\n", "does not know the family plan9"},
+		"talos-9":    {"talos", image, newNeed},
+		"talos-1.11": {"talos", image + "users: [ump]\n", "users: Talos has no users and no SSH"},
 	} {
-		v := Check(ctx, c, "mine", "os: "+os+"\ndisks: lvm-linear\nusers: [ump]\n")
+		v := Check(ctx, c, "mine", "os: "+os+"\n"+want.rest)
 		if v.Status != metav1.ConditionFalse || v.Summary.Family != want.family || !strings.Contains(v.Message, want.message) {
 			t.Errorf("a profile of one's own for %s: %+v", os, v)
 		}
+	}
+	if v := Check(ctx, c, "mine", "os: talos-1.11\n"+image); v.Status != metav1.ConditionTrue {
+		t.Errorf("a Talos profile of one's own: %+v", v)
 	}
 }
 
@@ -404,11 +421,8 @@ func TestEntries(t *testing.T) {
 	}
 	var offered, others []string
 	for _, e := range Entries(profile.Builtin()) {
-		if e.Problem != "" && e.Family != "talos" {
+		if e.Problem != "" {
 			t.Errorf("%s: ump does not know what it was built with: %s", e.Name, e.Problem)
-		}
-		if e.Family == "talos" && e.Problem != "meshi does not install Talos yet" {
-			t.Errorf("%s: %q", e.Name, e.Problem)
 		}
 		if e.Offered {
 			offered = append(offered, e.Name)
@@ -420,10 +434,10 @@ func TestEntries(t *testing.T) {
 	if !slices.Equal(offered, Offered) {
 		t.Errorf("offered %q, want %q", offered, Offered)
 	}
-	if !slices.Equal(others, []string{"ubuntu-22.04", "cachyos", "freebsd-15.1", "freebsd-14.5", "talos-1.15", "talos-1.14"}) {
+	if !slices.Equal(others, []string{"ubuntu-22.04", "cachyos", "freebsd-15.1", "freebsd-14.5", "talos-1.14"}) {
 		t.Errorf("others %q", others)
 	}
-	if want := []string{"ubuntu-26.04", "ubuntu-24.04", "debian-13", "debian-12", "nixos-25.11", "archlinux"}; !slices.Equal(Offered, want) {
+	if want := []string{"ubuntu-26.04", "ubuntu-24.04", "debian-13", "debian-12", "nixos-25.11", "archlinux", "talos-1.15"}; !slices.Equal(Offered, want) {
 		t.Errorf("Offered %q, want %q", Offered, want)
 	}
 	e := Entries(&profile.Catalogue{Profiles: []profile.Published{{Name: "mine", OS: "freebsd-15.1"}}})

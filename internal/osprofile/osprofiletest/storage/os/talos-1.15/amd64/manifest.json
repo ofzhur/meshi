@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "os": "talos-1.15",
+  "version": "1.15.0",
+  "family": "talos",
+  "platforms": {
+    "metal": {"url": "https://example.com/metal.raw.zst"},
+    "hcloud": {"url": "https://example.com/hcloud.raw.zst"}
+  },
+  "talosctl": {"url": "https://example.com/talosctl"}
+}

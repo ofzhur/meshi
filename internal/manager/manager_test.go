@@ -410,7 +410,7 @@ func TestRunOSProfiles(t *testing.T) {
 	if err != nil || code != http.StatusOK {
 		t.Fatalf("the catalogue: %d %s (%v)", code, body, err)
 	}
-	if err := json.Unmarshal([]byte(body), &catalogue); err != nil || catalogue.Storage != fake.URL || len(catalogue.Profiles) != 3 {
+	if err := json.Unmarshal([]byte(body), &catalogue); err != nil || catalogue.Storage != fake.URL || len(catalogue.Profiles) != 4 {
 		t.Errorf("the catalogue: %s (%v)", body, err)
 	}
 

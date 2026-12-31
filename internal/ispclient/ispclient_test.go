@@ -246,7 +246,7 @@ func TestCacheSystemSecret(t *testing.T) {
 	}{
 		{secrets.LabelSystemSecret, "true", ErrSystemSecret, "it is a Secret meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it"},
 		{secrets.LabelSystemSecret, "", ErrSystemSecret, "it is a Secret meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it"},
-		{v1alpha1.LabelHost, "main-2345678", ErrHostSecret, "it is the Secret of a host's own login (label meshi.zhurko.de/host); an account cannot use it"},
+		{v1alpha1.LabelHost, "main-2345678", ErrHostSecret, "it is a Secret that meshi made for a host (label meshi.zhurko.de/host); an account cannot use it"},
 	} {
 		c := fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "meshi-keyring", Labels: map[string]string{tc.label: tc.value}},

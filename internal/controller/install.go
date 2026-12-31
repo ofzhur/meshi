@@ -32,6 +32,7 @@ import (
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/hostdisks"
 	"github.com/ofzhur/meshi/internal/ispclient"
+	"github.com/ofzhur/meshi/internal/machineconfig"
 	"github.com/ofzhur/meshi/internal/osprofile"
 	"github.com/ofzhur/meshi/internal/sshkey"
 )
@@ -544,6 +545,9 @@ type installRun struct {
 	// run-installer with the way keep, which looks at the disks again where
 	// an installer ran before.
 	use *diskUse
+	// config is the machine configuration of an install of Talos, until its
+	// installer is done (takeConfig). It is never recorded or printed.
+	config install.MachineConfig
 
 	mu sync.Mutex
 	// last is ump's last progress line, "<step>: <line>".
@@ -552,9 +556,9 @@ type installRun struct {
 
 // beginInstall reads what a step after check needs: the record, the
 // host held for this operation, the account's key as check read it and,
-// with spec, the profile resolved again as check resolved it. A profile
-// that cannot be read now has the step look again after storageLook. ok
-// false: the step ends with out.
+// with spec, the profile resolved again as check resolved it, and the machine
+// configuration of an install of Talos. A profile that cannot be read now has
+// the step look again after storageLook. ok false: the step ends with out.
 func beginInstall(ctx context.Context, s *stepRun, spec bool) (run *installRun, out stepOutcome, ok bool) {
 	rec, err := readInstallRecord(s.checkpoint())
 	if err != nil {
@@ -592,6 +596,9 @@ func beginInstall(ctx context.Context, s *stepRun, spec bool) (run *installRun, 
 		return nil, stepFailed(fmt.Errorf("the profile %s changed during the installation; install again", profileRef(s.params()))), false
 	}
 	run.spec = resolved
+	if out, ok := run.takeConfig(ctx); !ok {
+		return nil, out, false
+	}
 	return run, stepOutcome{}, true
 }
 
@@ -688,13 +695,14 @@ func (run *installRun) save(ctx context.Context, cp install.Checkpoint) error {
 
 // installation is what ump's library gets for a step: the account's
 // provider through meshi's wrapper, the server, the specification, the
-// decision about the disks, ump's storage and rescue image, the account's
-// key, and the record callback.
+// decision about the disks, the machine configuration of Talos, ump's storage
+// and rescue image, the account's key, and the record callback.
 func (run *installRun) installation(ctx context.Context, p *rescueProvider) *install.Installation {
 	s := run.s
 	in := &install.Installation{
 		Provider: p.forInstall(), Machine: ispclient.Machine(s.host), Spec: run.spec,
 		Disks: run.decision, Half: run.half,
+		MachineConfig: run.config, NetworkFromConfig: s.params()[v1alpha1.ParamNetworkFromConfig] == "true",
 		Storage: s.r.Options.Profiles.URL(), RescueVersion: s.r.Options.RescueVersion,
 		Signers:            []ssh.Signer{run.signer},
 		Keys:               []provider.PublicKey{{Name: keyName(s.account, run.pub.MD5), Data: run.pub.Line}},
@@ -717,12 +725,12 @@ func (run *installRun) installation(ctx context.Context, p *rescueProvider) *ins
 
 // checkInstall refuses what cannot work, as the API does before the
 // request, and reads what the later steps need: the account's key, the
-// profile resolved, the decision about the disks, the server's power, what
-// the provider says stands in the way, and whether ump's storage has an
-// installer that compares the disks once more before it writes. On a
-// server that looks empty and that nobody decided about, it writes the
-// decision that the install may write only while the server is blank.
-// Nothing is changed at the ISP or on the server.
+// profile resolved, the decision about the disks, the machine configuration of
+// Talos, the server's power, what the provider says stands in the way, and
+// whether ump's storage has an installer that compares the disks once more
+// before it writes. On a server that looks empty and that nobody decided about,
+// it writes the decision that the install may write only while the server is
+// blank. Nothing is changed at the ISP or on the server.
 func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 	h, acct, params := s.host, s.account, s.params()
 	if !holdsFor(h, s.id) {
@@ -773,15 +781,22 @@ func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 		rec.Kept, rec.Admin = keptBy(use.decision), spec.Admin()
 		rec.knowServer(h, use.left)
 	}
+	config, out, ok := rec.configForCheck(ctx, s, spec)
+	if !ok {
+		return out
+	}
 
-	run := &installRun{s: s, rec: rec, trip: rec.trip(s), signer: signer, pub: info.Public, spec: spec, decision: use.decision, half: use.half}
+	run := &installRun{s: s, rec: rec, trip: rec.trip(s), signer: signer, pub: info.Public, spec: spec, decision: use.decision, half: use.half, config: config}
 	p, err := run.trip.provider(ctx)
 	if err != nil {
 		return stepFailed(err)
 	}
 	in := run.installation(ctx, p)
 	cp, err := install.Start(in)
-	if err != nil {
+	switch {
+	case err != nil && config != nil:
+		return stepFailed(&loginError{err: err, msg: oneLine(machineconfig.Words(err))})
+	case err != nil:
 		return stepFailed(quoting(err))
 	}
 	progress := "the server waits in the rescue system: looking at its disks there next"
@@ -810,6 +825,9 @@ func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 	}
 	if err := in.CheckStorage(ctx); err != nil {
 		switch {
+		case errors.Is(err, install.ErrNotInStorage):
+			// (no newer installer is a help)
+			return stepFailed(quoting(err))
 		case errors.Is(err, install.ErrNotCovered):
 			// ump says it in the same words, and what to publish
 			why := strings.TrimPrefix(oneLine(err.Error()), "the installer in the storage is too old for this: ")
@@ -958,6 +976,9 @@ func (run *installRun) call(ctx context.Context, step string, call func(context.
 	if run.rec.WaitSince == nil && (step == v1alpha1.StepWaitImage || step == v1alpha1.StepVerify || entering && run.rec.keeps()) {
 		run.rec.WaitSince = ptrTime(run.s.r.now())
 	}
+	if step == v1alpha1.StepVerify && run.rec.isTalos() {
+		in.Waits.System = run.rec.talosLook(run.s.r.now())
+	}
 	var keeper *lookKeeper
 	if run.use != nil {
 		keeper = &lookKeeper{run: run, use: run.use}
@@ -972,6 +993,10 @@ func (run *installRun) call(ctx context.Context, step string, call func(context.
 	}
 	cp := *run.rec.Rescue
 	err = call(ctx, in, &cp)
+	if step == v1alpha1.StepVerify && errors.Is(err, install.ErrUnconfirmed) && run.waitOver(step) {
+		// a worker of Talos that waits for its cluster is no failure
+		err = install.AcceptUnconfirmed(ctx, in, &cp)
+	}
 	if guard != nil && guard.ended != nil {
 		cp = *run.rec.Rescue // (nothing went out)
 	}
@@ -1105,6 +1130,9 @@ func (run *installRun) after(ctx context.Context, step string, before install.St
 		if step == v1alpha1.StepRunInstaller {
 			return again(installerLook, nonEmpty(run.lastLine(), "the installer runs"))
 		}
+		if step == v1alpha1.StepVerify && rec.isTalos() {
+			return again(installLook, rec.talosWaits())
+		}
 		return again(installLook, "waiting for the server: "+lastSeen(err).Error())
 	case err != nil && (errors.Is(err, install.ErrConnectionLost) || step == v1alpha1.StepLoadImage && errors.Is(err, install.ErrNoAnswer)):
 		if rec.Drops++; rec.Drops > maxDrops {
@@ -1144,13 +1172,22 @@ func (run *installRun) waitOver(step string) bool {
 }
 
 // failed puts ump's errors that a person acts on in meshi's words; the
-// rest keep ump's message, on one line.
+// rest keep ump's message, on one line. That a machine configuration may be
+// left in the rescue system stays at the end.
 func (run *installRun) failed(step string, err error) error {
+	err, left := cutConfigLeft(err)
+	return withConfigLeft(run.words(step, err), left)
+}
+
+// words is failed for an error without configLeft.
+func (run *installRun) words(step string, err error) error {
 	s, version := run.s, run.s.r.Options.RescueVersion
 	var gone *holdGone
 	switch {
 	case errors.As(err, &gone):
 		return gone
+	case step == v1alpha1.StepVerify && run.rec.isTalos() && run.rec.Rescue.Step == install.StepVerify:
+		return talosUnseen(err, run.rec.talosLook(s.r.now()))
 	case step == v1alpha1.StepEnterProviderRescue && waited(err):
 		return run.trip.failed(err)
 	case step == v1alpha1.StepWaitImage && errors.Is(err, install.ErrNoHostKey):
@@ -1168,9 +1205,9 @@ func (run *installRun) failed(step string, err error) error {
 		return &loginError{err: err, msg: msg + "; nothing was written: " + unwrittenEnd(s.host, run.rec)}
 	case errors.Is(err, install.ErrFetch) && len(run.rec.Warnings) > 0:
 		return fmt.Errorf("%w; the provider said before: %s", quoting(err), strings.Join(run.rec.Warnings, "; "))
-	case step == v1alpha1.StepRunInstaller && errors.Is(err, install.ErrNotCovered):
+	case step == v1alpha1.StepRunInstaller && errors.Is(err, install.ErrNotCovered) && !wrongConfig(err):
 		return fmt.Errorf("%w; meshi loads the rescue image of --ump-rescue-version (%s)", quoting(err), version)
-	case step == v1alpha1.StepWaitImage && !errors.Is(err, install.ErrWaited):
+	case step == v1alpha1.StepWaitImage && !errors.Is(err, install.ErrWaited) && !wrongConfig(err):
 		return fmt.Errorf("%w (--ump-rescue-version %s)", quoting(err), version)
 	case step == v1alpha1.StepRunInstaller && run.rec.mayHaveWritten() && run.rec.keeps():
 		return run.keepFailed(err)
@@ -1278,9 +1315,7 @@ func runInstaller(ctx context.Context, s *stepRun) stepOutcome {
 	if out, ok := run.resumed(v1alpha1.StepRunInstaller); ok {
 		return out
 	}
-	cp := run.rec.Rescue
-	recordOnly := cp.Started && cp.Run != nil && cp.Run.RecordUnread
-	if !recordOnly {
+	if !run.rec.recordUnread() {
 		use, err := s.r.takenDecision(ctx, s, run.rec)
 		if err != nil {
 			return stepFailed(err)
@@ -1297,6 +1332,14 @@ func runInstaller(ctx context.Context, s *stepRun) stepOutcome {
 		}
 	}
 	return run.call(ctx, v1alpha1.StepRunInstaller, install.RunInstaller)
+}
+
+// recordUnread says whether the installer is done and its record of the new
+// system alone is still to be read: that takes neither the decision about the
+// disks nor a machine configuration.
+func (rec *installRecord) recordUnread() bool {
+	cp := rec.Rescue
+	return cp.Step == install.StepRunInstaller && cp.Started && cp.Run != nil && cp.Run.RecordUnread
 }
 
 // hasInstall says whether the host's status.installs has the operation's
@@ -1400,7 +1443,7 @@ func leaveInstall(ctx context.Context, s *stepRun) stepOutcome {
 			return stepFailed(err)
 		}
 	case waits:
-	case rec.keeps() && !slices.Contains(rec.cleanup(true), v1alpha1.StepBootBack):
+	case (rec.keeps() || rec.isTalos() && rec.installerDone()) && !slices.Contains(rec.cleanup(true), v1alpha1.StepBootBack):
 		// nothing looks at the server after this step
 		rec.Left = rec.leftAs(ctx, t)
 	}
@@ -1489,9 +1532,10 @@ func holdRestored(ctx context.Context, s *stepRun) (stepOutcome, checkVerdict) {
 // place, and does not replace it. One with a decision about it does; where
 // that one ends before it writes, the server stays in the rescue system it
 // was reset into. Either is said only while the server is there (inRescue):
-// somebody may have started it from its disks. A server whose system was told
-// to shut down may not run as before (keepNote, downNote). A warning about the
-// old system comes with it once something may have been written.
+// somebody may have started it from its disks. Talos is written completely as
+// well once its installer was done. A server whose system was told to shut down
+// may not run as before (keepNote, downNote). A warning about the old system
+// comes with it once something may have been written.
 func installNote(op *v1alpha1.OperationStatus) string {
 	rec, err := readInstallRecord(op.Checkpoint)
 	said := ""
@@ -1522,6 +1566,12 @@ func (rec *installRecord) endNote(action string, err error, said string) string 
 	case rec.Replaced:
 		// the message says it
 		return ""
+	case rec.isTalos() && rec.installerDone():
+		note := "the new system is written completely, but meshi did not see it run: look at it with talosctl, install again, or release"
+		if rec.inRescue() {
+			note += "; the server stays in the rescue system: a reset starts the new system"
+		}
+		return note
 	case rec.keeps() && (rec.installerDone() || rec.Half && written):
 		note := "the new system is written completely, but meshi did not see it run: look at the server; to install again, decide about its disks again; or release"
 		if rec.inRescue() {
@@ -1557,19 +1607,23 @@ func (rec *installRecord) endNote(action string, err error, said string) string 
 // installer ran has none. One whose new system answered is installed,
 // also where its operation ended otherwise (a cancel or the deadline
 // during look-after). A host whose data an install kept waits for a person
-// from then on, as one that meshi acquired does.
+// from then on, as one that meshi acquired does; so does one with Talos, whose
+// disk holds the keys of a cluster.
 func endInstall(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Time) {
 	rec, err := readInstallRecord(op.Checkpoint)
 	lost := err == nil && !rec.verified() && rec.rescueRecord.Lost.ends()
-	if err == nil && rec.keeps() && (rec.verified() || rec.mayHaveWritten() || lost && !rec.stayedThere()) && h.Status.Disks != nil {
-		// the data outlasts the decision that keeps it, which goes once the
-		// install went through, or with a release: somebody has to free the
-		// disks before the server is for others (v1alpha1.DisksGated)
+	if err == nil && (rec.keeps() || rec.isTalos()) && (rec.verified() || rec.mayHaveWritten() || lost && !rec.stayedThere()) && h.Status.Disks != nil {
+		// the data, and what Talos keeps, outlasts the decision, which goes
+		// once the install went through, or with a release: somebody has to free
+		// the disks before the server is for others (v1alpha1.DisksGated)
 		h.Status.Disks.Gate = true
 	}
 	if err == nil && rec.verified() {
 		sys := rec.newSystem(op.Params[v1alpha1.ParamProfile])
 		msg := fmt.Sprintf("%s is installed as %s, but nobody could look at its disks afterwards: %s", sys.name, op.Params[v1alpha1.ParamHostname], op.Message)
+		if rec.isTalos() {
+			msg = rec.talosInstalled(sys.name, op.Params[v1alpha1.ParamHostname]) + ". " + op.Message
+		}
 		markInstalled(h, op.ID, op.RequestedBy, op.Params, sys, msg, now)
 	}
 	if lost {

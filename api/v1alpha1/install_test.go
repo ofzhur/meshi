@@ -25,7 +25,7 @@ func TestInstallAction(t *testing.T) {
 		!info.Confirm || !info.Unclaimed || !info.SparesHeld || info.HostOnly || info.Queued || info.Deadline != 90*time.Minute {
 		t.Errorf("install: %+v", info)
 	}
-	if got, want := info.ParamNames(), []string{ParamProfile, ParamProfileSource, ParamHostname, ParamDecision}; !reflect.DeepEqual(got, want) {
+	if got, want := info.ParamNames(), []string{ParamProfile, ParamProfileSource, ParamHostname, ParamDecision, ParamNetworkFromConfig}; !reflect.DeepEqual(got, want) {
 		t.Errorf("params %v, want %v", got, want)
 	}
 	for _, tt := range []struct {
@@ -62,6 +62,7 @@ func TestInstallParams(t *testing.T) {
 	}{
 		{"a published profile", map[string]string{"profile": "debian-13", "hostname": "web-01"}, ""},
 		{"an own profile with a decision", map[string]string{"profile": "shop", "profileSource": "own", "hostname": "web-01.example.com", "decision": hash}, ""},
+		{"the network of the machine configuration", map[string]string{"profile": "talos-1.15", "hostname": "web-01", "networkFromConfig": "true"}, ""},
 		{"no profile", map[string]string{"hostname": "web-01"}, "params.profile"},
 		{"no hostname", map[string]string{"profile": "debian-13"}, "params.hostname"},
 		{"a profile name with capitals", map[string]string{"profile": "Debian", "hostname": "web-01"}, "no profile name"},
@@ -69,6 +70,11 @@ func TestInstallParams(t *testing.T) {
 		{"a hostname with a trailing dot", map[string]string{"profile": "debian-13", "hostname": "web-01.example.com."}, "no hostname"},
 		{"a hash in capitals", map[string]string{"profile": "debian-13", "hostname": "web-01", "decision": strings.ToUpper(hash)}, "no hash"},
 		{"a short hash", map[string]string{"profile": "debian-13", "hostname": "web-01", "decision": hash[:63]}, "no hash"},
+		{"the network of the machine configuration, no", map[string]string{"profile": "talos-1.15", "hostname": "web-01", "networkFromConfig": "false"},
+			`params.networkFromConfig: "false" is not true: leave it out to have the network in the machine configuration checked`},
+		{"the network of the machine configuration, empty", map[string]string{"profile": "talos-1.15", "hostname": "web-01", "networkFromConfig": ""}, "params.networkFromConfig"},
+		// a parameter is recorded, so the file is none
+		{"the machine configuration itself", map[string]string{"profile": "talos-1.15", "hostname": "web-01", "machineConfig": "version: v1alpha1"}, "install takes no parameter machineConfig"},
 		{"keep-data", map[string]string{"profile": "debian-13", "hostname": "web-01", "keepData": "true"}, "params.keepData"},
 	} {
 		_, problems := CheckParams(ActionInstall, tt.params)
@@ -186,5 +192,17 @@ func TestHalfWritten(t *testing.T) {
 	h.Name = "node-1"
 	if got := HalfWrittenRefusal(h, ActionAcquireRescue); !strings.Contains(got, "node-1 may be half-written") || !strings.Contains(got, "acquire-rescue would start") {
 		t.Errorf("refusal %q", got)
+	}
+}
+
+// The Secret of an install has one name for each host, which no parameter
+// chooses and no other Secret of the host has.
+func TestHostInstallSecretName(t *testing.T) {
+	if got := HostInstallSecretName("robot-main-2345678"); got != "robot-main-2345678-install" {
+		t.Errorf("%s", got)
+	}
+	long := strings.Repeat("a", 250)
+	if got := HostInstallSecretName(long); len(got) > 253 || got == HostLoginSecretName(long) || got == HostInstallSecretName(long+"b") {
+		t.Errorf("of a long name: %s", got)
 	}
 }

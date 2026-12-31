@@ -2186,7 +2186,8 @@ which the image's runner allows), and the waits. Every step loads the
 key and resolves the profile again; a key or a profile that changed
 midway fails the step. `internal/controller/install.go` has the steps,
 `install_disks.go` the looks and the decision, `install_keep.go` what is
-otherwise [where the data is kept](#installs-that-keep-the-data).
+otherwise [where the data is kept](#installs-that-keep-the-data), and
+`install_talos.go` what is otherwise [for Talos](#installs-of-talos).
 
 | Step | Limit of a run | After a restart of meshi |
 |---|---|---|
@@ -2211,7 +2212,9 @@ the decision's way and what it loses, ump's checkpoint, the hold before the oper
 record and the provider's warnings; after a half-written install, that
 install's `usedBy` and `status.written` (disk identities and sizes, no
 contents); for an install that keeps the data, the SSH port and the host
-keys of the system that is shut down. It never holds a survey or a
+keys of the system that is shut down; for Talos the SHA-256 of the machine
+configuration and the certificates of its authorities, in ump's
+checkpoint. It never holds a survey or a
 decision's text, nor a secret; of the new system's facts only the image
 version.
 
@@ -2292,7 +2295,59 @@ every server; `installable` and `reason` come from it, computed on each
 request. While the storage cannot be read, a profile counts as
 installable. The API's `checkInstall` adds what depends on the host: the
 account lists it, it is not `Pending` for another reason than its disks,
-the architecture, and the decision rules.
+the architecture, and the decision rules. A Talos profile counts as
+installable when the machine configuration is the only thing missing.
+
+### Installs of Talos
+
+An install of [Talos](hosts.md#talos) needs a file that holds the secrets of
+a cluster. `internal/machineconfig` keeps it in the Secret `<host>-install`,
+with the operation's ID beside it.
+
+- **The name is fixed**, for the reason that holds for a [host's own
+  login](#a-hosts-own-login): whoever may change hosts, and not read Secrets,
+  could else have meshi send any Secret to a server. The ID binds the file to
+  one request, so that no later install takes an old file.
+- **The host first, then the Secret.** The API writes the request into the
+  host, and only whoever won that stores a file (`Put`). So a request
+  that is under way is always seen by whoever tidies up. Where the file cannot
+  be stored, the API takes its request back. An install whose file never comes
+  ends by itself: `check` waits a minute for it.
+- **Every step reads it** until the installer is done, as ump compares it
+  with the SHA-256 in its checkpoint. An installer that is done and whose
+  record could not be read needs it no more. A store that does not answer is
+  asked again after a minute, in `check` 3 times, later until the operation's
+  deadline.
+- **Who deletes it** (`Tidy`): the end of the install, the API after a file
+  that came late, and each sync of the host, which covers a request that was
+  withdrawn, an archive and a restart of meshi. It goes when its operation
+  neither waits nor runs. There is no rule by time. One that a person made
+  has no labels of meshi, and stays.
+- **No SSH.** ump's `Verify` asks port 50000 for a certificate of the
+  cluster's authority. A worker shows itself only once it reaches its control
+  plane, so after 15 minutes of silence it is taken as installed
+  (`AcceptUnconfirmed`), and the message says that nobody has seen it run. A
+  control plane has failed then. meshi restarts neither: a dedicated server
+  may need ten minutes to start, and a reset may hit Talos while it makes its
+  partitions.
+- **Short looks.** A look of `verify` waits up to 30 seconds, as for every
+  system, until the wait is that old: ump's rescue system may answer for a
+  moment after the reboot, and one that still does at the end of a look says
+  that the reboot did not take. From then on a look asks for 5 seconds
+  (`talosLook`), and the worker is free for 10. Else a few silent servers would
+  hold all of `--max-concurrent-operations` for 15 minutes.
+- **Nothing is known of its disks** afterwards. `look-after` logs in to
+  nothing, `status.survey` and `status.lastCheck` go, `status.disks` is
+  `NotLooked`, and the host waits for a decision once it is released: the disk
+  holds the cluster's keys.
+- **What no text may hold.** ump's errors name keys, kinds and lines of the
+  file, and no value. An API server that refuses the Secret may quote it, and
+  a webhook that it asks writes what it likes, also as the reason and as a
+  warning. So of a refused write meshi repeats Kubernetes' own reason or the
+  HTTP status (`hostsecret.Quiet`), and does not log the warnings
+  (`hostsecret.Unlogged`). `TestLeakMachineConfig` looks for the file in every
+  answer, log, object and file of the database, and in what the ISP and ump's
+  storage are asked.
 
 ### Installs on a server that waits
 
@@ -2679,7 +2734,7 @@ account controller share about an account's key. `Generate` makes an
 Ed25519 key in OpenSSH form with the comment `meshi:<namespace>/<name>`;
 `Describe` gives the public line and both fingerprints of any key;
 `Load` reads the Secret `sshKeyRef` names through the API reader,
-refuses one of meshi's own Secrets and that of a host's own login
+refuses one of meshi's own Secrets and those it made for a host
 (`ispclient.CheckAccountSecret`),
 parses `ssh-privatekey` and returns the signer and its `Info` (public
 half, generated or not); `Problem` turns its errors into the fixed

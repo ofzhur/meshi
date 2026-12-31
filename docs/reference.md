@@ -249,7 +249,7 @@ and show nothing for a `publicKey` that is not exactly one key.
 | `fingerprintSHA256` | string | `SHA256:...`, as `ssh-keygen -l` shows it. |
 | `fingerprintMD5` | string | The older form (`0f:d0:d5:...`), as Robot's key management shows it. |
 | `generated` | boolean | Whether meshi made the key: `sshKeyRef` names `<name>-ssh`, a Secret the API made, and the account's [ssh-key annotation](#meshizhurkodessh-key) says `generated` with this key's fingerprint. |
-| `message` | string | Why meshi cannot use the key; the other fields are empty then. `secret robot-main-ssh is not there`; `... is one meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it`; `... is the one of a host's own login (label meshi.zhurko.de/host); an account cannot use it`; `... has no ssh-privatekey`; `the ssh-privatekey of secret robot-main-ssh is protected by a passphrase; meshi needs a key without one`; `... is no private key meshi can read (OpenSSH or PEM; ed25519, ECDSA or RSA)`. When the Secret cannot be read at all (no right, the API server away), `status.ssh` stays as it was. |
+| `message` | string | Why meshi cannot use the key; the other fields are empty then. `secret robot-main-ssh is not there`; `... is one meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it`; `... is a Secret that meshi made for a host (label meshi.zhurko.de/host); an account cannot use it`; `... has no ssh-privatekey`; `the ssh-privatekey of secret robot-main-ssh is protected by a passphrase; meshi needs a key without one`; `... is no private key meshi can read (OpenSSH or PEM; ed25519, ECDSA or RSA)`. When the Secret cannot be read at all (no right, the API server away), `status.ssh` stays as it was. |
 | `atISP` | [SSHKeyAtISP](#sshkeyatisp) | What the last sync that looked found of this key at the ISP. Absent with `registerKey` off, and until a sync has looked for the present key. |
 
 ### SSHKeyAtISP
@@ -289,7 +289,7 @@ no server new: meshi has to have seen that one come itself.
 | `Ready` | `False` | `UnsupportedType` | the type is not one this version of meshi takes (CRDs newer than the running meshi) |
 | `Ready` | `False` | `SecretNotFound` | the credentials Secret does not exist in the account's namespace |
 | `Ready` | `False` | `SecretUnreadable` | reading the Secret failed, for example because meshi may not read Secrets in the namespace |
-| `Ready` | `False` | `SecretNotAllowed` | the credentials Secret is one meshi writes for itself (it carries the label `meshi.zhurko.de/system-secret`, [below](#labels-and-annotations-of-meshis-own-secrets)), or one it made for a host's own login (label `meshi.zhurko.de/host`); an account never uses such a Secret |
+| `Ready` | `False` | `SecretNotAllowed` | the credentials Secret is one meshi writes for itself (it carries the label `meshi.zhurko.de/system-secret`, [below](#labels-and-annotations-of-meshis-own-secrets)), or one it made for a host (label `meshi.zhurko.de/host`); an account never uses such a Secret |
 | `Ready` | `False` | `InvalidSecret` | a required key is missing, empty or only whitespace (the message names it), or `url` is not an absolute http or https URL with a host (`url must be an http or https URL (e.g. https://proxy.example:8443)`, `url has no host`, `url is no valid URL`; the value is not repeated) |
 | `Ready` | `False` | `BuildFailed` | ump could not build the provider from the settings |
 | `Synced` | `True` | `Synced` | the last listing went through; the message says how many servers it had |
@@ -630,8 +630,8 @@ It is meshi's record, not a credential.
 | `profile` | string | required; at most 253 characters | The OS profile's name. |
 | `profileSource` | string | required; `published` or `own` | Where the profile is: ump's storage, or a `MeshiOSProfile` in the host's namespace. |
 | `hostname` | string | required; at most 253 characters | The new system's hostname. |
-| `system` | string | at most 256 characters | What the new system says it is (`Debian GNU/Linux 13`); empty until it answered. |
-| `admin` | string | at most 64 characters | The user meshi logs in as on the new system, on port 22 and with the account's key only. Once the newest install has succeeded with one, inspections and acquisitions log in as this user. |
+| `system` | string | at most 256 characters | What the new system says it is (`Debian GNU/Linux 13`); empty until it answered. Of Talos `Talos (v1.15.0)`, the version that was written, once the install went through. |
+| `admin` | string | at most 64 characters | The user meshi logs in as on the new system, on port 22 and with the account's key only. Once the newest install has succeeded with one, inspections and acquisitions log in as this user. Empty for Talos, which has no SSH. |
 | `rescueVersion` | string | at most 64 characters | The version of ump's rescue image the install ran in. |
 | `imageVersion` | string | at most 64 characters | The version of the OS image the installer wrote. |
 | `way` | string | at most 32 characters | The way of the decision about the disks: `erase`, `disks` or `keep`. |
@@ -641,7 +641,7 @@ It is meshi's record, not a credential.
 | `by` | string | at most 256 characters | Who asked for the install. |
 | `startedAt` | time | | When the installer was started. |
 | `finishedAt` | time | | When the install ended. |
-| `state` | string | required; `Running`, `Succeeded` or `Failed` | How it stands. `Succeeded` once the new system answered, also where the operation was cancelled or ran out of time while it looked at the disks afterwards. |
+| `state` | string | required; `Running`, `Succeeded` or `Failed` | How it stands. `Succeeded` once the new system answered (a worker of Talos does so only once it reaches its control plane: it counts without that, and `message` says that nobody has seen it run), also where the operation was cancelled or ran out of time while it looked at the disks afterwards. |
 | `message` | string | at most 1024 characters | How it ended: the operation's message, or, for an install whose operation did not end `Succeeded` after the new system answered, that it is installed and why nobody looked at its disks afterwards. |
 
 ### HistoryEntry
@@ -950,7 +950,7 @@ the account's key.
 | `Inspected` | `False` | `HostKeyMismatch` | the server answered with another SSH host key than the recorded one, or than the one confirmed for the host's own login; meshi offered it neither the key nor the password |
 | `Inspected` | `False` | `HostKeyUnknown` | the host has no login of its own, the account has a password only, the host has no recorded host key, and the account's `inspection.passwordToNewHostKey` is off: meshi did not connect |
 | `Inspected` | `False` | `LoginRefused` | the server let meshi in by none of its ways: it refused the key, the password or both, or takes none of them. Or it let meshi in with the password and wants that changed before it runs anything. The message says which, and names the ways tried, never the password |
-| `Inspected` | `False` | `SecretNotAllowed` | the account's `inspection.sshKeyRef` or `inspection.passwordRef` names a Secret meshi writes for itself, or `inspection.passwordRef` names a Secret that an account of the namespace uses as its credentials (`credentialsRef`), whose password meshi does not send over SSH; or one of them names the Secret of a host's own login. Also when `<host>-login` is one meshi writes for itself |
+| `Inspected` | `False` | `SecretNotAllowed` | the account's `inspection.sshKeyRef` or `inspection.passwordRef` names a Secret meshi writes for itself, or `inspection.passwordRef` names a Secret that an account of the namespace uses as its credentials (`credentialsRef`), whose password meshi does not send over SSH; or one of them names a Secret that meshi made for a host. Also when `<host>-login` is one meshi writes for itself |
 | `Acquired` | `True` | `NotRequired` | the account's acquisition is off |
 | `Acquired` | `True` | `Grandfathered` | the host was `Available` when the account's acquisition was turned on; the message adds `ruled out before: ...` when an earlier acquisition ruled it out |
 | `Acquired` | `True` | `Acquired` | an acquisition logged in and no check failed; the message says what could not be checked |
@@ -1243,7 +1243,7 @@ Written by the profile controller, for display only.
 | `observedGeneration` | integer (int64) | The generation of the spec the last check read. |
 | `conditions` | list of [conditions](#conditions) | `Valid`, below. |
 | `os` | string | The profile's operating system, such as `debian-13`, at most 256 characters of it. |
-| `family` | string | The kind of system: `image`, `nixos` or `freebsd`. |
+| `family` | string | The kind of system: `image`, `nixos`, `freebsd` or `talos`. |
 | `archs` | list of strings | The architectures the storage's list names for the system (`amd64`, `arm64`), at most 16; none when it names none or could not be read. |
 | `description` | string | The first line of the profile's description, at most 256 characters. |
 
@@ -1787,15 +1787,15 @@ inspection when its product is not in Robot's catalog.
 |---|---|
 | `meshi.zhurko.de/managed-by` | `meshi` |
 | `meshi.zhurko.de/account` | the account's name, on the Secrets of an account |
-| `meshi.zhurko.de/host` | the host's name, cut to 63 characters, on the Secret of a host's login |
+| `meshi.zhurko.de/host` | the host's name, cut to 63 characters, on the Secret of a host's login and that of its install |
 
 They mark the credentials, SSH key and SSH password Secrets the API
-(and so the UI) created for an account, and the login Secrets it created
-for hosts; see [Secrets](#secrets). An account that names a Secret with
+(and so the UI) created for an account, and those it created for hosts:
+of a login, and of the machine configuration of an install; see
+[Secrets](#secrets). An account that names a Secret with
 the `host` label is refused: `422` from the API, and `SecretNotAllowed`
 on the account or the host's `Inspected` condition. A Secret that you made
-for a host's login yourself does not have the label, unless you give it
-one.
+for a host yourself does not have the label, unless you give it one.
 
 ### Labels and annotations of meshi's own Secrets
 
@@ -1875,7 +1875,7 @@ request in JSON:
 | `reason` | string | | Why meshi asked for it by itself; not for people's requests. |
 | `requestedAt` | time | RFC 3339 when given | When. |
 | `force` | boolean | | Lets a power action through on a `Claimed` host. |
-| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. `set-rdns` takes `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. `accept` takes `note`, required: why the host is taken as it is, 1 to 256 bytes, spaces around it dropped. `hold` takes the same `note`, why the server is left alone, and it may be left out. `release` takes `disks`, what happens to the decision about the disks: `ask` (the default) takes it back, `free` writes one that frees them for others. `inspect` takes `folders`, `"true"`, which measures the largest folders on each system's root and needs `hosts.install` in the API. `acquire-rescue` takes `then`: `back` (the default) starts the server from its disks at the end, `wait` leaves it in the rescue system; and `hard`: `"true"`, its only value, allows the reset of a server that does not shut down. `install` takes `profile`, required, the name of an OS profile (a DNS subdomain name); `profileSource`, `published` (the default) or `own`, a `MeshiOSProfile` in the host's namespace; `hostname`, required, the new system's (lower-case letters, digits and hyphens, labels of at most 63 characters joined by dots, at most 253 in all); and `decision`, the hash of the decision about the disks that the person saw (64 lower-case hexadecimal digits), left out only for a server whose disks look empty and that nobody decided about. No other action takes any. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
+| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. `set-rdns` takes `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. `accept` takes `note`, required: why the host is taken as it is, 1 to 256 bytes, spaces around it dropped. `hold` takes the same `note`, why the server is left alone, and it may be left out. `release` takes `disks`, what happens to the decision about the disks: `ask` (the default) takes it back, `free` writes one that frees them for others. `inspect` takes `folders`, `"true"`, which measures the largest folders on each system's root and needs `hosts.install` in the API. `acquire-rescue` takes `then`: `back` (the default) starts the server from its disks at the end, `wait` leaves it in the rescue system; and `hard`: `"true"`, its only value, allows the reset of a server that does not shut down. `install` takes `profile`, required, the name of an OS profile (a DNS subdomain name); `profileSource`, `published` (the default) or `own`, a `MeshiOSProfile` in the host's namespace; `hostname`, required, the new system's (lower-case letters, digits and hyphens, labels of at most 63 characters joined by dots, at most 253 in all); `decision`, the hash of the decision about the disks that the person saw (64 lower-case hexadecimal digits), left out only for a server whose disks look empty and that nobody decided about; and `networkFromConfig`, `"true"`, its only value, for Talos: the network in the [machine configuration](#the-machine-configuration-of-an-install) is right for this server as it is. No other action takes any. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
 
 The actions, what each needs and whether it runs again after an
 interruption:
@@ -1890,7 +1890,7 @@ interruption:
 | `power-on`, `power-off`, `power-off-hard` | `hosts.operate` | `power` | | yes |
 | `reboot`, `reset` | `hosts.operate` | `power` | | no |
 | `set-rdns` | `hosts.operate` and `hosts.update` | `rdns` | `ip`, `name` | yes |
-| `install` | `hosts.operate` and `hosts.install` | `rescue` and `power` | `profile`, `hostname`; `profileSource`, `decision`, optional | at the step it was at |
+| `install` | `hosts.operate` and `hosts.install` | `rescue` and `power` | `profile`, `hostname`; `profileSource`, `decision`, `networkFromConfig`, optional | at the step it was at |
 | `hold` | `hosts.operate` and `hosts.update` | | `note`, optional | yes |
 | `release` | `hosts.operate` and `hosts.install` | | `disks`, optional | yes |
 
@@ -2234,13 +2234,37 @@ stringData:
   password: "<the login password>"
 ```
 
+### The machine configuration of an install
+
+An `install` of Talos needs a [machine configuration](profiles.md#talos),
+which holds the cluster's secrets. While the install waits and runs, meshi
+has it in the Secret `<host>-install`, in the host's namespace (a name
+beyond 253 characters is cut as a host's [name](#names) is). No field and
+no parameter can name another Secret, for the reason that holds for a
+host's login.
+
+| Key | Holds |
+|---|---|
+| `machineConfig` | the file, as it was given |
+| `operation` | the ID of the install's operation: the file is used for that install and for no other |
+
+The API makes it when it takes the install, immutable, and the host
+controller deletes it when the install has ended or was withdrawn, and
+when the host is archived. An install that waits, also on a paused
+account, keeps it for as long. One that you made yourself, without
+meshi's labels, is used when its `operation` is the install's ID. meshi
+never changes or deletes it, and while it is there the API refuses an
+`install` with a machine configuration (`409`): delete it when the
+install has ended. [Security](security.md#the-machine-configuration-of-talos)
+says who can read the file where.
+
 ### Secrets the API creates
 
 When an account is created or changed through the API or the UI with
 the credentials, the key or the password themselves, or with inspection
-and no key (meshi makes one), or a host gets a [login of its
-own](api.md#a-login-for-one-server) with a password or a key, the API
-creates the Secrets:
+and no key (meshi makes one), when a host gets a [login of its
+own](api.md#a-login-for-one-server) with a password or a key, or when
+Talos is to be installed on it, the API creates the Secrets:
 
 | Secret | Type | Holds |
 |---|---|---|
@@ -2248,9 +2272,10 @@ creates the Secrets:
 | `<account>-ssh` | `kubernetes.io/ssh-auth` | the SSH private key: one you sent, or an Ed25519 key meshi made, in OpenSSH form, with the comment `meshi:<namespace>/<account>` |
 | `<account>-ssh-password` | `kubernetes.io/basic-auth` | the SSH password, under `password` |
 | `<host>-login` | `Opaque` | the password or the private key of the host's login, and under `login` which login it is for ([above](#host-login-secret)) |
+| `<host>-install` | `Opaque` | the machine configuration of an install of Talos, and under `operation` which install it is for ([above](#the-machine-configuration-of-an-install)) |
 
 All are labeled as [above](#labels-of-secrets-the-api-creates) and
-owned by the account, `<host>-login` by the host. Changing the
+owned by the account, those of a host by the host. Changing the
 credentials through the API replaces the settings it sends in
 `<account>-credentials` and keeps a `url` set there with kubectl; a new
 key or password replaces the data of `<account>-ssh` or
@@ -2296,7 +2321,7 @@ the `system-secret` label.
 | archived `MeshiHost` | none | | leaves it |
 | `MeshiHostDisks` | its `MeshiHost` | yes, with `blockOwnerDeletion` | deletes it |
 | Secret the API created for an account | the `MeshiAccount` | no | deletes the Secret |
-| `<host>-login` the API created | the `MeshiHost` | no | deletes the Secret |
+| `<host>-login` and `<host>-install` the API created | the `MeshiHost` | no | deletes the Secret |
 | Secret you created | none | | leaves it |
 | `meshi-auth-users-<uid>`, `meshi-auth-resets-<uid>` | the `MeshiUser` | no | deletes the Secret |
 | `meshi-auth-keyring`, `meshi-auth-bootstrap` | none | | |
@@ -2588,7 +2613,7 @@ commands and `database.changes-lost` have no address as `source` and no
 | `bootstrap.expired` | it expired unused |
 | `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; `reason` `second_factor_required` for a change that needs [a second factor again](authentication.md#asking-again-for-the-second-factor); CSRF refusals at most 10 per address and minute, then a count |
 | `account.key.registered` | a sync registered the public half of an account's key at the ISP (actor `meshi:account-controller`, kind `System`); the account is the `target`, and `details` has its `type`, the key's `name` at the ISP and its `fingerprintSHA256`. A key that the ISP had already, and a try that failed, make none, nor does a key that an `acquire-rescue` or an `install` registers |
-| `api.write` | a write to accounts, hosts and OS profiles, done or not: method, path, target, status. An allowed check of a profile (`?dryRun=true`) writes nothing and leaves none, and a profile's event never holds its YAML. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For a host's own login, what the request does to it (`login`: `set`, `replaced`, `removed`), and for one that is set `loginAuth`, `loginUser`, `loginPort` and `hostKey` (a fingerprint), never the password or the key. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); for `acquisition.rescue`, `rescueRequired` (`on`, `off`, `not answered`), `trustFirstHostKey` and `newServers` (`on`, `off`), for a patch only what it changed, with `rescueRequiredBefore`, `trustFirstHostKeyBefore` and `newServersBefore`; `force` (`true`) for another key while servers of the account still let the old one in; for the registration of its key at the ISP, `registerKey` (`on`, `off`), when the account is created with inspection settings and when a patch changes it; and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
+| `api.write` | a write to accounts, hosts and OS profiles, done or not: method, path, target, status. An allowed check of a profile or of an install (`?dryRun=true`) writes nothing and leaves none, and a profile's event never holds its YAML, nor an install's its machine configuration. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For a host's own login, what the request does to it (`login`: `set`, `replaced`, `removed`), and for one that is set `loginAuth`, `loginUser`, `loginPort` and `hostKey` (a fingerprint), never the password or the key. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); for `acquisition.rescue`, `rescueRequired` (`on`, `off`, `not answered`), `trustFirstHostKey` and `newServers` (`on`, `off`), for a patch only what it changed, with `rescueRequiredBefore`, `trustFirstHostKeyBefore` and `newServersBefore`; `force` (`true`) for another key while servers of the account still let the old one in; for the registration of its key at the ISP, `registerKey` (`on`, `off`), when the account is created with inspection settings and when a patch changes it; and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
 | `disks.decided` | a person saved a decision about a server's disks through the API, or a release with `disks=free` wrote one (the actor `meshi:host-controller`, with `operationID` and `requestedBy` in `details`), or the account's rule for new servers did (that actor, `requestedBy` `meshi`, `reason` `new server`); `details` has `way`, `allow`, `source`, `free`, `hash`, how many things are lost (`lost`), how much they hold (`lostUsed`, bytes) and up to 20 of their names (`lostNames`, then `and 14 more`); never a folder's name, never the note |
 | `disks.decision-removed` | a person took a decision back through the API, or a release with `disks=ask` did (as above), or the server of a decision by the account's rule is no new one any more (as above); `details` as for `disks.decided`, of the decision taken back |
 | `api.read` | a read, with `audit.reads: true` only |
