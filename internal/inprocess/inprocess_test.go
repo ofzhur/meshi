@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -214,6 +215,56 @@ func TestCancelledRequest(t *testing.T) {
 	close(release)
 	waitFor(t, ended, "the handler of the cancelled request")
 	closeInTime(t, s)
+}
+
+// slowCaller is the context of a caller on a busy machine: before it comes to
+// look at it, other things happen.
+type slowCaller struct {
+	context.Context
+	before func()
+}
+
+func (c slowCaller) Done() <-chan struct{} {
+	c.before()
+	return c.Context.Done()
+}
+
+// TestEndAndAnswer: of the end of a request and its answer the first one counts,
+// also when both are there before the caller looks. So the answer of a handler
+// that gave up for the end is no failure of the store.
+func TestEndAndAnswer(t *testing.T) {
+	for _, first := range []string{"the end", "the answer"} {
+		for range 20 { // who takes any of the two gets the right one half of the time
+			// Each request has its own server: the handler of the one before may still run.
+			var asked atomic.Pointer[http.Request]
+			c, _, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				asked.Store(r)
+				answerFailure(w, http.StatusServiceUnavailable, "the request ended before there was an answer")
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			if first == "the end" {
+				cancel()
+			}
+			req, err := http.NewRequestWithContext(slowCaller{ctx, func() {
+				time.Sleep(time.Millisecond) // (the handler runs meanwhile, once it was called)
+				if r := asked.Load(); r != nil {
+					<-r.Context().Done() // it has answered, or the request has ended already
+					cancel()
+				}
+			}}, http.MethodGet, host+"/x", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := c.Do(req)
+			cancel()
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+			if first == "the end" && !errors.Is(err, context.Canceled) || first == "the answer" && err != nil {
+				t.Fatalf("%s came first, and the caller got the answer: %t, the error: %v", first, err == nil, err)
+			}
+		}
+	}
 }
 
 func TestClose(t *testing.T) {

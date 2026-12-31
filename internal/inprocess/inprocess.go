@@ -108,6 +108,11 @@ type transport struct {
 // RoundTrip calls the handler. It returns once the handler returned or
 // flushed for the first time; from then on the response streams, as a
 // watch does.
+//
+// Where the request's context ends too, what came first counts, however late
+// the caller looks: that end, or an answer that was complete. A handler that
+// returns after the end may have given up for it, and its answer would tell the
+// caller that the store has failed.
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	w := newResponse()
 	if !t.server.start() {
@@ -118,6 +123,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithCancelCause(req.Context())
 	stop := context.AfterFunc(t.server.ctx, func() { cancel(errClosed) })
 	done := make(chan struct{})
+	var ended error // that of req's context, if it ended before the handler did
 	go func() {
 		defer t.server.running.Done()
 		defer cancel(nil)
@@ -125,23 +131,31 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		defer close(done)
 		defer closeBody(req)
 		t.serve(w, req.WithContext(ctx))
+		ended = req.Context().Err()
 	}()
 	select {
 	case <-w.streaming:
 		return w.stream(req, ctx, cancel), nil
 	case <-done:
-		select {
-		case <-w.streaming: // flushed, and ended before anybody looked
-			return w.stream(req, ctx, cancel), nil
-		default:
-		}
-		return w.whole(req), nil
 	case <-req.Context().Done():
-		// Nobody will read what the handler flushes, now or later: it must
-		// not wait for that.
-		_ = w.r.CloseWithError(req.Context().Err())
-		return nil, req.Context().Err()
+		select {
+		case <-done:
+		default:
+			// Nobody will read what the handler flushes, now or later: it must
+			// not wait for that.
+			_ = w.r.CloseWithError(req.Context().Err())
+			return nil, req.Context().Err()
+		}
 	}
+	if ended != nil {
+		return nil, ended
+	}
+	select {
+	case <-w.streaming: // flushed, and ended before anybody looked
+		return w.stream(req, ctx, cancel), nil
+	default:
+	}
+	return w.whole(req), nil
 }
 
 // serve runs the handler. As in net/http, a panic ends this request only:
