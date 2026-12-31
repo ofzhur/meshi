@@ -30,7 +30,7 @@ wait for them:
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 24 of 28 [parts](#the-parts-in-order) done, the latest of them Talos on a server, new servers that meshi moves into the rescue system by itself, accounts whose hosts are `Available` only while their servers wait in the rescue system, the clean shutdown of a server before it starts there, a server that waits there for its install, an install that starts from there, also one that keeps the data, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. Several meshis share a database on a PostgreSQL server, with the same commands, from v0.1.0-rc.6 on. What comes next is the chart with a database |
 | [Two-factor sign-in from the start](#soon-two-factor-sign-in-from-the-start) | a new meshi asks for a person with a password and an app code instead of a shared token; can be turned off on purpose, and an update changes nobody's sign-in | done, in releases from v0.1.0-rc.6 on: a new meshi starts with it, with the chart, with clusterctl and without Kubernetes, and asks for a code again before somebody is let in or gets a right; the UI says what an installation from before lacks |
-| [Terminals on hosts](#soon-terminals-on-hosts) | a shell on a server with one click in the UI, for administrators with a second factor; off until somebody turns it on | done: a button on the host's page opens it, with the limits, the records and the ways out |
+| [Terminals on hosts](#soon-terminals-on-hosts) | a shell on a server with one click in the UI, for administrators with a second factor; off until somebody turns it on | done, in releases from v0.1.0-rc.7 on: a button on the host's page opens it, with the limits, the records and the ways out |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -698,11 +698,11 @@ What it brought:
   installs both, and the lists say which ump's installer covers
   (`installable`); one that meshi cannot install is shown with the
   reason.
-- **Talos.** Done ([Talos](hosts.md#talos)): an install of it takes the
-  machine configuration as well, which meshi keeps only until the install
-  has ended. In December 2026 it was tried on two servers of Hetzner Cloud: a
-  control plane, its worker and Debian over both again; on no dedicated
-  server yet.
+- **Talos.** Done ([Talos](hosts.md#talos)), in the releases from
+  v0.1.0-rc.7 on: an install of it takes the machine configuration as
+  well, which meshi keeps only until the install has ended. In December
+  2026 it was tried on two servers of Hetzner Cloud: a control plane, its
+  worker and Debian over both again; on no dedicated server yet.
 - **What meshi installed, and when.** Done: each host keeps a record of
   its last 10 installations (`status.installs`): when, which profile and
   system, the host name, the administrator, the versions, the decision
@@ -928,8 +928,9 @@ is off ([the UI](ui.md#roles-and-settings)).
 
 ## Soon: terminals on hosts
 
-Done. A button on a host's page opens a shell on the server, without a
-key of one's own on it. For people whose role is `admin`, with [a second factor
+Done, in the releases from v0.1.0-rc.7 on. A button on a host's page opens a
+shell on the server, without a key of one's own on it. For people whose role is
+`admin`, with [a second factor
 again](authentication.md#asking-again-for-the-second-factor) each time the last one
 is older than 15 minutes, and off until somebody turns it on.
 
