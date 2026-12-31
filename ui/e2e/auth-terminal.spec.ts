@@ -373,6 +373,26 @@ test('a server without SSH, one that gives no terminal, and one of a cluster say
   await expect(name).toHaveValue('');
 });
 
+test('the page of a claimed host offers nothing that the API refuses there', async ({ page, request, browserName }) => {
+  await signInAs(page, aliceOf(browserName));
+  await page.goto(hostPage(SHELL_NODE));
+  await expect(page.getByTestId('phase-badge')).toHaveText('Claimed');
+  await expect(page.getByTestId('overview-panel')).toContainText('MeshiMachine default/demo-worker-1');
+  await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
+  await expect(page.getByTestId('archive-panel')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Delete from inventory' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await expect(page.getByRole('menuitem')).toHaveText(['Power off (hard)…', 'Reset…']);
+
+  // The shared token is an admin's, and force changes nothing.
+  const claimed = `${SHELL_NODE.title} is claimed by meshimachine default/demo-worker-1: what is on it is the cluster's`;
+  for (const data of [{ action: 'release' }, { action: 'release', force: true }, { action: 'release', params: { disks: 'free' } }, { action: 'hold' }]) {
+    const answer = await request.post(`${hostAPI(SHELL_NODE)}/actions`, { headers: bearer, data });
+    expect(answer.status(), JSON.stringify(data)).toBe(409);
+    expect(((await answer.json()) as { error: { message: string } }).error.message).toBe(claimed);
+  }
+});
+
 test('a server on which meshi installed Talos says so, before anybody asks for a terminal', async ({ page, request, browserName }) => {
   test.setTimeout(RESCUE_TIMEOUT + 150_000);
   // Another browser's test here may have installed it.

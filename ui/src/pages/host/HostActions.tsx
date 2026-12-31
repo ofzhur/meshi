@@ -16,7 +16,7 @@ import { useToast } from '../../components/ui/toast-context';
 import { heldText } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { installProblem } from '../../lib/install';
-import { busyProblem, claimedBy, POWER, powerProblem } from '../../lib/power';
+import { busyProblem, claimedBy, isClaimed, POWER, powerProblem } from '../../lib/power';
 import { newHostKeyPath, newHostKeyProblem, rescueProblem } from '../../lib/rescue';
 import { endsOwnMove } from '../../lib/newServers';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
@@ -83,19 +83,22 @@ export function HostActions({
 
   const caps = host.accountCapabilities;
   const canDescribe = caps.length === 0 || caps.includes('describe');
-  const claimed = host.phase === 'Claimed';
+  const claimed = isClaimed(host);
   const busyReason = busyProblem(host);
   const powerReason = powerProblem(host, canForce);
   const accounts = useAccounts(host.namespace);
   const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
-  // Leaving a server alone asks nothing of it or its provider; a claimed
-  // host is the cluster's, and a held one is left alone already.
-  const offersHold = canUpdate && host.hold === null;
-  const holdBusy = busyProblem(host, true);
-  const holdReason = holdBusy ?? (claimed ? `Claimed by ${claimedBy(host)}: what is on it is the cluster's` : undefined);
+  // What is on a claimed host is the cluster's: nobody leaves it alone, moves
+  // it to the rescue system or installs on it, and the menu offers none of that.
+  // Leaving a server alone asks nothing of it or its provider; a held one
+  // is left alone already.
+  const offersHold = canUpdate && !claimed && host.hold === null;
+  const offersMove = canUpdate && !claimed;
+  const offersInstall = canInstall && !claimed;
+  const holdReason = busyProblem(host, true);
   const menuReason = powerReason && (!offersHold || holdReason) ? powerReason : undefined;
-  const rescueReason = canUpdate ? rescueProblem(host, account, canWriteAccount) : null;
-  const installReason = canInstall ? installProblem(host, account, canWriteAccount) : null;
+  const rescueReason = offersMove ? rescueProblem(host, account, canWriteAccount) : null;
+  const installReason = offersInstall ? installProblem(host, account, canWriteAccount) : null;
   // A setting of the account is in the way of an item, and nothing before
   // it: whoever may change it gets there from the menu. An item that is off
   // cannot hold a link.
@@ -216,7 +219,7 @@ export function HostActions({
               icon={<Hand className="size-3.5" />}
               disabled={Boolean(holdReason)}
               title={holdReason}
-              hint={holdBusy ? 'busy' : claimed ? 'claimed' : undefined}
+              hint={holdReason ? 'busy' : undefined}
               onSelect={() => setHolding(true)}
             >
               Leave this server alone…
@@ -236,7 +239,7 @@ export function HostActions({
         <MenuItem danger icon={<Zap className="size-3.5" />} disabled={Boolean(powerReason)} title={powerReason} onSelect={() => ask('reset')}>
           Reset…
         </MenuItem>
-        {canUpdate && (
+        {offersMove && (
           <MenuItem
             danger
             icon={<LifeBuoy className="size-3.5" />}
@@ -246,7 +249,7 @@ export function HostActions({
             Acquire through rescue…
           </MenuItem>
         )}
-        {canInstall && (
+        {offersInstall && (
           <MenuItem
             danger
             icon={<HardDriveDownload className="size-3.5" />}
@@ -308,7 +311,7 @@ export function ActionConfirm({
 }) {
   const id = useId();
   const [force, setForce] = useState(false);
-  const claimed = canForce && host.phase === 'Claimed' && POWER.includes(action);
+  const claimed = canForce && isClaimed(host) && POWER.includes(action);
   const hard = CONFIRM[action] === 'type';
   const leaves = [fromDisks ? '' : leavesRescue(host, action, keepsFromDisksText(host)), endsOwnMove(host, action)].filter(Boolean).join(' ');
   return (

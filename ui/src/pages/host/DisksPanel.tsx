@@ -33,7 +33,7 @@ import {
 import { formatDiskSize, formatNumber, plural } from '../../lib/format';
 import { hostTitle } from '../../lib/host';
 import { noLoginText } from '../../lib/login';
-import { busyProblem } from '../../lib/power';
+import { busyProblem, isClaimed } from '../../lib/power';
 import { rescueProblem } from '../../lib/rescue';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { cn } from '../../lib/util';
@@ -97,7 +97,7 @@ export function DisksPanel({ host, canOperate, canUpdate }: { host: HostDetail; 
           </p>
         )}
         {survey && <Survey survey={survey} />}
-        {mayOperate && canUpdate && (reason !== '' || disks === null || (at !== null && query.isSuccess && survey === null)) && (
+        {mayOperate && canUpdate && !isClaimed(host) && (reason !== '' || disks === null || (at !== null && query.isSuccess && survey === null)) && (
           <RescueLook host={host} />
         )}
       </div>

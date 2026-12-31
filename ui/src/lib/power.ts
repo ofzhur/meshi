@@ -31,6 +31,11 @@ export function busyProblem(host: Pick<Host, 'lastOperation'>, takesPlace = fals
   return op?.action === 'acquire-rescue' && op.state === 'Pending' ? MOVE_WAITS : BUSY;
 }
 
+/** Whether a cluster claimed a host: its phase says so only while its account lists the server. */
+export function isClaimed(host: Pick<Host, 'consumer'>): boolean {
+  return Boolean(host.consumer);
+}
+
 /** Who claimed a host, for the sentences about force. */
 export function claimedBy(host: HostDetail): string {
   return host.consumer ? `${host.consumer.kind} ${host.consumer.namespace}/${host.consumer.name}` : 'a cluster';
@@ -45,7 +50,7 @@ export function powerProblem(host: HostDetail, canForce: boolean): string | unde
   const busy = busyProblem(host, true);
   if (busy) return busy;
   if (!host.accountCapabilities.includes('power')) return "The account's provider cannot switch power";
-  if (host.phase === 'Claimed' && !canForce) {
+  if (isClaimed(host) && !canForce) {
     return `Claimed by ${claimedBy(host)}: power actions need force, and force needs the permission hosts.force`;
   }
   return undefined;

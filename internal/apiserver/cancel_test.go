@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -189,8 +191,8 @@ func TestCancelOwnPermission(t *testing.T) {
 }
 
 // TestCancelForcedRequest: cancelling needs the action's own
-// permission, not hosts.force: an operator, who may not ask for a forced
-// power action, may withdraw an admin's forced request.
+// permission, not hosts.force, on a host that nobody claimed: an operator, who
+// may not ask for a forced power action, may withdraw an admin's forced request.
 func TestCancelForcedRequest(t *testing.T) {
 	ts := newTestSessions()
 	ts.add("s-alice", "alice", authz.RoleGrant{Role: authz.RoleOperator, Namespaces: []string{ns}})
@@ -203,6 +205,81 @@ func TestCancelForcedRequest(t *testing.T) {
 	expectStatus(t, rec, http.StatusAccepted)
 	if _, annotated := e.getHost(ns, stepsHost).Annotations[v1alpha1.AnnotationOperation]; annotated {
 		t.Error("the accepted cancel left the request")
+	}
+}
+
+// TestCancelOnAClaimedHost: what runs on a claimed host is the cluster's, so
+// cancelling any operation there needs hosts.force besides the action's own
+// permission: a request that waits, one of several steps, one that is
+// withdrawn only while it waits, and one whose host was claimed after the
+// cancel read it. Whoever may not reads which permission it is; where there
+// is nothing to cancel, that.
+func TestCancelOnAClaimedHost(t *testing.T) {
+	withSteps(t, "")
+	ts := newTestSessions()
+	ts.add("s-alice", "alice", authz.RoleGrant{Role: authz.RoleOperator, Namespaces: []string{ns}})
+	ts.add("s-root", "root", authz.RoleGrant{Role: authz.RoleAdmin, Namespaces: []string{ns}})
+	claim := func(h *v1alpha1.MeshiHost) {
+		h.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: "clusters", Name: "worker-1"}
+	}
+	lost := func(h *v1alpha1.MeshiHost) { h.Status.Conditions[0].Status = metav1.ConditionFalse }
+	waits := []func(*v1alpha1.MeshiHost){claim, request(v1alpha1.ActionReboot)}
+	runs := []func(*v1alpha1.MeshiHost){claim, request(v1alpha1.ActionRefresh), running(v1alpha1.ActionRefresh, "wait")}
+	for _, tt := range []struct {
+		name string
+		mods []func(*v1alpha1.MeshiHost)
+		// between is done to the host after the cancel read it.
+		between       func(*v1alpha1.MeshiHost)
+		session, path string
+		status        int
+	}{
+		{"an operator, a request that waits", waits, nil, "s-alice", cancelPath(stepsID), http.StatusForbidden},
+		{"an operator, only while it waits", waits, nil, "s-alice", cancelPath(stepsID) + "?waiting=true", http.StatusForbidden},
+		{"an operator, several steps under way", runs, nil, "s-alice", cancelPath(stepsID), http.StatusForbidden},
+		{"an operator, the provider lost the server", append([]func(*v1alpha1.MeshiHost){lost}, runs...), nil, "s-alice", cancelPath(stepsID), http.StatusForbidden},
+		{"an operator, claimed meanwhile", waits[1:], claim, "s-alice", cancelPath(stepsID), http.StatusForbidden},
+		{"an operator, nothing to cancel", waits, nil, "s-alice", cancelPath("6666666666666666"), http.StatusNotFound},
+		{"an admin, a request that waits", waits, nil, "s-root", cancelPath(stepsID), http.StatusAccepted},
+		{"an admin, several steps under way", runs, nil, "s-root", cancelPath(stepsID), http.StatusAccepted},
+		{"an admin, claimed meanwhile", waits[1:], claim, "s-root", cancelPath(stepsID), http.StatusAccepted},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			raced := tt.between == nil
+			funcs := interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if !raced {
+					raced = true
+					fresh := &v1alpha1.MeshiHost{}
+					if err := c.Get(ctx, client.ObjectKeyFromObject(obj), fresh); err != nil {
+						return err
+					}
+					tt.between(fresh)
+					if err := c.Update(ctx, fresh); err != nil {
+						return err
+					}
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			}}
+			e := newEnvWith(t, envConfig{opts: withSessions(ts), interceptors: &funcs}, robotAccount(), robotHost("1", tt.mods...))
+			rec := e.as(tt.session, http.MethodDelete, tt.path, nil)
+			_, annotated := e.getHost(ns, stepsHost).Annotations[v1alpha1.AnnotationOperation]
+			if !raced {
+				t.Error("the host was not claimed meanwhile")
+			}
+			if annotated == (tt.status == http.StatusAccepted) {
+				t.Errorf("answered %d, and the request is there: %v", rec.Code, annotated)
+			}
+			switch tt.status {
+			case http.StatusAccepted:
+				expectStatus(t, rec, tt.status)
+			case http.StatusNotFound:
+				expectError(t, rec, tt.status, CodeNotFound, "has no operation request")
+			default:
+				expectError(t, rec, tt.status, CodeForbidden)
+				if d := decode[errorBody](t, rec).Error; d.Permission != string(authz.HostsForce) || d.Namespace != ns {
+					t.Errorf("permission %q in %q, want %s", d.Permission, d.Namespace, authz.HostsForce)
+				}
+			}
+		})
 	}
 }
 

@@ -5,6 +5,7 @@
 import { ExternalLink } from 'lucide-react';
 import type { HostDetail, Operation } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
+import { isClaimed } from '../../lib/power';
 import { isWatched, SHUTDOWN_HELP, shutdownEnd, type ShutdownEnd as End } from '../../lib/shutdown';
 import { rescueRequired } from '../../lib/waiting';
 import { RescueLook } from './DisksPanel';
@@ -35,7 +36,7 @@ const ADVICE: Record<End, string[]> = {
  * Below an acquisition through the rescue system for which the server did not
  * go off: what holds, and what to do. The button that tries again takes
  * hosts.operate and hosts.update, and has the server stay in the rescue system
- * where its account wants it there. While meshi still watches the server, it says
+ * where its account wants it there; a claimed host is not moved there. While meshi still watches the server, it says
  * that shutting it down now does not help.
  */
 export function ShutdownEnd({ host, op }: { host: HostDetail; op: Operation }) {
@@ -50,7 +51,7 @@ export function ShutdownEnd({ host, op }: { host: HostDetail; op: Operation }) {
   const end = shutdownEnd(op);
   // Somebody switched it on since: nothing of that holds any more.
   if (!end || (end === 'off' && host.power === 'on')) return null;
-  const mayTry = host.phase !== 'Archived' && can('hosts.operate', host.namespace) && can('hosts.update', host.namespace);
+  const mayTry = host.phase !== 'Archived' && !isClaimed(host) && can('hosts.operate', host.namespace) && can('hosts.update', host.namespace);
   return (
     <div className="basis-full space-y-1.5" data-testid="shutdown-end" data-kind={end}>
       <p className="font-semibold text-fg" data-testid="shutdown-end-heading">

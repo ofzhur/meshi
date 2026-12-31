@@ -60,7 +60,8 @@ info:
     per namespace; `user-admin` holds `access.read` and `access.manage` in
     all namespaces only. A path with a namespace needs the permission
     there; other paths need it in some namespace, and the handler checks
-    the rest (`hosts.force` for a forced action, `accounts.write` in the
+    the rest (`hosts.force` for a forced action and for a cancel on a claimed
+    host, `accounts.write` in the
     namespace of a new account or OS profile). Lists, the summary and the event stream hold only
     the namespaces where the principal holds `inventory.read`. An object in
     a namespace the principal cannot read answers 404, as if it did not
@@ -1312,7 +1313,8 @@ paths:
         (`user:alice`, `token:admin`). Needs `hosts.operate` for every
         action, `set-rdns`, `accept`, `acquire-rescue` and `hold` also
         `hosts.update`, `install` and `release` also `hosts.install`, and
-        with `force` also `hosts.force` (403 otherwise).
+        with `force` also `hosts.force` (403 otherwise). `force` lets a power
+        action through on a claimed host, and nothing else.
 
         `acquire-rescue` arms the provider's rescue system, asks the system
         that the server runs to shut down, with the provider's power button,
@@ -1476,11 +1478,12 @@ paths:
         back first. `inspect` with
         `folders` needs `hosts.install` too. Both change only the host: they do not read
         its account, so they also run when that is paused or deleted, and
-        when the host is `Missing`. `hold` is refused with 409 on a claimed
-        host, an archived one, one with an operation under way and one that
-        is held already ('bob left ax41-05 alone on 17 Dec: it is in use');
-        `release` on a host that is not held, and while an operation is
-        under way.
+        when the host is `Missing`. Both are refused with 409 on a claimed
+        host ('ax41-05 is claimed by meshimachine default/md-0-abc: what is
+        on it is the cluster's'), an archived one and one with an operation
+        under way; `hold` also on one that is held already ('bob left ax41-05
+        alone on 17 Dec: it is in use'), and `release` on one that is not
+        held.
       x-meshi-permission: hosts.operate
       security:
         - bearer: []
@@ -1557,8 +1560,10 @@ paths:
 
         Needs `hosts.operate` and the action's own permission
         (`set-rdns`, `accept`, `acquire-rescue` and `hold`: also
-        `hosts.update`; `release`: also `hosts.install`; 403 otherwise),
-        not `hosts.force`, also for a request that had `force`. 404
+        `hosts.update`; `install` and `release`: also `hosts.install`; 403
+        otherwise), not `hosts.force`, also for a request that had `force`.
+        On a claimed host it needs `hosts.force` too, whatever the operation:
+        what runs there is the cluster's. 404
         when the host has no request of that ID; 409 when that operation
         is cleaning up ('its cleanup cannot be cancelled') and when it is
         an operation of one step that is running ('<action> is running and

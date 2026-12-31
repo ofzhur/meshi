@@ -243,7 +243,7 @@ namespace ([Role bindings](authentication.md#role-bindings)).
 | `hosts.update` | change a host: labels, settings, its price and date; archive and restore it; with `hosts.operate`, set the reverse DNS of its addresses (`set-rdns`), accept a host that is not acquired (`accept`), acquire it through the ISP's rescue system, which restarts the server (`acquire-rescue`), and leave a server alone (`hold`); take a decision about a server's disks back (`DELETE .../disks/decision`); set and remove a [login of the server's own](#a-login-of-the-servers-own) (`PUT` and `DELETE .../login`), which starts no login, and read the host key that the server shows (`POST .../login/host-key`) |
 | `accounts.sync` | start an account's sync |
 | `hosts.install` | save a decision about a server's disks (`PUT .../disks/decision`), one that lets others erase them too; with `hosts.operate`, install an operating system on a server (`install`), release a held host (`release`), and with `disks=free` free its disks for others, and ask for an `inspect` with `folders`, which measures the largest folders on its systems' roots. It is the permission for whoever installs systems and decides about disks |
-| `hosts.force` | operations on hosts a cluster machine has claimed (with `hosts.operate`) |
+| `hosts.force` | power operations on hosts a cluster machine has claimed, and cancelling any operation on those (with `hosts.operate`) |
 | `hosts.shell` | open [a terminal](#the-terminal) on a server, while `terminal.enabled` is on; for signed-in people alone, though the shared `admin` token has the role too |
 | `hosts.delete` | delete hosts, archived ones too |
 | `accounts.write` | create, change and delete accounts, set and rotate their credentials, choose their SSH key and have it registered at the ISP; create, change and delete OS profiles |
@@ -2230,9 +2230,13 @@ meshi's safety rails:
   cluster machine holds is refused unless the request says `force`: the
   API answers `409`, and a request by annotation fails without
   touching the server. `force` needs the permission `hosts.force`,
-  which only `admin` holds. An `acquire-rescue` or an `install` is
-  refused on a claimed host, with `force` or without: its machine runs
-  there.
+  which only `admin` holds, and cancelling any operation on such a host
+  needs it too. An `acquire-rescue`, an `install`, a `hold` and a `release` are
+  refused on a claimed host, with `force` or without, and so is a
+  decision about its disks: its machine runs there ([claimed
+  hosts](hosts.md#claimed-hosts)). Whoever may patch `meshihosts` in
+  Kubernetes can clear `spec.consumerRef`, and whoever may write
+  `meshihostdisks` can decide there all the same.
 - **A server left alone stays alone.** Somebody who knows that a server
   is in use says so, and its host is `Held`: nothing is installed on it,
   and no cluster claims it, until somebody releases it. meshi never holds
@@ -2384,7 +2388,8 @@ meshi's safety rails:
   `acquire-rescue` and `hold` need `hosts.update`, and `install` and
   `release` need `hosts.install`. Cancelling an operation needs `hosts.operate` and the
   action's own permission, not `hosts.force`, also for a request that
-  had `force`. A table in the API types names each action's permission,
+  had `force`; on a claimed host it needs `hosts.force` too. A table in
+  the API types names each action's permission,
   capabilities, parameters and steps, whether it asks for the host's
   name, and whether it runs on a claimed host and on a server that
   somebody left alone; both the API and the host controller check

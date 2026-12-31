@@ -26,7 +26,7 @@ export const PERMISSION_HELP: Record<Permission, string> = {
   'hosts.update': 'Change host labels, maintenance, description, price and date; archive and restore hosts; with hosts.operate, accept hosts that are not acquired, acquire them through the rescue system, set reverse DNS and leave servers alone',
   'accounts.sync': 'Ask for an account sync',
   'hosts.install': 'Install an operating system on a server, decide what happens to its disks, and release held hosts',
-  'hosts.force': 'Run host actions with force, on hosts a cluster claimed',
+  'hosts.force': 'Run host actions with force, and cancel operations, on hosts a cluster claimed',
   'hosts.shell': 'Open a terminal on a server, a shell as the user meshi logs in as, where terminals are on (terminal.enabled); takes a second factor from the last 15 minutes, or what sessions.codeValidFor says',
   'hosts.delete': 'Delete hosts from the inventory and the archive',
   'accounts.write': 'Add, change and delete accounts, and store their credentials; add, change and delete OS profiles',

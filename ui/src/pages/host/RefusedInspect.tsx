@@ -10,6 +10,7 @@ import { useAuth } from '../../auth/auth-context';
 import { CopyButton } from '../../components/CopyButton';
 import { Button } from '../../components/ui/Button';
 import { LOGIN_HELP, loginProblem } from '../../lib/login';
+import { isClaimed } from '../../lib/power';
 import { RescueLook } from './DisksPanel';
 import { LoginDialog } from './LoginDialog';
 
@@ -95,7 +96,7 @@ export function RefusedInspect({ host, op }: { host: HostDetail; op: Operation }
                 <span className="text-muted">A user and a password or key that this server takes.</span>
               </li>
             )}
-            {canOperate && canUpdate && (
+            {canOperate && canUpdate && !isClaimed(host) && (
               <li>
                 <RescueLook host={host} help="It restarts, and whatever runs on it stops. A server that is in order is acquired by it." inline />
               </li>

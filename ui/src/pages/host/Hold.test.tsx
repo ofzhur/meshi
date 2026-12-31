@@ -120,10 +120,7 @@ describe('leaving a server alone', () => {
     });
     const r = await openHost({ state: claimed });
     await r.user.click(menu());
-    const item = screen.getByRole('menuitem', { name: /^Leave this server alone…/ });
-    expect(item).toBeDisabled();
-    expect(item).toHaveAttribute('title', "Claimed by MeshiMachine default/md-0-abc: what is on it is the cluster's");
-    expect(item).toHaveTextContent(/claimed$/);
+    expect(screen.queryByRole('menuitem', { name: /^Leave this server alone…/ })).not.toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: 'Reset…' })).toBeEnabled();
   });
 

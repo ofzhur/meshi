@@ -377,8 +377,9 @@ happens to it`.
 - Turning it on takes nothing away: a host that is `Available` at that
   moment stays so, unless the account is to have its servers [wait in the
   rescue system](#available-only-in-the-rescue-system) as well. Every
-  other host of the account waits for its acquisition, a claimed or held
-  one or one in maintenance until it is released or out of maintenance.
+  other host of the account waits for its acquisition: a claimed one until
+  the cluster gives it back, a held one until it is released, one in
+  maintenance until it is out of it.
 - Turning it off makes the hosts that waited, failed or were ruled out
   `Available`. The records of the acquisitions stay.
 - An acquisition takes a host out of `Available` only when a person asked
@@ -687,7 +688,7 @@ The rules:
   operation of several steps that has started goes on to its end, or to
   its cleanup; Cancel stops it.
 - **Checks.** The host's account must exist, except for `hold` and
-  `release`; a power action on a `Claimed` host needs `force`;
+  `release`; a power action on a claimed host needs `force`;
   `inspect` and `acquire` need inspection settings on the account, or a
   login of the server's own, and an IPv4 address on the host; `accept`
   needs a host that waits for its acquisition, failed it or is ruled
@@ -699,7 +700,7 @@ The rules:
   [Talos](hosts.md#talos) its machine configuration too), and a decision
   about the disks that lets it, or disks that look empty; `hold` needs a
   host that is neither claimed nor held and has no other operation under
-  way, `release` a held one; `refresh` needs the provider's `describe`
+  way, `release` a held one that is not claimed; `refresh` needs the provider's `describe`
   capability, the power actions its `power` capability, `acquire-rescue`
   its `rescue` and `power` capabilities and `set-rdns` its `rdns`
   capability and one of the host's addresses; parameters must be those
@@ -707,14 +708,17 @@ The rules:
   missing IPv4 address of an `inspect` or `acquire`, which fails the
   login); a request written with kubectl is checked by the host
   controller, all but the name to confirm, and ends as `Failed` with a
-  message. A `release` of a host that is not held is the exception:
-  asked for with kubectl, it ends `Succeeded` and changes nothing.
+  message. A `release` of a host that is neither held nor claimed is the
+  exception: asked for with kubectl, it ends `Succeeded`, and does with
+  the decision about the disks what its parameter `disks` asks
+  ([releasing, and the disks](hosts.md#releasing-and-the-disks)).
 - **Permissions.** The API checks each action's permission:
   `hosts.operate` for every action, `hosts.update` too for `set-rdns`,
   `accept`, `acquire-rescue` and `hold`, and `hosts.install` too for
   `install` and `release`. Cancelling an operation needs `hosts.operate` and the
   action's own permission, not `hosts.force`, also for a request that
-  had `force`. A
+  had `force`; on a [claimed host](hosts.md#claimed-hosts) it needs
+  `hosts.force` too. A
   request written or removed with kubectl bypasses meshi's
   authorization: whoever may patch the host may ask for any action, and
   cancel any.
@@ -1010,6 +1014,9 @@ both: at every sync the account's value replaces the host's.
   what the look found may be erased, which is a fresh system and nothing else. That one is
   void as soon as a look finds more, or anybody has the server. It takes the place of no
   person's decision, and what erases the disks is the `install` that a person asks for.
+  [Clusters](#step-2-hosts-for-clusters) are planned to be the one exception, and nothing
+  of it is built yet: a server that a cluster gives back is to be erased by default,
+  which can be turned off. The action `release` stays as it is and erases nothing.
 - **Log in to a server that was there before.** The servers that are
   there when an account's acquisition is turned on, which is when the
   account is added unless you say otherwise, are left to people: meshi
@@ -1262,8 +1269,11 @@ An install changes a server only when a person asks for it. Step 2 is
 to do that by itself, too: boot a host into a rescue system, write a
 new operating system over its disks and restart it. It is planned to do
 that only to a host that a `MeshiMachine` of one of your clusters has
-claimed, and a host that is held or in maintenance is never claimed. Nothing of this is to run while the cluster is paused, and a
-host whose machine has gone is not to be released by itself.
+claimed, and a host that is held or in maintenance is never claimed. When the machine
+is deleted, meshi is to erase what the cluster left on the server's disks, unless that
+is turned off, and only then to give the host back ([releasing
+hosts](roadmap.md#what-meshi-provides)). Nothing of this is to run while the cluster is
+paused, and a host whose machine has gone is not to be released by itself.
 
 ## Step 2: hosts for clusters
 
@@ -1303,7 +1313,9 @@ What this means for the inventory today:
 - A held host is never claimed: Kubernetes refuses a `spec.consumerRef`
   on a host with a `spec.hold`, and a hold on a claimed host, whoever
   writes them ([held hosts](hosts.md#held-hosts-and-release)).
-- Power actions on a claimed host need `force`, and the API refuses to
-  delete a claimed host, or an account with one.
+- A host that somebody claims with kubectl is protected today already:
+  power actions on it need `force`, meshi refuses to install, release or
+  hold it, and the API to archive or delete it, or an account with one
+  ([claimed hosts](hosts.md#claimed-hosts)).
 
 The [roadmap](roadmap.md) has what follows.

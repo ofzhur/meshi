@@ -50,6 +50,7 @@ func TestHoldActions(t *testing.T) {
 	ts.add("s-alice", "alice", authz.RoleGrant{Role: authz.RoleOperator, Namespaces: []string{ns}})
 	ts.add("s-carol", "carol", authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{ns}})
 	ts.add("s-dave", "dave", authz.RoleGrant{Role: authz.RoleOperator, Namespaces: []string{"team-a"}})
+	ts.add("s-root", "root", authz.RoleGrant{Role: authz.RoleAdmin, Namespaces: []string{ns}})
 	hold := map[string]any{"action": "hold"}
 	note := func(v string) map[string]any {
 		return map[string]any{"action": "hold", "params": map[string]string{"note": v}}
@@ -119,6 +120,14 @@ func TestHoldActions(t *testing.T) {
 		{"release, a paused account", "s-alice", paused, robotHost("1", inUse), release, http.StatusAccepted, ""},
 		{"release, a deleted account", "s-alice", nil, robotHost("1", inUse), release, http.StatusAccepted, ""},
 		{"release, not held", "s-alice", robotAccount(), robotHost("1"), release, http.StatusConflict, "worker-1 is not held"},
+		{"release, claimed", "s-alice", robotAccount(), robotHost("1", claimed), release, http.StatusConflict,
+			"worker-1 is claimed by meshimachine default/md-0-abc: what is on it is the cluster's"},
+		{"release, claimed and lost", "s-alice", robotAccount(), robotHost("1", claimed, missing), release, http.StatusConflict,
+			"worker-1 is claimed by meshimachine default/md-0-abc: what is on it is the cluster's"},
+		{"release, claimed, held as well", "s-alice", robotAccount(), robotHost("1", claimed, installed), release, http.StatusConflict,
+			"worker-1 is claimed by meshimachine default/md-0-abc: what is on it is the cluster's"},
+		{"release, claimed, with force", "s-root", robotAccount(), robotHost("1", claimed, installed), map[string]any{"action": "release", "force": true}, http.StatusConflict,
+			"worker-1 is claimed by meshimachine default/md-0-abc: what is on it is the cluster's"},
 		{"release, released before", "s-alice", robotAccount(), robotHost("1", releasedBefore), release, http.StatusConflict, "worker-1 is not held: bob released it on 11 Dec"},
 		{"release, release requested", "s-alice", robotAccount(), robotHost("1", inUse, requested("release", "user:bob")), release, http.StatusConflict,
 			"an operation is under way on worker-1: cancel it or wait for it (release, asked for by bob)"},

@@ -28,6 +28,7 @@ const NOW_TEXT = '2026-12-20T12:00:00Z';
 const NOW = Date.parse(NOW_TEXT);
 const worker: HostDetail = hosts()[0]!;
 const robot: Account = accounts().find((a) => a.name === 'robot-main')!;
+const consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'md-0-abc' };
 
 const op = (o: Partial<Operation> = {}): Operation => ({
   ...ONE_STEP,
@@ -59,7 +60,8 @@ describe('which servers of a selection can be moved to the rescue system', () =>
     ['one that left the rescue system', { rescue: rescue({ state: 'NotThere', runs: 'Leaving' }) }, ''],
     ['one whose last move failed', { lastOperation: op({ state: 'Failed' }) }, ''],
     ['an archived host', { phase: 'Archived' }, 'It is archived'],
-    ['a claimed one', { phase: 'Claimed' }, /^Never on a claimed host/],
+    ['a claimed one', { phase: 'Claimed', consumer }, /^Never on a claimed host/],
+    ['a claimed one that its account does not list', { phase: 'Missing', consumer }, /^Never on a claimed host/],
     ['one that somebody left alone', { phase: 'Held', hold: hold() }, /^bob left worker-07 alone on 17 Dec: it is in use\. Release it first$/],
     ['one that is held after an install', { phase: 'Held', hold: hold({ reason: 'Install' }) }, /Release it, or make it ready on its own page$/],
     ['one that its account does not list', { phase: 'Missing' }, /does not list the server/],
@@ -120,7 +122,7 @@ describe('which servers of a selection can be moved to the rescue system', () =>
   });
 
   it('says which right is missing, before anything else', () => {
-    const claimed = { ...worker, phase: 'Claimed' as const };
+    const claimed = { ...worker, phase: 'Claimed' as const, consumer };
     expect(notMoved(claimed, robot, { ...may, operate: false })).toBe('You may not move it: that needs hosts.operate');
     expect(notMoved(claimed, robot, { ...may, update: false })).toBe('You may not move it: that needs hosts.update');
     expect(notMoved(claimed, robot, { ...may, operate: false, update: false })).toBe('You may not move it: that needs hosts.operate and hosts.update');

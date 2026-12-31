@@ -661,7 +661,7 @@ The bar runs each action on every selected host:
 - An action runs only on the hosts whose namespace allows it: labels and
   maintenance need `hosts.update`; refresh, acquire, checking again and power
   `hosts.operate`; leaving alone, making ready and withdrawing a move both;
-  and power on a claimed host also `hosts.force`. The others are left out, and the message says so: `2
+  and power on a claimed host, and withdrawing its move, also `hosts.force`. The others are left out, and the message says so: `2
   hosts skipped: no permission hosts.update in namespace team-b`.
 - `power-off-hard`, `reset`, an `inspect` of servers that never were in the
   rescue system, and an `acquire-rescue` that starts the server from its disks
@@ -785,11 +785,11 @@ right ask meshi for an [operation](hosts.md#operations):
 | **Power on** | when the host is not on | no; yes where the server [does not answer in the rescue system](#a-server-that-waits-in-the-rescue-system) |
 | **Power off** | when the host is not off | yes |
 | **Reboot** | always | yes |
-| **⋮ → Leave this server alone…** | with `hosts.update` too, on a host that is not [held](#held-hosts); off on a claimed one | a dialog with an optional reason |
+| **⋮ → Leave this server alone…** | with `hosts.update` too, on a host that is neither [held](#held-hosts) nor claimed | a dialog with an optional reason |
 | **⋮ → Power off (hard)…** | always | yes, and you type the host's object name |
 | **⋮ → Reset…** | always | yes, and you type the host's object name |
-| **⋮ → Acquire through rescue…** | with `hosts.update` too; off, with the reason, on a claimed host, on a server [left alone](#held-hosts) and where the rescue system would not let meshi in | yes, and you type the host's object name |
-| **⋮ → Install OS…** | with `hosts.install` too; off, with the reason, where the API would refuse the install | a dialog of up to three pages; the last one wants the host's object name typed ([installing a system](#installing-a-system)) |
+| **⋮ → Acquire through rescue…** | with `hosts.update` too, on a host that is not claimed; off, with the reason, on a server [left alone](#held-hosts) and where the rescue system would not let meshi in | yes, and you type the host's object name |
+| **⋮ → Install OS…** | with `hosts.install` too, on a host that is not claimed; off, with the reason, where the API would refuse the install | a dialog of up to three pages; the last one wants the host's object name typed ([installing a system](#installing-a-system)) |
 | **⋮ → Open the account's settings…** | with `accounts.write` too, where one of the two items above is off because a Hetzner Cloud account does not trust a rescue system's first host key | no; it opens [the account's dialog](#editing-an-account) at that checkbox |
 
 **Acquire** and **Accept…** are in the [Acquisition
@@ -816,17 +816,21 @@ panel](#the-panels).
   registered at the ISP and that a rescue system someone else armed is
   left alone. A box asks about [a server that does not shut
   down](#a-server-that-does-not-shut-down).
-  The item is off, with the reason under it, on a claimed or
-  a missing host, when the provider has no rescue system meshi can
+  The item is not there on a claimed host. It is off, with the reason
+  under it, on a missing one, when the provider has no rescue system meshi can
   start, when the account has no SSH key, when the server has no IPv4
   address, and when a Hetzner Cloud account has the checkbox **Trust a
   rescue system's first host key** off. The reason names the checkbox, and
   **Open the account's settings…** below leads to it. Without
   `accounts.write` in the namespace the reason says that an admin can
   turn it on.
-- On a claimed host every power action asks, and offers **Force it**.
-  Without `hosts.force` in the namespace the power buttons are off and
-  say why, and so is the **⋮** menu.
+- On a [claimed host](hosts.md#claimed-hosts) every power action asks,
+  and offers **Force it**. Without `hosts.force` in the namespace the
+  power buttons are off and say why, and so is the **⋮** menu, and
+  **Cancel…** is not there. What the API refuses on such a host is not
+  there either: leaving it alone, moving it to the rescue system, an
+  install, a release, a decision about its disks, **Archive…** and
+  **Delete from inventory**.
 - On a [held host](#held-hosts) every power action asks, **Power on**
   too, and the dialog says first who left the server alone, when and why.
 - Where the server waits in the [rescue
@@ -891,7 +895,8 @@ that meshi installed.
 **Cancel…** on the last operation cancels it, for those who may ask for
 its action (`hosts.operate`, and `hosts.update` too for `set-rdns`,
 `accept`, `acquire-rescue` and `hold`, `hosts.install` for `release`
-and `install`).
+and `install`; on a [claimed host](hosts.md#claimed-hosts) `hosts.force`
+as well).
 It is there for a request that waits (`Pending`), and for an operation
 of several steps that runs and does not clean up. The dialog says what
 happens: a waiting request is withdrawn and nothing happens at the
@@ -954,8 +959,8 @@ to shut it down in that time.
 **⋮ → Install OS…** installs an operating system on the server
 ([installing from the UI](hosts.md#installing-a-system-from-the-ui)).
 It needs `hosts.operate` and `hosts.install` in the host's namespace.
-The item is off, with the reason under it, while an operation runs,
-on a claimed or a missing host, on a server somebody left alone, where
+The item is not there on a claimed host. It is off, with the reason under
+it, while an operation runs, on a missing host, on a server somebody left alone, where
 the host's details are not read yet or it is not acquired, where the
 provider has no rescue system meshi can start, on a paused account,
 where the account has no SSH key, where a Hetzner Cloud account has
@@ -1240,7 +1245,7 @@ The buttons of the panel:
 - **Install OS…** opens the dialog of [installing a
   system](#installing-a-system). The install [starts from
   there](hosts.md#an-install-on-a-server-that-waits). While the button is
-  off, the reason stands below the buttons.
+  off, the reason stands below the buttons. It is not there for a claimed host.
 - **Make ready for an install…**, on a server that does not wait there,
   moves it there; **Make ready again…** where a rescue system may run on it
   that nobody made ready, or that lets only an older key in. The dialog says
@@ -1704,9 +1709,9 @@ port.
   that the ISP may still bill it. For a host with a [login of its
   own](#a-servers-own-login) it says that the login is deleted, and that
   a restored host needs it again. Of a server that waits in the rescue
-  system it says that it stays there. Off for a claimed host, for a held one
-  (the panel says who holds it; release it first) and while an operation
-  is pending or running.
+  system it says that it stays there. Off for a held host (the panel says
+  who holds it; release it first) and while an operation is pending or
+  running. A claimed host has no such panel.
 
   ![The History, Timeline and Archive panels of nbg-app-01: power off and on, archived and restored, a reboot and a refresh; Since, the date you set, with the badge yours; and Archive…](images/ui-history.png)
 
@@ -1717,7 +1722,7 @@ port.
   before](#servers-that-were-there-before) the panel says that meshi
   forgets that too, and may log in to the new host by itself. Of a server
   that waits in the rescue system it says that it stays there. A claimed
-  host and a held one
+  host has no such panel. A held one
   cannot be deleted, and neither can a host while an operation of
   several steps runs on it: the button is off and says why (cancel the
   operation and wait for its cleanup, or wait for it to end; while it

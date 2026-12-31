@@ -124,8 +124,10 @@ Whichever option, a claim is a lease, not a flag:
   an expired lease does not free the host by itself (a server that may
   still run a node is never handed out silently) but marks it for an
   operator to release.
-- **Release:** deleting the machine releases the claim; releasing
-  wipes nothing by itself.
+- **Release:** deleting the machine gives the server back. Its disks are
+  to be erased first, by default, and the claim ends after that; the
+  erasing can be turned off. None of it is built yet ([releasing
+  hosts](roadmap.md#what-meshi-provides)).
 
 ## What steps 1 and 2 keep open now
 
@@ -138,10 +140,9 @@ Whichever option, a claim is a lease, not a flag:
   interface can replace.
 - A host's identity is its provider type and its server ID at the
   provider, not its Kubernetes object name nor the account meshi
-  reaches it through; step 2's provider ID uses that identity, in a
-  format still to be decided (`meshi://<type>/<server-id>`, such as
-  `meshi://hetzner-robot/2345678`, or Hetzner's own: see the
-  [roadmap](roadmap.md#open-questions)).
+  reaches it through; step 2's provider ID is to use that identity:
+  `meshi://<type>/<server-id>`, such as `meshi://hetzner-robot/2345678`
+  ([provider IDs](cluster-api.md#provider-ids)).
 - Step 2 claims and releases hosts through one place in the code (a
   claim function over `consumerRef`), so a hub or a service can take
   it over.

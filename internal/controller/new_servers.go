@@ -571,8 +571,9 @@ func (r *HostReconciler) leave(ctx context.Context, h *v1alpha1.MeshiHost, d *v1
 
 // decideByRule writes the decision of the account's rule for new servers: what the
 // look of the acquisition found may be erased, a system and nothing else. Whoever
-// decided meanwhile, looked again, or asked for something, wins, and so does another
-// process that has the host. why says that no such decision can be made.
+// took the server meanwhile, as a cluster that claimed its host, decided, looked
+// again, or asked for something, wins, and so does another process that has the host.
+// why says that no such decision can be made.
 func (r *HostReconciler) decideByRule(ctx context.Context, h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks) (why string, err error) {
 	survey, ok := hostdisks.Decode(d.Status.Survey)
 	if !ok || survey.Word() != umpdisks.OldSystem {
@@ -593,7 +594,7 @@ func (r *HostReconciler) decideByRule(ctx context.Context, h *v1alpha1.MeshiHost
 	key, notes, wrote := client.ObjectKeyFromObject(h), r.Options.newcomers, false
 	was := h.Status.LastOperation.DeepCopy()
 	p := r.disksPatcher(h, func(h *v1alpha1.MeshiHost) bool {
-		return v1alpha1.CameNew(h) && !v1alpha1.OperationActive(h) && sameRecord(h.Status.LastOperation, was)
+		return v1alpha1.CameNew(h) && hostForbids(h) == "" && !v1alpha1.OperationActive(h) && sameRecord(h.Status.LastOperation, was)
 	})
 	look := p.before
 	p.before = func(ctx context.Context) error {

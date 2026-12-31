@@ -7,6 +7,7 @@
 
 import type { Account, Host, HostDetail } from '../api/types';
 import { heldRefusal } from './hold';
+import { isClaimed } from './power';
 import { rescueOf } from './rescueSetting';
 
 /**
@@ -67,7 +68,7 @@ export function newHostKeyPath(host: Pick<HostDetail, 'namespace' | 'account'>):
  */
 export function rescueProblem(host: Host & Partial<Pick<HostDetail, 'accountCapabilities'>>, account: Account | undefined, canWriteAccount: boolean): string | null {
   const caps = host.accountCapabilities ?? account?.capabilities ?? [];
-  if (host.phase === 'Claimed') return 'Never on a claimed host, also not with force';
+  if (isClaimed(host)) return 'Never on a claimed host, also not with force';
   // held after an install it can be: meshi knows what runs on it
   if (host.hold && host.hold.reason !== 'Install') return heldRefusal(host) ?? null;
   if (host.phase === 'Missing') return 'The account does not list the server';

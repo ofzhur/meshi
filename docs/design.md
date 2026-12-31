@@ -635,7 +635,8 @@ actions.
 - **Cancel.** The API's `DELETE
   /api/v1/hosts/{namespace}/{name}/actions/{id}` removes the request
   with a JSON patch locked to the host it read, after the action's
-  permission; `409` for a cleanup and for a running operation of one
+  permission and, on a claimed host, `hosts.force` (`cancellable`, asked
+  again on every fresh copy); `409` for a cleanup and for a running operation of one
   step, and for some requests [after a failover](#after-a-failover) of
   PostgreSQL. The removal triggers a reconcile (`AnnotationChangedPredicate`).
 - **`StepsActive` and `OperationActive`.** `StepsActive(h)`:
@@ -752,7 +753,14 @@ and its cleanup puts that back or removes its own.
   a restart finds its own operation ID in the hold and changes nothing.
 - **`release`** removes `spec.hold`, whatever its reason. A host that is
   not held any more when it runs is released: the operation ends
-  `Succeeded`, so a second run does too.
+  `Succeeded`, so a second run does too. On a claimed host it is refused
+  (`ClaimedRefusal`), held or not: before it writes the decision about the
+  disks, and on the copy of the host that it writes to. The claim and the
+  decision stand on two objects, so the host is read past the cache right
+  before each write of the decision, by the API too, and by the rule for
+  new servers. What a release wrote before the claim came stays: it ends
+  `Failed` then, and so does its second run after a restart, with the hold
+  gone or the decision written.
 - **`HostOnly`.** Both ask neither the server, the provider nor the
   account anything, so the controller does not read the account: they run
   while it is paused or gone, and on a `Missing` host. They run as any
@@ -2042,7 +2050,8 @@ the system) and `api/v1alpha1/newservers.go` (the limits).
   acquisition's checks have to pass.
 - **The rule's decision** (`decideByRule`) is made with ump from that very look, as a
   person's with the way `erase` and the depth `listed`, with `source` `Policy`, `policy`
-  `newServers` and `by` `meshi`. It is only written where there is none. It has no end, but
+  `newServers` and `by` `meshi`. It is only written where there is none, and where the host, read
+  past the cache right before, is nobody's (`hostForbids`: no claim, no hold). It has no end, but
   counts only while the server is `New` (`hostdisks.Void`), and frees nothing that a later look
   finds. `dropRule` takes it away once the server is none, unless an install took it. For an
   install that a person asks for it counts only while the server waits, or did when it last

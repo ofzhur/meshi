@@ -187,6 +187,9 @@ func TestHoldRefused(t *testing.T) {
 		}, v1alpha1.OperationFailed, "the host is archived"},
 		{"release of a host nobody holds", v1alpha1.ActionRelease, func(*v1alpha1.MeshiHost) {},
 			v1alpha1.OperationSucceeded, "not held any more: the disks are kept; node-101 is Available"},
+		{"release of a claimed host", v1alpha1.ActionRelease, func(h *v1alpha1.MeshiHost) {
+			h.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: "clusters", Name: "worker-1"}
+		}, v1alpha1.OperationFailed, "node-101 is claimed by meshimachine clusters/worker-1: what is on it is the cluster's"},
 		{"release of a hold set with kubectl", v1alpha1.ActionRelease, func(h *v1alpha1.MeshiHost) {
 			h.Spec.Hold = &v1alpha1.HostHold{Reason: v1alpha1.HoldInUse}
 		}, v1alpha1.OperationSucceeded, "released: the disks are kept; node-101 is Available"},

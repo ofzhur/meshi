@@ -26,6 +26,9 @@ func (s *Server) checkHostOnlyAction(h *v1alpha1.MeshiHost, action string) error
 			return errConflict("%s", why)
 		}
 	case v1alpha1.ActionRelease:
+		if why := v1alpha1.ClaimedRefusal(h); why != "" {
+			return errConflict("%s", why)
+		}
 		if !v1alpha1.IsHeld(h) {
 			return errConflict("%s is not held%s", v1alpha1.Title(h), releasedText(h, now))
 		}

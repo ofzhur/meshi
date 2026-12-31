@@ -75,15 +75,18 @@ func (r *HostReconciler) runHold(ctx context.Context, h *v1alpha1.MeshiHost, _ *
 // of the decision about the disks (decideOnRelease). Nothing on the server
 // changes, and the host gets the phase it would have without the hold. A host whose hold is gone
 // already (removed with kubectl, or by this operation before meshi was
-// stopped) is released.
+// stopped) is released. One that a cluster claimed is not, held or not:
+// what is on it is the cluster's, and neither the hold nor the decision
+// about the disks changes from then on. What the release had written before
+// the claim stays: nobody had the host yet.
 func (r *HostReconciler) runRelease(ctx context.Context, h *v1alpha1.MeshiHost, _ *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
 	d, err := r.decideOnRelease(ctx, h, opReq)
 	if err != nil {
 		return failed(err)
 	}
-	held, taken := false, false
+	held, taken, refused := false, false, ""
 	err = changeHold(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
-		if taken = !runs(h, opReq.ID); !taken {
+		if taken, refused = !runs(h, opReq.ID), v1alpha1.ClaimedRefusal(h); !taken && refused == "" {
 			held = v1alpha1.IsHeld(h)
 			h.Spec.Hold = nil
 		}
@@ -93,6 +96,8 @@ func (r *HostReconciler) runRelease(ctx context.Context, h *v1alpha1.MeshiHost, 
 		return failed(fmt.Errorf("releasing the host failed: %w", err))
 	case taken:
 		return failed(errTaken) // another process went through with it, and somebody may hold the host again
+	case refused != "":
+		return failed(errors.New(refused))
 	}
 	what := "released"
 	if !held {

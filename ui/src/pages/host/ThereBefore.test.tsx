@@ -313,6 +313,14 @@ describe('a refused inspection', () => {
     expect(ways().getAllByRole('button').map((b) => b.textContent)).toEqual(['Enter login…', 'Look through the rescue system…']);
   });
 
+  it('offers no rescue system on a claimed host: it is never moved there', async () => {
+    const consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'md-0-abc' };
+    await openHost(ROBOT, { state: thereBefore(ROBOT, refused({ consumer, phase: 'Claimed' })) });
+    expect(await screen.findByText("The server does not take the account's key.")).toBeInTheDocument();
+    expect(ways().getAllByRole('button').map((b) => b.textContent?.trim())).toEqual([expect.stringMatching(/^(Copy.*)?$/), 'Enter login…']);
+    expect(ways().getAllByRole('listitem')).toHaveLength(2);
+  });
+
   it('does not say of a password that was not sent that the server refused it', async () => {
     const message = `logging in as root: the server refused the key (it offers password, publickey); the password was not sent: ${KEPT_BACK}`;
     const state = thereBefore(ROBOT, refused({}, 'LoginRefused', message));

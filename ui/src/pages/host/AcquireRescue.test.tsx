@@ -23,8 +23,10 @@ function accountOf(state: MockState, name = 'robot-main'): Account {
   return state.accounts.find((a) => a.name === name) as Account;
 }
 
+const consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'example-md-0-abcde' };
+
 function claim(h: HostDetail) {
-  h.consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'example-md-0-abcde' };
+  h.consumer = consumer;
   h.phase = 'Claimed';
 }
 
@@ -67,7 +69,8 @@ describe('why a host cannot be acquired through the rescue system', () => {
     { name: 'the account not read yet', want: null },
     { name: 'a host that is off', host: { power: 'off' }, account: robot, want: null },
     { name: 'capabilities not known yet', host: { accountCapabilities: [] }, account: robot, want: null },
-    { name: 'claimed', host: { phase: 'Claimed' }, account: robot, want: /Never on a claimed host/ },
+    { name: 'claimed', host: { phase: 'Claimed', consumer }, account: robot, want: /Never on a claimed host/ },
+    { name: 'claimed, and missing', host: { phase: 'Missing', consumer }, account: robot, want: /Never on a claimed host/ },
     { name: 'left alone', host: { phase: 'Held', hold: held('InUse') }, account: robot, want: /^bob left worker-07 alone on 12 Dec(?: 2026)?: it is in use\. Release it first$/ },
     { name: 'left alone, and missing', host: { phase: 'Missing', hold: held('InUse') }, account: robot, want: /Release it first$/ },
     { name: 'held after an install', host: { phase: 'Held', hold: held('Install') }, account: robot, want: null },
@@ -236,12 +239,11 @@ describe('acquire through rescue', () => {
     );
   });
 
-  it('is off with the reason on a claimed host, where the others take force', async () => {
+  it('is not there on a claimed host, where the others take force', async () => {
     const state = createMockState();
     claim(hostOf(state));
     await openMenu(state);
-    expect(screen.getByRole('menuitem', { name: ITEM })).toBeDisabled();
-    expect(screen.getByRole('menuitem', { name: ITEM })).toHaveTextContent('Never on a claimed host, also not with force');
+    expect(screen.queryByRole('menuitem', { name: ITEM })).not.toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: 'Reset…' })).toBeEnabled();
   });
 
@@ -304,12 +306,12 @@ describe('acquire through rescue', () => {
     expect(screen.queryByRole('menuitem', { name: /the account's settings…$/ })).not.toBeInTheDocument();
   });
 
-  it('does not lead to the account where something else is in the way first, or nothing is', async () => {
+  it('does not lead to the account where the host is claimed, or nothing is in the way', async () => {
     const claimed = createMockState();
     cloudWithKey(claimed);
     claim(hostOf(claimed, CLOUD));
     const first = await openMenu(claimed, CLOUD);
-    expect(screen.getByRole('menuitem', { name: ITEM })).toHaveTextContent('Never on a claimed host');
+    expect(screen.queryByRole('menuitem', { name: ITEM })).not.toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: /the account's settings…$/ })).not.toBeInTheDocument();
     first.unmount();
 

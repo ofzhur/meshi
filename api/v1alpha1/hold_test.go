@@ -80,8 +80,15 @@ func TestHeldText(t *testing.T) {
 	}
 	claimed := host(nil)
 	claimed.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Name: "worker-1"}
-	if got, want := HoldProblem(claimed, now), "ax41-05 is claimed by meshimachine default/worker-1: what is on it is the cluster's"; got != want {
+	want := "ax41-05 is claimed by meshimachine default/worker-1: what is on it is the cluster's"
+	if got := HoldProblem(claimed, now); got != want {
 		t.Errorf("HoldProblem of a claimed host: %q, want %q", got, want)
+	}
+	if got := ClaimedRefusal(claimed); got != want {
+		t.Errorf("ClaimedRefusal %q, want %q", got, want)
+	}
+	if got := ClaimedRefusal(host(&HostHold{Reason: HoldInUse})); got != "" {
+		t.Errorf("ClaimedRefusal of a held host that nobody claimed: %q", got)
 	}
 }
 

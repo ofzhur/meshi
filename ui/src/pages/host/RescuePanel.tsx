@@ -18,7 +18,7 @@ import { holderText } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
 import { installProblem } from '../../lib/install';
 import { movesNewServer, newServerComes } from '../../lib/newServers';
-import { busyProblem, powerProblem } from '../../lib/power';
+import { busyProblem, isClaimed, powerProblem } from '../../lib/power';
 import { mayLetOldKeyIn, readyForOldKey } from '../../lib/rescueSetting';
 import { afterRestart, movesBack, returnDecided, returnUndecided, returnWaits } from '../../lib/returns';
 import { stepsActive } from '../../lib/status';
@@ -47,7 +47,9 @@ import { NewServerSaid } from './NewServerSaid';
  * wants there: whether it waits there, or moves there, since when, and what can
  * be done with it. Install OS… takes canInstall, Start from its disks… the
  * rights of a reset (canForce on a claimed host), Make ready for an install…
- * canUpdate, and each of them canOperate, as Check again does.
+ * canUpdate, and each of them canOperate, as Check again does. A claimed host
+ * is neither installed, left alone nor moved there, and has a move withdrawn
+ * only with canForce.
  */
 export function RescuePanel({
   host,
@@ -70,6 +72,7 @@ export function RescuePanel({
   if (!rescue) return null;
   const state = rescue.state as RescueState;
   const mayOperate = canOperate && host.phase !== 'Archived';
+  const mayCancel = mayOperate && canUpdate && (canForce || !isClaimed(host));
   const oldKey = readyForOldKey(host, account);
   return (
     <Panel
@@ -83,9 +86,9 @@ export function RescuePanel({
     >
       <div className="space-y-3 text-sm">
         {movesBack(host) ? (
-          <MovesBackSaid host={host} canCancel={mayOperate && canUpdate} />
+          <MovesBackSaid host={host} canCancel={mayCancel} />
         ) : movesNewServer(host) || newServerComes(host) ? (
-          <NewServerSaid host={host} canCancel={mayOperate && canUpdate} />
+          <NewServerSaid host={host} canCancel={mayCancel} />
         ) : (
           <Said
             host={host}
@@ -95,7 +98,7 @@ export function RescuePanel({
             oldKey={oldKey ? keySince(account) : ''}
             mayLetOldKeyIn={mayLetOldKeyIn(host, account)}
             canCheck={mayOperate && host.inspectionConfigured}
-            canCancel={mayOperate && canUpdate}
+            canCancel={mayCancel}
           />
         )}
         {mayOperate && (
@@ -293,7 +296,8 @@ function Buttons({
     (!moves(host) || newServerComes(host)) &&
     host.ipv4 !== '' &&
     ['Pending', 'Available', 'Maintenance'].includes(host.phase);
-  const offersInstall = canInstall && waits && !oldKey;
+  const claimed = isClaimed(host);
+  const offersInstall = canInstall && waits && !oldKey && !claimed;
   const installReason = installProblem(host, account, canWriteAccount);
   const powerReason = powerProblem(host, canForce);
   const busy = busyProblem(host);
@@ -349,8 +353,8 @@ function Buttons({
           </Button>
         )}
         {canMakeReady && <MakeReady host={host} canWriteAccount={canWriteAccount} />}
-        {canUpdate && (returnUndecided(host) || newServerComes(host)) && <LeaveAlone host={host} />}
-        {canUpdate && movesBack(host) && returnWaits(host) && <MovesBackButtons host={host} account={account} canWriteAccount={canWriteAccount} />}
+        {canUpdate && !claimed && (returnUndecided(host) || newServerComes(host)) && <LeaveAlone host={host} />}
+        {canUpdate && !claimed && movesBack(host) && returnWaits(host) && <MovesBackButtons host={host} account={account} canWriteAccount={canWriteAccount} />}
       </div>
       {offersInstall && installReason && !busy && (
         <p className="mt-2 text-xs break-words text-muted" data-testid="rescue-install-off">

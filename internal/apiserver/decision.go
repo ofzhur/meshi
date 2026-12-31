@@ -577,14 +577,28 @@ func nobodyLooked(h *v1alpha1.MeshiHost, kept *v1alpha1.MeshiHostDisks) string {
 // whose disks are not the person's to decide about now. An install under
 // way allows both until it took the decision (checkDecisionTaken).
 func (s *Server) checkDecisionHost(h *v1alpha1.MeshiHost) error {
-	now := s.now()
 	switch {
 	case h.Spec.Archive != nil:
 		return errConflict("%s is archived: restore it first", v1alpha1.Title(h))
 	case h.Spec.ConsumerRef != nil:
-		return errConflict("%s", v1alpha1.HoldProblem(h, now))
+		return errConflict("%s", v1alpha1.ClaimedRefusal(h))
 	case underWay(h) != "" && !installUnderWay(h):
 		return errConflict("an operation is under way on %s: cancel it first", v1alpha1.Title(h))
+	}
+	return nil
+}
+
+// stillUnclaimed reads the host past the cache right before a decision about
+// its disks is written, or taken back: what is on them is the cluster's once one
+// claimed the host. The claim stands on the host and the decision on another
+// object, so the write of the one cannot be locked to the other.
+func (s *Server) stillUnclaimed(ctx context.Context, h *v1alpha1.MeshiHost) error {
+	fresh, err := s.freshHost(ctx, h.Namespace, h.Name)
+	if err != nil {
+		return err
+	}
+	if why := v1alpha1.ClaimedRefusal(fresh); why != "" {
+		return errConflict("%s", why)
 	}
 	return nil
 }
@@ -675,6 +689,9 @@ func (s *Server) handleSaveDecision(w http.ResponseWriter, r *http.Request) erro
 	decision.Expires = hostdisks.Expires(d, decision.At.Time)
 	if survey != nil {
 		decision.Survey = kept.Status.Survey.Hash
+	}
+	if err := s.stillUnclaimed(ctx, h); err != nil {
+		return err
 	}
 	saved, err := s.writeDecision(ctx, h, kept, decision)
 	if err != nil {
@@ -801,6 +818,9 @@ func (s *Server) handleRemoveDecision(w http.ResponseWriter, r *http.Request) er
 	if kept.ResourceVersion != rv {
 		return s.seenOther(h, kept, false, nil, "")
 	}
+	if err := s.stillUnclaimed(ctx, h); err != nil {
+		return err
+	}
 	gone := kept.Spec.Decision.DeepCopy()
 	setAuditDetails(w, map[string]string{"hash": gone.Hash})
 	orig := kept.DeepCopy()
@@ -850,8 +870,12 @@ func cutText(s string, n int) string {
 // without a look has none, nor has one whose empty disks an install wrote to
 // since (hostdisks.WrittenOver); one whose data somebody decided to keep is not
 // for others until that decision is taken back, and where something known is
-// lost the host's name is typed (confirm).
+// lost the host's name is typed (confirm). Nor are the disks of a claimed host
+// anybody's to free, whatever is on them.
 func (s *Server) checkReleaseFree(ctx context.Context, h *v1alpha1.MeshiHost, confirm string) error {
+	if why := v1alpha1.ClaimedRefusal(h); why != "" {
+		return errConflict("%s", why)
+	}
 	kept, err := s.getHostDisks(ctx, h)
 	if err != nil {
 		return err

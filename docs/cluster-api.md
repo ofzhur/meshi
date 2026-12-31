@@ -413,13 +413,13 @@ machines come from:
    Without a version, clusterctl takes a provider's latest final
    release over newer pre-releases
    ([clusterctl](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/cmd/clusterctl/client/repository/repository_versions.go#L86-L127)).
-   For Talos's providers that is the series for the older contract
-   `v1beta1`. Their series for `v1beta2`, 0.7 of the bootstrap provider
-   and 0.6 of the control plane provider, are release candidates so far
-   ([metadata](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/config/metadata/metadata.yaml#L16-L21),
-   [bootstrap](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/tags),
-   [control plane](https://github.com/siderolabs/cluster-api-control-plane-provider-talos/tags));
-   whether clusterctl installs them is to be tested. clusterctl knows
+   For Talos's providers that is the series for the contract `v1beta2`,
+   0.7 of the bootstrap provider and 0.6 of the control plane provider,
+   final since 28 December 2026
+   ([metadata](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/92063a3d219472350017f7ab01e1186660fcbf3a/config/metadata/metadata.yaml#L19-L21),
+   [bootstrap](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/releases/tag/v0.7.0),
+   [control plane](https://github.com/siderolabs/cluster-api-control-plane-provider-talos/releases/tag/v0.6.0)).
+   clusterctl knows
    the providers of the [support matrix](roadmap.md#support-matrix) by
    name: `kamaji`, `talos`, `rke2`, `k0sproject-k0smotron`, `microk8s`
    and `canonical-kubernetes`, but not k3s-io's K3s provider; its K3s
@@ -541,7 +541,7 @@ The sketch uses fields these kinds have today:
 |---|---|---|
 | `Cluster`, `MachineDeployment` | Cluster API v1.11 or later ([Cluster](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/api/core/v1beta2/cluster_types.go), [MachineDeployment](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/api/core/v1beta2/machinedeployment_types.go)) | `cluster.x-k8s.io/v1beta2` |
 | `KamajiControlPlane` | Kamaji's provider, release v0.22.0 ([KamajiControlPlane](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/api/v1alpha2/kamajicontrolplane_types.go#L107-L246)) | `controlplane.cluster.x-k8s.io/v1alpha2` |
-| `TalosConfigTemplate` | Talos's bootstrap provider, release candidate 0.7.0-rc.0, the version for contract `v1beta2` ([TalosConfigTemplate](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/api/v1beta1/talosconfig_types.go#L17-L40)) | `bootstrap.cluster.x-k8s.io/v1beta1` |
+| `TalosConfigTemplate` | Talos's bootstrap provider, release v0.7.0, the version for contract `v1beta2` ([TalosConfigTemplate](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/92063a3d219472350017f7ab01e1186660fcbf3a/api/v1beta1/talosconfig_types.go#L17-L40)) | `bootstrap.cluster.x-k8s.io/v1beta1` |
 | `MeshiCluster`, `MeshiMachineTemplate` | meshi, planned; the fields are a draft | `infrastructure.cluster.x-k8s.io/v1alpha1` |
 
 ```yaml
@@ -749,10 +749,10 @@ What the YAML does not show, and the template and its docs will carry:
   one
   ([types](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/api/v1beta1/talosconfig_types.go#L24-L27)).
   The provider then reads neither `talosVersion` nor `hostname`; it
-  loads the data with the Talos version it is built with, v1.14.7 in
-  0.7.0-rc.0, and writes it back without comments
-  ([source](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/controllers/talosconfig_controller.go#L495-L520),
-  [go.mod](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/go.mod#L12)).
+  loads the data with the Talos version it is built with, v1.15.0 in
+  v0.7.0, and writes it back without comments
+  ([source](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/92063a3d219472350017f7ab01e1186660fcbf3a/controllers/talosconfig_controller.go#L495-L520),
+  [go.mod](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/92063a3d219472350017f7ab01e1186660fcbf3a/go.mod#L12)).
   The configuration is built from Talos's own secrets, Kamaji's
   cluster CA, the tenant control plane's address and a bootstrap token
   registered in the tenant cluster, as
@@ -943,7 +943,9 @@ system: Talos has no shell and is managed through its API only
 Cluster API matches a node to its machine only by the provider ID: the
 node's `spec.providerID` must equal the machine's
 ([Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/core/reconcilers/machine/machine_controller_noderef.go#L227-L245)).
-Until it does, the machine has no node. Who sets it:
+Until it does, the machine has no node. meshi's is to be
+`meshi://<type>/<server-id>`, such as `meshi://hetzner-robot/2345678`,
+on every host. Who sets it on the node:
 
 - **The kubelet**, where the bootstrap data gives each machine its own
   value: a kubeadm configuration can take it from the seed's meta-data
@@ -974,9 +976,9 @@ server's name at Hetzner
 ([instances](https://github.com/hetznercloud/hcloud-cloud-controller-manager/blob/4d4cc1dd6ee98d0cc23b7ad42745e59b73da87d6/internal/instance/instances.go#L130-L171));
 CAPH renames Robot servers after their nodes for that
 ([CAPH](https://github.com/syself/cluster-api-provider-hetzner/blob/a0aa0442394a25442ed477ac24c2209847a2d3c8/pkg/services/baremetal/host/host.go#L2134-L2135)).
-So the format meshi gives its machines, `meshi://<type>/<server-id>`
-or Hetzner's own on Hetzner hosts, decides whether Hetzner's cloud
-controller manager can run in the cluster ([open questions](roadmap.md#open-questions)).
+So it cannot run in a cluster whose nodes have meshi's IDs. Whether a
+cluster may choose Hetzner's own as it is made is open ([open
+questions](roadmap.md#open-questions)).
 
 ### Failure domains
 

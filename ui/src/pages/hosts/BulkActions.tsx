@@ -23,7 +23,7 @@ import { hostLabel, hostTitle, showsObjectName } from '../../lib/host';
 import { isSystemLabel, validateLabelKey, validateLabelValue } from '../../lib/labels';
 import { moveWaits } from '../../lib/makeReady';
 import { useMultiNamespace } from '../../lib/namespace';
-import { busyProblem } from '../../lib/power';
+import { busyProblem, isClaimed } from '../../lib/power';
 import { selectionEndsNewServers, selectionEndsOwnMoves } from '../../lib/newServers';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { settleAll } from '../../lib/util';
@@ -38,9 +38,6 @@ type Pending =
   | { kind: 'add-label' }
   | { kind: 'remove-label' }
   | null;
-
-/** A claimed host takes power actions only with force. */
-const isClaimed = (h: Host) => h.phase === 'Claimed';
 
 /** How many of the hosts an action leaves out for what they are, and that. */
 const leftOut = (n: number, why: string) => (n > 0 ? `${plural(n, 'host')} skipped: ${why}` : null);
@@ -96,8 +93,11 @@ export function BulkActions({
   // that nobody ever moved there it would find out nothing.
   const lookedFor = (h: Host) => h.rescue !== null && h.phase !== 'Archived' && !neverThere(h) && !movesToRescue(h);
   const checkHosts = operate.allowed.filter((h) => lookedFor(h) && !busyProblem(h));
-  // A move that waits for its turn is withdrawn with the rights that ask for one.
-  const waiting = both.allowed.filter(moveWaits);
+  // A move that waits for its turn is withdrawn with the rights that ask for
+  // one, and with hosts.force on a claimed host.
+  const moves = both.allowed.filter(moveWaits);
+  const claimedMoves = splitByNamespace(moves.filter(isClaimed), (ns) => can('hosts.force', ns));
+  const waiting = moves.filter((h) => !claimedMoves.skipped.includes(h));
   const updateNotes = notes(skippedNote(update.skipped.length, 'hosts.update', where(update)));
   const operateNotes = notes(skippedNote(operate.skipped.length, 'hosts.operate', where(operate)));
   const powerNotes = [
@@ -110,7 +110,11 @@ export function BulkActions({
   ];
   const withdrawNotes = [
     ...operateNotes,
-    ...notes(skippedNote(both.skipped.length, 'hosts.update', where(both)), leftOut(both.allowed.length - waiting.length, 'no move there that waits')),
+    ...notes(
+      skippedNote(both.skipped.length, 'hosts.update', where(both)),
+      skippedNote(claimedMoves.skipped.length, 'hosts.force', where(claimedMoves), 'claimed host'),
+      leftOut(both.allowed.length - moves.length, 'no move there that waits'),
+    ),
   ];
   const claimedCount = both.allowed.filter(isClaimed).length;
   const heldCount = both.allowed.filter((h) => !isClaimed(h) && h.hold).length;

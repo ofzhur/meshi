@@ -96,15 +96,14 @@ describe('the menu item', () => {
     expect(screen.getByRole('menuitem', { name: ITEM })).toBeEnabled();
   });
 
-  it('is disabled with the reason the API would give', async () => {
+  it('is not there on a claimed host', async () => {
     const state = createMockState();
     const h = hostOf(state);
     h.consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'example-md-0-abcde' };
     h.phase = 'Claimed';
     await openMenu(state, { overrides: [] });
-    const item = screen.getByRole('menuitem', { name: /Install OS…/ });
-    expect(item).toBeDisabled();
-    expect(item).toHaveTextContent('Never on a claimed host, also not with force');
+    expect(screen.queryByRole('menuitem', { name: /Install OS…/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Reset…' })).toBeEnabled();
   });
 
   it('says that the account has no key', async () => {

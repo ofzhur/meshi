@@ -320,8 +320,8 @@ the reason `Install`, from its first step on; after it the host stays
 `Held` until somebody releases it. Such a host can be installed again.
 
 A host that is `Pending`, `Available`, in `Maintenance` or `Missing` can be
-left alone. A claimed host cannot (what is on it is the cluster's), nor
-can an archived one, one with an operation under way, or one that is held
+left alone. A [claimed host](#claimed-hosts) cannot (what is on it is the
+cluster's), nor can an archived one, one with an operation under way, or one that is held
 already. The note is in the host's history and in the audit log, so write
 no secret there.
 
@@ -380,6 +380,44 @@ of a held one, whoever writes them.
 A hold is part of the host object. `kubectl delete` does not ask for a
 release: a held host that is deleted comes back with the next sync
 without its hold.
+
+## Claimed hosts
+
+`spec.consumerRef` names the object of a cluster that has the host. Its
+phase is `Claimed`, or `Missing` where the account does not list the server
+any more. meshi claims no host by itself: that comes with [step
+2](concepts.md#step-2-hosts-for-clusters). Today only somebody who writes
+the field with kubectl does. What is on the server is the cluster's then:
+
+| What | On a claimed host |
+|---|---|
+| look, `refresh`, `inspect`, labels, reverse DNS, maintenance | as on any other |
+| `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` | with `force`, which needs `hosts.force` |
+| [cancel an operation](#cancelling-an-operation) | needs `hosts.force` besides the operation's own permission |
+| [a terminal](security.md#the-terminal) | with the host's name typed |
+| `install`, `acquire-rescue`, `hold`, `release` | refused, with `force` too, by the API and by the host controller |
+| a decision about the disks, or taking one back | refused by the API |
+| archive or delete the host, or delete its account | refused by the API |
+
+Kubernetes refuses a hold and an archive of a claimed host whoever writes
+them. It does not refuse to delete it, nor to change its
+`MeshiHostDisks`: do not do that with kubectl.
+
+Who claimed a host with kubectl gives it back with kubectl:
+
+```sh
+kubectl patch mhost robot-main-2345678 --type merge -p '{"spec":{"consumerRef":null}}'
+```
+
+That changes nothing on the server, and what somebody decided about its
+disks before the claim still stands. From then on the host is one like any
+other: [decide about its disks](#what-happens-to-a-servers-disks) or install
+it as you would one that was never claimed.
+
+It needs no [release](#releasing-a-host): nobody holds it, as Kubernetes
+allows no hold beside a claim. The API refuses one (`409`, `... is not
+held`). One that is asked for with kubectl takes away what was decided about
+the disks, or, with `disks` `free`, decides anew that they may be erased.
 
 ## Descriptions
 
@@ -518,7 +556,7 @@ annotation ([concepts](concepts.md#operations)).
 | `reboot` | Robot's software reset (`sw`), which asks the operating system to reboot; a server that is off is switched on instead | the `reboot` action (ACPI) | the `power` capability |
 | `reset` | Robot's hardware reset (`hw`); a server that is off is switched on instead | the `reset` action (hard) | the `power` capability |
 | `hold` | leaves the server alone, for the reason its `note` gives: the host is `Held` ([held hosts](#held-hosts-and-release)); asks neither the server nor Robot anything | the same | a host that is neither claimed nor held, and the permission `hosts.update` besides `hosts.operate` |
-| `release` | ends the hold of a held host; the server and its disks stay as they are ([releasing a host](#releasing-a-host)); asks neither the server nor Robot anything | the same | a held host, and the permission `hosts.install` besides `hosts.operate` |
+| `release` | ends the hold of a held host; the server and its disks stay as they are ([releasing a host](#releasing-a-host)); asks neither the server nor Robot anything | the same | a held host that is not claimed, and the permission `hosts.install` besides `hosts.operate` |
 | `set-rdns` | sets, changes or removes the reverse DNS entry of one address with Robot's `/rdns` API, then reads the account's entries again | the `change_dns_ptr` action; removing the entry of an IPv4 address gives it Hetzner Cloud's default name again | the `rdns` capability, the parameters `ip` and `name`, and the permission `hosts.update` besides `hosts.operate` ([reverse DNS](#reverse-dns)) |
 | `install` | arms Robot's rescue system with the account's SSH key, restarts the server into it, starts ump's rescue system there, compares the disks with the decision about them once more, writes a new system from an [OS profile](profiles.md) to the disks the decision names, and starts it ([installing an operating system](#installing-an-operating-system)) | the same with Hetzner Cloud's rescue system | the `rescue` and `power` capabilities, an SSH key on the account, on Hetzner Cloud also that it [trusts a rescue system's first host key](accounts.md#a-rescue-systems-first-host-key), an IPv4 address, a host that is listed, not claimed and not left alone, the parameters `profile` and `hostname`, the host's name to confirm, and the permission `hosts.install` besides `hosts.operate` |
 
@@ -556,16 +594,16 @@ The API refuses a request at once:
 | `404` | the caller may not read the host's namespace: the host is not found, as if it did not exist |
 | `409` | the host has a request that is not done yet (its annotation is there); for an `acquire-rescue` that [waits for its turn](#one-move-after-another): `meshihost default/robot-main-2345678 has an acquire-rescue request (id ...) that waits for its turn and has not started: withdraw it, then ask again`. A move, an install, a power action or a `hold` [takes the place](#when-a-server-that-waits-restarts) of one that meshi asked for itself |
 | `409` | the host cleans up after an operation of several steps that was cancelled (its request is gone) (`... is cleaning up after <action>; wait for it`) |
-| `409` | a power action on a `Claimed` host without `force`; `acquire-rescue` and `install` on a `Claimed` host, with `force` too |
+| `409` | a power action on a [claimed host](#claimed-hosts) without `force`; `acquire-rescue` and `install` on a claimed host, with `force` too |
 | `409` | `acquire-rescue` on a `Missing` host; `install` on one the account does not list (`meshiaccount default/robot-main does not list the server of worker-07; install needs it listed`) |
 | `409` | the host's account is paused, or does not exist; not for `hold` and `release` |
 | `409` | `accept` on a host that neither waits for its acquisition, nor failed it, nor is ruled out (`... needs no accept: it is acquired`) |
-| `409` | `hold` on a claimed host (`... is claimed by ...: what is on it is the cluster's`) or one that is held already (`bob left worker-07 alone on 17 Dec: it is in use`) |
+| `409` | `hold` and `release` on a claimed host (`... is claimed by ...: what is on it is the cluster's`), with `force` too; `hold` on one that is held already (`bob left worker-07 alone on 17 Dec: it is in use`) |
 | `409` | `acquire-rescue` or `install` on a host that somebody left alone (`bob left worker-07 alone on 17 Dec: it is in use. Release it first`), with `force` too |
 | `409` | `install` on a host that waits for its acquisition, failed it or is ruled out (`worker-07 is Pending: acquire or accept it first`), or one whose details nobody has read yet |
 | `409` | `install` where the [decision about the disks](#what-happens-to-a-servers-disks) does not let it: nobody decided about a server with data (`worker-07 has data, and nobody decided what happens to it`), or about one whose disks looked empty until an install wrote to them (`an install wrote to the disks of worker-07 since meshi last looked at them: look again, or decide without a look`), the request names no decision and there is one (`anna decided about worker-07 2 minutes ago: install with that decision`), or another one than there is (`anna decided something else about worker-07 2 minutes ago`), the decision was taken back, it no longer holds (the condition's message, as for `Changed` and `RunOut`), or another install has taken it |
 | `409` | `install` where the decision [keeps the data](#keeping-the-data), on a server that [waits in the rescue system](#a-server-that-waits-in-the-rescue-system) and whose old system [did not shut down before that](#keep-on-waiting), as far as meshi knows (`worker-07 waits in the rescue system, and an install that keeps its data cannot start there: nobody knows whether its old system was shut down cleanly: ...`, and what to do) |
-| `409` | `release` on a host that is not held (`... is not held`, and who released it last) |
+| `409` | `release` on a host that is neither held nor claimed (`... is not held`, and who released it last) |
 | `409` | `release` with `disks=free` on a host whose disks nobody looked at (`nobody has looked at the disks of worker-07: look at it first, or release it with disks=ask`), whose disks looked empty until an install wrote to them (`an install wrote to the disks of worker-07 since meshi last looked at them: look at it first, or release it with disks=ask`), or whose disks cannot all be erased |
 | `422` | `release` with `disks=free` on a host whose [data somebody decided to keep](#keeping-the-data) (`a server whose data is kept is not for others: take the decision about the disks of worker-07 back first, or release it with disks=ask`) |
 | `409` | `hold` or `release` while an operation is requested or under way (`an operation is under way on worker-07: cancel it or wait for it`, and which, asked for by whom) |
@@ -587,7 +625,8 @@ any action, `set-rdns`, `acquire-rescue` and `install` included, the
 latter two without the name to confirm. The host controller checks the
 request itself (the action, its parameters, the address, the capability,
 for `acquire-rescue` and `install` also that nobody claimed the host or
-left it alone, and what its account needs; for `install` the decision
+left it alone, and what its account needs; for `hold` and `release` that
+nobody claimed it; for `install` the decision
 about the disks and the profile, and the disks again right before the
 first write), and a request it refuses ends as `Failed` with a message
 saying why. The exception is a paused account: there the
@@ -864,7 +903,9 @@ else: one that has begun meanwhile goes on (`409`).
 Cancelling through the UI or the API needs `hosts.operate`, and the
 action's own permission: `hosts.update` for `set-rdns`, `accept`,
 `acquire-rescue` and `hold`, `hosts.install` for `install` and `release`. It does not
-need `hosts.force`, also for a request that had `force`. The `api.write`
+need `hosts.force`, also for a request that had `force`. On a [claimed
+host](#claimed-hosts) it needs `hosts.force` too, whatever the operation: what runs
+there is the cluster's. The `api.write`
 audit event has the operation's `id` and `action`. Removing the
 annotation with kubectl bypasses meshi's authorization: whoever may
 patch the host may cancel any operation on it.
@@ -4116,7 +4157,7 @@ $ kubectl delete mhost robot-main-2345682
 $ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$API/hosts/default/robot-main-2345682"
 ```
 
-The API refuses to delete a `Claimed` or a held host (`409`); kubectl
+The API refuses to delete a claimed or a held host (`409`); kubectl
 does not check, so do not delete those with it. The API also refuses to
 delete a host while an operation of several steps is under way on it, or
 requested of it: cancel the operation and wait for its cleanup, or wait

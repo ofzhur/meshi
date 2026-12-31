@@ -915,9 +915,9 @@ func cleaningUp(h *v1alpha1.MeshiHost) error {
 // request of that ID from its operation annotation, with a patch locked
 // to the host it read. A request that waits is withdrawn; an operation of
 // several steps stops after the step under way and runs its cleanup. It
-// needs the action's own permission, as asking for it did. An operation
-// of one step that runs runs to its end, and a cleanup cannot be
-// cancelled. With the query waiting=true only a request that waits goes: whoever
+// needs the action's own permission, as asking for it did, and on a claimed
+// host hosts.force as well. An operation of one step that runs runs to its
+// end, and a cleanup cannot be cancelled. With the query waiting=true only a request that waits goes: whoever
 // withdraws many of them stops none that began meanwhile. One that may have begun
 // in what the database lost stays until meshi has looked at the server (withdrawal).
 func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) error {
@@ -971,9 +971,10 @@ func removeRequest(h *v1alpha1.MeshiHost) []map[string]any {
 
 // cancellable says whether the operation id of a host may be cancelled
 // now, by the request's principal: it returns the operation as it stands,
-// or why not. The action's own permission from the table comes first;
-// hosts.force is not needed, also for a request that had force: a cancel
-// asks for nothing new.
+// or why not. The action's own permission from the table comes first. On a
+// claimed host hosts.force is needed too, whatever the operation: what runs
+// there is the cluster's. Elsewhere it is not, also for a request that had
+// force: a cancel asks for nothing new.
 func (s *Server) cancellable(r *http.Request, w http.ResponseWriter, h *v1alpha1.MeshiHost, id string) (*Operation, error) {
 	ref := hostRef(h.Namespace, h.Name)
 	req := operationRequest(h)
@@ -995,6 +996,11 @@ func (s *Server) cancellable(r *http.Request, w http.ResponseWriter, h *v1alpha1
 		setAuditDetails(w, map[string]string{"action": action})
 		if perm := actionPermission(action); perm != authz.HostsOperate {
 			if err := s.require(r, perm, h.Namespace); err != nil {
+				return nil, err
+			}
+		}
+		if h.Spec.ConsumerRef != nil {
+			if err := s.require(r, authz.HostsForce, h.Namespace); err != nil {
 				return nil, err
 			}
 		}
