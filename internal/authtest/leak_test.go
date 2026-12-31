@@ -719,8 +719,8 @@ func TestLeakHostLogin(t *testing.T) {
 }
 
 // checkDatabase searches the files of the database, which has the Secret
-// name, for every secret value: the Secrets in it are encrypted. It does
-// nothing with envtest.
+// name ("" for any), for every secret value: the Secrets in it are encrypted.
+// It does nothing with envtest.
 func (in *installation) checkDatabase(name string) {
 	in.t.Helper()
 	files, err := testFiles()
@@ -729,7 +729,7 @@ func (in *installation) checkDatabase(name string) {
 	}
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	found := len(files) == 0
+	found := len(files) == 0 || name == ""
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {

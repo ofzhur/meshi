@@ -332,6 +332,7 @@ var actionTable = map[string]ActionInfo{
 			{Name: ParamProfileSource, Check: CheckProfileSource},
 			{Name: ParamHostname, Required: true, Check: CheckHostname},
 			{Name: ParamDecision, Check: CheckDecisionHash},
+			{Name: ParamNetworkFromConfig, Check: CheckNetworkFromConfig},
 		},
 		Steps: []ActionStep{
 			{Name: StepHold, Limit: 30 * time.Second},

@@ -238,8 +238,8 @@ func TestLoad(t *testing.T) {
 				var e *ispclient.Error
 				return errors.Is(err, ispclient.ErrHostSecret) && errors.As(err, &e) && e.Reason == ispclient.ReasonSecretNotAllowed
 			},
-			"the inspection secret default/robot-main-ssh: it is the Secret of a host's own login (label meshi.zhurko.de/host)",
-			"secret robot-main-ssh is the one of a host's own login (label meshi.zhurko.de/host); an account cannot use it"},
+			"the inspection secret default/robot-main-ssh: it is a Secret that meshi made for a host (label meshi.zhurko.de/host)",
+			"secret robot-main-ssh is a Secret that meshi made for a host (label meshi.zhurko.de/host); an account cannot use it"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var objs []client.Object

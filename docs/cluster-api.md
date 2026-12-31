@@ -662,7 +662,7 @@ spec:
       hostSelector:
         matchLabels:
           role: worker
-      osProfile: talos-1.14         # planned ump profile: Talos's disk image
+      osProfile: talos-1.15         # ump's profile of Talos
       bootstrapFormat: talos        # Talos's provider writes no format key
 ```
 
@@ -903,8 +903,10 @@ instead, but it takes any volume of the server with that label
 On a server that keeps some of its disks, that can be the cloud-init
 volume of a virtual machine, and the new system would start with that
 machine's configuration. Talos does not document STATE as a way to
-hand over a configuration. Whether it works on real servers is to be
-tested.
+hand over a configuration. ump does it since v0.14.0, and it works on a
+real Hetzner Cloud server; on a dedicated one it is still to be tested.
+meshi installs Talos so on [a server outside any
+cluster](hosts.md#talos) today.
 
 Flatcar's Ignition file comes later.
 
@@ -917,8 +919,8 @@ from that meta-data
 ([Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/bootstrap/kubeadm/pkg/cloudinit/cloudinit.go#L35),
 [Metal3](https://github.com/metal3-io/cluster-api-provider-metal3/blob/38d25da3dd0d7f49f60a5e661704642166212518/docs/api.md#L146-L172)).
 Talos gets no meta-data: ump adds the hostname to the machine
-configuration it writes, unless the configuration names the host
-itself.
+configuration it writes, and on a dedicated server its address. A
+configuration that names the host otherwise is refused.
 
 The bootstrap data holds the cluster's secrets. meshi never logs it.
 A later step may serve it once per machine from a short-lived address

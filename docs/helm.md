@@ -562,8 +562,10 @@ With `networkPolicy.enabled`, a NetworkPolicy lets in:
   anywhere when it is empty.
 
 `networkPolicy.egress.enabled` restricts meshi's own connections to DNS,
-the Kubernetes API (`apiServerPorts` to `apiServerTo`), HTTPS and SSH
-(`sshPorts`) to `egress.to`, and `extraRules`. The default `to` is any
+the Kubernetes API (`apiServerPorts` to `apiServerTo`), HTTPS, SSH
+(`sshPorts`) and port 50000 to `egress.to`, and `extraRules`. Port 50000 is
+that of [Talos](hosts.md#talos): an install of it ends once the server shows a
+certificate of its cluster there. The default `to` is any
 address but the link-local range (cloud metadata services); narrow it to
 your servers' networks and the ISP APIs' addresses, and set
 `apiServerTo` to the API server's addresses, as

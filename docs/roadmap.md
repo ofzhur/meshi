@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 23 of 27 [parts](#the-parts-in-order) done, the latest of them new servers that meshi moves into the rescue system by itself, accounts whose hosts are `Available` only while their servers wait in the rescue system, the clean shutdown of a server before it starts there, a server that waits there for its install, an install that starts from there, also one that keeps the data, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 24 of 28 [parts](#the-parts-in-order) done, the latest of them Talos on a server, new servers that meshi moves into the rescue system by itself, accounts whose hosts are `Available` only while their servers wait in the rescue system, the clean shutdown of a server before it starts there, a server that waits there for its install, an install that starts from there, also one that keeps the data, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. Several meshis share a database on a PostgreSQL server, with the same commands, from v0.1.0-rc.6 on. What comes next is the chart with a database |
 | [Two-factor sign-in from the start](#soon-two-factor-sign-in-from-the-start) | a new meshi asks for a person with a password and an app code instead of a shared token; can be turned off on purpose, and an update changes nobody's sign-in | done, in releases from v0.1.0-rc.6 on: a new meshi starts with it, with the chart, with clusterctl and without Kubernetes, and asks for a code again before somebody is let in or gets a right; the UI says what an installation from before lacks |
 | [Terminals on hosts](#soon-terminals-on-hosts) | a shell on a server with one click in the UI, for administrators with a second factor; off until somebody turns it on | done: a button on the host's page opens it, with the limits, the records and the ways out |
@@ -282,7 +282,8 @@ operating system on a server outside any cluster, from the UI and the
 API ([installing an operating
 system](hosts.md#installing-an-operating-system)), also in an old
 system's place while its data stays ([keeping the
-data](hosts.md#keeping-the-data)), are done; the rest is not built yet.
+data](hosts.md#keeping-the-data)), and Talos through the API
+([Talos](hosts.md#talos)), are done; the rest is not built yet.
 Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
@@ -337,10 +338,11 @@ for a rescue system and an install a person asks for, they are.
 | An install starts in the rescue system where the server waits | done |
 | Replacing the system and keeping the data | done |
 | Keeping the data on a server that waits in the rescue system | done |
+| Talos, with its machine configuration | done through the API and kubectl; the dialog of the UI asks for the file next |
 | Erasing the disks on release | planned |
 
-What ump adds for these parts is in its releases v0.11.0, v0.11.1 and
-v0.12.0.
+What ump adds for these parts is in its releases v0.11.0, v0.11.1,
+v0.12.0 and, for Talos, v0.14.0.
 The installs also need ump's rescue image, which is published as version
 2026.12.16; meshi loads that version unless `--ump-rescue-version` names
 another.
@@ -689,13 +691,18 @@ What it brought:
   steps and marks where writing begins; before that, a cancel starts the
   old system again.
 - **OS profiles in meshi.** Done ([OS profiles](profiles.md)): the UI
-  and the API list the profiles ump publishes, six of which meshi
+  and the API list the profiles ump publishes, seven of which meshi
   offers (Ubuntu 26.04 and 24.04, Debian 13 and 12, NixOS 25.11, Arch
-  Linux), and profiles of your own, a kind of their own,
+  Linux, Talos 1.15), and profiles of your own, a kind of their own,
   `MeshiOSProfile`. meshi checks yours with ump. The install operation
   installs both, and the lists say which ump's installer covers
   (`installable`); one that meshi cannot install is shown with the
-  reason. Talos joins the offered ones once ump installs it.
+  reason.
+- **Talos.** Done through the API and kubectl
+  ([Talos](hosts.md#talos)): an install of it takes the machine
+  configuration as well, which meshi keeps only until the install has
+  ended. The dialog of the UI asks for it next. It was tried in tests and
+  not yet on a real server.
 - **What meshi installed, and when.** Done: each host keeps a record of
   its last 10 installations (`status.installs`): when, which profile and
   system, the host name, the administrator, the versions, the decision
@@ -1167,10 +1174,12 @@ clusterctl next to meshi ([Cluster API](cluster-api.md#step-2-a-cluster-from-the
   It is the installation that [OS installs without a
   cluster](#os-installs-without-a-cluster) brought first.
 - **Bootstrap data of any kind**: cloud-config, Ignition or a Talos
-  machine configuration, which meshi passes on unread and unchanged,
-  and never logs. Next to cloud-init's data ump writes meta-data that
+  machine configuration, which meshi passes on unchanged and never logs.
+  Next to cloud-init's data ump writes meta-data that
   meshi makes for the machine: an instance ID, its hostname and its
-  provider ID. To a Talos configuration ump adds the hostname.
+  provider ID. A Talos configuration is read before the install, so that
+  one that cannot work stops nothing, and ump adds the hostname and, on a
+  dedicated server, the address.
 - **What ump adds for it**: an installation library meshi can call;
   whole-disk images for Talos from Talos's Image Factory, with a
   schematic you choose (system extensions, kernel arguments: [Image
@@ -1339,8 +1348,9 @@ Once the first targets work:
 - **Hetzner's networks**: which endpoints, which ways of giving
   Kamaji's control planes an address the hosts reach, and which
   private network between Robot and Cloud hosts work; and whether
-  Talos reads its bootstrap data from a disk partition on real
-  servers. All of it is to be tested.
+  Talos reads its bootstrap data from a disk partition on dedicated
+  servers, as it does on a Hetzner Cloud server. All of it is to be
+  tested.
 
 What you can do now to be ready: label your hosts the way you will
 want to select them, put the servers that must never become cluster

@@ -270,6 +270,7 @@ func TestPlanKeepProfile(t *testing.T) {
 		{"lab", "own", noKeepNixOS},
 		{"archlinux", "published", "Arch Linux cannot be put into existing partitions yet: choose disk by disk"},
 		{"freebsd-15.1", "", "FreeBSD cannot be put into existing partitions yet: choose disk by disk"},
+		{"talos-1.15", "", "Talos cannot be put into existing partitions yet: choose disk by disk"},
 	} {
 		wish := map[string]any{"way": "keep", "profile": tt.profile, "profileSource": tt.source}
 		p := e.plan(wish)
@@ -350,7 +351,7 @@ func TestInstallKeepProfiles(t *testing.T) {
 		}
 	}
 	for _, p := range decode[OSProfileCatalogue](t, e.admin(http.MethodGet, "/api/v1/osprofile-catalogue", nil)).Profiles {
-		if want := map[string]string{"archlinux": "Arch Linux", "freebsd-15.1": "FreeBSD"}[p.Name]; !strings.HasPrefix(p.KeepReason, want) || (want == "") != (p.KeepReason == "") {
+		if want := map[string]string{"archlinux": "Arch Linux", "freebsd-15.1": "FreeBSD", "talos-1.15": "Talos"}[p.Name]; !strings.HasPrefix(p.KeepReason, want) || (want == "") != (p.KeepReason == "") {
 			t.Errorf("%s: %q", p.Name, p.KeepReason)
 		}
 	}

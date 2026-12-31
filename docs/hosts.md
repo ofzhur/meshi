@@ -571,8 +571,10 @@ The API refuses a request at once:
 | `409` | `hold` or `release` while an operation is requested or under way (`an operation is under way on worker-07: cancel it or wait for it`, and which, asked for by whom) |
 | `422` | an action that is not one of the fourteen |
 | `422` | `acquire-rescue` and `install` without the host's name in `confirm` (`confirm: type the host's name to confirm (robot-main-2345678)`), and `release` with `disks=free` without it where something known is lost |
-| `422` | `params` the action does not take: any for an action other than `set-rdns`, `accept`, `hold`, `release`, `inspect`, `acquire-rescue` and `install`, or another name than theirs; a `set-rdns` without both `ip` and `name`, an `accept` without a `note`; a `release` whose `disks` is neither `ask` nor `free`, an `inspect` whose `folders` is not `true`; an `acquire-rescue` whose `then` is neither `wait` nor `back`, or whose `hard` is not `true`; an `install` without `profile` or `hostname`, with a `hostname` that is none, a `profileSource` other than `published` and `own`, or a `decision` that is no hash |
+| `422` | `params` the action does not take: any for an action other than `set-rdns`, `accept`, `hold`, `release`, `inspect`, `acquire-rescue` and `install`, or another name than theirs; a `set-rdns` without both `ip` and `name`, an `accept` without a `note`; a `release` whose `disks` is neither `ask` nor `free`, an `inspect` whose `folders` is not `true`; an `acquire-rescue` whose `then` is neither `wait` nor `back`, or whose `hard` is not `true`; an `install` without `profile` or `hostname`, with a `hostname` that is none, a `profileSource` other than `published` and `own`, a `decision` that is no hash, or a `networkFromConfig` that is not `true` |
 | `422` | an `install` whose profile cannot be installed on the host: one the storage does not publish, or the namespace does not have, one that does not resolve, one for another architecture than the server's, or one ump's installer does not cover (the profile's reason, as the [list of profiles](profiles.md#whether-a-profile-can-be-installed) shows it); where the decision [keeps the data](#keeping-the-data), also one whose system cannot take the old one's place (`NixOS cannot be put into existing partitions yet: choose disk by disk`) |
+| `422` | an `install` of [Talos](#talos) without a machine configuration, or with one that ump cannot read, that names the host otherwise, or whose network does not name the server's address; and a machine configuration for another system or another action ([the answers](api.md#hosts)) |
+| `409` | an `install` of [Talos](#talos) whose decision gives it more than one disk, or while a Secret `<host>-install` is there that somebody made by hand |
 | `422` | an `accept` or a `hold` whose `note` is longer than 256 bytes, or has control characters |
 | `422` | a `set-rdns` whose `ip` is not one of the host's public addresses, or whose `name` is no host name |
 | `422` | `inspect` or `acquire` on a host that meshi has nothing to log in to with: its account has no inspection settings and it has no [login of its own](#a-server-with-a-login-of-its-own), or that login uses the account's key and the account has none |
@@ -1797,6 +1799,70 @@ of the server's firewall before the restart shows in the operation's
 progress, and in its message when the server could not fetch from the
 storage.
 
+### Talos
+
+[Talos](profiles.md#talos) is the system for Kubernetes. An install of it
+needs a machine configuration as well: the file that `talosctl gen config`
+writes for a control plane or for a worker. The API takes its text beside
+`params`:
+
+```console
+$ jq -n --rawfile config worker.yaml '{action: "install", confirm: "robot-main-2345678", machineConfig: $config,
+      params: {profile: "talos-1.15", hostname: "web-01", decision: "5a0c…"}}' \
+    | curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d @- \
+    "$API/hosts/default/robot-main-2345678/actions" | jq .operation.state
+"Pending"
+```
+
+With `?dryRun=true` behind `actions` meshi checks the same request, says
+what is wrong with the file, and starts nothing ([checking an
+install](api.md#checking-an-install)).
+
+- **The file holds the secrets of the cluster.** meshi keeps it in a Secret
+  until the install has ended, and shows it nowhere
+  ([security](security.md#the-machine-configuration-of-talos)). The next
+  install needs it again.
+- **One file for several servers** works as long as it has no host name and
+  no address of one server in it. The name comes from `hostname`, a new one
+  for each server.
+- **The network.** meshi writes the server's address into the configuration.
+  Where the file sets up the network itself and does not name that address,
+  the install is refused, as the server might not come back. If you know
+  that the file is right, add the parameter `networkFromConfig`, `"true"`.
+  At Hetzner Cloud nothing is written and nothing is checked: Talos asks
+  the provider for its address.
+- **Other disks.** Talos goes on one disk, and the
+  [decision](#what-happens-to-a-servers-disks) covers what meshi writes. But
+  a file can give Talos volumes of its own, in documents such as
+  `UserVolumeConfig` or in `machine.disks`. Talos makes them itself when it
+  starts, on any disk that the file chooses, and no decision covers them.
+  The selector `!system_disk` alone takes a disk with data on it. The check
+  says whether a file has such volumes.
+- **Port 50000.** Talos has no SSH. meshi knows the new system by the
+  certificate that it shows on port 50000, which the cluster's authority has
+  to have signed. So meshi must reach that port of the server. The chart's
+  [network policy](helm.md#network-policy) lets it.
+- **A worker answers late.** It shows itself only once it has reached its
+  control plane. A worker that nobody could ask for 15 minutes counts as
+  installed, and the message says that nobody has seen it run. For a control
+  plane the install has [failed](#how-it-ends) then. So install the control
+  plane first. Workers that wait take their turns with everything else that
+  meshi does: to install many at once, raise
+  [`--max-concurrent-operations`](reference.md#flags).
+
+With kubectl you make the Secret with the file yourself, for the ID of your
+[request](#with-kubectl-annotate), and then annotate the host:
+
+```sh
+kubectl -n "$ns" create secret generic "$host-install" \
+  --from-file=machineConfig=worker.yaml --from-literal=operation="$id"
+```
+
+Take `create` and not `apply`, which keeps the whole file a second time, in
+an annotation. meshi uses the Secret for the request with that ID and for no
+other, and never deletes it: delete it when the install has ended. Until
+then the API refuses an install of Talos on this host.
+
 ### Its steps
 
 An install that [keeps the data](#keeping-the-data) has the same steps,
@@ -1808,7 +1874,7 @@ system](#an-install-on-a-server-that-waits).
 | Step | What it does | When it fails, or is cancelled |
 |---|---|---|
 | `hold` | holds the host, with the reason `Install`: no cluster claims it from here on | nothing happened |
-| `check` | reads the account's key, the profile and the decision about the disks as they are stored now, and asks ump's storage whether its installer is of a version that can do this. A storage that does not answer is asked again after a minute, three times | the hold goes |
+| `check` | reads the account's key, the profile, the decision about the disks and for Talos the machine configuration as they are stored now, and asks ump's storage whether its installer is of a version that can do this. A storage that does not answer is asked again after a minute, three times | the hold goes |
 | `look` | logs in to the system that runs, as an `inspect` does, and compares its disks with the decision (the first look) | the hold goes; the server was not restarted |
 | `enter-provider-rescue` | [registers the account's public key at the ISP](accounts.md#the-key-at-the-isp) where it is not there yet, arms the ISP's rescue system with it (one that somebody else armed is disarmed and armed again with the account's key), and resets the server into it (a server that is off is switched on) | the rescue system is disarmed, the server starts from its disks again or is switched off again, and the hold goes. Where the server started its own system in place of the rescue system, it [stays as it runs](#where-the-server-starts-its-own-system) |
 | `load-image` | starts ump's rescue system, of the version `--ump-rescue-version` names, from the ISP's. meshi does this for one server at a time; other installs wait here | as above |
@@ -1816,8 +1882,8 @@ system](#an-install-on-a-server-that-waits).
 | `check-disks` | looks at the disks there and compares them with the decision once more (the second look) | as above |
 | `take-decision` | marks the decision as used by this install (`usedBy`) and records in `status.written` of the `MeshiHostDisks` which disks it writes to. From here on the decision cannot be taken back | as above |
 | `run-installer` | writes the new system: ump's installer runs in its rescue system, and meshi follows it. `status.installs` of the host gets the install's entry before it starts | before the installer began to write: as above. After: the server stays in ump's rescue system, and the host stays held |
-| `boot-from-disks`, `reboot`, `verify` | starts the server from its disks and waits until the new system lets its administrator in; records the new system's host key | the server stays as it is, and the host stays held |
-| `look-after` | logs in to the new system and checks that what the decision keeps is there | the install has succeeded all the same; the message says what is missing, or that nobody could look. Cancelled here, or at the deadline, the operation fails, and the install's entry still says that the system is installed |
+| `boot-from-disks`, `reboot`, `verify` | starts the server from its disks and waits until the new system lets its administrator in; records the new system's host key. Of [Talos](#talos): waits for up to 15 minutes until it shows a certificate of its cluster on port 50000 | the server stays as it is, and the host stays held |
+| `look-after` | logs in to the new system and checks that what the decision keeps is there. Not on Talos, which has no SSH | the install has succeeded all the same; the message says what is missing, or that nobody could look. Cancelled here, or at the deadline, the operation fails, and the install's entry still says that the system is installed |
 
 An install takes some minutes, on dedicated hardware longer than on a
 cloud server, and one that [keeps the data](#how-it-runs) of a running
@@ -1866,13 +1932,15 @@ read-only disks never.
 
 | End | What it leaves | Its message, for example |
 |---|---|---|
-| it went through | the new system runs, and the host is `Held` until somebody [releases](#releasing-a-host) it. The decision it used is gone, and `status.afterwards` of the `MeshiHostDisks` says `Passed` | `Debian GNU/Linux 13 is installed as web-01.example.com. Held until someone releases it` |
+| it went through | the new system runs, and the host is `Held` until somebody [releases](#releasing-a-host) it. The decision it used is gone, and `status.afterwards` of the `MeshiHostDisks` says `Passed`, or `NotLooked` after every install of Talos | `Debian GNU/Linux 13 is installed as web-01.example.com. Held until someone releases it` |
 | it went through, and something that was to stay is not there | the same, and `status.afterwards` says `Failed` with what is missing | `Installed, but not mounted or not there: data/vm1 was to stay, and it is not there` |
+| Talos went through, and nobody has seen it run: a worker answers only once it reaches its control plane | the same. The server may wait for its control plane, or not have started | `Talos (v1.15.0) is installed as web-01, and nobody has seen it run: a worker answers once it reaches its control plane at https://203.0.113.10:6443. If it does not come up, try one hard reboot, then look at the network in its machine configuration and at a firewall before port 50000. Held until someone releases it` |
 | stopped before the restart | the server as it was; no hold, or the one there was before | `Nothing was written and robot-main-2345678 was not restarted. Since anna decided: …` |
 | stopped in the rescue system, before the first write | the server back on its old system, or off again; no hold, or the one before | `Nothing was written. robot-main-2345678 starts its old system again. Since anna decided: …` |
 | the same, on a server that [waited in the rescue system](#an-install-on-a-server-that-waits) | the server in a rescue system; no hold, or the one before | `Nothing was written. robot-main-2345678 stays in ump's rescue system. Since anna decided: …` |
 | the installer refused before it wrote | the same | `run-installer of install failed: refused on the server: the installer stopped before anything was written to the disks (exit status 2): install.sh: …; nothing was written: robot-main-2345678 starts its old system again; cleanup: done` |
 | failed while writing | the server in ump's rescue system, the host held, the decision still used by this install | `Writing had begun: the image could not be fetched to its end. The old system is gone. It waits in the rescue system; cleanup: done; the disks may be half-written: install again, or release` |
+| Talos is written completely, and meshi did not see it run: a control plane did not answer for 15 minutes, another cluster's Talos answers, or one without a configuration | the server as it is, the host held, the decision still used by this install | `verify of install failed: another cluster's Talos answers at 203.0.113.10 (where the server's screen stands still, one hard reboot helps); cleanup: done; the new system is written completely, but meshi did not see it run: look at it with talosctl, install again, or release` |
 | the server started its old system after writing | that system runs, and the host stays held | `The new system is installed, but robot-main-2345678 started the old one from S675NX0T123456. Nothing is lost` |
 
 meshi never starts a server from disks it may have written half: after
@@ -1937,12 +2005,42 @@ login](#when-meshi-removes-the-login).
 
 meshi logs in to a system it installed as the profile's administrator
 (`ump` for the published profiles), on port 22, with the account's key
-only; the account's port, user and password are for other servers. A
+only (not to [Talos](#a-server-without-ssh), which has no SSH); the account's port, user and password are for other servers. A
 `look`, an `inspect` and an `acquire` do the same. When the account's key
 changes, put its new public key on the installed servers yourself: meshi
 writes it to none. A [login of the server's
 own](#a-server-with-a-login-of-its-own) that the server had before is gone
 with the old system. One that you set later goes before all of this.
+
+### A server without SSH
+
+[Talos](#talos) has no SSH, no users and no shell: `talosctl` is the way to
+it. So meshi treats a server that it installed Talos on differently, until
+the server gets another system or a [login of its
+own](#a-server-with-a-login-of-its-own):
+
+- `inspect`, `acquire` and the [terminal](ui.md#a-terminal-on-the-server)
+  are refused, and the answer says that Talos has no SSH. The hardware facts
+  of the host stay.
+- Nobody can look at its disks while it runs. What the last look found went
+  with the old system, so the disks count as [not looked
+  at](#what-is-on-the-disks).
+- Its disk holds the cluster's keys, and perhaps its database. So the host
+  is `Pending` after the [release](#releasing-a-host) until somebody decides
+  about its disks. [Look through the rescue
+  system](#acquiring-through-the-rescue-system) (`acquire-rescue`), then
+  decide, or decide [without a look](#deciding-without-a-look). After such a
+  look the server starts Talos again. meshi waits 5 minutes for a system
+  with SSH there, and the message ends with `the server was started from its
+  disks, and does not answer yet`. With Talos that is no fault.
+- Power, reverse DNS, holds, archives and refreshes work as on every host:
+  the ISP does them. The shutdown before the rescue system presses the power
+  button, and Talos obeys it.
+- Another system goes over Talos as over any other: look, decide, install.
+  From then on the server has SSH again.
+- A release, an archive and a deletion erase nothing. The disk keeps the
+  machine configuration with the cluster's secrets
+  ([security](security.md#the-machine-configuration-of-talos)).
 
 ## Keeping the data
 
@@ -2442,7 +2540,9 @@ A profile meshi cannot install is greyed out, with the reason under it,
 such as a system ump installs in two steps, or, where the data is kept,
 one that [cannot take the old one's place](#which-systems-can). Under the list, **Host name
 of the new system** starts as the server's name, where that is a host
-name.
+name. The dialog has no field for Talos's machine configuration yet:
+install Talos [with the API](#talos), and take how it ended from the
+operation's message.
 
 **Then one page with everything.** Its title is `Install Debian 13 on
 ax41-05`. Two columns say what is gone (`5 volumes, about 740 GB` and

@@ -570,8 +570,7 @@ func TestOSProfileCatalogue(t *testing.T) {
 	want := []PublishedProfile{
 		{Source: "published", Name: "ubuntu-24.04", OS: "ubuntu-24.04", Family: "image", Archs: []string{}, Offered: true},
 		{Source: "published", Name: "archlinux", OS: "archlinux", Family: "image", Archs: []string{"amd64"}, Description: "Arch", Offered: true},
-		{Source: "published", Name: "talos-1.11", OS: "talos-1.11", Family: "talos", Archs: []string{"amd64"}, Description: "Talos",
-			Problem: "meshi does not install Talos yet"},
+		{Source: "published", Name: "talos-1.11", OS: "talos-1.11", Family: "talos", Archs: []string{"amd64"}, Description: "Talos"},
 		{Source: "published", Name: "plan9-5", OS: "plan9-5", Family: "plan9", Archs: []string{"amd64"}, Description: "Plan 9",
 			Problem: "this meshi's ump does not know the family plan9 of plan9-5; a newer meshi may"},
 	}

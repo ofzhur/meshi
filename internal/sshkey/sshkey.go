@@ -147,7 +147,7 @@ type Info struct {
 
 // What is wrong with an account's key Secret: Load's errors match one of
 // these (errors.Is), or ispclient.ErrSystemSecret for one meshi writes for
-// itself, or ispclient.ErrHostSecret for that of a host's own login, or
+// itself, or ispclient.ErrHostSecret for one it made for a host, or
 // the API server's not-found error (apierrors.IsNotFound).
 var (
 	// ErrNoKeyRef: the account names no key Secret.
@@ -213,7 +213,7 @@ func Parse(data []byte, secret string) (ssh.Signer, error) {
 
 // Problem is what an account's status.ssh says for an error of Load, in
 // meshi's own words, never key material: the Secret named is not there, is
-// one meshi writes for itself or the one of a host's own login, has no
+// one meshi writes for itself or that it made for a host, has no
 // ssh-privatekey, or holds no usable key. "" for an error that says nothing
 // about the Secret (the API server could not be read).
 func Problem(err error, secret string) string {
@@ -226,7 +226,7 @@ func Problem(err error, secret string) string {
 	case errors.Is(err, ispclient.ErrSystemSecret):
 		return fmt.Sprintf("secret %s is one meshi writes for itself (label %s); an account cannot use it", secret, secrets.LabelSystemSecret)
 	case errors.Is(err, ispclient.ErrHostSecret):
-		return fmt.Sprintf("secret %s is the one of a host's own login (label %s); an account cannot use it", secret, v1alpha1.LabelHost)
+		return fmt.Sprintf("secret %s is a Secret that meshi made for a host (label %s); an account cannot use it", secret, v1alpha1.LabelHost)
 	case errors.Is(err, ErrNoKey):
 		return fmt.Sprintf("secret %s has no %s", secret, v1alpha1.SSHPrivateKey)
 	case errors.As(err, &pme):

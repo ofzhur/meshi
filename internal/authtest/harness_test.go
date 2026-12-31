@@ -679,13 +679,15 @@ func (in *installation) leakSources() map[string]string {
 // is in a log, an audit log, an answer of the API, a Kubernetes event, an
 // auth object, an account, a host or what was on its disks of the
 // installation. It names the value by its label.
-func (in *installation) checkLeaks() {
+func (in *installation) checkLeaks() { in.search(in.leakSources()) }
+
+// search is checkLeaks for these texts, by name.
+func (in *installation) search(sources map[string]string) {
 	t := in.t
 	in.mu.Lock()
 	vals := append([]secretValue(nil), in.secrets...)
 	codes := append([]secretValue(nil), in.codes...)
 	in.mu.Unlock()
-	sources := in.leakSources()
 	size := 0
 	for _, text := range sources {
 		size += len(text)
@@ -717,10 +719,13 @@ func excerpt(s string, i int) string {
 
 // wire is a replica's connection to the API server, which a test can
 // disturb: hold the watch of the sessions (the replica's cache falls
-// behind), or answer every request for a Secret with 503 (the secret
-// store does not answer).
+// behind), answer every request for a Secret with 503 (the secret
+// store does not answer), or answer whatever makes a Secret itself.
 type wire struct {
 	secretsDown atomic.Bool
+	// makesSecret answers a request that makes a Secret, in the store's place;
+	// nil: the store does.
+	makesSecret atomic.Pointer[func(*http.Request) *http.Response]
 
 	mu   sync.Mutex
 	held chan struct{}
@@ -762,6 +767,9 @@ func (w *wire) wrap(rt http.RoundTripper) http.RoundTripper {
 		if w.secretsDown.Load() && strings.Contains(req.URL.Path, "/secrets") {
 			return storeDown(req), nil
 		}
+		if f := w.makesSecret.Load(); f != nil && req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/secrets") {
+			return (*f)(req), nil
+		}
 		resp, err := rt.RoundTrip(req)
 		if err != nil || !isSessionWatch(req) {
 			return resp, err
@@ -798,12 +806,19 @@ func (b *heldBody) Read(p []byte) (int, error) {
 // storeDown is the API server's answer when it cannot serve: 503 without
 // Retry-After, which client-go does not retry.
 func storeDown(req *http.Request) *http.Response {
-	body := `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"the API server does not answer (authtest)","reason":"ServiceUnavailable","code":503}`
+	return storeAnswer(req, http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable, "the API server does not answer (authtest)")
+}
+
+// storeAnswer is the API server's answer when it does not do what req asks.
+func storeAnswer(req *http.Request, code int, reason metav1.StatusReason, message string) *http.Response {
+	body, _ := json.Marshal(&metav1.Status{
+		TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Message: message, Reason: reason, Code: int32(code),
+	})
 	return &http.Response{
-		Status: "503 Service Unavailable", StatusCode: http.StatusServiceUnavailable,
+		Status: fmt.Sprintf("%d %s", code, http.StatusText(code)), StatusCode: code,
 		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
 		Header:        http.Header{"Content-Type": {"application/json"}},
-		Body:          io.NopCloser(strings.NewReader(body)),
+		Body:          io.NopCloser(bytes.NewReader(body)),
 		ContentLength: int64(len(body)),
 		Request:       req,
 	}

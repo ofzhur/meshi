@@ -26,6 +26,7 @@ sign-in; this page has what protects it. To report a vulnerability, see
 | The reverse DNS entries of every server's addresses at the ISP | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects |
 | SSH keys and passwords for inspection, which log in to the servers | meshi's ServiceAccount; anyone who can read Secrets in the account's namespace; for a password, also whoever runs the server an inspection reaches: anyone who may patch `meshihosts/status` and request an inspection can set a host's IPv4 address and recorded host key to a server of their own and receive the password ([SSH inspection](#ssh-inspection)) |
 | A password or key that somebody gave meshi for one server | meshi's ServiceAccount; anyone who can read Secrets in the host's namespace; for a password, the server whose host key somebody confirmed for it ([a login of the server's own](#a-login-of-the-servers-own)) |
+| The machine configuration of an install of Talos, which holds the secrets of a cluster, while the install waits and runs | meshi's ServiceAccount; anyone who can read Secrets in the host's namespace; the server that the install goes to: anyone who may patch `meshihosts/status` can have it be one of their own ([the machine configuration of Talos](#the-machine-configuration-of-talos)) |
 | The inventory: addresses, prices, hardware with serial numbers, contract details | whoever holds `inventory.read` in the namespace; both shared tokens; anyone who may read `MeshiHost` objects |
 | What is on the servers' disks: names of volumes, labels, mount points, systems and their host names, and how much is used; after an `inspect` with `folders`, the names of the largest folders on each system's root; no names or contents of files | whoever holds `inventory.read` in the namespace, the names of those folders only with `hosts.install`; both shared tokens, those names only the `admin` token; anyone who may read `MeshiHostDisks` objects, those names included, and in short whoever may read `MeshiHost` objects |
 | OS profiles of your own: the users, the keys and the scripts run as root before the first boot that servers get when one is installed | read whole by whoever holds `inventory.read` in the namespace, or may read `MeshiOSProfile` objects; written by whoever holds `accounts.write` there, the shared `admin` token, and anyone who may write `MeshiOSProfile` objects |
@@ -979,7 +980,7 @@ more:
 | `infrastructure.cluster.x-k8s.io` | `meshiaccounts`, `meshihosts`, `meshihostdisks`, `meshiosprofiles` | get, list, watch, create, update, patch, delete | The sync worker creates and updates hosts; the host controller makes and deletes what it saw on their disks; the API creates, changes and deletes accounts, hosts and OS profiles, writes the decision about a server's disks (`spec.decision` of a `MeshiHostDisks`), and makes the object for a decision without a look. |
 | `infrastructure.cluster.x-k8s.io` | `meshiaccounts/status`, `meshihosts/status`, `meshihostdisks/status`, `meshiosprofiles/status` | get, update, patch | Syncs, operations, inspections, looks at the disks and checks of profiles write status. |
 | `infrastructure.cluster.x-k8s.io` | `meshiaccounts/finalizers`, `meshihosts/finalizers` | update | Making an account the owner of its hosts, and a host the owner of its `MeshiHostDisks` (owner references that block the owner's deletion until they are gone). |
-| `""` | `secrets` | get, create, update, patch, delete | Read the credentials and SSH key Secrets the accounts name, and the login Secrets of the hosts; create, rotate and delete the Secrets the API manages. |
+| `""` | `secrets` | get, create, update, patch, delete | Read the credentials and SSH key Secrets the accounts name, the login Secrets of the hosts and the machine configurations of their installs; create, rotate and delete the Secrets the API manages. |
 | `""`, `events.k8s.io` | `events` | create, patch | Events about accounts, hosts and operations, and about its leader election. |
 | `coordination.k8s.io` | `leases` | get, list, watch, create, update, patch, delete | Leader election, in `meshi-system`. |
 | `auth.meshi.zhurko.de` | `meshiusers`, `meshirolebindings`, `meshisessions` (and their status, and users' finalizers) | get, list, watch, create, update, patch, delete | Sign-in, in `meshi-system` only, with the Role `meshi-auth`; only when sessions can be on |
@@ -988,9 +989,10 @@ more:
 `helm get manifest meshi -n meshi-system` shows the exact roles.
 
 **Secrets.** meshi reads a Secret only by name, when an account or
-`auth.yaml` names it or when it is a host's `<host>-login`, and never
-lists or watches Secrets: its cache holds none. But the right to `get` Secrets is a right to read any Secret
-it can name. Where the chart grants it cluster-wide, whoever can act as
+`auth.yaml` names it or when it is a host's `<host>-login` or
+`<host>-install`, and never lists or watches Secrets: its cache holds
+none. But the right to `get` Secrets is a right to read any Secret it can
+name. Where the chart grants it cluster-wide, whoever can act as
 meshi's ServiceAccount can read every Secret in the cluster. So:
 
 - Treat `meshi-system` as a privileged namespace: only meshi's
@@ -1050,10 +1052,10 @@ such:
 | `create`, `patch`, `update` `meshihostdisks` | write or remove the decision about a server's disks (`spec.decision`), and with `create` write one for a host that has no `MeshiHostDisks` yet: allow the loss of anything on it, for others too (`free`), without the typed name the API asks for and without a trace in meshi's audit log. The next install on that server writes by it |
 | `get`, `list` `meshiosprofiles` | read the OS profiles of your own whole, their scripts included |
 | `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`), `set-rdns`, `acquire-rescue` and `install` (not on a claimed host, nor on a server left alone while its hold is there), past meshi's own permissions and without the host's name to confirm, an install too within what the decision about the disks allows; hold and release a host, whoever held it, by annotation or, without a trace in meshi's audit log, in its `spec.hold`; archive a host, which takes it out of the counts and out of its account's ownership; remove a [host's own login](#a-login-of-the-servers-own), or break it by changing it, but not redirect its password or key: the login's Secret names the user, the port and the host key it is for; have meshi log in to a host with the account's key as another user and on another port |
-| `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key, which [a terminal](#the-terminal) goes to as well (who may also patch `meshihosts` can write the annotation `meshi.zhurko.de/terminal-login`, and then nobody is asked to compare that key): the next inspection or acquisition goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey` (a password of the [host's own login](#a-login-of-the-servers-own) still goes only to the host key that somebody confirmed in its `spec`); set the condition `Acquired`, and so make a host `Available` that meshi ruled out, or `InRescue`, until meshi writes the host again; set `status.disks`: clear its `gate`, or set its `word` to `Blank` until the next look, and so make a host that waits for a decision about its disks `Available`, its disks counted as free to be erased (`DisksFree` `True`); write or change `status.waiting`, and so have meshi log in as `root`, with the account's key, to the address and the host key they choose, there and in every `inspect`, `acquire` and look before an install, and have the host say that a server waits in the rescue system that does not; and so send an [install that erases](hosts.md#an-install-on-a-server-that-waits), which somebody asks for, to that address: meshi loads ump's rescue system on the machine there, gives it the installer's specification (the OS profile resolved, with the hostname and the public key of the account), and has it write that machine's disks where they pass the comparison with the decision; the host then says that the system is installed, and its own server was not touched; write an operation under way (`status.lastOperation`), whose cleanup meshi then runs: so they can have meshi reset a server or switch it off, a claimed one too, without a request and past meshi's own permissions |
+| `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key, which [a terminal](#the-terminal) goes to as well (who may also patch `meshihosts` can write the annotation `meshi.zhurko.de/terminal-login`, and then nobody is asked to compare that key): the next inspection or acquisition goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey` (a password of the [host's own login](#a-login-of-the-servers-own) still goes only to the host key that somebody confirmed in its `spec`); set the condition `Acquired`, and so make a host `Available` that meshi ruled out, or `InRescue`, until meshi writes the host again; set `status.disks`: clear its `gate`, or set its `word` to `Blank` until the next look, and so make a host that waits for a decision about its disks `Available`, its disks counted as free to be erased (`DisksFree` `True`); write or change `status.waiting`, and so have meshi log in as `root`, with the account's key, to the address and the host key they choose, there and in every `inspect`, `acquire` and look before an install, and have the host say that a server waits in the rescue system that does not; and so send an [install that erases](hosts.md#an-install-on-a-server-that-waits), which somebody asks for, to that address: meshi loads ump's rescue system on the machine there, gives it the installer's specification (the OS profile resolved, with the hostname and the public key of the account; for Talos also the [machine configuration](#the-machine-configuration-of-talos), which holds the cluster's keys), and has it write that machine's disks where they pass the comparison with the decision; the host then says that the system is installed, and its own server was not touched; write an operation under way (`status.lastOperation`), whose cleanup meshi then runs: so they can have meshi reset a server or switch it off, a claimed one too, without a request and past meshi's own permissions |
 | `patch` `meshiaccounts/status` | set an account's `status.ssh` to a public key of their own: the card and the API show it as the account's key until the account controller reads the key again (at the account's next reconcile; a paused account's only when it is changed or resumed). The API works the fingerprints out of that key itself, shows only a single key, and never marks one made by meshi that the account's annotation does not name, so the fingerprint shown is that of their key. Whoever puts that key into `authorized_keys` lets them in; [check a key against its Secret](accounts.md#2-authorize-it-on-the-servers) before you do. |
-| `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials, and one that it made for a [host's own login](#a-login-of-the-servers-own)); let the password go to servers whose host key meshi has not recorded, and trust the first host key of a Hetzner Cloud rescue system (`passwordToNewHostKey`), or only the latter (`acquisition.rescue.trustFirstHostKey`); turn acquisition on, which has meshi log in to every new host by itself, or off, which makes every host that waits or is ruled out `Available`; have the hosts be `Available` only while their servers wait in the rescue system (`acquisition.rescue.required`), or no longer, which makes hosts `Available` whose servers run something; have meshi restart [new servers](#new-servers-that-meshi-restarts) of the account into the rescue system, whose fresh systems may be erased then (`acquisition.rescue.newServers`), for which the API wants `hosts.install`; have the public half of the key registered at the ISP (`registerKey`). None of it is in meshi's audit log, which has the changes in the UI and with the API |
-| `create`, `update` `secrets` in an account's namespace | change where meshi sends that account's requests ([the `url` setting](#the-url-setting-and-outbound-requests)), and what meshi logs in to a host with that has a login of its own |
+| `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials, and one that it made for a host: with [its own login](#a-login-of-the-servers-own), or with the [machine configuration](#the-machine-configuration-of-talos) of an install); let the password go to servers whose host key meshi has not recorded, and trust the first host key of a Hetzner Cloud rescue system (`passwordToNewHostKey`), or only the latter (`acquisition.rescue.trustFirstHostKey`); turn acquisition on, which has meshi log in to every new host by itself, or off, which makes every host that waits or is ruled out `Available`; have the hosts be `Available` only while their servers wait in the rescue system (`acquisition.rescue.required`), or no longer, which makes hosts `Available` whose servers run something; have meshi restart [new servers](#new-servers-that-meshi-restarts) of the account into the rescue system, whose fresh systems may be erased then (`acquisition.rescue.newServers`), for which the API wants `hosts.install`; have the public half of the key registered at the ISP (`registerKey`). None of it is in meshi's audit log, which has the changes in the UI and with the API |
+| `create`, `update` `secrets` in an account's namespace | change where meshi sends that account's requests ([the `url` setting](#the-url-setting-and-outbound-requests)), and what meshi logs in to a host with that has a login of its own; who may also annotate `meshihosts` chooses with the Secret `<host>-install` what a server becomes that Talos is installed on, and which cluster it joins |
 | `delete` `meshiaccounts` | remove an account and all its hosts from the inventory |
 | `create`, `update` `meshiosprofiles` | write OS profiles for the hosts of the namespace: users with sudo, their keys, and scripts that run as root before the first boot of every server installed with them; give this right only to people who may log in to the namespace's servers as root |
 | `patch` `meshiosprofiles/status` | change what the lists show of a profile, such as whether it is valid, until meshi checks it again |
@@ -1110,19 +1112,24 @@ records the person.
 | an account's SSH key (`robot-main-ssh`, type `kubernetes.io/ssh-auth`), one meshi generated or one you gave | the account's | `ssh-privatekey` | meshi's host controller, for each inspection and acquisition; meshi's account controller, at each reconcile, for the public half in `status.ssh` |
 | an account's SSH password (`robot-main-ssh-password`, type `kubernetes.io/basic-auth`) | the account's | `password` | meshi's host controller, for each inspection and acquisition |
 | the login of one server (`robot-main-2345678-login`) | the host's | `password` or `ssh-privatekey`, and `login`: which login it is for | meshi's host controller, for each login to that server; meshi's API, before it sets or removes the login |
+| the machine configuration of one install (`robot-main-2345678-install`), until that has ended | the host's | `machineConfig`, and `operation`: which install it is for | meshi's host controller, before each step of that install until its installer is done; meshi's API, before it stores one |
 
 - **Never returned.** The API answers with the name of an account's
   Secret, never its contents. Credentials, SSH keys and SSH passwords
   go into meshi (when you add or rotate them in the UI or the API),
   never out of it: for a password the API says only whether one is
-  set, and of a host's own login its kind, user, port and host key. A key
-  meshi generates has no download: only its public half and
+  set, of a host's own login its kind, user, port and host key, and of a
+  machine configuration, to who sends it for a check, the kind of
+  machine, the cluster's name and address, and whether it has volumes.
+  A key meshi generates has no download: only its public half and
   fingerprints are in the account's `status.ssh`, the API's answers and
   the UI. Temporary passwords are shown once.
 - **Never logged.** At debug level meshi logs each call to an ISP's API
   with its method, URL and answer status, never its headers, so never
   the credentials they carry; it never logs Secret data, private keys,
-  passwords, codes, tokens or cookies.
+  passwords, codes, tokens or cookies, nor a value of a machine
+  configuration: what is wrong with one it says by the file's keys and
+  lines.
 - **Managed Secrets.** Secrets the API creates for accounts, a key
   meshi generates included, are labeled
   `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`, and
@@ -1134,7 +1141,9 @@ records the person.
   `meshi.zhurko.de/ssh-key` says whether meshi generated the key in it.
   The login Secret of a host has the label `meshi.zhurko.de/host` in the
   account label's place and is owned by its host. It goes with the login,
-  and with the host. Secrets you create are never changed or deleted by meshi.
+  and with the host. The same holds for the machine configuration of an
+  install, which goes with the install. Secrets you create are never
+  changed or deleted by meshi.
 - **Least privilege at the ISP.** For Hetzner Cloud accounts that only
   need the inventory, use a token with Read permission: power
   operations, rescue boots (`acquire-rescue`), reverse DNS changes
@@ -1146,6 +1155,62 @@ records the person.
   codes; passwords and recovery codes only as hashes. Encryption at rest
   for Secrets ([above](#what-meshis-serviceaccount-may-do)) protects the
   seeds in etcd.
+
+### The machine configuration of Talos
+
+An install of [Talos](profiles.md#talos) needs a file that holds the
+secrets of a cluster. Whoever reads that of a control plane controls the
+cluster. That of a worker holds what a machine needs to join it. This is
+where the file is, from the request on:
+
+| Where | Who can read it there |
+|---|---|
+| On the way to meshi | nobody, over [TLS](#tls). The API shows it to nobody again, and it is in no log, event, history or audit event |
+| The Secret `<host>-install` | who can read Secrets in the host's namespace. Without Kubernetes it is in [meshi's database](#meshis-database), encrypted as every secret |
+| On the way to the server | nobody: it goes over SSH |
+| The memory of ump's rescue system | `root` there, until the installer is done |
+| The partition `STATE` of Talos's disk | who has an administrator's certificate for that Talos, or the disk later: Talos does not encrypt it |
+
+- **It waits as long as its install does.** meshi deletes the Secret when
+  the install has ended or was withdrawn, and has no limit of time for it:
+  an install on a paused account keeps its file until the account goes on
+  or somebody cancels the install.
+- **Copies of a store have it too.** A backup of the database that is made
+  meanwhile holds the file, encrypted, for as long as you keep the
+  backup. On Kubernetes it is in etcd as every Secret is, readable
+  there without [encryption at rest](#what-meshis-serviceaccount-may-do),
+  and a cluster whose audit policy records Secrets at the level
+  `RequestResponse` writes it into its audit log.
+- **An install that ends early may leave it in the rescue system.** ump
+  removes the file there, also after a failure. Where it could not, the
+  message of the install says so: restart the server, and it is gone. An
+  installer that runs already goes on after a cancel or the deadline, and
+  removes the file at its own end. meshi does not wait for that, and the
+  message does not say it: until then `root` there can read the file.
+- **The disk keeps it.** A release, an archive and a deletion erase
+  nothing. Wipe that disk, such as from the ISP's rescue system, before
+  the server goes back to the ISP or to somebody else.
+- **The storage.** The installer comes from [ump's
+  storage](profiles.md#the-storage) and reads the file as `root`. Who
+  controls the storage could read it too, and so Talos is not installed
+  from one over `http`, but for one at a private address.
+- **Who answers in the server's place.** meshi gives the file only to a
+  rescue system that has shown that it is the one meshi started. At
+  Hetzner Robot the ISP names the host key of its rescue system. Hetzner
+  Cloud names none, and meshi trusts the first one there: that is what an
+  account's [`trustFirstHostKey`](accounts.md#a-rescue-systems-first-host-key)
+  accepts, and with Talos it is a risk for the cluster's keys too. In the
+  same way whoever may patch `meshihosts/status` [can send an
+  install](#what-rights-on-meshis-objects-mean) that somebody asks for to
+  another machine, and that machine gets the file.
+- **The name is fixed.** No field and no parameter of a host names a
+  Secret with a machine configuration. Else whoever may change a host, but
+  not read Secrets, could have any Secret of the namespace sent to a
+  server. The Secret says which install it is for, and an old one is never
+  used for a new install.
+
+When a file may have come into the wrong hands, make new secrets for the
+cluster.
 
 ### Guards on meshi's own Secrets
 
@@ -1214,9 +1279,9 @@ one machine take their place:
   can see the arguments of a program.
 - **What the key protects.** The secrets are encrypted with AES-256-GCM
   before they are written: ISP credentials, SSH keys and passwords, the
-  keyring, password hashes, TOTP seeds, one-time passwords and client
-  secrets. Each is bound to its place, so one secret cannot be put into
-  the place of another. A backup, a copied file or a lost disk without
+  machine configurations of installs, the keyring, password hashes, TOTP
+  seeds, one-time passwords and client secrets. Each is bound to its
+  place, so one secret cannot be put into the place of another. A backup, a copied file or a lost disk without
   the key gives none of them away. A deleted secret is overwritten, also
   in the write-ahead log.
 - **An update leaves a copy** of the database beside it
@@ -2329,7 +2394,9 @@ meshi's safety rails:
   at most 256 bytes without control characters); an action refuses
   any it does not take. They show in the audit log, the host's
   annotation and meshi's log, so no action takes a secret as a
-  parameter.
+  parameter. The [machine configuration](#the-machine-configuration-of-talos)
+  of an install of Talos is a field of the request of its own, which goes
+  into a Secret and nowhere else.
 - **Accepting a host leaves a trace.** A host that meshi ruled out, or
   could not look at, is `Available` only once an acquisition finds it in
   order, somebody accepts it with a note that says why, or the account's

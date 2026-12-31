@@ -7,7 +7,7 @@ import { ADMIN_TOKEN, VIEWER_TOKEN } from './env';
 import { signIn } from './helpers';
 
 // The dev server's storage (internal/osprofile/osprofiletest) publishes
-// ubuntu-24.04, archlinux for amd64 alone, and freebsd-15.1.
+// ubuntu-24.04, archlinux for amd64 alone, freebsd-15.1 and talos-1.15.
 
 const headers = { Authorization: `Bearer ${ADMIN_TOKEN}` };
 const api = (name: string) => `/api/v1/osprofiles/default/${name}`;
@@ -27,7 +27,7 @@ test('the published profiles come from the storage: the offered ones first, the 
   await expect(page).toHaveURL(/\/profiles$/);
   await expect(page.getByTestId('profiles-source')).toContainText(/From http:\/\/127\.0\.0\.1:\d+, read/);
   const offered = page.getByRole('table', { name: 'Published profiles', exact: true });
-  await expect(offered.getByTestId('published-row')).toHaveCount(2);
+  await expect(offered.getByTestId('published-row')).toHaveCount(3);
   await expect(offered.getByTestId('published-row').first()).toContainText('ubuntu-24.04');
   await expect(offered.getByRole('row', { name: 'Profile archlinux' })).toContainText('amd64');
 

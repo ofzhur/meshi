@@ -20,6 +20,14 @@
       "family": "image",
       "archs": ["amd64", "arm64"],
       "description": "Ubuntu 24.04 on every disk as one linear volume group; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    },
+    {
+      "name": "talos-1.15",
+      "os": "talos-1.15",
+      "family": "talos",
+      "archs": ["amd64", "arm64"],
+      "needs": ["machine-config"],
+      "description": "Talos 1.15, the system for Kubernetes, on one disk; no SSH and no users. Each installation needs a machine configuration."
     }
   ],
   "sets": ["layouts.yaml", "firewalls.yaml", "networks.yaml", "users.yaml", "userdata.yaml"]

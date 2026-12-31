@@ -38,11 +38,11 @@ const (
 	// LabelManagedBy (value ManagedByMeshi), with LabelAccount naming
 	// the account, marks a Secret meshi created for an account; it is
 	// owned by the account and goes with it. With LabelHost instead, it
-	// marks the Secret of a host's own login.
+	// marks a Secret that meshi made for a host.
 	LabelManagedBy = Domain + "/managed-by"
 	// LabelHost, with LabelManagedBy, names the host (LabelValue) that
-	// meshi made a Secret for: <host>-login, which is owned by the host and
-	// goes with it. It is a label of Secrets, not of hosts.
+	// meshi made a Secret for: <host>-login or <host>-install, which is owned
+	// by the host and goes with it. It is a label of Secrets, not of hosts.
 	LabelHost = Domain + "/host"
 )
 

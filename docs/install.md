@@ -2435,6 +2435,7 @@ Put the file back in its place, for the user who runs meshi (`chown`, and
 | the accounts' credentials at the ISP | the accounts and their settings |
 | the SSH keys that meshi made or you gave it, and the SSH passwords | the servers, with notes, labels, prices, dates and history |
 | the password or the key of a server with a login of its own | which user, port and host key that login has |
+| the machine configuration of an install of Talos that waits or runs | the server and its decision; that install fails, and you ask for it again with the file |
 | passwords, authenticator apps and recovery codes of local users | the users, their roles and emails |
 | the client secrets of identity providers | `auth.yaml` |
 | the sessions: everybody signs in again | the shared tokens, which are files |
@@ -2462,8 +2463,8 @@ asks the ISP for nothing before it has credentials again.
    "sqlite:$HOME/meshi/meshi.db"`.
 
 2. Read what it says. It lists by name what is lost: each account, each
-   server with a login of its own, each user, each client secret. Nothing
-   has changed yet. When it is right, type `forget`.
+   server with a login of its own or an install of Talos, each user, each
+   client secret. Nothing has changed yet. When it is right, type `forget`.
 
    The command refuses when the key file has the key, also when another
    line of the file is damaged, when it belongs to another database, and

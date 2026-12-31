@@ -721,9 +721,9 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 // it. That of a host that was archived meanwhile stays until the operation
 // has ended (tidyLogin), since its port tells the old system: without it, a
 // last step that runs again would take a server that runs for one that does
-// not answer, and reset it. Its request is removed if it is still there;
-// another request, which waited for it, runs next. cleanup says how the
-// cleanup went, for the audit log ("" for none).
+// not answer, and reset it. Its request is removed if it is still there, then
+// the machine configuration of an install; another request, which waited for it,
+// runs next. cleanup says how the cleanup went, for the audit log ("" for none).
 func (r *HostReconciler) finishRun(ctx context.Context, s *stepRun, value string, state v1alpha1.OperationState, msg string, done *outcome, cleanup string) (ctrl.Result, error) {
 	h := s.host
 	if !s.holds(h) {
@@ -850,7 +850,18 @@ func (r *HostReconciler) finishRun(ctx context.Context, s *stepRun, value string
 		}
 	}
 	if requestID(value) == s.id {
-		return ctrl.Result{}, removeOperation(ctx, r.Client, h, value)
+		if err := removeOperation(ctx, r.Client, h, value); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if ended.Action == v1alpha1.ActionInstall {
+		// also where another request runs next, before the host is synced
+		if err := r.tidyConfig(ctx, h); err != nil {
+			log.Error(err, "the machine configuration of the install may be left over; meshi looks for it again")
+		}
+	}
+	if requestID(value) == s.id {
+		return ctrl.Result{}, nil
 	}
 	// Another request that waited for this operation runs now. A cancelled
 	// operation has none any more whose removal would start the next look: that

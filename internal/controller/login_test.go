@@ -640,7 +640,7 @@ func TestAccountUsesHostLogin(t *testing.T) {
 	} {
 		s.changeAccount(t, d.key.Namespace, "disks", mutate)
 		h := d.askFor(v1alpha1.ActionInspect)
-		if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "it is the Secret of a host's own login") {
+		if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "it is a Secret that meshi made for a host") {
 			t.Errorf("%s: %s: %s", name, op.State, op.Message)
 		}
 		if err := cond(h.Status.Conditions, v1alpha1.ConditionInspected, metav1.ConditionFalse, ispclient.ReasonSecretNotAllowed); err != nil {

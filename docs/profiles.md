@@ -35,7 +35,7 @@ The page **OS profiles** of the UI shows both
 
 ## Published profiles
 
-meshi offers these six itself, in this order:
+meshi offers these seven itself, in this order:
 
 | Profile | System |
 |---|---|
@@ -45,16 +45,15 @@ meshi offers these six itself, in this order:
 | `debian-12` | Debian 12 |
 | `nixos-25.11` | NixOS 25.11 |
 | `archlinux` | Arch Linux |
+| `talos-1.15` | [Talos](#talos) 1.15, the system for Kubernetes |
 
-Everything else the storage publishes, such as `ubuntu-22.04` or the
-FreeBSD ones, is listed as well, under "Other published profiles". Those
-are ump's, and meshi does not offer them itself; nothing is refused for
-being there. A Talos profile is listed there too, with the reason "meshi
-does not install Talos yet". The view of one says the same, and so does
-the check of a profile of your own with such an `os`.
+Everything else the storage publishes, such as `ubuntu-22.04`,
+`talos-1.14` or the FreeBSD ones, is listed as well, under "Other
+published profiles". Those are ump's, and meshi does not offer them
+itself; nothing is refused for being there.
 
 A published profile sets a server up like this, unless its description
-says otherwise:
+says otherwise. [Talos](#talos) is another matter:
 
 - The administrator is the user `ump`, with sudo and no password. It
   logs in with the SSH key of the host's account: the key the account
@@ -76,6 +75,47 @@ account's key only. That user is not `root`, so what only `root` reads
 stays empty in later inspections, such as the machine's serial numbers
 and UUID.
 
+### Talos
+
+Talos runs Kubernetes and nothing else. It has no SSH, no shell and no
+users: `talosctl` asks and changes it over its own API, on port 50000. So
+its profile has the version and the disk and nothing more. Everything
+else is in the **machine configuration**, a file for one kind of machine,
+control plane or worker, that you give with each install:
+
+```console
+$ talosctl gen config example https://203.0.113.10:6443
+```
+
+This writes `controlplane.yaml`, `worker.yaml` and `talosconfig`. The
+first two are machine configurations. `talosconfig` is your key to the
+machines: keep it, meshi does not need it and refuses it.
+
+- **The file holds the cluster's secrets**, that of a control plane all
+  of them. It belongs in no profile, which everyone who may read the
+  inventory reads whole. meshi keeps it only until the install has ended
+  ([security](security.md#the-machine-configuration-of-talos)).
+- **It goes with one install.** meshi remembers no file for the next one:
+  give it again. [The API](api.md#hosts) takes it as `machineConfig`.
+- **One disk.** Talos goes on one disk, whole. With the published
+  profile that is the disk that the [decision about the
+  disks](hosts.md#what-happens-to-a-servers-disks) gives to the system, or the
+  server's first one of at least 4 GiB when all of them are erased. It
+  cannot go into existing partitions.
+- **The host's name** is that of the install, and a file that names
+  another is refused.
+- **The network**: ump writes the server's address into the
+  configuration, unless the file sets up the network itself. Where it
+  does, and does not name the server's address, say that this is right
+  (`networkFromConfig`). At Hetzner Cloud nothing is written: Talos asks
+  the provider there.
+- **The storage** must be reached over `https`, or at a private address:
+  the installer that gets the file comes from there.
+
+ump's [description of
+Talos](https://ump.zhurko.de/docs/talos/) has the way
+from an empty folder to a node that is ready.
+
 ### The storage
 
 ump's storage is a web folder that holds the profiles, the named entries
@@ -89,6 +129,8 @@ images and the installer from the same place.
   servers have none, so meshi does not start with a URL that holds an
   `@`, as one with a user or a password does, nor with one that has a `?`
   or a `#`.
+- Talos is not installed from an `http` one, but for one at a private
+  address.
 - A mirror holds the same files under the same paths:
   `profiles/index.json`, a `profiles/<name>.yaml` per profile, and the
   files of named entries (`layouts.yaml`, `users.yaml`, `userdata.yaml`,
@@ -133,6 +175,7 @@ A newer meshi may. Until then:
 | What is new in the storage | What you see |
 |---|---|
 | a profile for a kind of system this ump does not know | The list shows the profile with the reason: "this meshi's ump does not know the family ...". |
+| a profile that needs something this ump does not know | The list shows the profile with the reason: "this meshi's ump does not know what ... needs (...); a newer meshi may". |
 | a profile with a field this ump does not know | The list shows it as any other, since the index does not hold the fields. **View** says "this meshi's ump does not know the field ..." in place of the file. |
 | a field or a value this ump does not know in a file of named entries | A meshi that read the entries before works on with that copy until it restarts. One that has none cannot check the profiles of your own that name entries, whichever file they are in: they are `Unknown`, with the reason `StorageUnavailable` and a message that names the file and the field. Upgrade meshi, or write the entries out in your profiles. |
 
@@ -281,8 +324,10 @@ place while [the data stays](hosts.md#keeping-the-data). Today Ubuntu
 and Debian can, and it is empty for them.
 
 meshi asks ump's installation library with stand-ins for the server, the
-hostname and the key, so the answer is the same for every server. What
-depends on one server is checked when it is installed:
+hostname and the key, so the answer is the same for every server. A
+Talos profile counts as installable, though each install needs a
+[machine configuration](#talos). What depends on one server is checked
+when it is installed:
 
 - a profile for another architecture than the server's is refused at
   once (`the profile published/debian-13 is for arm64, and worker-07 is

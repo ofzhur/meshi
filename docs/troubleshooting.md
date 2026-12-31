@@ -140,7 +140,7 @@ growing delay. The condition's reason and message say what is wrong:
 | `InvalidSecret` | `... the credentials secret default/robot-main-credentials: url must be an http or https URL (e.g. https://proxy.example:8443)`, or `url has no host`, `url is no valid URL` | The Secret's `url` is not an absolute `http` or `https` URL with a host (the message leaves the value out). | Correct `url` ([the url key](accounts.md#the-url-key)), or remove it to use Hetzner's API. |
 | `AuthenticationFailed` | `the provider refused the credentials of secret robot-main-credentials: hetzner-robot: authentication failed ...` | The ISP answered the last listing with HTTP 401; `Synced` is `False` with the same reason. | See [bad credentials](#bad-credentials-http-401). |
 | `SecretUnreadable` | `account default/robot-main: reading the credentials secret default/robot-main-credentials: secrets "robot-main-credentials" is forbidden: ...` | meshi's ServiceAccount may not read Secrets in this namespace. | Grant meshi's rights in the namespace, or move the account into a namespace meshi serves ([security](security.md#restricting-meshi-to-namespaces)). |
-| `SecretNotAllowed` | `account default/robot-main: the credentials secret default/meshi-auth-keyring: it is a Secret meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it` | `credentialsRef` names one of meshi's own Secrets (its keyring, sign-in Secrets, ...). meshi does not use it. The same goes for one that meshi made for a host's own login: `it is the Secret of a host's own login (label meshi.zhurko.de/host); an account cannot use it`. The host condition `Inspected` says the same of an `inspection.sshKeyRef` or `inspection.passwordRef` that names one, and refuses (`the inspection password secret default/robot-main-credentials holds the ISP credentials of account robot-main; meshi does not send ISP credentials over SSH`) an `inspection.passwordRef` that names a Secret an account of the namespace uses as its credentials. | Point the account at a Secret of its own ([system labels](reference.md#labels-and-annotations-of-meshis-own-secrets)); for the SSH password, a Secret that holds only that password ([SSH password Secret](reference.md#ssh-password-secret)). |
+| `SecretNotAllowed` | `account default/robot-main: the credentials secret default/meshi-auth-keyring: it is a Secret meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it` | `credentialsRef` names one of meshi's own Secrets (its keyring, sign-in Secrets, ...). meshi does not use it. The same goes for one that meshi made for a host, with its login or the machine configuration of its install: `it is a Secret that meshi made for a host (label meshi.zhurko.de/host); an account cannot use it`. The host condition `Inspected` says the same of an `inspection.sshKeyRef` or `inspection.passwordRef` that names one, and refuses (`the inspection password secret default/robot-main-credentials holds the ISP credentials of account robot-main; meshi does not send ISP credentials over SSH`) an `inspection.passwordRef` that names a Secret an account of the namespace uses as its credentials. | Point the account at a Secret of its own ([system labels](reference.md#labels-and-annotations-of-meshis-own-secrets)); for the SSH password, a Secret that holds only that password ([SSH password Secret](reference.md#ssh-password-secret)). |
 | `UnsupportedType` | `account default/robot-main: provider type "ovh" is not supported (supported: hetzner-robot, hetzner-cloud)` | The account's type is not one this meshi takes. The CRD refuses unknown types when an account is created, so this happens when the installed CRDs are newer than the running meshi (CRDs upgraded, meshi not, or a downgrade). | Run a meshi as new as its CRDs. |
 | `BuildFailed` | `account default/robot-main: building the hetzner-robot provider: ...` | ump could not build a client from the Secret's settings. | Correct the value the message names. |
 
@@ -1125,6 +1125,9 @@ starts none there.
 | `... did not shut down. Nothing was written, and it was not reset. ...`, `... lets nobody in, so it cannot be shut down cleanly: ...`, `... could not be shut down: ...` | The install was to keep the data, and the server could not be shut down first. | [The server did not shut down](#the-server-did-not-shut-down). |
 | `Nothing was written and ... was not restarted. Its disks could not be looked at before the shutdown: ...` | The install was to keep the data, and the look at the running system failed. With `... could not be read, so meshi could not tell whether the server's answer holds it`, meshi did not log in: the Secret with the account's password, or with that of the [server's own login](hosts.md#a-server-with-a-login-of-its-own), is gone or cannot be used. | Mend what the message says ([not looked at](#not-looked-at); for a Secret, correct the account's, or set the server's login again), then ask again. |
 | `ump's storage could not be read 3 times: ...` | meshi could not reach the storage. Nothing was changed. | Check meshi's way to the storage ([the published profiles do not show](#the-published-profiles-do-not-show)), then ask again. |
+| `the storage has no Talos 1.15 for amd64: ...` | ump's storage lacks this version of [Talos](profiles.md#talos) for the server's architecture. A newer installer is no help. Nothing was changed. | Publish the file that the message names in your storage, with ump's image of that version, or use ump's own storage. |
+| `the machine configuration of this install is not there: ask for the install again, with the file`, or `... is not there any more: ...` | An install of [Talos](hosts.md#talos) reads the file in each step until its installer is done. Somebody deleted its Secret, meshi stopped between the request and the file, or the request was made with kubectl without a Secret for its ID. The message says whether the server was restarted. | Ask again, with the file. |
+| `the machine configuration could not be read 3 times: ...` | The Kubernetes API, or meshi's database, did not answer. Nothing was changed. | Mend what the message says, then ask again, with the file. |
 | `the storage's entry script does not prove its rescue system: publish ump's scripts of v0.11 or newer` | The storage's script that starts ump's rescue system is older than this meshi needs. Nothing was written; the server starts its old system again. | Publish ump's scripts of v0.11 or newer in your storage. |
 | `... has no runner for the installer (ump-install-run) ...; meshi loads the rescue image of --ump-rescue-version (...)` | The rescue image that `--ump-rescue-version` names cannot run the installer detached. Nothing was written. | Set `ump.rescueVersion` (`--ump-rescue-version`) to an image whose manifest lists `install-run`, or leave it empty for the one this meshi was built with. |
 | `the installer stopped before anything was written to the disks` | The installer refused: an old installer, a profile it does not take, or its own check found that a disk is another one now. Nothing was written, although the host has the install's entry under **Installs**. | Act on the rest of the message, then install again. |
@@ -1159,6 +1162,7 @@ server stays in ump's rescue system, and the host stays held.
 | `... the new system is written completely, but meshi did not see it run: look at the server; to install again, decide about its disks again; or release` | An install that [keeps the data](hosts.md#keeping-the-data) went through its installer, and then the new system did not answer, or the install was cancelled. The new system is on the disks, in the old one's place, and the data is as it was. | Look at the server's console. Where the new system runs, release the host. Where it does not start, act on what the console says, or look at the server and [decide again](hosts.md#when-it-fails-while-writing): the next install replaces the new system. |
 | the same, with `; the server stays in the rescue system: a reset starts the new system` | The install ended before the server was restarted, or a later one ended before it wrote. The console shows a rescue system, not the new one. | `reset` the server: it starts the new system, and nothing is lost. Then as above. |
 | `... The system that the last install wrote runs there, in place of the one that anna decided about: ...`, or `... is on md1, in place of ...` | An install again with the decision of the one above. Its old system is replaced already, so nothing was written. | As the message says: decide about the disks again to replace the new system too; to keep it, release the host, and `reset` the server where it still runs the rescue system. |
+| `Writing had begun: the machine configuration of this install is not there any more. ...` | Somebody deleted the Secret of an install of [Talos](hosts.md#talos) while its installer ran. | Install again, with the same decision and the file. |
 | `ax41-05 was installed with this decision already: look at it and decide again` | The decision to keep the data was used by an install that went through, and is about the system before it. | Look at the server, then decide again. |
 | `Nothing was written. ... stays in ump's rescue system. Since anna decided: ...`, or another failure with `the disks may be half-written` | An install again after one that may have half-written the disks ended before its own installer wrote. It does not start the server from those disks: the server stays in a rescue system, and the host held for the first install. | Act on the rest of the message, then [install again](hosts.md#installing-again), or release the host. |
 
@@ -1176,6 +1180,45 @@ install that keeps the data had not restarted it yet.
 | `Installed, but not mounted or not there: data/vm1 was to stay, and it is not there` | The install went through; the look at the new system did not find what the decision kept. | Log in to the new system and look: it may only not be mounted. The data that was to stay is where the decision kept it, or gone. |
 | `Installed, but /srv/vm1 is not mounted: data/vm1 is there and unchanged` | The install went through and kept the data; the new system does not have this volume mounted where the old one had it. | [Something is not mounted afterwards](#something-is-not-mounted-afterwards). |
 | `... is installed as web-01, but nobody could look at its disks afterwards (...). Held until someone releases it` | The install went through; the parentheses say why nobody could look: the new system did not let meshi in, ump's checkpoint has no host key of the new system, the look failed, the hold was removed, or the decision about the disks was removed meanwhile. An install cancelled during the look afterwards, or that reached its deadline there, fails, and its entry in `status.installs` says the same. | Log in yourself and check what was to stay. |
+
+### Talos does not answer
+
+meshi sees an installed [Talos](hosts.md#talos) on port 50000 of the server.
+These are the messages of an install that wrote it completely:
+
+| The message says | What it means |
+|---|---|
+| `Talos (v1.15.0) is installed as web-01, and nobody has seen it run: a worker answers once it reaches its control plane at ...` | A worker did not show itself for 15 minutes. That is no failure: without its control plane it cannot. Once the control plane is there, `talosctl` sees the worker. |
+| `Talos does not answer on port 50000 of ... within 15 minutes: ...` | A control plane did not show itself, or something that is no Talos answers there. |
+| `another cluster's Talos answers at ...` | The Talos there has a certificate of another cluster than the file: a Talos from before runs, from another disk, or another machine has the address. |
+| `... runs Talos without a configuration and can be taken over by anyone who reaches port 50000: switch it off or install it again` | Talos did not take its configuration, and waits for one from whoever sends it first. Switch the server off at once (`power-off-hard`), then install again. |
+| `the new system is installed, but ... runs another one: SSH answers on port 22, and Talos has none; an old system on a disk that stays may start first` | The server started from another disk, or into another system. Talos is on its disk and waits to be started: change the start order, or erase the other disk too and install again ([the old system started again](#the-old-system-started-again)). |
+| `... UMP's rescue system still answers there: the reboot did not take ...` | The server did not restart, also when meshi asked for it again. It stays in the rescue system, and the message ends with `a reset starts the new system`: ask for `reset`, then look with `talosctl`. |
+
+All but the first end with `the new system is written completely, but meshi
+did not see it run: look at it with talosctl, install again, or release`. The
+server stays as it is, and the host held. Where Talos does not answer, or
+another cluster's does, look in this order:
+
+1. **The server's screen**, in the ISP's console. If it stands still in the
+   first lines of the kernel, restart the server once (`reset`). Talos's
+   kernel stopped there in one of 54 starts of a Hetzner Cloud server, and one
+   restart helped.
+2. **The network.** Talos's screen shows its address. If it has none, or a
+   wrong one, the network in the machine configuration is wrong. Correct the
+   file and install again.
+3. **Port 50000**, from meshi to the server: a firewall at the ISP, or one
+   before meshi. With the chart, `networkPolicy.egress` lets it out
+   ([network policy](helm.md#network-policy)); an older one does not.
+
+If `talosctl` sees the server then, release the host. The entry under
+**Installs** stays `Failed`. ump's [page on
+Talos](https://ump.zhurko.de/docs/talos/) has more.
+
+**A message that ends with `the machine configuration may still be in the
+memory of the rescue system of ax41-05: restart it`**: ump could not take the
+file out of the rescue system after the install ended. It holds the cluster's
+secrets, and `root` there can read it. A restart of the server removes it.
 
 ### The server did not shut down
 
@@ -1474,7 +1517,7 @@ only on such a change or when it is resumed). `status.ssh.message` says why mesh
 |---|---|
 | `secret robot-main-ssh is not there` | Create it in the account's namespace, or correct `sshKeyRef`. |
 | `secret robot-main-ssh is one meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it` | Name a Secret of your own. |
-| `secret robot-main-ssh is the one of a host's own login (label meshi.zhurko.de/host); an account cannot use it` | Name another Secret: this one is for a single server. |
+| `secret robot-main-ssh is a Secret that meshi made for a host (label meshi.zhurko.de/host); an account cannot use it` | Name another Secret: this one is for a single server. |
 | `secret robot-main-ssh has no ssh-privatekey` | Store the key under `ssh-privatekey` ([SSH inspection](accounts.md#3-store-the-key-in-a-secret)). |
 | `the ssh-privatekey of secret robot-main-ssh is protected by a passphrase; meshi needs a key without one` | Store a key without a passphrase (`ssh-keygen -p -N '' -f ./meshi-inspect` removes it from a copy). |
 | `the ssh-privatekey of secret robot-main-ssh is no private key meshi can read (OpenSSH or PEM; ed25519, ECDSA or RSA)` | Store a private key in one of those forms, not the public one. |

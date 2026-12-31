@@ -129,6 +129,10 @@ type actionRequest struct {
 	// action that needs it (ActionInfo.Confirm: acquire-rescue); the others
 	// ignore it.
 	Confirm string `json:"confirm"`
+	// MachineConfig is Talos's machine configuration, for an install of it.
+	// It holds a cluster's secrets: it goes into its Secret and nowhere else,
+	// so a request is never printed or logged.
+	MachineConfig string `json:"machineConfig"`
 }
 
 // OperationAnswer is the answer of POST .../actions.
@@ -744,7 +748,7 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 		return errConflict("%s is paused; its hosts take no operations until it is resumed", accountRef(acct.Namespace, acct.Name))
 	}
 	if in.Action == v1alpha1.ActionInstall {
-		return s.checkInstall(ctx, h, &acct, in.Params)
+		return s.checkInstall(ctx, h, &acct, in)
 	}
 	return nil
 }
@@ -755,8 +759,15 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeBody(w, r, &in); err != nil {
 		return err
 	}
+	check, err := checkRequested(w, r)
+	if err != nil {
+		return err
+	}
 	if !slices.Contains(v1alpha1.Actions, in.Action) {
 		return errInvalid("action: must be one of %s, not %q", strings.Join(v1alpha1.Actions, ", "), in.Action)
+	}
+	if check && in.Action != v1alpha1.ActionInstall {
+		return errBadRequest("dryRun: only install can be checked without starting it")
 	}
 	setAuditDetails(w, map[string]string{"action": in.Action, "force": strconv.FormatBool(in.Force)})
 	// The params are checked before the permissions, so that the audit
@@ -793,8 +804,11 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 	if len(problems) > 0 {
 		return errInvalid("%s", problems.Error())
 	}
-	if info, _ := lookupAction(in.Action); info.Confirm && in.Confirm != name {
+	if info, _ := lookupAction(in.Action); info.Confirm && in.Confirm != name && !check {
 		return errInvalid("confirm: type the host's name to confirm (%s)", name)
+	}
+	if in.MachineConfig != "" && in.Action != v1alpha1.ActionInstall {
+		return errInvalid("machineConfig: only install takes one")
 	}
 	in.Params = params
 	read := s.getHost
@@ -813,6 +827,13 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
+	if check {
+		if err := s.checkAction(r.Context(), h, &in); err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, newInstallCheck(in.MachineConfig))
+		return nil
+	}
 	req := v1alpha1.OperationRequest{
 		ID:          newOperationID(),
 		Action:      in.Action,
@@ -821,9 +842,9 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 		Force:       in.Force,
 		Params:      params,
 	}
-	ctx, cancel := writeContext(r)
+	writes, cancel := writeContext(r)
 	defer cancel()
-	ctx, gone := withdraws(ctx)
+	ctx, gone := withdraws(writes)
 	attempt := 0
 	err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		if attempt > 0 {
@@ -863,6 +884,13 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 		kv = append(kv, "params", req.Params)
 	}
 	s.opts.Log.Info("operation requested", kv...)
+	// Only now, so that of two requests at once the one that the host has
+	// keeps its file.
+	if in.MachineConfig != "" {
+		if err := s.storeMachineConfig(writes, h, req.ID, in.MachineConfig); err != nil {
+			return err
+		}
+	}
 	// As the host's lastOperation shows the request until the host
 	// controller takes it up.
 	writeJSON(w, http.StatusAccepted, OperationAnswer{Operation: *pendingOperation(&req)})
@@ -917,13 +945,7 @@ func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) e
 		}
 		answer = op
 		gone.from(h)
-		// The value is tested too, as the host controller's removal
-		// does: only this request goes.
-		path := "/metadata/annotations/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(v1alpha1.AnnotationOperation)
-		return []map[string]any{
-			{"op": "test", "path": path, "value": h.Annotations[v1alpha1.AnnotationOperation]},
-			{"op": "remove", "path": path},
-		}, nil
+		return removeRequest(h), nil
 	})
 	if inprocess.IsLost(err) {
 		return gone.refusal(hostRef(ns, name))
@@ -934,6 +956,17 @@ func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) e
 	s.opts.Log.Info("operation cancelled", "host", ns+"/"+name, "action", answer.Action, "id", id, "by", principalOf(r))
 	writeJSON(w, http.StatusAccepted, OperationAnswer{Operation: *answer})
 	return nil
+}
+
+// removeRequest is the JSON patch that takes the operation request off a host.
+// The value is tested too, as the host controller's removal does: only this
+// request goes.
+func removeRequest(h *v1alpha1.MeshiHost) []map[string]any {
+	path := "/metadata/annotations/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(v1alpha1.AnnotationOperation)
+	return []map[string]any{
+		{"op": "test", "path": path, "value": h.Annotations[v1alpha1.AnnotationOperation]},
+		{"op": "remove", "path": path},
+	}
 }
 
 // cancellable says whether the operation id of a host may be cancelled

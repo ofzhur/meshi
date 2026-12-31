@@ -376,6 +376,64 @@ func TestDatabaseForgetOneKey(t *testing.T) {
 	})
 }
 
+// TestForgetKeyOfInstall: an install of Talos that waits or runs has lost its
+// machine configuration, which nobody enters again: its host is named, with
+// what to do, and so is the Secret of an install that has ended.
+func TestForgetKeyOfInstall(t *testing.T) {
+	s := newSite(t)
+	now := metav1.NewTime(time.Now().Truncate(time.Second))
+	installOf := func(id string, state v1alpha1.OperationState) *v1alpha1.OperationStatus {
+		return &v1alpha1.OperationStatus{ID: id, Action: v1alpha1.ActionInstall, State: state, Step: v1alpha1.StepRunInstaller, StartedAt: &now}
+	}
+	configOf := func(host string) *corev1.Secret {
+		return secretOf("default", v1alpha1.HostInstallSecretName(host), map[string]string{v1alpha1.LabelManagedBy: v1alpha1.ManagedByMeshi, v1alpha1.LabelHost: host}, v1alpha1.InstallSecretConfig, v1alpha1.InstallSecretOperation)
+	}
+	s.store(func(c client.Client) {
+		for _, o := range []client.Object{
+			account("robot-main", func(*v1alpha1.MeshiAccount) {}),
+			// one that runs, with a login that is lost too
+			hostOf("robot-main", "2001", func(h *v1alpha1.MeshiHost) {
+				h.Spec.Login = &v1alpha1.HostLogin{User: "root", Port: 22, Auth: v1alpha1.LoginPassword, HostKey: "SHA256:" + strings.Repeat("A", 43)}
+				h.Status.LastOperation = installOf("1", v1alpha1.OperationRunning)
+			}),
+			secretOf("default", v1alpha1.HostLoginSecretName("robot-main-2001"), map[string]string{v1alpha1.LabelManagedBy: v1alpha1.ManagedByMeshi, v1alpha1.LabelHost: "robot-main-2001"}, "password"),
+			configOf("robot-main-2001"),
+			// one that waits
+			hostOf("robot-main", "2002", func(h *v1alpha1.MeshiHost) {
+				req := v1alpha1.OperationRequest{ID: "2", Action: v1alpha1.ActionInstall, RequestedAt: now.Time,
+					Params: map[string]string{v1alpha1.ParamProfile: "talos-1.15", v1alpha1.ParamHostname: "web-02"}}
+				h.Annotations = map[string]string{v1alpha1.AnnotationOperation: req.String()}
+			}),
+			configOf("robot-main-2002"),
+			// and one that has ended, also where something else waits by now
+			hostOf("robot-main", "2003", func(h *v1alpha1.MeshiHost) {
+				req := v1alpha1.OperationRequest{ID: "3", Action: v1alpha1.ActionReboot, RequestedAt: now.Time}
+				h.Annotations = map[string]string{v1alpha1.AnnotationOperation: req.String()}
+				h.Status.LastOperation = installOf("1", v1alpha1.OperationFailed)
+			}),
+			configOf("robot-main-2003"),
+		} {
+			create(t, c, o)
+		}
+	})
+	if err := os.Remove(s.file("meshi.db.key")); err != nil {
+		t.Fatal(err)
+	}
+	const list = `  host default/robot-main-2001: the password of its own login, the machine configuration of its install\n` +
+		`  host default/robot-main-2002: the machine configuration of its install\n`
+	s.want(1, "", `any more:\n`+list+`  the secret default/robot-main-2003-install, which nothing uses any more\n`+
+		`With an operation under way, which fails unless what it needs is there again in time: default/robot-main-2001, default/robot-main-2002\.\n`+
+		`meshi database forget-key: nothing has changed\. With --yes, what is listed above is deleted \(4 secrets\)`, "", "database", "forget-key")
+	s.want(0, `4 secrets have been deleted, .*\nStart meshi, and enter these anew:\n`+list+
+		`Hosts with a login of their own, in the UI: Change login…\n`+
+		`Hosts with an install of Talos: ask for the install again, with the machine configuration\. The one under way fails without it\.\n`+
+		`With an operation under way: default/robot-main-2001, default/robot-main-2002\. Look at them first: meshi tries for a while to finish or to undo what it has begun\.\n`,
+		`"event":"database\.key\.forgotten"`, "", "database", "forget-key", "--yes")
+	if strings.Contains(s.said.String(), lostValue) {
+		t.Error("a secret is in what the commands say, or in the audit log")
+	}
+}
+
 // TestForgetKeyOfReset: a user who has lost the one-time password of a reset
 // only keeps the password and the second factor.
 func TestForgetKeyOfReset(t *testing.T) {

@@ -569,7 +569,7 @@ used (`accept`, `hold`, `release`):
 | `reboot` | asks the operating system to reboot (ACPI) |
 | `reset` | resets the server (hard) |
 | `set-rdns` | sets or removes the reverse DNS entry of one of the server's addresses at the ISP; takes the parameters `ip` and `name` |
-| `install` | installs an operating system from an [OS profile](profiles.md) through the ISP's rescue system and ump's, writing only to the disks the decision about them names; the host is `Held` afterwards until someone releases it; takes the parameters `profile`, `profileSource`, `hostname` and `decision` ([hosts](hosts.md#installing-an-operating-system)) |
+| `install` | installs an operating system from an [OS profile](profiles.md) through the ISP's rescue system and ump's, writing only to the disks the decision about them names; the host is `Held` afterwards until someone releases it; takes the parameters `profile`, `profileSource`, `hostname`, `decision` and `networkFromConfig`, and for [Talos](hosts.md#talos) a machine configuration ([hosts](hosts.md#installing-an-operating-system)) |
 | `hold` | leaves the server alone: the host is `Held`, and nothing is installed on it and no cluster claims it until someone releases it; takes the parameter `note`, why, which may be left out; asks neither the server nor the provider anything |
 | `release` | ends the hold; the server and its disks stay as they are; asks neither the server nor the provider anything |
 
@@ -695,7 +695,8 @@ The rules:
   left alone, whatever `force` says, an IPv4 address, the account's SSH
   key, on Hetzner Cloud its `trustFirstHostKey`, and the host's name
   to confirm; `install` needs the same, the parameters `profile` and
-  `hostname`, a profile meshi can install on the server, and a decision
+  `hostname`, a profile meshi can install on the server (with
+  [Talos](hosts.md#talos) its machine configuration too), and a decision
   about the disks that lets it, or disks that look empty; `hold` needs a
   host that is neither claimed nor held and has no other operation under
   way, `release` a held one; `refresh` needs the provider's `describe`
@@ -939,8 +940,10 @@ both: at every sync the account's value replaces the host's.
   `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`)
   are owned by the account and go with it. The one with the password or
   the key of a [server's own
-  login](hosts.md#a-server-with-a-login-of-its-own) (`<host>-login`) is
-  owned by the host and goes with that. Secrets you created yourself
+  login](hosts.md#a-server-with-a-login-of-its-own) (`<host>-login`), and
+  the one with the machine configuration of an install of
+  [Talos](hosts.md#talos) (`<host>-install`), are
+  owned by the host and go with that. Secrets you created yourself
   stay.
 - Nothing changes at the ISP: the servers keep running, the
   credentials stay valid. To stop syncing for a while without losing

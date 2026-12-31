@@ -139,8 +139,10 @@ type lossOf[T any] struct {
 	object T
 	what   []string
 	// password says of a user that it is not only the one-time password of a
-	// reset, and sshKey of an account that its SSH key is among them.
-	password, sshKey bool
+	// reset, sshKey of an account that its SSH key is among them, and login and
+	// config of a host that what it logs in with is, or the machine
+	// configuration of its install.
+	password, sshKey, login, config bool
 }
 
 type givenSecret struct {
@@ -210,18 +212,25 @@ func readLosses(lost *sqlstore.Lost) (*losses, error) {
 		if err != nil {
 			return nil, err
 		}
+		loss := lossOf[*v1alpha1.MeshiHost]{object: h}
 		if hostlogin.NeedsSecret(h) && named(h.Namespace, v1alpha1.HostLoginSecretName(h.Name)) {
 			what := "the password of its own login"
 			if v1alpha1.LoginAuth(h.Spec.Login) == v1alpha1.LoginKey {
 				what = "the private key of its own login"
 			}
-			l.hosts = append(l.hosts, lossOf[*v1alpha1.MeshiHost]{object: h, what: []string{what}})
+			loss.what, loss.login = append(loss.what, what), true
+		}
+		if installs(h) && named(h.Namespace, v1alpha1.HostInstallSecretName(h.Name)) {
+			loss.what, loss.config = append(loss.what, "the machine configuration of its install"), true
+		}
+		if len(loss.what) > 0 {
+			l.hosts = append(l.hosts, loss)
 		}
 		account := h.Namespace + "/" + h.Spec.AccountRef.Name
 		if v1alpha1.WaitsInRescue(h) && withoutKey[account] {
 			l.waiting = append(l.waiting, hostText(h))
 		}
-		if v1alpha1.OperationActive(h) && (withoutKey[account] || withoutISP[account]) {
+		if loss.config || v1alpha1.OperationActive(h) && (withoutKey[account] || withoutISP[account]) {
 			l.busy = append(l.busy, hostText(h))
 		}
 	}
@@ -266,6 +275,16 @@ func readLosses(lost *sqlstore.Lost) (*losses, error) {
 		}
 	}
 	return l, nil
+}
+
+// installs says whether an install of a host waits or runs.
+func installs(h *v1alpha1.MeshiHost) bool {
+	if v := h.Annotations[v1alpha1.AnnotationOperation]; v != "" {
+		if req, err := v1alpha1.ParseOperationRequest(v); err == nil && req.Action == v1alpha1.ActionInstall {
+			return true
+		}
+	}
+	return v1alpha1.StepsActive(h) && h.Status.LastOperation.Action == v1alpha1.ActionInstall
 }
 
 // typed is o as an object of the type T.
@@ -372,7 +391,7 @@ func (l *losses) introduce(a *Answer, database string) {
 		a.line("In the rescue system, where meshi cannot log in without the account's SSH key: %s.", strings.Join(l.waiting, ", "))
 	}
 	if len(l.busy) > 0 {
-		a.line("With an operation under way, which fails unless the account has its credentials again in time: %s.", strings.Join(l.busy, ", "))
+		a.line("With an operation under way, which fails unless what it needs is there again in time: %s.", strings.Join(l.busy, ", "))
 	}
 }
 
@@ -404,8 +423,11 @@ func (l *losses) finish(a *Answer) {
 	if names := l.keysAtISP(); len(names) > 0 {
 		a.line("The ISP still has these public keys of the lost ones; delete them there when no server needs them: %s.", strings.Join(names, ", "))
 	}
-	if len(l.hosts) > 0 {
+	if slices.ContainsFunc(l.hosts, func(h lossOf[*v1alpha1.MeshiHost]) bool { return h.login }) {
 		a.line("Hosts with a login of their own, in the UI: Change login…")
+	}
+	if slices.ContainsFunc(l.hosts, func(h lossOf[*v1alpha1.MeshiHost]) bool { return h.config }) {
+		a.line("Hosts with an install of Talos: ask for the install again, with the machine configuration. The one under way fails without it.")
 	}
 	if len(l.given) > 0 {
 		a.line("Secrets: 'meshi secret set NAME KEY < file'.")
@@ -414,7 +436,11 @@ func (l *losses) finish(a *Answer) {
 		a.line("In the rescue system, where meshi cannot log in any more: %s. Once the account has a new SSH key, move them there again.", strings.Join(l.waiting, ", "))
 	}
 	if len(l.busy) > 0 {
-		a.line("With an operation under way: %s. Look at them first, and enter the account's credentials soon: meshi tries for a while to finish or to undo what it has begun.", strings.Join(l.busy, ", "))
+		credentials := ""
+		if len(l.accounts) > 0 {
+			credentials = ", and enter the account's credentials soon"
+		}
+		a.line("With an operation under way: %s. Look at them first%s: meshi tries for a while to finish or to undo what it has begun.", strings.Join(l.busy, ", "), credentials)
 	}
 }
 

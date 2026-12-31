@@ -154,6 +154,9 @@ for rules in 'default 1' 'watch-namespaces 2'; do
 done
 [[ $(count Secret "$work/watch-namespaces.yaml") == 0 ]] || fail "watch-namespaces: want no tokens Secret with existingSecret"
 grep -q -- '--watch-namespaces=infra,team-a' "$work/watch-namespaces.yaml" || fail "watch-namespaces: want --watch-namespaces=infra,team-a"
+# Talos's port, once, to where SSH may go; without egress there is no rule.
+[[ $(grep -c '^        - port: 50000$' "$work/full.yaml") == 1 ]] || fail "full: want one egress rule with Talos's port 50000"
+if grep -q 'port: 50000' "$work/default.yaml"; then fail "default: want no rule with port 50000"; fi
 for kind in Ingress ServiceMonitor PodDisruptionBudget NetworkPolicy; do
 	[[ $(count "$kind" "$work/full.yaml") == 1 ]] || fail "full: want one $kind"
 done

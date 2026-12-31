@@ -737,17 +737,17 @@ func (r *HostReconciler) untakeDecision(ctx context.Context, s *stepRun, rec *in
 
 // lookAfter looks at the disks in the new system, through its
 // administrator, and compares them with the decision (ump's After): what
-// was to stay must be there. The install has succeeded whatever happens
-// here: its message says what is missing, or that nobody could look and
-// why. Then the decision it used goes, and status.written with it. A run
-// after a restart that finds what an earlier run kept ends with that, and
-// looks no second time.
+// was to stay must be there. Nobody can look into Talos. The install has
+// succeeded whatever happens here: its message says what is missing, or that
+// nobody could look and why. Then the decision it used goes, and
+// status.written with it. A run after a restart that finds what an earlier run
+// kept ends with that, and looks no second time.
 func lookAfter(ctx context.Context, s *stepRun) stepOutcome {
 	rec, err := readInstallRecord(s.checkpoint())
 	switch {
 	case err != nil:
 		return stepFailed(err)
-	case rec.Rescue == nil || rec.Rescue.System == nil || rec.Rescue.System.Admin == "":
+	case rec.Rescue == nil || rec.Rescue.System == nil || rec.Rescue.System.Admin == "" && !rec.isTalos():
 		return stepFailed(errors.New("ump's checkpoint does not say which system was installed"))
 	}
 	r, now, id := s.r, s.r.now(), cutBytes(s.id, 64)
@@ -765,7 +765,9 @@ func lookAfter(ctx context.Context, s *stepRun) stepOutcome {
 		return stepDone(run.installed(kept, rec.AfterWhy, r.keepAfterwards(ctx, s, rec, nil, kept), now))
 	}
 	why := ""
-	if !holdsFor(s.host, s.id) {
+	if rec.isTalos() {
+		why = noTalosLook
+	} else if !holdsFor(s.host, s.id) {
 		why = errHoldGone(s.host).Error()
 	} else if run.signer, _, err = rec.key(ctx, s); err != nil {
 		why = oneLine(err.Error())
@@ -854,9 +856,10 @@ func (run *installRun) lookIn(ctx context.Context, address, admin, hostKey strin
 // keepAfterwards keeps the look after the install in the host's
 // MeshiHostDisks (status.survey where there is one, status.afterwards),
 // takes status.written of this install away, and then the decision the
-// install used. It returns what the host's status is to say of the disks;
-// nil where that could not be kept, which the log says: the install has
-// succeeded all the same.
+// install used. With Talos the look before the install goes: it is of a system
+// that is gone, and no other look follows. It returns what the host's status is
+// to say of the disks; nil where that could not be kept, which the log says: the
+// install has succeeded all the same.
 func (r *HostReconciler) keepAfterwards(ctx context.Context, s *stepRun, rec *installRecord, kept *v1alpha1.DiskSurvey, after *v1alpha1.DisksAfterwards) *diskNews {
 	log := logf.FromContext(ctx)
 	d, err := r.ensureDisks(ctx, s.host)
@@ -866,7 +869,7 @@ func (r *HostReconciler) keepAfterwards(ctx context.Context, s *stepRun, rec *in
 	}
 	id := cutBytes(s.id, 64)
 	err = patchStatus(ctx, s.disks(), d, func(d *v1alpha1.MeshiHostDisks) {
-		if kept != nil {
+		if kept != nil || rec.isTalos() {
 			d.Status.Survey, d.Status.LastCheck = kept.DeepCopy(), nil
 		}
 		d.Status.Afterwards = after.DeepCopy()
@@ -889,7 +892,11 @@ func (r *HostReconciler) keepAfterwards(ctx context.Context, s *stepRun, rec *in
 	if err != nil && !errors.Is(err, errTaken) {
 		log.Error(quiet(err), "removing the decision the install used failed")
 	}
-	return &diskNews{disks: d}
+	news := &diskNews{disks: d}
+	if rec.isTalos() {
+		news.summary = &v1alpha1.HostDisks{Word: v1alpha1.DisksNotLooked, Reason: noTalosLook}
+	}
+	return news
 }
 
 // newSystem is what an install's record says of the system it installed.
@@ -902,12 +909,14 @@ type newSystem struct {
 	// keptRoot is the folder the old system's files are in; "" where the
 	// decision did not keep them.
 	keptRoot string
+	// noSSH says that nobody can log in there: Talos.
+	noSSH bool
 }
 
 // newSystem is the system the record says was installed, named os where
 // it did not say its name.
 func (rec *installRecord) newSystem(os string) newSystem {
-	sys := newSystem{name: os, keptRoot: rec.KeptRoot}
+	sys := newSystem{name: os, keptRoot: rec.KeptRoot, noSSH: rec.isTalos()}
 	cp := rec.Rescue
 	if cp == nil || cp.System == nil {
 		return sys
@@ -973,7 +982,10 @@ func markInstalled(h *v1alpha1.MeshiHost, id, by string, params map[string]strin
 	}
 	h.Status.Inspection.HostKey, h.Status.Inspection.LoginHostKey = sys.hostKey, ""
 	keyText := "host key taken on first use"
-	if sys.hostKey != "" {
+	switch {
+	case sys.noSSH:
+		keyText = "no SSH"
+	case sys.hostKey != "":
 		keyText = "host key " + sys.hostKey
 	}
 	entry := fmt.Sprintf("%s as %s, profile %s; %s", sys.name, params[v1alpha1.ParamHostname], profileRef(params), keyText)
@@ -997,10 +1009,12 @@ func (run *installRun) installed(after *v1alpha1.DisksAfterwards, why string, ne
 		held = "The hold was removed during the install"
 	}
 	msg := fmt.Sprintf("%s is installed as %s. %s", sys.name, hostname, held)
-	switch after.Result {
-	case v1alpha1.AfterwardsFailed:
+	switch {
+	case run.rec.isTalos():
+		msg = run.rec.talosInstalled(sys.name, hostname) + ". " + held
+	case after.Result == v1alpha1.AfterwardsFailed:
 		msg = notAsBefore(after.Missing)
-	case v1alpha1.AfterwardsNotLooked:
+	case after.Result == v1alpha1.AfterwardsNotLooked:
 		msg = fmt.Sprintf("%s is installed as %s, but nobody could look at its disks afterwards (%s). %s", sys.name, hostname, nonEmpty(why, "the look failed"), held)
 	}
 	if run.rec.Warned != "" {

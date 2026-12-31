@@ -745,8 +745,9 @@ profiles](profiles.md#published-profiles)):
 - `offered`: meshi offers the profile itself. The others are ump's and
   may be used as well.
 - `problem`: why meshi, or the ump in it, cannot use it, as far as the
-  list tells: "this meshi's ump does not know the family ...", "meshi
-  does not install Talos yet". Empty when nothing is known.
+  list tells: "this meshi's ump does not know the family ...", "this
+  meshi's ump does not know what ... needs (...); a newer meshi may".
+  Empty when nothing is known.
 - `installable` and `reason`: as for a profile of your own. `reason` is
   the `problem` where there is one, else what ump's installation library
   says of the profile's file. `keepReason` too is as for a profile of
@@ -1243,7 +1244,7 @@ unavailable` when the storage cannot be read.
 | `PUT /api/v1/hosts/{namespace}/{name}/login` | `hosts.update` | HostLoginInput | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}/login` | `hosts.update` | | HostDetail |
 | `GET /api/v1/hosts/{namespace}/{name}/terminal` | `hosts.shell`, a signed-in person | | [a WebSocket](#a-terminal-on-a-host); `404` while terminals are off |
-| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and `hold`; `hosts.install` too for `install`, `release` and `inspect` with `folders`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
+| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and `hold`; `hosts.install` too for `install`, `release` and `inspect` with `folders`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}`; `200` for an `install` with [`?dryRun=true`](#checking-an-install) |
 | `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `install` and `release`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
 | `POST /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | `{"reason": "..."}`, optional | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | | HostDetail |
@@ -1808,6 +1809,8 @@ Action:
 {"action": "inspect", "params": {"folders": "true"}}
 {"action": "install", "params": {"profile": "debian-13", "hostname": "web-01.example.com", "decision": "5a0c…"},
  "confirm": "robot-main-2345678"}
+{"action": "install", "params": {"profile": "talos-1.15", "hostname": "web-01", "decision": "5a0c…"},
+ "machineConfig": "version: v1alpha1\nmachine: ...", "confirm": "robot-main-2345678"}
 ```
 
 `action` is one of `refresh`, `inspect`, `acquire`, `acquire-rescue`,
@@ -1868,6 +1871,9 @@ action's parameters, strings by name; only `set-rdns`, `accept`,
   name (one trailing dot is dropped); `""` removes the entry, and
   Hetzner Cloud then gives an IPv4 address its default name again.
 
+A Hetzner Cloud token with Read permission cannot set entries: the
+operation fails with Hetzner's message.
+
 `install` takes ([installing an operating
 system](hosts.md#installing-an-operating-system)):
 
@@ -1884,8 +1890,20 @@ system](hosts.md#installing-an-operating-system)):
   and that nobody decided about: meshi then decides in the caller's name
   to write only to blank disks. If an install wrote to the disks since that
   look, look again or decide first.
-  A Hetzner Cloud token with Read permission cannot set entries: the
-  operation fails with Hetzner's message.
+- `networkFromConfig`: `true` says that the network in Talos's machine
+  configuration is right for this server as it is. Without it, a file
+  that sets up the network itself and does not name the server's address
+  is refused, as the server might not come back. Any other value is
+  `422`, and so is the parameter for another system than Talos.
+
+`machineConfig` stands beside `params`, not in them, and only an
+`install` of Talos takes it, and needs it: the text of the [machine
+configuration](profiles.md#talos), as `talosctl gen config` writes one
+for each kind of machine. It holds the cluster's secrets. meshi stores it
+in a Secret of its own, [`<host>-install`](reference.md#the-machine-configuration-of-an-install),
+until the install has ended, and shows it nowhere: no answer, record,
+event, log line or audit event has it. `""` is none. With the rest of the
+body it may have 1 MiB.
 
 `confirm` is the host's name, for `acquire-rescue`: it has the server shut down
 and restarts it into the ISP's rescue system, with either `then`, and
@@ -1999,6 +2017,30 @@ read: that event has only the method, path and status. It answers:
   has the way `keep`, one whose system cannot take the old one's place
   (its `keepReason`). While the storage does not answer, the profile is
   checked by the install only,
+- for an `install` with Talos and its machine configuration:
+  - `422` for a `machineConfig` with another action (`machineConfig: only
+    install takes one`) or for another system (`machineConfig: only Talos
+    takes a machine configuration, and the profile published/debian-13 is
+    for debian-13`), for Talos without one (`machineConfig: is required:
+    ...`), and for one that ump cannot read. ump's sentence names the
+    file's keys, kinds and lines, and no value,
+  - `422` when the file names the host otherwise than `hostname`
+    (`params.hostname: the machine configuration names the host "web-02",
+    and the request "web-01": change one of them; each machine of a
+    cluster needs a name of its own`), for a network in it that needs
+    `networkFromConfig`, and when servers reach ump's storage over `http`,
+    but for one at a private address (`params.profile: ...`),
+  - `409` when the decision gives Talos more than one disk (`Talos takes
+    one disk, and the decision about the disks of ax41-05 gives it 2:
+    decide again`), and when somebody made a Secret of that name by hand
+    (`the Secret robot-main-2345678-install was not made by meshi: change
+    it there, or delete it`),
+  - `409` when somebody cancelled the install before the file was stored
+    (`the install was cancelled meanwhile: ask again`), and `500` when it
+    could not be stored: meshi takes the request back then (`the machine
+    configuration could not be stored, and the install was cancelled: ask
+    again`). Where that fails too, the answer says to look at the host and
+    to cancel the install there,
 - `422` for `inspect` and `acquire` when meshi has nothing to log in with
   (`action: acquire needs something to log in with: the account has no
   inspection settings (a key or a password for SSH), and the host has no
@@ -2095,6 +2137,31 @@ Both are `409` while the host, or one of the account's hosts, is held:
 `bob left worker-07 alone on 12 Dec: it is in use. Release it first`; for
 an account, `meshiaccount default/robot-main cannot be deleted while one
 of its hosts is held: ` comes before it.
+
+#### Checking an install
+
+With `?dryRun=true` an `install` is checked and not started: with the same
+rights and the same refusals in the same order, but `confirm` is neither
+asked for nor looked at. Nothing is stored, and no `api.write` audit
+event is recorded. When nothing is known against it, the answer is `200`
+with what the machine configuration says of itself:
+
+```json
+{"machineConfig": {"type": "worker", "cluster": "example", "endpoint": "https://203.0.113.10:6443", "volumes": false}}
+```
+
+- `machineConfig` is `null` when the request has none.
+- `type` is `controlplane` or `worker`. `cluster` and `endpoint` are `""`
+  when the file does not name them.
+- `volumes` says that the file gives Talos volumes of its own. Talos
+  may take space for them on any disk when it starts, also on one that the
+  decision about the disks leaves alone.
+
+What an install finds only when it runs, such as a layout that does not
+fit the server's disks, the check does not find either. For another action
+the answer is `400` (`dryRun: only install can be checked without starting
+it`). Leave `confirm` out of a check: an older meshi does not know
+`dryRun`, and then refuses the request instead of starting the install.
 
 ### `GET /api/v1/events`
 
