@@ -836,6 +836,8 @@ func TestLoginPastTheCache(t *testing.T) {
 // the host's details say of it.
 func TestLoginActions(t *testing.T) {
 	const none = "the account has no inspection settings (a key or a password for SSH), and the host has no login of its own"
+	const talos = "Talos has no SSH: acquire-rescue restarts the server into the rescue system and looks at it there; " +
+		"if another system runs on it by now, set a login of its own"
 	for _, tt := range []struct {
 		name    string
 		account *v1alpha1.MeshiAccount
@@ -848,6 +850,16 @@ func TestLoginActions(t *testing.T) {
 		{"a key of its own", robotAccount(), ownLogin("Key", ""), ""},
 		{"the account's key", robotAccount(withKeyRef), ownLogin("AccountKey", ""), ""},
 		{"the account's key, which it has not", robotAccount(), ownLogin("AccountKey", ""), "the host's login uses the account's key, and the account has none"},
+		{"the account's, and Talos has no SSH", robotAccount(withKeyRef), runsTalos, talos},
+		{"nothing, and Talos has no SSH", robotAccount(), runsTalos, talos},
+		{"the account's, in the rescue system before Talos", robotAccount(withKeyRef), func(h *v1alpha1.MeshiHost) {
+			runsTalos(h)
+			h.Status.Waiting = &v1alpha1.HostWaiting{State: v1alpha1.WaitingReady, Address: "192.0.2.17"}
+		}, ""},
+		{"a key of its own, for what runs instead of Talos", robotAccount(), func(h *v1alpha1.MeshiHost) {
+			runsTalos(h)
+			ownLogin("Key", "")(h)
+		}, ""},
 	} {
 		for _, action := range []string{"inspect", "acquire"} {
 			e := newEnv(t, tt.account.DeepCopy(), robotHost("2345678", tt.login))

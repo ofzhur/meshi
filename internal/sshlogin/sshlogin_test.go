@@ -164,6 +164,54 @@ func TestTarget(t *testing.T) {
 	}
 }
 
+// counted counts what is read.
+type counted struct {
+	client.Reader
+	n int
+}
+
+func (c *counted) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	c.n++
+	return c.Reader.Get(ctx, key, obj, opts...)
+}
+
+// TestTargetWithoutSSH: to a server on which meshi installed Talos nothing is
+// offered, and no Secret is read: whatever answers there on port 22 is another
+// system. Once the server is in the rescue system, or somebody says that another
+// system runs there, it is a server like any other.
+func TestTargetWithoutSSH(t *testing.T) {
+	pem, _, err := sshkey.Generate("default", "robot-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acct := &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "robot-main"},
+		Spec: v1alpha1.MeshiAccountSpec{Inspection: &v1alpha1.InspectionSpec{
+			SSHKeyRef: &v1alpha1.SecretReference{Name: "robot-main-ssh"}, PasswordRef: &v1alpha1.SecretReference{Name: "robot-main-password"}, PasswordToNewHostKey: true}}}
+	h := &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "robot-main-1"},
+		Status: v1alpha1.MeshiHostStatus{Installs: []v1alpha1.HostInstall{{System: "Talos (v1.13.0)", State: v1alpha1.InstallSucceeded}}}}
+	h.Status.Addresses.IPv4 = "192.0.2.11"
+	l := logins(t, acct, secret("robot-main-ssh", map[string]string{"ssh-privatekey": string(pem)}),
+		secret("robot-main-password", map[string]string{"password": accountPassword}))
+	secrets := &counted{Reader: l.Secrets}
+	l.Secrets = secrets
+	target, err := l.Target(context.Background(), h, acct)
+	if err == nil || err.Error() != v1alpha1.NoLogin(h, acct) || !strings.HasPrefix(err.Error(), "Talos has no SSH: ") {
+		t.Errorf("got %v", err)
+	}
+	if target.Signer != nil || target.Password != "" || target.Address != "" || secrets.n != 0 {
+		t.Errorf("logs in to %q as %q with %v, after %d Secrets", target.Address, target.User, target.Signer, secrets.n)
+	}
+
+	h.Status.Waiting = &v1alpha1.HostWaiting{State: v1alpha1.WaitingReady}
+	if target, err = l.Target(context.Background(), h, acct); err != nil || target.Signer == nil || secrets.n == 0 {
+		t.Errorf("in the rescue system: %v, after %d Secrets", err, secrets.n)
+	}
+	h.Status.Waiting, h.Spec.Login = nil, &v1alpha1.HostLogin{Auth: v1alpha1.LoginAccountKey, User: "root", Port: 22}
+	if target, err = l.Target(context.Background(), h, acct); err != nil || target.Signer == nil {
+		t.Errorf("with a login of its own: %v", err)
+	}
+}
+
 // TestTargetWithoutAddress: a server without an IPv4 address has no login.
 func TestTargetWithoutAddress(t *testing.T) {
 	acct := &v1alpha1.MeshiAccount{Spec: v1alpha1.MeshiAccountSpec{Inspection: &v1alpha1.InspectionSpec{}}}

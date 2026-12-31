@@ -238,6 +238,8 @@ func (s *Server) checkInstallDisks(ctx context.Context, h *v1alpha1.MeshiHost, p
 		return errConflict("%s", v1alpha1.RuleElsewhereText(h))
 	case want == "" && dec != nil:
 		return errConflict("%s", v1alpha1.DecidedText(h, dec, now))
+	case want == "" && hostdisks.WrittenOver(h, kept):
+		return errConflict("%s", v1alpha1.WrittenText(h))
 	case want == "" && v.Reason != v1alpha1.DisksFreeBlank:
 		return errConflict("%s", v1alpha1.UndecidedText(h))
 	case want == "":

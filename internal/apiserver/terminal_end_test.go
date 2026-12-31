@@ -814,9 +814,7 @@ func TestHostSSH(t *testing.T) {
 		{"another one looked at", hostMods(knownKey(sshd), func(h *v1alpha1.MeshiHost) {
 			h.Annotations = map[string]string{v1alpha1.AnnotationTerminalLogin: "ops 2222 SHA256:before"}
 		}), HostSSH{User: "root", Address: "192.0.2.17", Port: 22, Whose: "account", HostKey: key, Login: "root 22 " + key, ConfirmedLogin: "ops 2222 SHA256:before"}},
-		{"Talos", hostMods(func(h *v1alpha1.MeshiHost) {
-			h.Status.Installs = []v1alpha1.HostInstall{{OperationID: "i1", State: v1alpha1.InstallSucceeded, System: "Talos (v1.13.0)"}}
-		}), HostSSH{User: "root", Address: "192.0.2.17", Port: 22, Whose: "account", TerminalProblem: "no-ssh",
+		{"Talos", hostMods(runsTalos), HostSSH{User: "root", Address: "192.0.2.17", Port: 22, Whose: "account", TerminalProblem: "no-ssh",
 			TerminalMessage: "This server does not accept SSH, so there is no terminal for it. Some systems have no SSH at all, Talos for example: use talosctl there."}},
 	} {
 		st := newSite(t, sshd, tt.mods)

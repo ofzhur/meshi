@@ -61,8 +61,11 @@ func TestRunsWithoutSSH(t *testing.T) {
 	talos := installed("Talos (v1.13.0)", InstallSucceeded)
 	withLogin := *talos.DeepCopy()
 	withLogin.Spec.Login = &HostLogin{Auth: LoginAccountKey, User: "root", Port: 22}
-	waits := *talos.DeepCopy()
-	waits.Status.Waiting = &HostWaiting{State: WaitingReady, Address: "192.0.2.17"}
+	waiting := func(w HostWaiting) MeshiHost {
+		h := talos.DeepCopy()
+		h.Status.Waiting = &w
+		return *h
+	}
 	for _, tt := range []struct {
 		name string
 		host MeshiHost
@@ -76,7 +79,12 @@ func TestRunsWithoutSSH(t *testing.T) {
 		{"an install that failed", installed("Talos (v1.13.0)", InstallFailed), false},
 		{"nothing installed", MeshiHost{}, false},
 		{"a login that somebody set since", withLogin, false},
-		{"in the rescue system", waits, false},
+		{"in the rescue system", waiting(HostWaiting{State: WaitingReady, Address: "192.0.2.17"}), false},
+		{"in the rescue system, and it does not answer", waiting(HostWaiting{State: WaitingNoAnswer}), false},
+		{"a rescue system answered last", waiting(HostWaiting{State: WaitingNotThere, Runs: WaitingRunsRescue}), false},
+		{"nobody asked what runs there", waiting(HostWaiting{State: WaitingNotThere, Runs: WaitingRunsUnknown}), false},
+		{"its own system runs again", waiting(HostWaiting{State: WaitingNotThere}), true},
+		{"started from its disks, and nobody has seen it yet", waiting(HostWaiting{State: WaitingNotThere, Runs: WaitingRunsLeaving}), true},
 	} {
 		if got := RunsWithoutSSH(&tt.host); got != tt.want {
 			t.Errorf("%s: %t", tt.name, got)

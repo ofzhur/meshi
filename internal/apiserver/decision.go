@@ -424,7 +424,9 @@ func (s *Server) disksAnswer(r *http.Request, h *v1alpha1.MeshiHost, kept *v1alp
 	}
 	if kept != nil {
 		out.ResourceVersion = kept.ResourceVersion
-		if survey, ok := hostdisks.Decode(kept.Status.Survey); ok {
+		if hostdisks.WrittenOver(h, kept) {
+			out.Reason = cmp.Or(out.Reason, hostdisks.WrittenSince)
+		} else if survey, ok := hostdisks.Decode(kept.Status.Survey); ok {
 			if !mayInstall(r, h.Namespace) {
 				hostdisks.DropFolders(survey)
 			}
@@ -466,11 +468,11 @@ func (s *Server) handleDisksPlan(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	survey, rv := storedSurvey(kept)
+	survey, rv := storedSurvey(h, kept)
 	if survey == nil && !in.blind() {
 		p := DiskPlan{
 			ResourceVersion: rv, Disks: []PlanDisk{}, Gone: []DiskItem{}, Stays: []DiskItem{}, Warnings: []SurveyNote{},
-			Problems: []PlanProblem{{Field: "allow", Text: nobodyLooked(h)}},
+			Problems: []PlanProblem{{Field: "allow", Text: nobodyLooked(h, kept)}},
 		}
 		writeJSON(w, http.StatusOK, p)
 		return nil
@@ -545,10 +547,14 @@ func errUnavailableNow(format string, args ...any) *apiError {
 }
 
 // storedSurvey is the survey that kept holds, and kept's resourceVersion;
-// nil and "" without one.
-func storedSurvey(kept *v1alpha1.MeshiHostDisks) (*disks.Survey, string) {
+// nil and "" without one. One of empty disks that an install wrote to since
+// (hostdisks.WrittenOver) is not given: no decision is made from it.
+func storedSurvey(h *v1alpha1.MeshiHost, kept *v1alpha1.MeshiHostDisks) (*disks.Survey, string) {
 	if kept == nil {
 		return nil, ""
+	}
+	if hostdisks.WrittenOver(h, kept) {
+		return nil, kept.ResourceVersion
 	}
 	s, _ := hostdisks.Decode(kept.Status.Survey)
 	return s, kept.ResourceVersion
@@ -559,8 +565,11 @@ func storedSurvey(kept *v1alpha1.MeshiHostDisks) (*disks.Survey, string) {
 const notForOthers = "a server whose data is kept is not for others"
 
 // nobodyLooked is the refusal of a decision from a look that there is
-// not.
-func nobodyLooked(h *v1alpha1.MeshiHost) string {
+// not (storedSurvey).
+func nobodyLooked(h *v1alpha1.MeshiHost, kept *v1alpha1.MeshiHostDisks) string {
+	if hostdisks.WrittenOver(h, kept) {
+		return v1alpha1.WrittenText(h)
+	}
 	return fmt.Sprintf("nobody has looked at the disks of %s: look at it first, or decide without looking", v1alpha1.Title(h))
 }
 
@@ -625,7 +634,7 @@ func (s *Server) handleSaveDecision(w http.ResponseWriter, r *http.Request) erro
 	if err := checkDecisionTaken(h, kept); err != nil {
 		return err
 	}
-	survey, rv := storedSurvey(kept)
+	survey, rv := storedSurvey(h, kept)
 	var d *disks.Decision
 	var plan *disks.Plan
 	if survey != nil || in.blind() {
@@ -638,7 +647,7 @@ func (s *Server) handleSaveDecision(w http.ResponseWriter, r *http.Request) erro
 	}
 	switch {
 	case survey == nil && !in.blind():
-		return errConflict("%s", nobodyLooked(h))
+		return errConflict("%s", nobodyLooked(h, kept))
 	case d == nil:
 		p := plan.Problems[0]
 		if p.Field != "" {
@@ -675,7 +684,7 @@ func (s *Server) handleSaveDecision(w http.ResponseWriter, r *http.Request) erro
 				return ferr
 			}
 			var again *disks.Decision
-			if s2, _ := storedSurvey(fresh); s2 != nil || in.blind() {
+			if s2, _ := storedSurvey(h, fresh); s2 != nil || in.blind() {
 				again, _ = hostdisks.Make(s2, in.ump(), hostdisks.MachineOf(h))
 			}
 			return s.seenOther(h, fresh, true, again, in.Hash)
@@ -746,7 +755,7 @@ func (s *Server) seenOther(h *v1alpha1.MeshiHost, fresh *v1alpha1.MeshiHostDisks
 			len(fresh.Status.LastCheck.Differences) > 0 {
 			what = hostdisks.WhatChanged(fresh.Status.LastCheck.Differences[0])
 		}
-		if fresh != nil && fresh.Status.Survey != nil {
+		if fresh != nil && fresh.Status.Survey != nil && !hostdisks.WrittenOver(h, fresh) {
 			return errConflict("%s was looked at again since you opened this: %s", title, what)
 		}
 	}
@@ -838,9 +847,10 @@ func cutText(s string, n int) string {
 
 // checkReleaseFree refuses a release with disks=free that cannot be done:
 // the decision it writes erases what the last look found, so a host
-// without a look has none, one whose data somebody decided to keep is not
-// for others until that decision is taken back, and where something known
-// is lost the host's name is typed (confirm).
+// without a look has none, nor has one whose empty disks an install wrote to
+// since (hostdisks.WrittenOver); one whose data somebody decided to keep is not
+// for others until that decision is taken back, and where something known is
+// lost the host's name is typed (confirm).
 func (s *Server) checkReleaseFree(ctx context.Context, h *v1alpha1.MeshiHost, confirm string) error {
 	kept, err := s.getHostDisks(ctx, h)
 	if err != nil {
@@ -850,7 +860,10 @@ func (s *Server) checkReleaseFree(ctx context.Context, h *v1alpha1.MeshiHost, co
 		return errInvalid("params.%s: %s: take the decision about the disks of %s back first, or release it with disks=%s", v1alpha1.ParamDisks, notForOthers,
 			v1alpha1.Title(h), v1alpha1.ReleaseAsk)
 	}
-	survey, _ := storedSurvey(kept)
+	if hostdisks.WrittenOver(h, kept) {
+		return errConflict("%s", v1alpha1.WrittenReleaseText(h))
+	}
+	survey, _ := storedSurvey(h, kept)
 	if survey == nil {
 		return errConflict("nobody has looked at the disks of %s: look at it first, or release it with disks=%s", v1alpha1.Title(h), v1alpha1.ReleaseAsk)
 	}

@@ -42,7 +42,8 @@ const (
 	DisksFreeChanged = "Changed"
 	// DisksFreeRunOut (False): the decision is older than 30 days.
 	DisksFreeRunOut = "RunOut"
-	// DisksFreeNotLooked (Unknown): meshi has not read the disks.
+	// DisksFreeNotLooked (Unknown): meshi has not read the disks, or an install
+	// wrote to them since, and the look had found them empty.
 	DisksFreeNotLooked = "NotLooked"
 )
 

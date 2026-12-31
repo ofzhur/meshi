@@ -812,8 +812,9 @@ paths:
         disks, what lies on them, and what could not be told. An `inspect`,
         an `acquire` and an `acquire-rescue` look, and nothing else does;
         this request reads what they found. `survey` is null for a host that
-        nobody looked at, when no look went through, and when another
-        version of meshi wrote it.
+        nobody looked at, when no look went through, when another version of
+        meshi wrote it, and when an install wrote to the disks since, and the
+        look had found them empty.
 
         The names in it (of volumes, labels, mount points, systems) come
         from the server: show them as text. The event of the host says when
@@ -925,7 +926,10 @@ paths:
         until it took the decision, and then answers 'an installation is
         under way on ax41-05: cancel it first'), one that nobody looked
         at for a decision from a look ('nobody has looked at the disks of
-        ax41-05: look at it first, or decide without looking'), for a
+        ax41-05: look at it first, or decide without looking'), or whose
+        disks looked empty until an install wrote to them ('an install wrote
+        to the disks of ax41-05 since meshi last looked at them: look again,
+        or decide without a look'), for a
         decision that keeps the data from a look older than the last
         install that wrote ('an install wrote to the disks of ax41-05 after
         this look: look at the server first'; the decision of an install
@@ -1367,7 +1371,10 @@ paths:
         but for its disks ('acquire or accept it first', 'its details are
         not read yet: refresh it first'), on a server with something on its
         disks that nobody decided about ('ax41-05 has data, and nobody
-        decided what happens to it'), when the decision has changed or run
+        decided what happens to it'), or whose disks looked empty until an
+        install wrote to them ('an install wrote to the disks of ax41-05
+        since meshi last looked at them: look again, or decide without a
+        look'), when the decision has changed or run
         out (the message of the condition `DisksFree`), when it is another
         than `decision` ('anna decided something else about ax41-05 2
         minutes ago'), when an installation that runs took it, where only the
@@ -1427,7 +1434,8 @@ paths:
         server's disks stays. With `disks` `ask` (the default) the decision
         about the disks is taken back; with `free` one is written that lets
         everything that the last look found be erased, by others too: it
-        needs a look (409 otherwise) and, where something known is lost,
+        needs a look (409 otherwise, also where that found the disks empty
+        and an install wrote to them since) and, where something known is lost,
         the host's name in `confirm` (422 otherwise), and is refused with
         422 while a decision keeps the server's data: that one is taken
         back first. `inspect` with
@@ -5156,7 +5164,8 @@ components:
         could not read all of it, so treat it as data; `old-system`: an
         operating system and nothing beside it; `blank`: it looks empty, with
         no partitions and no file systems, and every place that was read
-        holds zeros; `not-looked`: nobody looked, or no look went through.
+        holds zeros; `not-looked`: nobody looked, or no look went through, or
+        an install wrote to the disks since, and the look had found them empty.
     DisksFrom:
       type: string
       enum: [running, rescue]
@@ -5198,7 +5207,8 @@ components:
           type: string
           description: |
             Why the last look failed; "" when it did not. With an `at` beside
-            it, the other fields are of the look before.
+            it, the other fields are of the look before. Where an install wrote
+            to the disks since a look that found them empty, it says so.
           example: "not root: the look needs root or sudo without a password"
         decision:
           type: string
@@ -5277,7 +5287,7 @@ components:
             - type: "null"
         reason:
           type: string
-          description: Why the last look failed, or why what it found cannot be read; "" otherwise.
+          description: Why the last look failed, or why what it found cannot be read or counts no more; "" otherwise.
         decision:
           description: What a person decided about the disks; null when nobody did.
           oneOf:

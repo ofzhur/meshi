@@ -115,6 +115,8 @@ func (r *HostReconciler) decisionFound(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiH
 			// made by an earlier run of this step
 		case kept != nil:
 			return nil, errors.New(v1alpha1.DecidedText(h, kept, now))
+		case hostdisks.WrittenOver(h, d):
+			return nil, errors.New(v1alpha1.WrittenText(h))
 		case v.Reason != v1alpha1.DisksFreeBlank:
 			return nil, errors.New(v1alpha1.UndecidedText(h))
 		default:
@@ -537,7 +539,7 @@ func takeDecision(ctx context.Context, s *stepRun) stepOutcome {
 	case err != nil:
 		return stepFailed(fmt.Errorf("taking the decision about the disks failed: %w", err))
 	}
-	if err := r.writeWritten(ctx, s, d, rec); err != nil {
+	if err := r.takeDisks(ctx, s, d, rec); err != nil {
 		return stepFailed(err)
 	}
 	return s.toInstaller(rec)
@@ -555,7 +557,7 @@ func decisionTaken(ctx context.Context, s *stepRun) (stepOutcome, checkVerdict) 
 		return stepOutcome{}, checkNotDone
 	}
 	if w := d.Status.Written; w == nil || w.OperationID != s.id {
-		if err := s.r.writeWritten(ctx, s, d, rec); err != nil {
+		if err := s.r.takeDisks(ctx, s, d, rec); err != nil {
 			return stepFailed(err), checkDone
 		}
 	}
@@ -570,18 +572,30 @@ func (s *stepRun) toInstaller(rec *installRecord) stepOutcome {
 	return out
 }
 
-// writeWritten writes what the installer writes to, from ump's checkpoint,
-// to the MeshiHostDisks's status.written.
-func (r *HostReconciler) writeWritten(ctx context.Context, s *stepRun, d *v1alpha1.MeshiHostDisks, rec *installRecord) error {
+// writes is what the installer writes to, from ump's checkpoint; nil where that
+// does not say it.
+func (rec *installRecord) writes() *umpdisks.Written {
 	w := rec.Rescue.Written()
 	if w == nil && rec.Resumed && rec.PrevWritten != nil {
 		// the installer of the earlier install was done, and only its record
 		// is still to be read
 		w = writtenOf(rec.PrevWritten)
 	}
+	return w
+}
+
+// takeDisks is writeWritten for an install that is about to write.
+func (r *HostReconciler) takeDisks(ctx context.Context, s *stepRun, d *v1alpha1.MeshiHostDisks, rec *installRecord) error {
+	w := rec.writes()
 	if w == nil {
 		return errors.New("ump's checkpoint does not say which disks the installer writes to")
 	}
+	return r.writeWritten(ctx, s, d, rec, w)
+}
+
+// writeWritten writes what the installer writes to (w) to the
+// MeshiHostDisks's status.written.
+func (r *HostReconciler) writeWritten(ctx context.Context, s *stepRun, d *v1alpha1.MeshiHostDisks, rec *installRecord, w *umpdisks.Written) error {
 	if kept := d.Spec.Decision; kept != nil && kept.Hash == rec.Decision {
 		if dec, err := hostdisks.ReadDecision(kept); err == nil {
 			nameWritten(w, dec)

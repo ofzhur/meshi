@@ -1462,7 +1462,10 @@ installs one on a server when a person asks for it:
   role above. It is an ordinary object, not a Secret: encryption at rest
   for Secrets does not cover it. A private key among a user's `keys` is
   refused, and neither the answer, the condition nor the log repeats it;
-  meshi does not look for secrets elsewhere in the text.
+  meshi does not look for secrets elsewhere in the text. A second YAML
+  document behind the profile, such as a machine's configuration with a
+  cluster's keys, is refused, so that nothing lies there unread. The message
+  repeats nothing of it.
 - **Keys.** A profile names public keys only. meshi reads no file and
   asks no SSH agent for one, whatever the profile says
   ([keys of users](profiles.md#keys-of-users)).

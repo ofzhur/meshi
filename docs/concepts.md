@@ -813,7 +813,7 @@ disks, and meshi says it in one of five words:
 | cannot tell | something could not be read or recognised, so it may be data |
 | old system only | only a system, its boot partitions and swap |
 | looks empty | no partitions and no file systems, and every place that was read holds zeros |
-| not looked at | nobody looked yet, or no look went through |
+| not looked at | nobody looked yet, or no look went through, or an install wrote to the disks since, and the look had found them empty |
 
 A sentence says what is there, for example `Debian 13, and a volume
 group "data" with 5 volumes, at least 772 GB used`. The word and the
@@ -853,7 +853,7 @@ and the server given to others:
 | `False` | `KeepsData` | a person decided for an installation of their own that keeps data on a disk it writes to |
 | `False` | `Changed` | a look since the decision found something that it does not cover |
 | `False` | `RunOut` | the decision loses something known and [ran out](hosts.md#when-a-decision-holds), after 30 days as a rule |
-| `Unknown` | `NotLooked` | meshi has not read the disks |
+| `Unknown` | `NotLooked` | meshi has not read the disks, or an install wrote to the disks since, and the look had found them empty |
 
 An acquisition that looked at the disks and ends well, taking the host
 out of waiting for its acquisition, sets the host's

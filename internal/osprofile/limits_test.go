@@ -122,6 +122,67 @@ func TestHostileProfiles(t *testing.T) {
 	}
 }
 
+// TestOneDocument: a text that goes on behind the profile is refused, whatever is
+// there, and nothing of that is in the message: a machine configuration of Talos
+// holds the secrets of its cluster. Marks of YAML that begin or end the one
+// document are taken, and so is every profile that ump publishes.
+func TestOneDocument(t *testing.T) {
+	ctx := context.Background()
+	st := osprofiletest.New()
+	c, _ := newCache(t, st)
+	const (
+		planted = "PLANTED-token-of-a-cluster"
+		one     = "os: debian-13\ndisks: lvm-linear\nusers: [ump]\n"
+		refused = "a profile is one YAML document, and this text goes on behind it"
+	)
+	for name, text := range map[string]string{
+		"a machine configuration":     one + "---\nmachine:\n  token: " + planted + "\n",
+		"one that is cut":             one + "---\nmachine:\n  token: \"" + planted + "\n",
+		"one that begins with a tab":  one + "---\n\tmachine: {token: " + planted + "}\n",
+		"behind the end":              one + "...\nmachine:\n  token: " + planted + "\n",
+		"no YAML at all":              one + "---\n{" + planted + "\n",
+		"the same profile again":      one + "---\n" + one,
+		"a third document":            one + "---\n---\n" + planted + "\n",
+		"a mark that nothing follows": one + "---\n",
+		"only a comment follows":      one + "---\n# " + planted + "\n",
+	} {
+		_, err := Parse("web", text)
+		v := Check(ctx, c, "web", text)
+		want := refused
+		if name == "one that begins with a tab" { // the parser reads as far as there before it gives the first one
+			want = "line 5: found character that cannot start any token"
+		}
+		if err == nil || err.Error() != want || v.Status != metav1.ConditionFalse || v.Reason != ReasonInvalid || v.Message != want {
+			t.Errorf("%s: %v; %+v", name, err, v)
+		}
+		if strings.Contains(fmt.Sprintf("%v %+v", err, v), planted) {
+			t.Errorf("%s: the message holds what is behind the profile", name)
+		}
+	}
+	for name, text := range map[string]string{
+		"a mark before it":      "---\n" + one,
+		"a comment and a mark":  "# web\n---\n" + one,
+		"its end":               one + "...\n",
+		"both, and a comment":   "---\n" + one + "...\n# the end\n",
+		"a mark in a comment":   one + "# ---\n",
+		"a mark in a block":     one + "userdata:\n  - name: web\n    script: |\n      cat <<END\n      ---\n      ...\n      END\n",
+		"a mark behind a value": strings.Replace(one, "debian-13", "debian-13 # ---", 1),
+	} {
+		if p, err := Parse("web", text); err != nil || p.OS != "debian-13" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	list := c.Catalogue(ctx)
+	if list.Err != nil || len(list.Catalogue.Profiles) == 0 {
+		t.Fatalf("the list: %+v", list)
+	}
+	for _, p := range list.Catalogue.Profiles {
+		if _, err := readProfile(st.File("/profiles/" + p.Name + ".yaml")); err != nil {
+			t.Errorf("%s: %v", p.Name, err)
+		}
+	}
+}
+
 // TestLayoutTargets: the limits leave alone what people write.
 func TestLayoutTargets(t *testing.T) {
 	var disks []string

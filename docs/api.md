@@ -1255,7 +1255,8 @@ comma-separated lists;
 (`?acquisition=waiting,inProgress,failed,ruledOut` lists the hosts that
 are not acquired), `disks` the words of its `disks.word`
 (`?disks=has-data,cannot-tell` lists the hosts with something to lose;
-a host nobody looked at counts as `not-looked`), and `decide` for the
+a host nobody looked at counts as `not-looked`, and so does one whose disks looked
+empty until an install wrote to them), and `decide` for the
 hosts that wait for a decision about their disks (`disks.waits`), and
 `rescue` the states of its `rescue.state` (`?rescue=Ready` lists the hosts
 whose servers wait in the rescue system), and `MoveFailed` for the hosts
@@ -1346,11 +1347,12 @@ look found that went through. It only reads: `inspect`, `acquire`,
 }
 ```
 
-- `survey` is `null` when nobody looked, when no look went through, and
-  when another version of meshi wrote it in a form this one does not
-  know. `reason` says why the last look failed, or that meshi cannot
-  read what it found. `resourceVersion` is the `MeshiHostDisks`'s, `""`
-  without one.
+- `survey` is `null` when nobody looked, when no look went through, when
+  another version of meshi wrote it in a form this one does not know, and
+  when an install wrote to the disks since, and the look had found them
+  empty. `reason` says why the last look failed, that meshi cannot read
+  what it found, or `an install wrote to its disks since meshi last looked
+  at them`. `resourceVersion` is the `MeshiHostDisks`'s, `""` without one.
 - `nothingToLose` is `true` while a decision holds that lets everything on the
   disks go: `acquire-rescue` then resets the server when it does not shut down,
   without `hard`. The UI asks for `hard` by it.
@@ -1509,7 +1511,10 @@ the same wish after a newer look renews a decision. The answer is the HostDisks,
   [{"key", "model", "size", "use"}]}`, `use` being `system` or `erase`
   and `key` the disk's in the look the decision was made from (`""`
   where meshi cannot tell which disk there it is). A retry of a
-  half-written install counts these disks as its own.
+  half-written install counts these disks as its own. `disks` is `[]` where
+  the database [lost its last
+  changes](troubleshooting.md#a-host-says-that-the-database-lost-its-last-changes)
+  with them.
 - `afterwards` is `null` until an install looked at its new system:
   `{"operationID", "at", "result", "missing"}`, `result` `Passed`,
   `Failed` (`missing` says what was to stay and is not there) or
@@ -1536,6 +1541,7 @@ Refusals:
 | `409` | `ax41-05 is claimed by …: what is on it is the cluster's` |
 | `409` | `bob left ax41-05 alone on 17 Dec: it is in use. Release it first` |
 | `409` | `nobody has looked at the disks of ax41-05: look at it first, or decide without looking` |
+| `409` | `an install wrote to the disks of ax41-05 since meshi last looked at them: look again, or decide without a look`: a decision from a look that found the disks empty |
 | `409` | `an install wrote to the disks of ax41-05 after this look: look at the server first`: a decision that keeps the data, from a look older than the last install that wrote. Where that install did not go through: `...: install again as it was decided then, or look at the server first`; the decision that it had is taken again |
 | `409` | `ax41-05 is archived: restore it first` |
 | `422` | the plan's problem, with its field: `disks[2].use: "data" lies on V1G0AAAA and V1G0BBBB: choose the same for both` |
@@ -1876,7 +1882,8 @@ system](hosts.md#installing-an-operating-system)):
   disks](#deciding-about-the-disks) the caller saw, 64 lower-case
   hexadecimal digits. Left out only for a server whose disks look empty
   and that nobody decided about: meshi then decides in the caller's name
-  to write only to blank disks.
+  to write only to blank disks. If an install wrote to the disks since that
+  look, look again or decide first.
   A Hetzner Cloud token with Read permission cannot set entries: the
   operation fails with Hetzner's message.
 
@@ -1972,8 +1979,11 @@ read: that event has only the method, path and status. It answers:
   held`, and where its history knows who released it last `: bob released
   it on 12 Dec`), and for one with `disks` `free` whose disks nobody
   looked at (`nobody has looked at the disks of worker-07: look at it
-  first, or release it with disks=ask`); `422` for one whose `confirm`
-  is missing where it is needed,
+  first, or release it with disks=ask`), or whose disks an install wrote to
+  since, and the look had found them empty (`an install wrote to the disks of
+  worker-07 since meshi last looked at them: look at it first, or release it
+  with disks=ask`); `422` for one whose `confirm` is missing where it is
+  needed,
 - `409` when the host's account does not exist (`... is not there;
   nothing can run its operations`),
 - `422` for `acquire-rescue` and `install` when the account has no SSH

@@ -369,6 +369,11 @@ func bareHost(namespace, account, serverID string) *v1alpha1.MeshiHost {
 	}
 }
 
+// runsTalos has meshi have installed Talos on the host's server.
+func runsTalos(h *v1alpha1.MeshiHost) {
+	h.Status.Installs = []v1alpha1.HostInstall{{OperationID: "i1", State: v1alpha1.InstallSucceeded, System: "Talos (v1.13.0)"}}
+}
+
 // robotHost is a described, listed Robot server of robot-main.
 func robotHost(serverID string, mods ...func(*v1alpha1.MeshiHost)) *v1alpha1.MeshiHost {
 	h := bareHost(ns, "robot-main", serverID)

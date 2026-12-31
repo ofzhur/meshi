@@ -785,14 +785,14 @@ controller the second.
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
-| `word` | string | required; `NotLooked`, `HasData`, `CannotTell`, `OldSystem` or `Blank` | The first of these that is true: no look went through; there is something besides a system; something could not be read or recognised; there is only a system; there are no partitions and no file systems, and every place that was read holds zeros. |
+| `word` | string | required; `NotLooked`, `HasData`, `CannotTell`, `OldSystem` or `Blank` | The first of these that is true: no look went through, or an install wrote to the disks since, and the look had found them empty; there is something besides a system; something could not be read or recognised; there is only a system; there are no partitions and no file systems, and every place that was read holds zeros. |
 | `sentence` | string | at most 256 characters | What is there: the systems, what is beside them, how much is used. Names the server gave stand in double quotes. |
 | `count` | integer (int32) | | How many disks the server has. One that the server lists under several names counts once. |
 | `size` | integer (int64) | | The size of these disks together, in bytes. |
 | `at` | time | | When the look ended that this is from; unset with `NotLooked`. |
 | `from` | string | `Running` or `Rescue` | The system the look ran in: the server's own, or the rescue system that meshi started. |
 | `shape` | string | 16 hexadecimal digits | The same for servers whose disks look alike. |
-| `reason` | string | at most 256 characters | Why the last look failed; empty when it did not. The other fields are then of the look before, if there was one. |
+| `reason` | string | at most 256 characters | Why the last look failed; empty when it did not. The other fields are then of the look before, if there was one. Where an install wrote to the disks since, and the look had found them empty: `an install wrote to its disks since meshi last looked at them`, if the last look did not fail. |
 | `decision` | string | `None`, `Decided`, `Free`, `Changed` or `RunOut` | Where the decision is: none, or one that cannot be read; one that holds; one that holds and lets others use the server; one that a later look does not match; one that ran out. Empty counts as `None`. |
 | `way` | string | at most 32 characters | The decision's way, as ump names it: `erase`, `disks` or `keep`. With `keep` the host is `Pending` until the decision is taken back, with the `gate` or without it. |
 | `by` | string | at most 256 characters | Who decided. |
@@ -971,7 +971,7 @@ the account's key.
 | `DisksFree` | `False` | `KeepsData` | a person decided for an installation of their own that keeps data on a disk it writes to ([keeping the data](hosts.md#keeping-the-data)): `its data is to be kept: it can be installed, not claimed`. Of a server in the rescue system the message says whether [an install can start there](hosts.md#keep-on-waiting): `...: it can be installed from the rescue system that it waits in, not claimed`, or `..., and an install cannot start in the rescue system: ...` with why, and what to do |
 | `DisksFree` | `False` | `Changed` | a look since the decision found something it does not cover: `the disks changed since anna decided: data/mail (40 GB) is new`; or an install with the decision, which keeps the data, went through: `ax41-05 was installed with this decision already: look at it and decide again` |
 | `DisksFree` | `False` | `RunOut` | the decision loses something known and is older than 30 days: `the decision is older than 30 days`. Not while meshi sees the server ready in the rescue system, nor for 30 days after it last did ([when a decision holds](hosts.md#when-a-decision-holds)) |
-| `DisksFree` | `Unknown` | `NotLooked` | meshi has not read the disks: `meshi has not read its disks` |
+| `DisksFree` | `Unknown` | `NotLooked` | meshi has not read the disks: `meshi has not read its disks`; or an install wrote to the disks since, and the look had found them empty: `an install wrote to its disks since meshi last looked at them` |
 
 A condition appears once it applies: a host that was never inspected
 has no `Inspected` condition. `Acquired` appears with the first sync
@@ -1127,7 +1127,7 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 |---|---|---|
 | `survey` | [DiskSurvey](#disksurvey) | What the last look found that went through. A look that failed leaves it, unless the hardware it read beside it is another machine's: then it is taken away. |
 | `lastCheck` | [DiskCheck](#diskcheck) | The last look compared with the decision, or, without one, with the look before it. |
-| `written` | [DisksWritten](#diskswritten) | What the install that took the decision may write to, as ump found it in its rescue system: what a retry of a half-written install counts as its own. It goes with the decision once the install looked afterwards, and with an install that ended before its installer began. |
+| `written` | [DisksWritten](#diskswritten) | What the install that took the decision may write to, as ump found it in its rescue system: what a retry of a half-written install counts as its own. It goes with the decision once the install looked afterwards, and with an install that ended before its installer began. Without disks where the database lost its last changes with them. |
 | `afterwards` | [DisksAfterwards](#disksafterwards) | The last look after an install: whether what was to stay is there. |
 
 #### DiskSurvey

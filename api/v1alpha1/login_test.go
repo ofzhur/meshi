@@ -156,6 +156,41 @@ func TestNoLogin(t *testing.T) {
 	}
 }
 
+// TestNoLoginWithoutSSH: to a server on which meshi installed Talos the account's
+// key and password open nothing, whether the account has them or not. A login of
+// the host's own says that another system runs there, and one that may be in a
+// rescue system may be logged in to.
+func TestNoLoginWithoutSSH(t *testing.T) {
+	const none = "Talos has no SSH: acquire-rescue restarts the server into the rescue system and looks at it there; " +
+		"if another system runs on it by now, set a login of its own"
+	talos := HostInstall{State: InstallSucceeded, System: "Talos (v1.13.0)"}
+	account := loginAccount(&InspectionSpec{SSHKeyRef: &SecretReference{Name: "robot-main-ssh"}, PasswordRef: &SecretReference{Name: "robot-main-ssh-password"}})
+	for _, tt := range []struct {
+		name    string
+		login   *HostLogin
+		waiting *HostWaiting
+		want    string
+	}{
+		{"it runs", nil, nil, none},
+		{"a login of its own", &HostLogin{Auth: LoginKey}, nil, ""},
+		{"ready in the rescue system", nil, &HostWaiting{State: WaitingReady}, ""},
+		{"no answer from there", nil, &HostWaiting{State: WaitingNoAnswer}, ""},
+		{"started from its disks", nil, &HostWaiting{State: WaitingNotThere, Runs: WaitingRunsLeaving}, none},
+		{"its own system runs", nil, &HostWaiting{State: WaitingNotThere}, none},
+		{"a rescue system runs", nil, &HostWaiting{State: WaitingNotThere, Runs: WaitingRunsRescue}, ""},
+		{"nobody knows what runs", nil, &HostWaiting{State: WaitingNotThere, Runs: WaitingRunsUnknown}, ""},
+	} {
+		h := loginHost(tt.login, talos)
+		h.Status.Waiting = tt.waiting
+		if got := NoLogin(h, account); got != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+		if got := NoLogin(h, loginAccount(nil)); tt.want != "" && got != tt.want {
+			t.Errorf("%s, an account without settings: %q", tt.name, got)
+		}
+	}
+}
+
 // TestLoginText: what a Secret must say to be used, so it stays as it is.
 func TestLoginText(t *testing.T) {
 	for _, tt := range []struct {

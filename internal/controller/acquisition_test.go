@@ -580,6 +580,15 @@ func TestAcquisitionSwitch(t *testing.T) {
 	g.want(available, v1alpha1.HostAvailable, v1alpha1.AcquiredGrandfathered, "was Available when", "ruled out before: the server has 0 disks, the provider names 1")
 }
 
+// noSSH is what a host says that meshi installed Talos on, wherever it would log in.
+const noSSH = "Talos has no SSH: acquire-rescue restarts the server into the rescue system and looks at it there; " +
+	"if another system runs on it by now, set a login of its own"
+
+// runsTalos has meshi have installed Talos on the host's server.
+func runsTalos(h *v1alpha1.MeshiHost) {
+	h.Status.Installs = []v1alpha1.HostInstall{{OperationID: "i1", System: "Talos (v1.13.0)", State: v1alpha1.InstallSucceeded}}
+}
+
 // TestWaitingMessages: what a host waits for, in the words its condition
 // says, and that meshi asks for nothing while it does.
 func TestWaitingMessages(t *testing.T) {
@@ -664,6 +673,12 @@ func TestWaitingMessages(t *testing.T) {
 			own(v1alpha1.HostLogin{Auth: v1alpha1.LoginPassword, HostKey: "SHA256:test"})(h)
 			h.Status.Power = v1alpha1.PowerOff
 		}, want: "the server is off: meshi acquires it once it is on"},
+		{name: "Talos that meshi installed", host: runsTalos, want: noSSH},
+		{name: "Talos that meshi installed, no settings", acct: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection = nil }, host: runsTalos, want: noSSH},
+		{name: "Talos before, a login of its own", host: func(h *v1alpha1.MeshiHost) {
+			runsTalos(h)
+			own(v1alpha1.HostLogin{Auth: v1alpha1.LoginAccountKey})(h)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)

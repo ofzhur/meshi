@@ -26,6 +26,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/hostdisks"
 	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
+	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
 	"github.com/ofzhur/meshi/internal/testenv"
 )
 
@@ -454,10 +455,11 @@ func TestHostsWaitingForDecision(t *testing.T) {
 	}
 }
 
-// TestDecisionOnTheStore: two people decide about one server on a real
-// store (the API server of envtest, or the database): the second is told
-// of the first, and the stored decision is the first's.
-func TestDecisionOnTheStore(t *testing.T) {
+// decisionOnStore is an API server on a real store (the API server of envtest, or
+// the database), with a host of a namespace of its own whose disks a look found at
+// t0, and with what meshi keeps of that.
+func decisionOnStore(t *testing.T, survey *disks.Survey, opts ...func(*Options)) (*testEnv, *v1alpha1.MeshiHost, *v1alpha1.MeshiHostDisks) {
+	t.Helper()
 	c := crdClient(t)
 	ctx := context.Background()
 	nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "meshi-test-"}}
@@ -465,7 +467,7 @@ func TestDecisionOnTheStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	namespace := nsObj.Name
-	acct := robotAccount()
+	acct := robotAccount(withKey)
 	acct.Namespace, acct.UID, acct.CreationTimestamp, acct.Status = namespace, "", metav1.Time{}, v1alpha1.MeshiAccountStatus{}
 	if err := c.Create(ctx, acct); err != nil {
 		t.Fatal(err)
@@ -475,9 +477,8 @@ func TestDecisionOnTheStore(t *testing.T) {
 	if err := c.Create(ctx, h); err != nil {
 		t.Fatal(err)
 	}
-	survey := surveyOf(t, inspecttest.DisksData)
+	h.Status = robotHost("2345678").Status
 	h.Status.Disks = hostdisks.Summary(survey, t0)
-	h.Status.Provider.ServerName = "worker-2345678"
 	if err := c.Status().Update(ctx, h); err != nil {
 		t.Fatal(err)
 	}
@@ -496,12 +497,24 @@ func TestDecisionOnTheStore(t *testing.T) {
 	}
 	tokens := t.TempDir()
 	writeFile(t, filepath.Join(tokens, "admin"), adminToken)
-	srv, err := New(Options{Client: c, TokensDir: tokens, DefaultNamespace: namespace, Version: "v0.1.0-test", Recorder: &audit.MemoryRecorder{}})
+	o := Options{Client: c, TokensDir: tokens, DefaultNamespace: namespace, Version: "v0.1.0-test", Recorder: &audit.MemoryRecorder{}}
+	for _, set := range opts {
+		set(&o)
+	}
+	srv, err := New(o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &testEnv{t: t, srv: srv, client: c, handler: srv.Handler(), dir: tokens}
-	base := "/api/v1/hosts/" + namespace + "/" + h.Name + "/disks"
+	return &testEnv{t: t, srv: srv, client: c, handler: srv.Handler(), dir: tokens}, h, d
+}
+
+// TestDecisionOnTheStore: two people decide about one server on a real
+// store (the API server of envtest, or the database): the second is told
+// of the first, and the stored decision is the first's.
+func TestDecisionOnTheStore(t *testing.T) {
+	e, h, d := decisionOnStore(t, surveyOf(t, inspecttest.DisksData))
+	c, ctx := e.client, context.Background()
+	base := "/api/v1/hosts/" + h.Namespace + "/" + h.Name + "/disks"
 	plan := func() DiskPlan {
 		rec := e.admin(http.MethodPost, base+"/plan", eraseAll)
 		expectStatus(t, rec, http.StatusOK)
@@ -577,4 +590,142 @@ func TestDecisionOnTheStore(t *testing.T) {
 	}
 	expectError(t, e.admin(http.MethodPut, base+"/decision", saveBody(eraseAll, seen, nil)), http.StatusConflict, CodeConflict,
 		"bob left worker-2345678 alone", "Release it first")
+}
+
+// TestWrittenOverOnTheStore: an install wrote to disks that the last look found
+// empty, and nobody looked at them since. The server is as one that nobody looked at,
+// but for the reason, while the install holds it and once it is released: nothing is
+// planned from the old look, it frees the disks no more, no install without a decision
+// runs, and a decision without a look is taken, and can be changed.
+func TestWrittenOverOnTheStore(t *testing.T) {
+	const wrote = "an install wrote to its disks since meshi last looked at them"
+	const refused = "an install wrote to the disks of worker-2345678 since meshi last looked at them: "
+	e, h, d := decisionOnStore(t, surveyOf(t, inspecttest.DisksEmpty), withStorage(t, osprofiletest.New()))
+	c, ctx := e.client, context.Background()
+	hostPath := "/api/v1/hosts/" + h.Namespace + "/" + h.Name
+	base := hostPath + "/disks"
+	disksNow := func() HostDisks {
+		t.Helper()
+		rec := e.admin(http.MethodGet, base, nil)
+		expectStatus(t, rec, http.StatusOK)
+		return decode[HostDisks](t, rec)
+	}
+	plan := func(wish map[string]any) DiskPlan {
+		t.Helper()
+		rec := e.admin(http.MethodPost, base+"/plan", wish)
+		expectStatus(t, rec, http.StatusOK)
+		return decode[DiskPlan](t, rec)
+	}
+	blind := func(allow string, more map[string]any) map[string]any {
+		out := map[string]any{"way": "erase", "allow": allow}
+		for k, v := range more {
+			out[k] = v
+		}
+		return out
+	}
+	release := map[string]any{"action": "release", "params": map[string]string{"disks": "free"}, "confirm": h.Name}
+	before := plan(eraseAll)
+	if before.Hash == "" || disksNow().Survey == nil {
+		t.Fatalf("before the install: plan %+v", before)
+	}
+
+	// the install failed while it wrote: it holds the host, and its decision is there
+	h.Spec.Hold = &v1alpha1.HostHold{Reason: v1alpha1.HoldInstall, OperationID: "op-1", By: "user:bob", At: mtime(t0)}
+	if err := c.Update(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	h.Status.Installs = []v1alpha1.HostInstall{{OperationID: "op-1", Profile: "debian-13", ProfileSource: "published", Hostname: "web-01", Way: "erase",
+		State: v1alpha1.InstallFailed, StartedAt: mtime(t0.Add(time.Minute))}}
+	if err := c.Status().Update(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	own, _ := hostdisks.Make(nil, disks.Wish{Way: disks.WayErase, Allow: disks.AllowBlank}, disks.Machine{})
+	text, err := hostdisks.Text(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Spec.Decision = &v1alpha1.DiskDecision{Text: text, Hash: own.Hash(), Source: v1alpha1.DecisionByPerson, By: "user:bob", At: *mtime(t0.Add(time.Minute)), UsedBy: "op-1"}
+	if err := c.Update(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	d.Status.Written = &v1alpha1.DisksWritten{OperationID: "op-1", At: *mtime(t0.Add(time.Minute)), Disks: []v1alpha1.WrittenDisk{}}
+	if err := c.Status().Update(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	free := map[string]any{"way": "erase", "free": true}
+	expectNoLook := func(name string) {
+		t.Helper()
+		const text = refused + "look again, or decide without a look"
+		rv := disksNow().ResourceVersion
+		if p := plan(eraseAll); p.Hash != "" || len(p.Problems) != 1 || p.Problems[0].Text != text {
+			t.Errorf("%s: a plan from the look: %+v", name, p)
+		}
+		for _, wish := range []map[string]any{eraseAll, free} {
+			expectError(t, e.admin(http.MethodPut, base+"/decision", saveBody(wish, DiskPlan{Hash: before.Hash, ResourceVersion: rv}, nil)), http.StatusConflict, CodeConflict, text)
+		}
+	}
+	if got := disksNow(); got.Survey != nil || got.Reason != wrote || got.Decision == nil || got.Decision.UsedBy != "op-1" || got.Condition.Reason != v1alpha1.DisksFreeDecided {
+		t.Errorf("with the install's own decision: %+v", got)
+	}
+	expectNoLook("with the install's own decision")
+	expectError(t, e.admin(http.MethodPost, hostPath+"/actions", release), http.StatusConflict, CodeConflict, refused+"look at it first, or release it with disks=ask")
+
+	// it was released: nobody decided
+	if err := c.Get(ctx, client.ObjectKeyFromObject(d), d); err != nil {
+		t.Fatal(err)
+	}
+	d.Spec.Decision = nil
+	if err := c.Update(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	expectError(t, e.admin(http.MethodPost, hostPath+"/actions", release), http.StatusConflict, CodeConflict, refused+"look at it first, or release it with disks=ask")
+	if err := c.Get(ctx, client.ObjectKeyFromObject(h), h); err != nil {
+		t.Fatal(err)
+	}
+	h.Spec.Hold = nil
+	if err := c.Update(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	if got := disksNow(); got.Survey != nil || got.Reason != wrote || got.Decision != nil || got.ResourceVersion == "" || got.Condition == nil ||
+		got.Condition.Status != "Unknown" || got.Condition.Reason != v1alpha1.DisksFreeNotLooked || got.Condition.Message != wrote {
+		t.Errorf("released: %+v, %+v", got, got.Condition)
+	}
+	expectNoLook("released")
+	// from a copy that somebody opened before: nobody looked at the server since
+	expectError(t, e.admin(http.MethodPut, base+"/decision", saveBody(blind("ifOldSystem", nil), DiskPlan{Hash: before.Hash, ResourceVersion: before.ResourceVersion}, nil)),
+		http.StatusConflict, CodeConflict, "what is known of the disks of worker-2345678 changed since you opened this. Look at it again")
+	install := installBody("", nil)
+	install["confirm"] = h.Name
+	expectError(t, e.admin(http.MethodPost, hostPath+"/actions", install), http.StatusConflict, CodeConflict, refused+"look again, or decide without a look")
+
+	// a decision without a look is taken, and so is another one after it
+	for _, allow := range []string{"ifBlank", "ifOldSystem", "anything"} {
+		p := plan(blind(allow, nil))
+		if p.Hash == "" || len(p.Problems) != 0 {
+			t.Fatalf("a plan without a look, %s: %+v", allow, p)
+		}
+		expectStatus(t, e.admin(http.MethodPut, base+"/decision", saveBody(blind(allow, map[string]any{"confirm": h.Name}), p, nil)), http.StatusOK)
+		if got := disksNow(); got.Survey != nil || got.Reason != wrote || got.Decision == nil || got.Decision.Allow != allow || got.Condition.Reason != v1alpha1.DisksFreeDecided {
+			t.Errorf("decided without a look, %s: %+v", allow, got)
+		}
+	}
+
+	// a new look counts
+	if err := c.Get(ctx, client.ObjectKeyFromObject(d), d); err != nil {
+		t.Fatal(err)
+	}
+	d.Spec.Decision = nil
+	if err := c.Update(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if d.Status.Survey, err = hostdisks.Encode(surveyOf(t, inspecttest.DisksEmpty), t0.Add(time.Hour), "look-again"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Status().Update(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if got := disksNow(); got.Survey == nil || got.Reason != "" || got.Condition.Reason != v1alpha1.DisksFreeBlank {
+		t.Errorf("looked at again: %+v", got)
+	}
+	expectStatus(t, e.admin(http.MethodPost, hostPath+"/actions", install), http.StatusAccepted)
 }

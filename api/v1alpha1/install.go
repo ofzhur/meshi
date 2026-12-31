@@ -295,6 +295,21 @@ func UndecidedText(h *MeshiHost) string {
 	return fmt.Sprintf("%s has data, and nobody decided what happens to it", Title(h))
 }
 
+// WrittenText is why an install does not write to a server that looked empty
+// before another one wrote to it.
+func WrittenText(h *MeshiHost) string {
+	return writtenSince(h) + ": look again, or decide without a look"
+}
+
+// WrittenReleaseText is why such a server is not released with its disks free.
+func WrittenReleaseText(h *MeshiHost) string {
+	return writtenSince(h) + ": look at it first, or release it with " + ParamDisks + "=" + ReleaseAsk
+}
+
+func writtenSince(h *MeshiHost) string {
+	return fmt.Sprintf("an install wrote to the disks of %s since meshi last looked at them", Title(h))
+}
+
 // DecidedText is why an install without a decision does not run on a
 // server that somebody decided about: it is to be installed with that
 // decision.

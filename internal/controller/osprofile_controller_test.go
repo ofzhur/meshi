@@ -162,6 +162,7 @@ func TestOSProfileVerdicts(t *testing.T) {
 		"renamed": {"name: other\n" + namedProfile, `name: "other" is not the profile's name, renamed`},
 		"users":   {namedProfile, "cannot name a profile"},
 		"no-yaml": {"os: [", "line 1"},
+		"two":     {namedProfile + "---\nmachine:\n  token: planted\n", "a profile is one YAML document, and this text goes on behind it"},
 	} {
 		d.create(t, osProfile(ns, name, tc.yaml))
 		p, after := d.reconcile(t, ns, name)

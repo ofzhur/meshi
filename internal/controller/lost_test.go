@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -855,6 +856,15 @@ func TestLostInstall(t *testing.T) {
 			d.keepSurvey()
 			return d, d.decideInstall(eraseWish)
 		},
+		"erase, looked empty": func(t *testing.T) (*rescueHost, *v1alpha1.DiskDecision) {
+			d := s.installHost(t, rescueSetup{typ: cloudType})
+			if err := d.srv.SetDisks(blankSurvey(d.srv.Disks())); err != nil {
+				t.Fatal(err)
+			}
+			d.lookNow()
+			d.once()
+			return d, nil
+		},
 		"keep": func(t *testing.T) (*rescueHost, *v1alpha1.DiskDecision) {
 			d, decision := s.keepHost(t, rescueSetup{typ: robotType}, nil)
 			d.once() // (the host says what was decided before anybody asks for an install)
@@ -1022,14 +1032,76 @@ func (d *rescueHost) expectInstallLost(states *lostStates, at int) {
 		t.Errorf("the server runs %s, and status.waiting says %+v", sys, w)
 	}
 	d.expectTruth(h)
-	if kept.Spec.Decision != nil && hostdisks.KeptForOwn(kept.Spec.Decision) && (h.Status.Disks == nil || !h.Status.Disks.Gate) {
-		t.Error("a release would have the server free for others, with its data")
+	if hostdisks.KeptForOwn(kept.Spec.Decision) {
+		if h.Status.Disks == nil || !h.Status.Disks.Gate {
+			t.Error("a release would have the server free for others, with its data")
+		}
+		return
+	}
+	// a release takes the hold, and not that the installer may have written
+	if w := kept.Status.Written; w == nil || w.OperationID != id {
+		t.Errorf("written is %+v", w)
+	}
+	looked, ok := hostdisks.Decode(kept.Status.Survey)
+	if !ok || looked.Word() != umpdisks.Blank {
+		return
+	}
+	d.ask(v1alpha1.ActionRelease, nil)
+	h = d.run("")
+	expectFree(t, h, metav1.ConditionUnknown, v1alpha1.DisksFreeNotLooked, hostdisks.WrittenSince, v1alpha1.DecisionNone)
+	if h.Spec.Hold != nil || h.Status.Disks.Word != v1alpha1.DisksNotLooked {
+		t.Errorf("released: the hold is %+v, the disks are %+v", h.Spec.Hold, h.Status.Disks)
+	}
+}
+
+// TestLostInstallMarks: an install that is lost before it did anything to a server,
+// which waits on, gives back what an earlier one marked: what that one wrote to, and
+// its mark on the decision. The disks count as half-written by it.
+func TestLostInstallMarks(t *testing.T) {
+	s := needSuite(t)
+	for _, decided := range []bool{true, false} {
+		t.Run(fmt.Sprintf("decided %v", decided), func(t *testing.T) {
+			t.Parallel()
+			d, decision := s.waitingInstallHost(t, robotType, eraseWish, blankSurvey(installtest.DefaultSurvey()))
+			at := metav1.NewTime(d.clock.Now().Add(-time.Hour).Truncate(time.Second))
+			d.setStatus(func(h *v1alpha1.MeshiHost) {
+				h.Status.Installs = []v1alpha1.HostInstall{{OperationID: "op-0", Profile: installProfile, ProfileSource: v1alpha1.ProfilePublished, Hostname: "web-01", Way: umpdisks.WayErase, StartedAt: &at, State: v1alpha1.InstallFailed}}
+			})
+			d.changeDisks(func(k *v1alpha1.MeshiHostDisks) {
+				if k.Spec.Decision.UsedBy = "op-0"; !decided {
+					k.Spec.Decision, decision = nil, nil
+				}
+			})
+			marked := d.s.hostDisks(t, d.key)
+			marked.Status.Written = &v1alpha1.DisksWritten{OperationID: "op-0", At: at, Disks: []v1alpha1.WrittenDisk{{Key: "d1", Size: 512, Use: "system"}}}
+			if err := d.s.c.Status().Update(context.Background(), marked); err != nil {
+				t.Fatal(err)
+			}
+			d.once()
+			d.install(decision)
+			states := d.keepStates()
+			d.stopsAtJump()
+			d.lose(states, 0)
+			d.run(v1alpha1.StepBootBack)
+			if w := d.s.hostDisks(t, d.key).Status.Written; w == nil || w.OperationID == "op-0" {
+				t.Errorf("while nobody knows what the install did, written is %+v", w)
+			}
+			h := d.run("")
+			if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "the disks may be half-written since an earlier install") {
+				t.Errorf("ended %s: %s", op.State, op.Message)
+			}
+			kept := d.s.hostDisks(t, d.key)
+			if !reflect.DeepEqual(kept.Status.Written, marked.Status.Written) || decided && kept.Spec.Decision.UsedBy != "op-0" {
+				t.Errorf("the decision is %+v, written is %+v", kept.Spec.Decision, kept.Status.Written)
+			}
+		})
 	}
 }
 
 // TestLostInstallHalfWritten: the same of an install on disks that one before it left
 // half-written. It had armed the rescue system, and may have sent the reset: the
-// server gets the time to start there, and not from those disks.
+// server gets the time to start there, and not from those disks. The next install with
+// that decision goes on over what the first one wrote.
 func TestLostInstallHalfWritten(t *testing.T) {
 	s := needSuite(t)
 	for _, typ := range bothTypes {
@@ -1050,6 +1122,14 @@ func TestLostInstallHalfWritten(t *testing.T) {
 			h := d.run("")
 			if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || !strings.HasSuffix(op.Message, "until then the host stays held") || !v1alpha1.HalfWritten(h) {
 				t.Errorf("ended %s: %s; the hold is %+v", op.State, op.Message, h.Spec.Hold)
+			}
+			d.stopped, d.stopEffect = false, ""
+			d.srv.PowerOff()
+			d.clock.Add(time.Minute)
+			d.install(decision)
+			d.askedNow()
+			if op := d.run("").Status.LastOperation; op.State != v1alpha1.OperationSucceeded {
+				t.Errorf("installed again with the same decision: %s: %s", op.State, op.Message)
 			}
 		})
 	}

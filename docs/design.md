@@ -1017,7 +1017,12 @@ what it mounted after its time ran out.
   (docs/hosts.md, "What happens to a server's disks"): the host's
   condition `DisksFree` is judged from the survey and the decision, and
   a host whose acquisition set the gate, or an install that kept its
-  data, is Pending while it is not True.
+  data, is Pending while it is not True. A look that found empty disks
+  counts as none once an install wrote to them (`status.installs` and
+  `status.written` say so), and so does a decision that was made from it.
+  Only the decision that this install wrote by holds as before: the next
+  install goes on with it. `hostdisks.WrittenOver` says that in one place,
+  for the API, the controller and the install.
 
 ### Acquisition
 
@@ -3338,21 +3343,22 @@ the clocks of two machines differ (`internal/controller/lost.go`):
   counts as half-written, for the installer may have run. Where an install before
   it had left the disks half-written, it disarms only after five minutes: the
   server may still be on its way into that rescue system.
-  What the installer of one that keeps the data was to write to is kept, where a
-  record has it (`writeLost`): the next one with the same decision needs it. Where
-  none has, that one finds other disks than somebody decided about, and writes
-  nothing.
+  `status.written` names it too (`writeLost`), so that a look which found empty disks
+  counts no more once somebody released the host. It says what the installer was to
+  write to, where a record has that: the next install with the same decision needs it.
+  For one that keeps the data it is written only then. Without it that next one finds
+  other disks than somebody decided about, and writes nothing.
 - **An install on a server that waited in the ISP's rescue system** may have done
   nothing yet but to make the disks read-only there, whether a record says so or not.
   ump's entry script may still be downloading. So meshi looks for five minutes
   whether the server leaves that system. If it still shows the host key of that very
   start then, the installer has not run: each way to it leaves that system. meshi has
-  the disks written to again (`lostRelease`, tried for 15 minutes), gives the hold
-  back, and the host says of the server what it said before. If that does not work,
-  the message says that the disks may be read-only until the server restarts. In any
-  other system the install ends like the one above. But where its record has it at the
-  installer, and ump's rescue system that it had started runs still, the next
-  install that keeps the data goes on there.
+  the disks written to again (`lostRelease`, tried for 15 minutes) and gives back the
+  hold and what an earlier install wrote to, and the host says of the server what it
+  said before. If that does not work, the message says that the disks may be read-only
+  until the server restarts. In any other system the install ends like the one above.
+  But where its record has it at the installer, and ump's rescue system that it had
+  started runs still, the next install that keeps the data goes on there.
 - **An operation that began, and must have ended long before**, as with a backup
   from yesterday, ends at once, and nothing is sent.
 

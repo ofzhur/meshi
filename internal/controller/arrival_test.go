@@ -192,6 +192,8 @@ func TestOldServerWaits(t *testing.T) {
 			want: lookFirst + "; the host's login uses the account's key, and the account has none"},
 		{name: "a password, no recorded key", acct: password,
 			want: lookFirst + "; a password goes only to a recorded host key: give the account a key, enter this server's own login, or set spec.inspection.passwordToNewHostKey"},
+		{name: "Talos that meshi installed", host: runsTalos, want: lookFirst + "; " + noSSH},
+		{name: "Talos that meshi installed, no settings", acct: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection = nil }, host: runsTalos, want: lookFirst + "; " + noSSH},
 		{name: "no address", host: func(h *v1alpha1.MeshiHost) { h.Status.Addresses.IPv4 = "" }, want: lookFirst + "; no IPv4 address: accept the host"},
 		{name: "no address and no settings", acct: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection = nil },
 			host: func(h *v1alpha1.MeshiHost) { h.Status.Addresses.IPv4 = "" }, want: lookFirst + "; no IPv4 address: accept the host"},

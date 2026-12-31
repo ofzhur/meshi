@@ -384,6 +384,7 @@ func TestInspectionDue(t *testing.T) {
 				Cleanup: &v1alpha1.OperationCleanup{Reason: v1alpha1.CleanupCancelled}}
 		},
 		"ssh hardware": func(h *v1alpha1.MeshiHost) { h.Status.Hardware.Source = v1alpha1.HardwareSourceSSH },
+		"no ssh":       runsTalos,
 		"missing": func(h *v1alpha1.MeshiHost) {
 			h.Status.Conditions[0].Status = metav1.ConditionFalse
 		},
