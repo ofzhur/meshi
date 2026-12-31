@@ -327,10 +327,11 @@ describe('what a server can cost the browser', () => {
   });
 
   it('is no more than a part of each second for letters that the browser has never drawn', async () => {
-    const { term, write } = show();
+    // Before the terminal: it measures the first letter at once, and its seconds count from there.
     let now = 5000;
-    let looks = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const { term, write } = show();
+    let looks = 0;
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => {
       now++;
       looks++;
