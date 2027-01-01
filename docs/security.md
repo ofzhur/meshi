@@ -985,7 +985,7 @@ more:
 | `""` | `secrets` | get, create, update, patch, delete | Read the credentials and SSH key Secrets the accounts name, the login Secrets of the hosts and the machine configurations of their installs; create, rotate and delete the Secrets the API manages. |
 | `""`, `events.k8s.io` | `events` | create, patch | Events about accounts, hosts and operations, and about its leader election. |
 | `coordination.k8s.io` | `leases` | get, list, watch, create, update, patch, delete | Leader election, in `meshi-system`. |
-| `cluster.x-k8s.io`, `controlplane.cluster.x-k8s.io`, `infrastructure.cluster.x-k8s.io`, `""` | `clusters` and `machines`; `machinedeployments`, `machinesets` and `taloscontrolplanes`; `meshiclusters`, `meshimachines`, `meshimachinetemplates`; `secrets` | read; get by name; read and change; get by name | [Clusters](#clusters-and-who-may-take-servers), only with `clusters.namespaces`. meshi makes and deletes nothing there. [All of them](helm.md#rights) |
+| `cluster.x-k8s.io`, `controlplane.cluster.x-k8s.io`, `infrastructure.cluster.x-k8s.io`, `""` | `clusters` and `machines`; `machinedeployments`, `machinesets` and `taloscontrolplanes`; `meshiclusters`, `meshimachines`, `meshimachinetemplates`; `namespaces` and `secrets` | read; get by name; read and change; get by name | [Clusters](#clusters-and-who-may-take-servers), only with `clusters.namespaces`. meshi makes and deletes nothing there. [All of them](helm.md#rights) |
 | `auth.meshi.zhurko.de` | `meshiusers`, `meshirolebindings`, `meshisessions` (and their status, and users' finalizers) | get, list, watch, create, update, patch, delete | Sign-in, in `meshi-system` only, with the Role `meshi-auth`; only when sessions can be on |
 | `""` | `secrets` in `meshi-system` | get, create, update, patch, delete | The keyring, local users' credentials, the bootstrap and reset passwords, client secrets; in the Role `meshi-auth` |
 
@@ -1106,7 +1106,10 @@ back erased, and no person is asked. So list a namespace with care:
   `disksOnReturn: Keep`. Scaling down, an update, deleting the cluster and a
   `MachineHealthCheck` delete `Machine`s too. Deleting a `MeshiMachine`, the
   `MeshiCluster` or a finalizer erases nothing, and neither does an object
-  that has gone.
+  that has gone. Nor does deleting the namespace, although Kubernetes deletes every
+  `Cluster` and `Machine` in it then: meshi goes by [what was deleted before
+  it](cluster-api.md#when-a-machine-goes). **Deleting Cluster API's CRDs does**: every
+  `Cluster` goes with them, and meshi cannot tell who wanted that.
 - **Only who may change meshi's installation changes the list.** The API and
   the UI show it nowhere and have no way to change it.
 - **Never a namespace of the inventory.** The Secrets with the credentials of

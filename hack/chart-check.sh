@@ -184,7 +184,7 @@ cat >"$work/want-rules" <<'EOF'
     resources: ["meshiclusters/finalizers", "meshimachines/finalizers", "meshimachinetemplates/finalizers"]
     verbs: ["update"]
   - apiGroups: [""]
-    resources: ["secrets"]
+    resources: ["namespaces", "secrets"]
     verbs: ["get"]
 EOF
 for name in default watch-namespaces full; do

@@ -340,6 +340,19 @@ list of a meshi that runs already:
 $ kubectl -n meshi-system set env deploy/meshi MESHI_CLUSTER_NAMESPACES=clusters
 ```
 
+**Before you delete a listed namespace, delete its `Cluster`**, and wait until that is gone,
+as this command does. Then the servers are on their way back:
+
+```console
+$ kubectl -n clusters delete cluster first
+$ kubectl delete namespace clusters
+```
+
+The namespace alone [gives no server back](#when-a-machine-goes): Kubernetes deletes
+everything in it, and meshi does not take that for an order. Then the servers run on, and the
+namespace [stays `Terminating`](troubleshooting.md#a-namespace-with-clusters-stays-terminating)
+until you have decided about each.
+
 **Take a namespace off the list while it has machines**, and nothing happens to
 their servers: they stay claimed and run on. meshi no longer looks at anything
 in the namespace. The objects there keep the conditions they had, new ones get
@@ -637,7 +650,16 @@ Everything else leaves the server as it is, and a person decides:
 | The `TalosControlPlane` is being deleted, and its `Cluster` is not | The same. Kubernetes does that after a restore, and meshi cannot tell it from a person | If the cluster is to go, delete the `Cluster`, and meshi goes on. Else the same |
 | The host is gone from the inventory, or is claimed for somebody else | The `MeshiMachine` waits, and says that its server may still run | Look at the server. Then remove the finalizer `meshi.zhurko.de/machine` of the `MeshiMachine` |
 | The `MeshiMachine` itself is gone, as somebody removed its finalizer | The host stays claimed. Its condition `ConsumerFound` and its page say that the machine is gone | Order it on the host |
-| The `MeshiCluster` or the whole namespace was deleted first | That is no order: for each machine the rows above hold | |
+| The namespace was deleted, and with it everything in it | The `MeshiMachine`s wait: `NamespaceDeleted`. Their servers run on and stay claimed, and the namespace stays `Terminating`. Where meshi's rights are Roles (`watchNamespaces` in the chart, unless `rbac.scope` is `cluster`), they go with the namespace: then meshi orders and says nothing more there | [Decide for each server](troubleshooting.md#a-namespace-with-clusters-stays-terminating). The message has the command that gives it back |
+| The `Cluster` was deleted, or a `Machine`, its `MachineSet` or its `MachineDeployment`, and the namespace after that | That was an order: meshi gives back the servers of what was deleted first, and no others. The same second does not count as before, and neither does a `TalosControlPlane` without its `Cluster`. Where meshi's rights are Roles, it gives back only what it came to before they went | For the others the row above. To be sure, [wait until the `Cluster` is gone](#list-a-namespace) |
+| The `MeshiCluster` was deleted | That is no order: for each machine the rows above hold | |
+
+> **Deleting Cluster API's CRDs is an order, for all clusters.** Kubernetes deletes every
+> object of a kind with its CRD, one by one: with the CRD of the `Cluster`s every `Cluster` in
+> every namespace. meshi cannot tell that from a person who deletes them, and the servers of
+> all listed namespaces come back erased. So do not run `clusterctl delete` with
+> `--include-crd` for Cluster API, or `kubectl delete -f` on its components, while a cluster
+> is to run on.
 
 A host that is not given back for hours has the reason in `status.giveBack`
 ([when a give-back does not get
@@ -786,7 +808,9 @@ $ kubectl -n meshi-system delete muser,mrb --all
 ```
 
 Your servers are not touched either way: meshi never deletes or
-powers off a server because its object is gone. So delete your clusters first, while
+powers off a server because its object is gone. The CRDs of Cluster API
+itself are another matter: to delete them while meshi runs [erases the
+servers of the clusters](#when-a-machine-goes). So delete your clusters first, while
 meshi and Cluster API run, if their servers are to be erased. Without meshi the
 `MeshiMachine`s wait for it, and nobody gives their servers back.
 

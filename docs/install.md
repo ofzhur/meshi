@@ -624,8 +624,11 @@ exist before the install. Leader election's Lease and events stay in
 `meshi-system`. `defaultNamespace` and every account from values must
 be among `watchNamespaces`; the chart refuses values that are not.
 The namespaces of clusters (`clusters.namespaces`) are not among them, and
-get a Role of their own; they, too, must exist. Take one off the list before
-you delete it, as the next upgrade has nowhere to put its Role.
+get a Role of their own; they, too, must exist. Before you delete one, first
+[delete the `Cluster`s in it](cluster-api.md#list-a-namespace) and wait until they
+are gone, as the Role goes with the namespace, and then meshi can give no
+server back. Then take it off the list, as the next upgrade has nowhere to put its
+Role.
 
 People's sign-in adds three ClusterRoles, with which you let people manage
 meshi's users with kubectl ([Rights](helm.md#rights)), and to know whether a

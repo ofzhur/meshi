@@ -174,10 +174,16 @@ func (s *apiServer) owns(t *testing.T, kind schema.GroupVersionKind, ns, name st
 func (s *apiServer) goesToo(t *testing.T, kind schema.GroupVersionKind, ns, name string, above ...metav1.OwnerReference) metav1.OwnerReference {
 	t.Helper()
 	ref := s.owns(t, kind, ns, name, above...)
+	s.ownerGoes(t, kind, ns, name)
+	return ref
+}
+
+// ownerGoes has an object of owns be deleted.
+func (s *apiServer) ownerGoes(t *testing.T, kind schema.GroupVersionKind, ns, name string) {
+	t.Helper()
 	o := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
 	o.SetGroupVersionKind(kind)
 	must(t, s.admin.Delete(t.Context(), o))
-	return ref
 }
 
 // before is a reference to what had a name before a restore: nothing has its UID now.
@@ -302,7 +308,8 @@ func (a *asked) record(r *http.Request, status int) {
 }
 
 // request is what a request does, in the words of a role: the verb, the resource and the
-// namespace; "" for one that is about no objects.
+// namespace; "" for one that is about no objects. One for a namespace itself is in that
+// namespace, as a role there gives it.
 func request(method string, u *url.URL) string {
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	switch {
@@ -314,8 +321,10 @@ func request(method string, u *url.URL) string {
 		return ""
 	}
 	ns := "*"
-	if len(parts) > 2 && parts[0] == "namespaces" {
-		ns, parts = parts[1], parts[2:]
+	if len(parts) > 1 && parts[0] == "namespaces" {
+		if ns = parts[1]; len(parts) > 2 {
+			parts = parts[2:]
+		}
 	}
 	verb, resource := map[string]string{http.MethodPost: "create", http.MethodPut: "update", http.MethodPatch: "patch", http.MethodDelete: "delete"}[method], parts[0]
 	if method == http.MethodGet {
