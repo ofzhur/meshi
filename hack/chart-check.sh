@@ -104,9 +104,9 @@ account() {
 step "what each value set must render"
 [[ $(count ClusterRole "$work/default.yaml") == 1 ]] || fail "default: want one ClusterRole"
 [[ $(count Secret "$work/default.yaml") == 1 ]] || fail "default: want the tokens Secret"
-[[ $(count CustomResourceDefinition "$work/default.yaml") == 7 ]] || fail "default: want seven CRDs"
+[[ $(count CustomResourceDefinition "$work/default.yaml") == 10 ]] || fail "default: want ten CRDs"
 grep -q 'helm.sh/resource-policy: keep' "$work/default.yaml" || fail "default: the CRDs must be kept on uninstall"
-for crd in meshihostdisks meshiosprofiles; do
+for crd in meshihostdisks meshiosprofiles meshiclusters meshimachines meshimachinetemplates; do
 	has "  name: $crd.infrastructure.cluster.x-k8s.io" "$work/default.yaml" || fail "default: want the CRD $crd.infrastructure.cluster.x-k8s.io"
 done
 for crd in meshiusers meshirolebindings meshisessions; do
@@ -152,6 +152,53 @@ for rules in 'default 1' 'watch-namespaces 2'; do
 		[[ $got == "$want" ]] || fail "$name: the rule for [$resources] is there $got times, want $want"
 	done
 done
+# For clusters: the flag, and the rights in the ClusterRole or in a Role of each
+# listed namespace; nothing of it without a list. internal/clusters compares the
+# rules with config/rbac, and runs with those.
+# cluster_rules FILE [NAMESPACE]: they, in the ClusterRole or in the Role there.
+cluster_rules() {
+	if [[ -z ${2:-} ]]; then
+		awk '$0 == "  # For clusters (clusters.namespaces)." { r = 1; next } r && $0 == "" { exit } r' "$1"
+	else
+		awk -v ns="  namespace: $2" '/^---/ { k = n = r = 0 } $0 == "kind: Role" { k = 1 } $0 == "  name: meshi-clusters" { n = k }
+			$0 == ns { r = n } $0 == "" { p = 0 } p; $0 == "rules:" { p = r }' "$1"
+	fi
+}
+cat >"$work/want-rules" <<'EOF'
+  - apiGroups: ["cluster.x-k8s.io"]
+    resources: ["clusters", "machines"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["infrastructure.cluster.x-k8s.io"]
+    resources: ["meshiclusters", "meshimachines", "meshimachinetemplates"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["infrastructure.cluster.x-k8s.io"]
+    resources: ["meshiclusters/status", "meshimachines/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["infrastructure.cluster.x-k8s.io"]
+    resources: ["meshiclusters/finalizers", "meshimachines/finalizers", "meshimachinetemplates/finalizers"]
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+EOF
+for name in default watch-namespaces full; do
+	if grep -qE -- 'cluster-namespaces|"cluster\.x-k8s\.io"|"meshimachines' "$work/$name.yaml"; then fail "$name: want nothing for clusters, which nobody listed"; fi
+done
+[[ $(count ClusterRole "$work/clusters.yaml") == 0 ]] || fail "clusters: want no ClusterRole"
+[[ $(count Role "$work/clusters.yaml") == 4 ]] || fail "clusters: want a Role in the inventory's namespace, in each of the 2 listed ones, and the leader election's"
+[[ $(count RoleBinding "$work/clusters.yaml") == 4 ]] || fail "clusters: want a RoleBinding for each Role"
+has '--cluster-namespaces=team-a-clusters,team-b-clusters' <(args "$work/clusters.yaml") || fail "clusters: want --cluster-namespaces with clusters.namespaces"
+for ns in team-a-clusters team-b-clusters; do
+	cluster_rules "$work/clusters.yaml" "$ns" | diff "$work/want-rules" - || fail "clusters: want these rules in $ns, and no others (diff above)"
+done
+"$HELM" template "$RELEASE" "$CHART" -n "$NAMESPACE" "${KUBE_VERSION[@]}" --set 'clusters.namespaces={clusters}' >"$work/clusters-everywhere.yaml"
+[[ $(count ClusterRole "$work/clusters-everywhere.yaml") == 1 ]] || fail "clusters, watching all namespaces: want one ClusterRole"
+[[ $(count Role "$work/clusters-everywhere.yaml") == 1 ]] || fail "clusters, watching all namespaces: want the leader election's Role only"
+has '--cluster-namespaces=clusters' <(args "$work/clusters-everywhere.yaml") || fail "clusters, watching all namespaces: want --cluster-namespaces"
+cluster_rules "$work/clusters-everywhere.yaml" | diff "$work/want-rules" - || fail "clusters, watching all namespaces: want these rules in the ClusterRole, and no others (diff above)"
+# helm upgrade --reuse-values after a release without the values.
+"$HELM" template "$RELEASE" "$CHART" -n "$NAMESPACE" "${KUBE_VERSION[@]}" --is-upgrade --set clusters=null >"$work/out.yaml"
+if grep -q -- '--cluster-namespaces' <(args "$work/out.yaml"); then fail "the values of a release before clusters: want no --cluster-namespaces"; fi
 [[ $(count Secret "$work/watch-namespaces.yaml") == 0 ]] || fail "watch-namespaces: want no tokens Secret with existingSecret"
 grep -q -- '--watch-namespaces=infra,team-a' "$work/watch-namespaces.yaml" || fail "watch-namespaces: want --watch-namespaces=infra,team-a"
 # Talos's port, once, to where SSH may go; without egress there is no rule.
@@ -390,9 +437,12 @@ grep -q "get secret meshi-api-tokens -o jsonpath='{.data.admin}'" "$work/notes" 
 if grep -q 'WARNING' "$work/notes"; then fail "NOTES default: want no WARNING"; fi
 # One namespace: the inventory's; several: all.
 has '  kubectl get macct,mhost -n default' "$work/notes" || fail "NOTES default: want kubectl get in the namespace default"
-for crd in 'MeshiHostDisks (mdisks)' 'MeshiOSProfile (mosp)'; do
+for crd in 'MeshiHostDisks (mdisks)' 'MeshiOSProfile (mosp)' 'MeshiMachine (mmachine)'; do
 	grep -qF "$crd" "$work/notes" || fail "NOTES default: want $crd among the CRDs"
 done
+if grep -q 'Clusters (Cluster API)' "$work/notes"; then fail "NOTES default: want nothing of clusters, which nobody listed"; fi
+notes clusters -f "$CHART/ci/clusters-values.yaml"
+has 'team-a-clusters, team-b-clusters, once the kinds of Cluster API are there, and says in' "$work/notes" || fail "NOTES clusters: want the listed namespaces"
 notes "CRDs of one's own" --set crds.install=false
 grep -q 'without the CRD of MeshiHostDisks (mdisks) or MeshiOSProfile (mosp) meshi stops' "$work/notes" || fail "NOTES crds.install=false: want what a missing CRD does"
 grep -qF 'spec.inspection.registerKey' "$work/notes" || fail "NOTES crds.install=false: want that older CRDs refuse a new account's registerKey"
@@ -520,6 +570,9 @@ refuse "rbac.scope namespaced needs watchNamespaces" --set rbac.scope=namespaced
 refuse 'defaultNamespace "default" is not one of watchNamespaces' --set 'watchNamespaces={infra}' --set defaultNamespace=default
 refuse 'in namespace "other", which is not one of watchNamespaces' --set 'watchNamespaces={infra}' \
 	--set 'accounts[0].name=a,accounts[0].type=hetzner-cloud,accounts[0].existingSecret=s,accounts[0].namespace=other'
+refuse "clusters.namespaces: infra is a namespace of the inventory" --set 'watchNamespaces={infra}' --set 'clusters.namespaces={clusters,infra}'
+refuse "clusters.namespaces: default is a namespace of the inventory" --set 'clusters.namespaces={default}'
+refuse "/clusters/namespaces/0" --set 'clusters.namespaces={Clusters}'
 refuse "/api/auth/mode" --set api.auth.mode=basic
 refuse "/accounts/0/type" --set 'accounts[0].name=a,accounts[0].type=ovh,accounts[0].existingSecret=s'
 refuse "existingSecret" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot'

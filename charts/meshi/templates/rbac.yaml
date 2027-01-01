@@ -4,8 +4,10 @@ Author: Oleg Zhurko <oleg@zhurko.de>
 SPDX-License-Identifier: Apache-2.0
 
 meshi's rights: the manager rules (meshi.managerRules) cluster-wide with a
-ClusterRole, or with a Role in each watched namespace (rbac.scope); and
-leader election's Lease and events in the release's namespace.
+ClusterRole, or with a Role in each watched namespace (rbac.scope); those for
+clusters (meshi.clusterRules) in the same ClusterRole, or with a Role in each of
+clusters.namespaces; and leader election's Lease and events in the release's
+namespace.
 
 When meshi can turn sign-in sessions on (auth mode token with publicURL or
 existingConfigMap), also the Role <fullname>-auth in the release's
@@ -17,6 +19,7 @@ their own: <fullname>-auth-admin, -viewer and -binding-editor.
 {{- if .Values.rbac.create }}
 {{- $fullname := include "meshi.fullname" . }}
 {{- $sa := include "meshi.serviceAccountName" . }}
+{{- $clusters := include "meshi.clusterNamespaces" . | fromJsonArray }}
 {{- if eq (include "meshi.rbacScope" .) "cluster" }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -26,6 +29,10 @@ metadata:
     {{- include "meshi.labels" . | nindent 4 }}
 rules:
   {{- include "meshi.managerRules" . | nindent 2 }}
+  {{- if $clusters }}
+  # For clusters (clusters.namespaces).
+  {{- include "meshi.clusterRules" . | nindent 2 }}
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -65,6 +72,34 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ $fullname }}-manager
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- range $ns := $clusters }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}-clusters
+  namespace: {{ $ns }}
+  labels:
+    {{- include "meshi.labels" $ | nindent 4 }}
+rules:
+  {{- include "meshi.clusterRules" $ | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-clusters
+  namespace: {{ $ns }}
+  labels:
+    {{- include "meshi.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fullname }}-clusters
 subjects:
   - kind: ServiceAccount
     name: {{ $sa }}

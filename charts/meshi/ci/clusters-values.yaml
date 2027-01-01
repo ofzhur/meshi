@@ -1,0 +1,12 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Clusters of two namespaces may take servers of the inventory, which is
+# in one of its own; meshi's rights are Roles in the three.
+watchNamespaces:
+  - inventory
+clusters:
+  namespaces:
+    - team-a-clusters
+    - team-b-clusters

@@ -193,6 +193,8 @@ func TestDatabaseFlagsRefused(t *testing.T) {
 		{variable: "sqlite:m.db", args: []string{"--leader-elect"}, want: "--leader-elect does not go with $MESHI_DATABASE"},
 		{args: []string{"--database=sqlite:m.db", "--leader-election-namespace=a"}, want: "--leader-election-namespace does not go with --database"},
 		{variable: "sqlite:m.db", args: []string{"--leader-election-namespace=a"}, want: "--leader-election-namespace does not go with $MESHI_DATABASE"},
+		{args: []string{"--database=sqlite:m.db", "--cluster-namespaces=clusters"}, want: "--cluster-namespaces does not go with --database: clusters need a meshi that runs in Kubernetes"},
+		{variable: "sqlite:m.db", args: []string{"--cluster-namespaces=clusters"}, want: "--cluster-namespaces does not go with $MESHI_DATABASE"},
 	} {
 		_, err := completed(t, c.variable, c.args...)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -217,7 +219,7 @@ func TestEveryFlagWithDatabase(t *testing.T) {
 		"trusted-proxies": "192.0.2.0/24", "node-addresses": "192.0.2.8", "proxy-user-header": "", "system-namespace": "a", "database-key-file": "/k",
 		"sign-in": "password",
 	}
-	refused := map[string]string{"kubeconfig": "/k", "leader-elect": "true", "leader-election-namespace": "a", "database-password-file": "/p"}
+	refused := map[string]string{"kubeconfig": "/k", "leader-elect": "true", "leader-election-namespace": "a", "cluster-namespaces": "c", "database-password-file": "/p"}
 	fs := flag.NewFlagSet("meshi", flag.ContinueOnError)
 	o := DefaultOptions()
 	o.BindFlags(fs)

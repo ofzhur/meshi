@@ -344,7 +344,7 @@ func (r *AccountReconciler) syncKnown(ctx context.Context, acct *v1alpha1.MeshiA
 		switch h := &hosts.Items[i]; {
 		case h.Namespace == acct.Namespace && h.Spec.AccountRef.Name == acct.Name && !ofFormerAccount(h, acct):
 			own[h.Spec.ServerID] = true
-		case sameISP(h, acct):
+		case v1alpha1.SameISP(h, acct):
 			twins[h.Spec.ServerID] = true
 		}
 	}
@@ -558,13 +558,6 @@ func (r *AccountReconciler) writeKnown(ctx context.Context, acct *v1alpha1.Meshi
 // errKnownUnknown ends a sync that cannot keep the list of the account's servers.
 var errKnownUnknown = errors.New("the MeshiAccount CRD in the cluster (meshiaccounts." + v1alpha1.GroupVersion.Group + ") is older than meshi and does not know status.acquisition.known, " +
 	"so meshi could not tell the account's new servers from those that were there before; upgrade meshi's CRDs (docs/install.md), or turn rescue.newServers off, then try again")
-
-// sameISP says whether a host of another account may have a server of acct's ISP: its
-// account's type is the same, or nobody knows it.
-func sameISP(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) bool {
-	t := h.Status.Provider.Type
-	return t == "" || t == acct.Spec.Type
-}
 
 // mayBeNew says whether the listing has a host's server as one that may be new.
 func (a *arrivals) mayBeNew(h *v1alpha1.MeshiHost) bool { return a != nil && a.fresh[h.Spec.ServerID] }

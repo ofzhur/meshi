@@ -34,6 +34,7 @@ import (
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/manager"
 	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
 // talosFile is a machine configuration for a machine of the cluster, with
@@ -97,8 +98,11 @@ func (in *installation) everything(r *replica, own string, places []string) map[
 
 	lists := []client.ObjectList{&corev1.EventList{}, &eventsv1.EventList{}, &coordinationv1.LeaseList{}}
 	scheme := in.client.Scheme()
+	// A database does not keep the kinds for Cluster API.
+	forClusters := []string{"MeshiClusterList", "MeshiMachineList", "MeshiMachineTemplateList"}
 	for gvk := range scheme.AllKnownTypes() {
-		if gvk.GroupVersion() != v1alpha1.GroupVersion && gvk.GroupVersion() != authv1alpha1.GroupVersion {
+		if gvk.GroupVersion() != v1alpha1.GroupVersion && gvk.GroupVersion() != authv1alpha1.GroupVersion ||
+			testenv.OnDatabase() && slices.Contains(forClusters, gvk.Kind) {
 			continue
 		}
 		if o, err := scheme.New(gvk); err != nil {

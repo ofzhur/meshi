@@ -18,10 +18,11 @@ README](../charts/meshi/README.md) describes every value, and
 
 | Object | Name (release `meshi`) | When |
 |---|---|---|
-| CustomResourceDefinition | `meshiaccounts.infrastructure.cluster.x-k8s.io`, `meshihosts.infrastructure.cluster.x-k8s.io`, `meshihostdisks.infrastructure.cluster.x-k8s.io`, `meshiosprofiles.infrastructure.cluster.x-k8s.io`, and of sign-in `meshiusers.auth.meshi.zhurko.de`, `meshirolebindings.auth.meshi.zhurko.de`, `meshisessions.auth.meshi.zhurko.de` | `crds.install` (default) |
+| CustomResourceDefinition | `meshiaccounts.infrastructure.cluster.x-k8s.io`, `meshihosts.infrastructure.cluster.x-k8s.io`, `meshihostdisks.infrastructure.cluster.x-k8s.io`, `meshiosprofiles.infrastructure.cluster.x-k8s.io`, for clusters `meshiclusters.infrastructure.cluster.x-k8s.io`, `meshimachines.infrastructure.cluster.x-k8s.io`, `meshimachinetemplates.infrastructure.cluster.x-k8s.io`, and of sign-in `meshiusers.auth.meshi.zhurko.de`, `meshirolebindings.auth.meshi.zhurko.de`, `meshisessions.auth.meshi.zhurko.de` | `crds.install` (default) |
 | ServiceAccount | `meshi` | `serviceAccount.create` (default); with `create: false`, `serviceAccount.name` names yours |
 | ClusterRole and ClusterRoleBinding | `meshi-manager` | `rbac.create`, without `watchNamespaces` (or `rbac.scope: cluster`) |
 | Role and RoleBinding in each watched namespace | `meshi-manager` | `rbac.create` with `watchNamespaces` (or `rbac.scope: namespaced`) |
+| Role and RoleBinding in each of `clusters.namespaces` | `meshi-clusters` | `rbac.create` with `clusters.namespaces`, where the rights are Roles; else the ClusterRole has these rules |
 | Role and RoleBinding in the release's namespace | `meshi-leader-election` | `rbac.create` |
 | Secret | `meshi-api-tokens` | with [shared tokens](#the-api-tokens) and without `api.auth.existingSecret`; not in a new release |
 | ConfigMap | `meshi-auth` (key `auth.yaml`) | when [people sign in](#how-people-sign-in), as in a new release, or with `api.auth.publicURL` |
@@ -58,6 +59,7 @@ flags of [the design](design.md#flags-meshi):
 --default-namespace=...              defaultNamespace, else the first watched namespace, else default
 --watch-namespaces=a,b               watchNamespaces, when set
 --multi-namespace                    multiNamespace, when true
+--cluster-namespaces=a,b             clusters.namespaces, when set: whose clusters may take servers
 --default-sync-interval=15m          defaultSyncInterval
 --max-concurrent-operations=4        maxConcurrentOperations: host operation steps that run at once
 --max-automatic-operations-per-account=2  maxAutomaticOperationsPerAccount: hosts of an account meshi
@@ -379,6 +381,29 @@ with `serviceAccount.create: false`; without a name the chart refuses
 to render rather than bind meshi's rights to the namespace's `default`
 ServiceAccount.
 
+With `clusters.namespaces`, meshi looks after [the clusters
+there](cluster-api.md#7-check-the-files-of-a-cluster) and needs, in the
+ClusterRole or, with `watchNamespaces`, in the Role `meshi-clusters` in each
+of those namespaces, which must exist when the chart is installed or upgraded:
+
+| API group | Resources | Verbs |
+|---|---|---|
+| `cluster.x-k8s.io` | `clusters`, `machines` | get, list, watch |
+| `infrastructure.cluster.x-k8s.io` | `meshiclusters`, `meshimachines`, `meshimachinetemplates` | get, list, watch, update, patch |
+| `infrastructure.cluster.x-k8s.io` | `meshiclusters/status`, `meshimachines/status` | get, update, patch |
+| `infrastructure.cluster.x-k8s.io` | `meshiclusters/finalizers`, `meshimachines/finalizers`, `meshimachinetemplates/finalizers` | update |
+| `""` | `secrets` | get |
+
+Where a Role is missing, or went with its namespace, meshi says once in its
+log which namespace it may not read, and looks after the others. Take a
+namespace off the list before you delete it: the next `helm upgrade` cannot
+put a Role into one that is gone.
+
+meshi reads there the Secrets that `Machine`s name, by name. It gets no
+right to make or delete anything there, and none in the clusters that
+Cluster API makes. The chart refuses a namespace of the inventory in this
+list (`defaultNamespace`, `watchNamespaces`).
+
 When meshi can turn sign-in sessions on (a new release,
 `api.auth.publicURL` or `api.auth.existingConfigMap`), the Role
 `meshi-auth` in the release's namespace adds:
@@ -688,7 +713,8 @@ ConfigMap `meshi-auth` for sign-in (`api.auth.existingConfigMap=meshi-auth`,
 so the Role `meshi-auth` is there too) and the optional Secret
 `meshi-api-tokens` for shared tokens
 (`api.auth.existingSecret=meshi-api-tokens`), which whoever installs it
-creates, without the test. `VERSION`
+creates, without the test. Its one variable for clusterctl,
+`MESHI_CLUSTER_NAMESPACES`, stands for `clusters.namespaces`. `VERSION`
 sets the chart's version and appVersion, and so the image tag;
 `IMAGE_REPOSITORY` and `IMAGE_TAG` override the image
 ([A build that is not released](cluster-api.md#a-build-that-is-not-released)).
@@ -705,6 +731,7 @@ with its type and default; `make chart-docs` writes it from
 | `image.repository`, `image.tag`, `image.digest`, `image.pullPolicy`, `imagePullSecrets` | [The Deployment](#the-deployment) |
 | `replicaCount`, `leaderElection.enabled` | [The Deployment](#the-deployment); the API and the UI run in every replica, the sync worker and the operations in the leader only |
 | `watchNamespaces`, `defaultNamespace`, `multiNamespace`, `defaultSyncInterval`, `maxConcurrentOperations`, `maxAutomaticOperationsPerAccount`, `acquisition.enabledForNewAccounts`, `extraArgs`, `extraEnv` | [The Deployment](#the-deployment) and [Flags](reference.md#flags); acquisition: [ISP accounts](accounts.md#acquisition); `multiNamespace`: [One namespace or several](install.md#one-namespace-or-several) |
+| `clusters.namespaces` | `--cluster-namespaces`: [a listed namespace](cluster-api.md#list-a-namespace), and the [rights](#rights) there |
 | `ump.storage`, `ump.rescueVersion` | `--ump-storage` and `--ump-rescue-version`: [The storage](profiles.md#the-storage) of the published OS profiles, and the rescue image an [install](hosts.md#installing-an-operating-system) loads from it |
 | `api.auth.signIn` | [How people sign in](#how-people-sign-in) |
 | `api.auth.mode`, `api.auth.existingSecret`, `api.auth.allowUnrestrictedNone`, `api.auth.proxyUserHeader`, `api.auth.tokens.enabled`, `api.auth.tokens.uiSignIn` | [The API tokens](#the-api-tokens) and [Sign-in methods](authentication.md#sign-in-methods) |

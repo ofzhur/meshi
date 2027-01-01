@@ -8,7 +8,8 @@ SPDX-License-Identifier: Apache-2.0
 
 Every field of meshi's custom resources, with its type, default and
 validation: `MeshiAccount`, `MeshiHost` and `MeshiHostDisks` of the
-inventory, `MeshiOSProfile` for OS profiles of your own, and `MeshiUser`,
+inventory, `MeshiOSProfile` for OS profiles of your own, `MeshiCluster`,
+`MeshiMachineTemplate` and `MeshiMachine` for clusters, and `MeshiUser`,
 `MeshiRoleBinding` and `MeshiSession` of sign-in. Then the
 sign-in configuration file `auth.yaml`, the conditions, labels,
 annotations, events, Secrets, owner references and names, and at the
@@ -43,6 +44,22 @@ $ kubectl explain meshiuser.status --recursive
 | `spec` | required | required | empty | required |
 | Created by | you | the sync worker | the host controller | you |
 
+The kinds for clusters live in the namespaces that `--cluster-namespaces`
+lists, beside the objects of Cluster API ([Cluster
+API](cluster-api.md#7-check-the-files-of-a-cluster)). A meshi with a database
+does not have them:
+
+| | `MeshiCluster` | `MeshiMachineTemplate` | `MeshiMachine` |
+|---|---|---|---|
+| API version | `infrastructure.cluster.x-k8s.io/v1alpha1` | `infrastructure.cluster.x-k8s.io/v1alpha1` | `infrastructure.cluster.x-k8s.io/v1alpha1` |
+| Plural | `meshiclusters` | `meshimachinetemplates` | `meshimachines` |
+| Short name | `mcluster` | `mmtemplate` | `mmachine` |
+| Categories | `cluster-api`, `meshi` | `cluster-api`, `meshi` | `cluster-api`, `meshi` |
+| Scope | namespaced | namespaced | namespaced |
+| Status subresource | yes | no | yes |
+| `spec` | optional | required | required |
+| Created by | you | you | Cluster API |
+
 The sign-in kinds live in meshi's own namespace (`--system-namespace`,
 the pod's namespace), and meshi reads and writes them only once
 `auth.yaml` sets `publicURL` ([authentication](authentication.md)):
@@ -58,15 +75,15 @@ the pod's namespace), and meshi reads and writes them only once
 | `spec` | required | required | required, immutable |
 | Created by | a user-admin, meshi at a provider sign-in, you | a user-admin, you | meshi at sign-in |
 
-All seven CRDs carry the label `cluster.x-k8s.io/provider:
+All ten CRDs carry the label `cluster.x-k8s.io/provider:
 infrastructure-meshi`, which clusterctl uses to find a provider's
 objects. The categories let you list them together:
 
 ```console
-$ kubectl get meshi                # every MeshiAccount, MeshiHost, MeshiHostDisks and MeshiOSProfile of the namespace
+$ kubectl get meshi                # every object of the inventory and of clusters in the namespace
 $ kubectl get meshi -A             # of all namespaces
 $ kubectl get cluster-api -A       # with every other Cluster API object
-$ kubectl get macct,mhost,mdisks,mosp   # the same as kubectl get meshi
+$ kubectl get macct,mhost,mdisks,mosp   # the inventory alone
 $ kubectl -n meshi-system get meshi-auth   # every MeshiUser, MeshiRoleBinding and MeshiSession
 ```
 
@@ -1285,6 +1302,180 @@ NAME   OS          VALID   AGE
 web    debian-13   True    3d
 ```
 
+## MeshiCluster
+
+The infrastructure of a `Cluster` of Cluster API whose machines are hosts of
+the inventory ([check the files of a
+cluster](cluster-api.md#7-check-the-files-of-a-cluster)). You write it, and
+the `Cluster` names it in `spec.infrastructureRef`. meshi looks at it only in
+a [listed namespace](cluster-api.md#list-a-namespace).
+
+```yaml
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiCluster
+metadata:
+  name: first
+  namespace: clusters
+spec:
+  controlPlaneEndpoint:
+    host: first.k8s.example.com
+    port: 6443
+  failureDomains: [fsn1-dc14, hel1-dc2]
+status:
+  initialization:
+    provisioned: true
+  failureDomains:
+  - name: fsn1-dc14
+    controlPlane: true
+  - name: hel1-dc2
+    controlPlane: true
+  # conditions: Ready and Paused, see below
+```
+
+### MeshiCluster spec
+
+| Field | Type | Default | Validation | Description |
+|---|---|---|---|---|
+| `controlPlaneEndpoint` | object | | | Where the cluster's API server answers. You give it; meshi makes none. It may be on the `Cluster` (`spec.controlPlaneEndpoint`) instead, and may change. |
+| `controlPlaneEndpoint.host` | string | | required; 1–253 characters | A DNS name or an address. |
+| `controlPlaneEndpoint.port` | integer | | required; 1–65535 | The port there. |
+| `failureDomains` | list of strings | | at most 32, no two equal; each a label value of 1–63 characters | The locations that the control plane is spread over, as the hosts' label `meshi.zhurko.de/location` names them. meshi does not take them from the inventory: a new server elsewhere must not change where a control plane goes. |
+
+### MeshiCluster status
+
+| Field | Type | Description |
+|---|---|---|
+| `initialization.provisioned` | boolean | `true` once the endpoint is known. It stays so, also when the endpoint is taken away again. |
+| `failureDomains` | list of `{name, controlPlane}` | Those of the spec, for Cluster API; `controlPlane` is always `true`. |
+| `conditions` | list of [conditions](#conditions) | `Ready` and `Paused`, below. |
+
+meshi leaves a `MeshiCluster` with the annotation `cluster.x-k8s.io/managed-by`
+alone: another program answers for its status.
+
+### MeshiCluster conditions
+
+| Type | Status | Reason | When |
+|---|---|---|---|
+| `Ready` | `True` | `EndpointKnown` | the endpoint is on this object or on its `Cluster`; a `MeshiCluster` needs nothing else |
+| `Ready` | `False` | `NoEndpoint` | nobody gave one |
+| `Ready` | `False` | `WaitingForCluster` | no `Cluster` owns it yet |
+| `Paused` | `True` | `Paused` | the `Cluster` has `spec.paused`, or the object the annotation `cluster.x-k8s.io/paused`; meshi writes nothing else to the object |
+| `Paused` | `False` | `NotPaused` | else |
+
+### MeshiCluster printer columns
+
+| Column | Field | Shown |
+|---|---|---|
+| NAME | `metadata.name` | always |
+| CLUSTER | the label `cluster.x-k8s.io/cluster-name` | always |
+| ENDPOINT | `spec.controlPlaneEndpoint.host` | always |
+| READY | the status of condition `Ready` | always |
+| AGE | `metadata.creationTimestamp` | always |
+
+## MeshiMachineTemplate
+
+What Cluster API makes a cluster's `MeshiMachine`s from: a control plane or a
+`MachineDeployment` names it.
+
+```yaml
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiMachineTemplate
+metadata:
+  name: first-workers
+  namespace: clusters
+spec:
+  template:
+    spec:
+      hostSelector:
+        matchLabels:
+          role: worker
+      osProfile:
+        name: talos-1.15
+```
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `spec.template.metadata` | object | | `labels` and `annotations` that the `MeshiMachine`s get besides those of Cluster API. |
+| `spec.template.spec` | object | required; immutable | The [spec of the `MeshiMachine`s](#meshimachine-spec), without `providerID`. For another one make a new template, and name that where the old one is named. |
+
+It has no status. `kubectl get mmtemplate` shows its name, the OS profile
+(PROFILE) and its age.
+
+## MeshiMachine
+
+The infrastructure of a `Machine` of Cluster API: a host of the inventory.
+Cluster API makes it from a `MeshiMachineTemplate`. This meshi says what the
+machine waits for and which host fits, and takes none. The name has at most 63
+characters, as it can become the server's.
+
+```yaml
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiMachine
+metadata:
+  name: first-workers-9d4wq
+  namespace: clusters
+spec:
+  hostSelector:
+    matchLabels:
+      role: worker
+  osProfile:
+    name: talos-1.15
+    source: published
+  networkFromConfig: false
+  disksOnReturn: Erase
+status:
+  conditions:
+  - type: HostClaimed
+    status: "False"
+    reason: NoHost
+    message: "5 hosts have these labels: 3 claimed, 2 pending"
+  # and Ready and Paused, see below
+```
+
+### MeshiMachine spec
+
+| Field | Type | Default | Validation | Description |
+|---|---|---|---|---|
+| `hostSelector` | label selector | | required, not empty; `In` and `NotIn` with values, `Exists` and `DoesNotExist` without; immutable | Which hosts of the inventory may become the machine, by their [labels](#system-labels). An empty one would take any. |
+| `osProfile.name` | string | | required; 1–253 characters; immutable | What the server is installed with: a Talos [profile](profiles.md). |
+| `osProfile.source` | string | `published` | `published` or `own`; immutable | `own` is a [`MeshiOSProfile`](#meshiosprofile) in the inventory's namespace, not in the cluster's. |
+| `networkFromConfig` | boolean | `false` | immutable | The network in the machine configuration is right as it is, also where it does not name the server's address: as [for an install](#meshizhurkodeoperation). |
+| `disksOnReturn` | string | `Erase` | `Erase` or `Keep` | What is to happen to the server's disks when the machine goes. Nothing reads it yet. |
+| `providerID` | string | | 1–512 characters; immutable once set | The name under which Cluster API finds the machine's node. It is meshi's to write, which this version does not do yet: leave it out. A machine that has one gets no host. |
+
+### MeshiMachine conditions
+
+`status.conditions` is the whole status. `HostClaimed` says what the machine
+waits for, and `Ready` says the same. No message has a value of the machine
+configuration.
+
+| Type | Status | Reason | When |
+|---|---|---|---|
+| `HostClaimed`, `Ready` | `False` | `WaitingForCluster` | no `Machine` owns it, it does not have the label of its `Cluster`, or the `Cluster`'s infrastructure is not provisioned |
+| | | `WaitingForBootstrapData` | the `Machine` names no Secret with the machine configuration, that Secret is not there, or meshi may not read it, which the message says |
+| | | `WaitingForControlPlane` | it is a worker, and the cluster's control plane has not answered yet |
+| | | `WrongConfig` | the machine configuration cannot be installed: ump does not take it with the profile, it is for a worker where a control plane is wanted or the other way round, or its host name is not one or has a dot. The message has keys and line numbers |
+| | | `WrongProfile` | the profile is not there, is not for Talos, ump does not take it, or ump's storage cannot install it: it does not have that version of Talos, or its installer is too old. What is wrong with a `MeshiOSProfile` its own condition `Valid` says, and not this message |
+| | | `WaitingForStorage` | ump's storage, which has the published profiles, cannot be read |
+| | | `ForeignProviderID` | `spec.providerID` is set, and meshi did not do it |
+| | | `NoHost` | no host fits and is free. The message counts why: [a machine of a cluster waits for a host](troubleshooting.md#a-machine-of-a-cluster-waits-for-a-host) |
+| | | `ClaimsNone` | a host fits, which the message names, and this meshi claims none |
+| `Paused` | `True`, `False` | `Paused`, `NotPaused` | as for a [`MeshiCluster`](#meshicluster-conditions) |
+
+meshi looks again when something of the cluster or of a host changes, and
+once a minute at what nothing tells it of: the Secret, ump's storage and
+the decisions about disks.
+
+### MeshiMachine printer columns
+
+| Column | Field | Shown |
+|---|---|---|
+| NAME | `metadata.name` | always |
+| CLUSTER | the label `cluster.x-k8s.io/cluster-name` | always |
+| PROVIDER ID | `spec.providerID` | always |
+| READY | the status of condition `Ready` | always |
+| AGE | `metadata.creationTimestamp` | always |
+
 ## MeshiUser
 
 A person who signs in to meshi: a local user, whose password and TOTP
@@ -1830,8 +2021,11 @@ A host's login does not use one either.
 | Label | Value |
 |---|---|
 | `cluster.x-k8s.io/provider` | `infrastructure-meshi` |
+| `cluster.x-k8s.io/v1beta2` | `v1alpha1`: the version for Cluster API's contract `v1beta2` |
+| `clusterctl.cluster.x-k8s.io` | empty: clusterctl takes the kind for one of a cluster |
 
-All seven CRDs carry it; the sign-in CRDs also have the category
+All ten CRDs carry the first; only `MeshiCluster`, `MeshiMachineTemplate`
+and `MeshiMachine` the other two. The sign-in CRDs also have the category
 `meshi-auth`.
 
 ### Reserved keys
@@ -2353,10 +2547,12 @@ account is gone or being deleted. A host restored with kubectl
 that lists its server. An account you add again with the same name
 finds its archived host and leaves it archived.
 
-A `MeshiOSProfile` has no owner, and nothing goes with it.
+A `MeshiOSProfile` has no owner, and nothing goes with it. Cluster API
+makes its `Cluster` the owner of a `MeshiCluster`, and its `Machine` that of a
+`MeshiMachine`.
 
-meshi puts no finalizers on accounts, hosts, their `MeshiHostDisks` and
-OS profiles: deleting them is not held up by meshi. A local `MeshiUser` carries the finalizer
+meshi puts no finalizers on accounts, hosts, their `MeshiHostDisks`,
+OS profiles and the kinds for clusters: deleting them is not held up by meshi. A local `MeshiUser` carries the finalizer
 `auth.meshi.zhurko.de/credentials`: meshi deletes the user's
 credentials before the object goes. A user deleted while meshi does
 not run keeps the finalizer until meshi runs again or someone removes
@@ -2416,9 +2612,10 @@ values ([the chart](helm.md#the-deployment)); `extraArgs` adds more.
 
 `--database` runs meshi [without Kubernetes](install.md#without-kubernetes), with
 a file or [with PostgreSQL](install.md#with-postgresql).
-It changes some defaults, as the table says, and refuses three flags that
-mean nothing there: `--kubeconfig`, `--leader-elect` and
-`--leader-election-namespace`. Every other flag works the same on both.
+It changes some defaults, as the table says, and refuses four flags that
+mean nothing there: `--kubeconfig`, `--leader-elect`,
+`--leader-election-namespace` and `--cluster-namespaces`. Every other flag
+works the same on both.
 
 A word in front of the flags is a [command](#commands); without one,
 meshi is the server.
@@ -2435,6 +2632,7 @@ meshi is the server.
 | `--leader-election-namespace` | the pod's namespace | the namespace of the leader election Lease. Refused with `--database` |
 | `--watch-namespaces` | all | comma-separated namespaces to watch for accounts, hosts and OS profiles |
 | `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts, hosts and OS profiles: new accounts and profiles that name none go there |
+| `--cluster-namespaces` | none | comma-separated namespaces whose clusters may take servers of `--default-namespace` ([a listed namespace](cluster-api.md#list-a-namespace)). Without it meshi does nothing for clusters. meshi does not start with a namespace of the inventory in it (`--default-namespace`, `--watch-namespaces`), or with a database |
 | `--multi-namespace` | `false` | show namespaces in the UI even while accounts, hosts and OS profiles are in one. Without it, the UI shows them once `--watch-namespaces` names several, or once the accounts, hosts and OS profiles a person may read are in several namespaces. `GET /api/v1/info` reports the result per person as `multiNamespace`. Changes no permission |
 | `--default-sync-interval` | `15m` | the sync interval of accounts that set none; at least `1m` |
 | `--max-concurrent-operations` | `4` | host operation steps that run at once. The acquisitions meshi asks for by itself take one fewer of them, all accounts together (at least 1), so that a person's request finds a worker |

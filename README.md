@@ -30,9 +30,9 @@ start](#quick-start) begins with the choice.
 
 > **Status: step 1, the inventory.** meshi keeps the inventory and
 > operates hosts (refresh, hardware inspection, power, reverse DNS, OS installs). Provisioning
-> hosts into clusters (`MeshiCluster`, `MeshiMachine`,
-> `MeshiMachineTemplate`) is step 2: until then Cluster API installs
-> meshi, but cannot create workload clusters on its hosts. See
+> hosts into clusters is step 2: until it is done Cluster API installs
+> meshi, and meshi checks the files of a cluster (`MeshiCluster`,
+> `MeshiMachineTemplate`), but no server is taken for one. See
 > [Cluster API](docs/cluster-api.md) and the [roadmap](docs/roadmap.md).
 
 ## What it does

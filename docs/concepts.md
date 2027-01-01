@@ -1279,8 +1279,10 @@ paused, and a host whose machine has gone is not to be released by itself.
 
 ## Step 2: hosts for clusters
 
-Step 2 adds `MeshiCluster`, `MeshiMachine` and `MeshiMachineTemplate`,
-the objects Cluster API works with. A `MeshiMachine` claims an
+Cluster API works with `MeshiCluster`, `MeshiMachine` and
+`MeshiMachineTemplate`. meshi has them and [checks a cluster's
+files](cluster-api.md#7-check-the-files-of-a-cluster) today: a `MeshiMachine`
+says which host fits, and takes none. With the rest of step 2 it claims an
 `Available` host by setting the host's `spec.consumerRef`, with the API
 server's optimistic concurrency, so that two machines cannot claim the
 same host; the host becomes `Claimed`. ump installs the operating
