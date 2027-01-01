@@ -225,6 +225,56 @@ spec:
                 description: Description is free text for the operators.
                 maxLength: 1024
                 type: string
+              giveBack:
+                description: |-
+                  GiveBack, when set, orders that a claimed host be given back: meshi
+                  stops the cluster's system, erases what it left on the disks or
+                  switches the server off, and ends the claim, which takes this away with
+                  it. The object that claimed the host writes it, or a person with
+                  kubectl. status.giveBack says how it goes.
+                properties:
+                  at:
+                    description: At is when.
+                    format: date-time
+                    type: string
+                  by:
+                    description: By is who ordered it, as the history and the audit
+                      log are to name them.
+                    maxLength: 256
+                    pattern: ^[^\x00-\x1f\x7f-\x9f]*$
+                    type: string
+                  disks:
+                    description: |-
+                      Disks is Erase (what the cluster left on the disks is erased, and the host
+                      can be used again) or Keep (the server is switched off, nothing on its disks
+                      changes, and the host is Held for a person). It cannot be changed any more.
+                    enum:
+                    - Erase
+                    - Keep
+                    type: string
+                  giveUp:
+                    description: |-
+                      GiveUp has meshi stop trying, for a server that cannot be erased or
+                      switched off: the claim ends, and the host is Held with what is known of
+                      its disks. Only a person sets it.
+                    type: boolean
+                  provisioned:
+                    description: |-
+                      Provisioned says that the cluster's system ran on the server. It matters
+                      only where the record of the disks is lost (status.claimed of the host's
+                      MeshiHostDisks): the server is switched off then, whatever runs on it.
+                    type: boolean
+                  thenHold:
+                    description: |-
+                      ThenHold, when set, has the host end Held with this note, also when the
+                      disks were erased: text without control characters. What meshi knows of the
+                      disks stands before it, and is cut where there is no room for both.
+                    maxLength: 256
+                    pattern: ^[^\x00-\x1f\x7f-\x9f]*$
+                    type: string
+                required:
+                - disks
+                type: object
               hold:
                 description: |-
                   Hold, when set, keeps the host as it is: nothing is installed on
@@ -265,9 +315,10 @@ spec:
                   reason:
                     description: |-
                       Reason is why the host is held: InUse (a person left the server
-                      alone) or Install (an install runs or did not finish, or the server
-                      runs a system that was installed on it outside a cluster). The CRD
-                      checks its form, not a list, so that a later release may add one.
+                      alone), Install (an install runs or did not finish, or the server
+                      runs a system that was installed on it outside a cluster) or GivenBack
+                      (a cluster gave it back, and note says what is known of its disks). The
+                      CRD checks its form, not a list, so that a later release may add one.
                     maxLength: 32
                     minLength: 1
                     pattern: ^[A-Z][A-Za-z]*$
@@ -386,6 +437,17 @@ spec:
               rule: '!has(self.consumerRef) || has(oldSelf.consumerRef) || !has(self.hold)'
             - message: a held host cannot be archived; release it first
               rule: '!has(self.hold) || !has(self.archive)'
+            - message: only a claimed host is given back
+              rule: '!has(self.giveBack) || has(self.consumerRef)'
+            - message: the claim cannot change while the host is given back
+              rule: '!has(self.giveBack) || !has(oldSelf.giveBack) || self.consumerRef
+                == oldSelf.consumerRef'
+            - message: giveBack.disks cannot change once the give-back was ordered
+              rule: '!has(self.giveBack) || !has(oldSelf.giveBack) || self.giveBack.disks
+                == oldSelf.giveBack.disks'
+            - message: an order to give a host back goes only together with the claim;
+                set giveBack.giveUp to end one that does not get through
+              rule: '!has(oldSelf.giveBack) || has(self.giveBack) || !has(self.consumerRef)'
           status:
             description: MeshiHostStatus is what meshi observed of the host.
             properties:
@@ -916,7 +978,8 @@ spec:
                       True. An acquisition whose look went through sets it when it ends
                       well on a host of an account with acquisition, an install that keeps
                       the data and one of Talos set it once they may have written, and an
-                      install for a cluster before it writes; nothing unsets it.
+                      install for a cluster before it writes, and so does a give-back that
+                      leaves what the cluster wrote; nothing unsets it.
                     type: boolean
                   reason:
                     description: |-
@@ -965,6 +1028,81 @@ spec:
                   over its date.
                 format: date-time
                 type: string
+              giveBack:
+                description: |-
+                  GiveBack says how the give-back that spec.giveBack orders goes, or how
+                  the last one ended: it stays until the next one, or until the same object
+                  claims the host again. Only the host controller writes it.
+                properties:
+                  consumer:
+                    description: Consumer is the object whose claim it is about.
+                    properties:
+                      name:
+                        description: Name is the object's.
+                        maxLength: 253
+                        type: string
+                      namespace:
+                        description: Namespace is the object's.
+                        maxLength: 253
+                        type: string
+                      uid:
+                        description: UID is the object's when that was written.
+                        type: string
+                    required:
+                    - name
+                    - namespace
+                    type: object
+                  done:
+                    description: |-
+                      Done and Total are the bytes of the disks that were erased, and all of
+                      them, as the last look at the erase found it.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  message:
+                    description: Message says what it waits for, why the last try
+                      failed, or how it ended.
+                    maxLength: 1024
+                    type: string
+                  nextAt:
+                    description: NextAt is when meshi tries again, after a try that
+                      failed.
+                    format: date-time
+                    type: string
+                  state:
+                    description: |-
+                      State is Stopping (the old system may still run), Erasing (it cannot start
+                      any more), Waiting (meshi does nothing with the server until the next try, or
+                      until what message says; stoppedAt says whether the old system has stopped) or
+                      Ended.
+                      The CRD checks its form, not a list, so that a later release may add one.
+                    maxLength: 32
+                    minLength: 1
+                    pattern: ^[A-Z][A-Za-z]*$
+                    type: string
+                  stoppedAt:
+                    description: |-
+                      StoppedAt is since when it is sure that the cluster's system does not run
+                      and does not start by itself: its disks cannot start any more, the provider
+                      says that the server is off, the provider's listing has lost the server, or
+                      the give-back ended. It is written once: until the disks are erased, a later
+                      try may start that system again for some minutes, where the rescue system
+                      does not start.
+                    format: date-time
+                    type: string
+                  total:
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  tries:
+                    description: Tries is how many tries failed.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                required:
+                - consumer
+                - state
+                type: object
               hardware:
                 description: Hardware is what meshi knows of the server's hardware.
                 properties:
@@ -1408,7 +1546,7 @@ spec:
                     description: |-
                       Action is one of refresh, inspect, acquire, acquire-rescue, accept,
                       power-on, power-off, power-off-hard, reboot, reset, set-rdns,
-                      install, hold, release.
+                      install, hold, release, give-back.
                     type: string
                   checkpoint:
                     description: |-

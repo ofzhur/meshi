@@ -121,7 +121,9 @@ The spec is intent, the status is observation:
   writes it when somebody asks for `hold` or `install`, and removes it
   for `release`.
 - `spec.consumerRef` belongs to the provisioning controller of
-  [step 2](#step-2-hosts-for-clusters).
+  [step 2](#step-2-hosts-for-clusters), and so does `spec.giveBack`, the order to
+  [give the host back](hosts.md#giving-a-claimed-host-back). The host controller
+  removes both once that is done.
 - `status` is meshi's: what the provider's listing says (server name,
   product, location, provider status, addresses, power, price), the
   hardware, the provider's details, when the server was first and last
@@ -265,7 +267,8 @@ stateDiagram-v2
   Available --> Held: left alone, or install
   Held --> Available: released
   Available --> Claimed: consumerRef set (step 2)
-  Claimed --> Available: consumerRef cleared
+  Claimed --> Available: given back, disks erased
+  Claimed --> Held: given back, disks not erased
   Pending --> Missing: not listed
   Available --> Missing: not listed
   Maintenance --> Missing: not listed
@@ -297,8 +300,8 @@ is to be kept is `Available` too, while its install can start there.
 | `Pending` | listed, details not read yet; or not acquired yet, on an account whose acquisition is on; or acquired since meshi has decisions, or installed with its data kept, and nobody decided yet what may happen to what is on its disks; or a person decided to keep its data; or the account has its servers wait in the rescue system, and this one does not, or [no install that keeps its data](hosts.md#keep-on-waiting) can start there | the sync worker creates the host; an acquisition a person asked for rules an `Available` host out; an acquisition ends well on a server with something on its disks; a decision is taken back, changes or runs out, or a look finds something on disks that looked empty; a person decides to keep the server's data; a host that is not acquired, or that waits for a decision, comes out of maintenance, is released, listed again or restored; the server left the rescue system that its account wants it in, or the account starts to want that | the first `refresh` succeeded (`status.detailsUpdated` is set) and, with the account's acquisition on, the host is acquired or accepted, or acquisition is turned off, and its disks are free (condition `DisksFree` is `True`) where it waits for that, or the decision to keep its data is taken back; where the account wants the server in the rescue system, it waits there as well; maintenance is turned on, a person leaves the server alone or archives the host, or a listing lacks it |
 | `Available` | listed and described, and acquired where the account asks for it; free to be provisioned; where the account asks for it, the server waits in the rescue system, ready for an install | the first refresh succeeded, with acquisition on the host is also acquired or accepted; maintenance is turned off; a person or a consumer releases the host; a missing host is listed again; the host is restored | maintenance is turned on, a person leaves the server alone or archives the host, the host is claimed, an acquisition rules it out, or a listing lacks it; a person decides to keep the server's data; for a host with the gate also: its decision is taken back, changes or runs out, or a look finds something on disks that looked empty |
 | `Maintenance` | taken out of provisioning by an operator | you set `spec.maintenance: true`; the host is restored or released | you set it to `false`, a person leaves the server alone or archives the host, or a listing lacks it |
-| `Held` | a person left the server alone, and nothing is installed on it; or meshi installs or installed a system on it. No cluster claims it | somebody asks for `hold` or `install` (`spec.hold` is set); a held host is listed again | somebody releases it (`spec.hold` is removed), or a listing lacks it |
-| `Claimed` | a consumer (in step 2 a `MeshiMachine`) holds the host | `spec.consumerRef` is set | `spec.consumerRef` is cleared, or a listing lacks it |
+| `Held` | a person left the server alone, and nothing is installed on it; or meshi installs or installed a system on it; or a cluster gave it back, and its disks were not erased, or not all of them. No cluster claims it | somebody asks for `hold` or `install` (`spec.hold` is set); a give-back ends without everything erased; a held host is listed again | somebody releases it (`spec.hold` is removed), or a listing lacks it |
+| `Claimed` | a consumer (in step 2 a `MeshiMachine`) holds the host | `spec.consumerRef` is set | the host [was given back](hosts.md#giving-a-claimed-host-back), or somebody took the claim away by hand (`spec.consumerRef` is cleared); or a listing lacks it |
 | `Missing` | the account's last successful listing did not have the server | a successful sync does not list it (`Listed=False`); the host is restored | a later sync lists it again, you archive or delete the host |
 | `Archived` | a person decommissioned the server; counted nowhere, no operations | `spec.archive` is set | `spec.archive` is removed (restore) |
 
@@ -573,6 +576,7 @@ used (`accept`, `hold`, `release`):
 | `install` | installs an operating system from an [OS profile](profiles.md) through the ISP's rescue system and ump's, writing only to the disks the decision about them names; the host is `Held` afterwards until someone releases it; takes the parameters `profile`, `profileSource`, `hostname`, `decision` and `networkFromConfig`, and for [Talos](hosts.md#talos) a machine configuration ([hosts](hosts.md#installing-an-operating-system)) |
 | `hold` | leaves the server alone: the host is `Held`, and nothing is installed on it and no cluster claims it until someone releases it; takes the parameter `note`, why, which may be left out; asks neither the server nor the provider anything |
 | `release` | ends the hold; the server and its disks stay as they are; asks neither the server nor the provider anything |
+| `give-back` | takes a claimed server out of its cluster: starts it into the ISP's rescue system, erases what the cluster left on the disks and leaves the server there, or has it switched off; then ends the claim. Nobody asks for it: meshi does by itself, once `spec.giveBack` of the host orders it ([hosts](hosts.md#giving-a-claimed-host-back)) |
 
 What each does per provider, and when it is refused, is in
 [hosts](hosts.md#operations).
@@ -601,8 +605,8 @@ admin token, `user:alice` for a person who signed in, `proxy:<name>`
 behind an authenticating proxy; meshi's own requests say `meshi`. With
 `kubectl annotate` it is whatever you write. The host controller, which
 runs in the elected leader only, picks the request up, runs it through
-ump (or over SSH for `inspect` and `acquire`; `acquire-rescue` and
-`install` take both), records how it went in
+ump (or over SSH for `inspect` and `acquire`; `acquire-rescue`,
+`install` and `give-back` take both), records how it went in
 the host's `status.lastOperation`, and removes the annotation.
 
 This keeps operations out of HTTP handlers: any replica of the API can
@@ -960,8 +964,11 @@ both: at every sync the account's value replaces the host's.
   refuse to delete a host while it is claimed or held, or while an
   operation of several steps is under way on it or requested (`409`);
   kubectl does not check. See [hosts](hosts.md#removing-a-host).
-- meshi puts no finalizers on its objects in step 1; deleting an
-  account or a host is not held up by meshi.
+- meshi puts one finalizer on its objects: `meshi.zhurko.de/claimed`, on every
+  host that is claimed. Such a host stays, also when it or its account is deleted
+  with kubectl, until its server [was given
+  back](hosts.md#when-the-host-or-its-account-is-deleted). Deleting an account or any
+  other host is not held up by meshi.
 
 ## What meshi never does by itself
 
@@ -975,7 +982,8 @@ both: at every sync the account's value replaces the host's.
   action, or an
   `acquire-rescue` or `install`, each of which restarts the server
   twice (once where an `acquire-rescue` is to leave it in the rescue
-  system, and once where an `install` finds it waiting there). An
+  system, and once where an `install` finds it waiting there); or as a claimed host is
+  [given back](hosts.md#giving-a-claimed-host-back), which somebody ordered. An
   `install` that keeps the server's data shuts it down first, and resets
   no system that runs and did not take the shutdown.
 - **Cut off a system that did not shut down.** An `acquire-rescue` asks the
@@ -998,14 +1006,18 @@ both: at every sync the account's value replaces the host's.
   meshi moves by itself is never reset, whatever its system does. An `install` that erases the
   disks shuts nothing down: a person decided about them. It resets the server at
   once, unless it [starts in the rescue
-  system](hosts.md#an-install-on-a-server-that-waits) that the server waits in.
+  system](hosts.md#an-install-on-a-server-that-waits) that the server waits in. So it
+  is as [a claimed host is given back](hosts.md#giving-a-claimed-host-back): the server
+  is reset at once, or, where its disks are to be kept, switched off hard if its system
+  does not shut down within 15 minutes.
 - **Leave a server alone, or release it.** Only people do, on an
   operation request or with kubectl. An `install` that a person asked
-  for holds its host, and only a person releases it. meshi neither
+  for holds its host, and only a person releases it. A give-back that did not
+  erase everything holds its host too. meshi neither
   inspects nor acquires a held host by itself.
-- **Erase a disk, or decide that one may be erased.** meshi erases
-  nothing by itself, and no decision about the disks, no plan the API
-  answers and no release erases anything either. A person decides
+- **Erase a disk, or decide that one may be erased**, but for a claimed host that
+  is [given back](#what-meshi-does-by-itself-and-when), as below. No decision about the
+  disks, no plan the API answers and no `release` erases anything. A person decides
   what may happen to a server's disks, through the API or by writing
   `spec.decision` with kubectl, and a decision starts nothing. meshi
   writes one in two cases only. For an `install` that a person asked for on a
@@ -1014,9 +1026,13 @@ both: at every sync the account's value replaces the host's.
   what the look found may be erased, which is a fresh system and nothing else. That one is
   void as soon as a look finds more, or anybody has the server. It takes the place of no
   person's decision, and what erases the disks is the `install` that a person asks for.
-  [Clusters](#step-2-hosts-for-clusters) are planned to be the one exception, and nothing
-  of it is built yet: a server that a cluster gives back is to be erased by default,
-  which can be turned off. The action `release` stays as it is and erases nothing.
+  The exception is a server that a cluster gives back. It takes three things together:
+  the order in `spec.giveBack`, which whoever has the claim writes, and which says `Erase`;
+  meshi's own record of the disks that the cluster's installs took; and disks that still
+  hold what the cluster left there ([what is
+  erased](hosts.md#what-is-erased)). Nothing is erased because something is missing: not
+  when the machine that has the claim is gone, not when the host or its account is
+  deleted, and not when the record is.
 - **Log in to a server that was there before.** The servers that are
   there when an account's acquisition is turned on, which is when the
   account is added unless you say otherwise, are left to people: meshi
@@ -1070,9 +1086,10 @@ both: at every sync the account's value replaces the host's.
   accounts added in the UI or through the API with a key, and off for
   all others until you turn it on. Everything else meshi changes there
   only on an operation request someone made, or as it [moves a server into the rescue
-  system by itself](#moves-of-its-own): the power actions;
+  system by itself](#moves-of-its-own), or gives a claimed host back that somebody ordered
+  back: the power actions;
   `set-rdns`, which sets or removes the reverse DNS entry of one of the
-  host's addresses; and `acquire-rescue` and `install`, which register
+  host's addresses; and `acquire-rescue`, `install` and `give-back`, which register
   the account's public key there if the ISP does not have it, arm the
   rescue system, have the server shut down, start or reset it into the rescue
   system, disarm that, and reset the server back (an `install` on a server
@@ -1084,7 +1101,8 @@ both: at every sync the account's value replaces the host's.
   Renaming and cancelling it does not do.
 - <a id="moves-of-its-own"></a><a id="moves-back-after-a-restart"></a>**Boot a server
   into a rescue system**, with two exceptions. It does so for an `acquire-rescue` or an
-  `install` that someone asked for, on that host. Both exceptions are only in an account
+  `install` that someone asked for, on that host, and to erase a claimed host that is
+  ordered back. Both exceptions are only in an account
   that wants [its servers there](#available-only-in-the-rescue-system)
   (`acquisition.rescue.required`):
   - **A server that waited there and restarted.** When its old system runs again,
@@ -1205,8 +1223,8 @@ both: at every sync the account's value replaces the host's.
   several steps fails, runs out of time, is cancelled, or its host is
   archived, meshi runs that action's cleanup
   without a new request, and only for the steps that started: it undoes
-  what they left behind. `acquire-rescue` and `install` are such
-  actions. Their cleanup disarms the rescue system where the operation
+  what they left behind. `acquire-rescue`, `install` and `give-back` are such
+  actions. The cleanup of the first two disarms the rescue system where the operation
   armed it, and where the operation restarted the server, resets it back to
   its disks, or switches it off again when it was off. A server that an
   `acquire-rescue` asked to shut down, and that did not, meshi watches until 30
@@ -1233,7 +1251,16 @@ both: at every sync the account's value replaces the host's.
   on such a host never starts them either, also where it ends before its
   own installer writes, and an `acquire-rescue` is refused there. Only a
   system that was written completely, and that the next install shut
-  down, is started again like any other.
+  down, is started again like any other. The cleanup of a `give-back` ends the erase
+  that runs. The server stays in the rescue system where nothing starts from its disks
+  any more; else it is switched off hard, as the cluster's system would start again.
+- **Give a claimed host back, once somebody ordered that.** The order is `spec.giveBack`
+  of the host, which whoever claimed it writes. meshi cancels an install of the
+  cluster that still runs, and waits for every other operation. Then it has the cluster's
+  system stopped and what that left on the disks erased, or, with `Keep` or where the
+  record of the disks is lost, switches the server off and holds the host. It ends the claim
+  after that. When a try fails it tries again, after 1, 5 and 15 minutes and then every hour,
+  until it went through or a person gives up ([hosts](hosts.md#giving-a-claimed-host-back)).
 - **Check the decision about the disks.** meshi checks every look, its
   own included, against the decision about the server's disks, and a
   decision that loses something known runs out 30 days after it was
@@ -1265,17 +1292,19 @@ write nothing to its disks, and run only in an account that wants its servers in
 rescue system, the second only where it has meshi take its new servers too. The cleanup
 changes a server only after an operation that
 someone asked for, or after such a move, and only to undo what that
-operation started.
+operation started. Giving a claimed host back changes the server and its disks, and runs only
+once somebody ordered it for that host.
 
-An install changes a server only when a person asks for it. Step 2 is
-to do that by itself, too: boot a host into a rescue system, write a
+An install changes a server only when a person asks for it, or whoever
+[claimed the host](hosts.md#installing-a-claimed-host). Step 2 is
+to ask for it by itself: boot a host into a rescue system, write a
 new operating system over its disks and restart it. It is planned to do
 that only to a host that a `MeshiMachine` of one of your clusters has
 claimed, and a host that is held or in maintenance is never claimed. When the machine
-is deleted, meshi is to erase what the cluster left on the server's disks, unless that
-is turned off, and only then to give the host back ([releasing
+is deleted, it is to order the host back, with its disks erased unless that
+is turned off ([releasing
 hosts](roadmap.md#what-meshi-provides)). Nothing of this is to run while the cluster is
-paused, and a host whose machine has gone is not to be released by itself.
+paused, and a host whose machine has gone is not to be given back by itself: a person orders it.
 
 ## Step 2: hosts for clusters
 
@@ -1321,6 +1350,8 @@ What this means for the inventory today:
   power actions on it need `force`, meshi refuses to install, release or
   hold it, and the API to archive or delete it, or an account with one
   ([claimed hosts](hosts.md#claimed-hosts)). In the name of the machine that
-  claimed it, it can be [installed](hosts.md#installing-a-claimed-host).
+  claimed it, it can be [installed](hosts.md#installing-a-claimed-host), and whoever
+  claimed it [gives it back](hosts.md#giving-a-claimed-host-back), with the
+  cluster's disks erased.
 
 The [roadmap](roadmap.md) has what follows.

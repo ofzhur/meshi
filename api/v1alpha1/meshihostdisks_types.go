@@ -105,7 +105,8 @@ type HostDisks struct {
 	// True. An acquisition whose look went through sets it when it ends
 	// well on a host of an account with acquisition, an install that keeps
 	// the data and one of Talos set it once they may have written, and an
-	// install for a cluster before it writes; nothing unsets it.
+	// install for a cluster before it writes, and so does a give-back that
+	// leaves what the cluster wrote; nothing unsets it.
 	// +optional
 	Gate bool `json:"gate,omitempty"`
 }
@@ -342,7 +343,8 @@ type MeshiHostDisksStatus struct {
 	// Claimed is what the machine of a cluster that claimed the host took:
 	// the server's own disks, as its installs found them. An install for
 	// the machine writes it before it sends or writes anything, and the
-	// machine's next ones only add to it. No install takes it away.
+	// machine's next ones only add to it. No install takes it away; the end of
+	// the give-back does (spec.giveBack of the host).
 	// +optional
 	Claimed *DisksClaimed `json:"claimed,omitempty"`
 }
@@ -421,7 +423,17 @@ type DisksClaimed struct {
 	// +listType=atomic
 	// +optional
 	Tables []string `json:"tables,omitempty"`
+	// Erase is there once the give-back of the server began to erase these
+	// disks: ump's record of it, as text, with the places that held data and how
+	// far it came. The erase goes on from it after a restart of the server, and
+	// in the next try. It holds nothing that was on the disks.
+	// +kubebuilder:validation:MaxLength=16384
+	// +optional
+	Erase string `json:"erase,omitempty"`
 }
+
+// MaxClaimedErase is the longest status.claimed.erase, in bytes.
+const MaxClaimedErase = 16384
 
 // WrittenDisk is a disk an install writes to, or one that a cluster took
 // with the server, as ump names it (pkg/disks' DiskRef).

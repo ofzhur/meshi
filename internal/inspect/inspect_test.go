@@ -163,6 +163,8 @@ func TestRunHostCertificate(t *testing.T) {
 	}
 }
 
+// TestRunFailures: a look that does not come about, whether the server lets meshi in
+// (LetIn) or not.
 func TestRunFailures(t *testing.T) {
 	srv := startServer(t, inspecttest.AMDRyzenNVMe)
 	ctx := context.Background()
@@ -171,20 +173,20 @@ func TestRunFailures(t *testing.T) {
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(other)
 	_, err := Run(ctx, Target{Address: srv.Host, Port: srv.Port, Signer: signer})
-	if err == nil || !strings.Contains(err.Error(), "logging in as root") {
+	if err == nil || !strings.Contains(err.Error(), "logging in as root") || LetIn(err) {
 		t.Errorf("wrong key: %v", err)
 	}
 
 	// the script fails before its end
 	srv.SetOutput("==== meshi-inspect: uname ====\nx86_64\n", 127)
 	_, err = Run(ctx, Target{Address: srv.Host, Port: srv.Port, Signer: srv.ClientSigner})
-	if err == nil || !strings.Contains(err.Error(), "running the inspection script") {
+	if err == nil || !strings.Contains(err.Error(), "running the inspection script") || !LetIn(err) {
 		t.Errorf("failed script: %v", err)
 	}
 	// it exits 0 with garbage
 	srv.SetOutput("hello\n", 0)
 	_, err = Run(ctx, Target{Address: srv.Host, Port: srv.Port, Signer: srv.ClientSigner})
-	if err == nil || !strings.Contains(err.Error(), "incomplete") {
+	if err == nil || !strings.Contains(err.Error(), "incomplete") || !LetIn(err) {
 		t.Errorf("garbage: %v", err)
 	}
 
@@ -197,7 +199,7 @@ func TestRunFailures(t *testing.T) {
 	addr := ln.Addr().(*net.TCPAddr)
 	ln.Close()
 	_, err = Run(ctx, Target{Address: "127.0.0.1", Port: addr.Port, Signer: srv.ClientSigner})
-	if err == nil || !strings.Contains(err.Error(), "connecting") {
+	if err == nil || !strings.Contains(err.Error(), "connecting") || LetIn(err) {
 		t.Errorf("closed port: %v", err)
 	}
 }

@@ -159,7 +159,11 @@ func (r *HostReconciler) runSteps(ctx context.Context, h *v1alpha1.MeshiHost, va
 		return ctrl.Result{RequeueAfter: stepRequeue}, nil
 	}
 	ctx = logf.IntoContext(ctx, logf.FromContext(ctx).WithValues("operation", op.ID, "action", op.Action, "step", op.Step))
-	if at, lost := r.lostSteps(op); lost {
+	if at, lost := r.lostSteps(op); lost && op.Action == v1alpha1.ActionGiveBack {
+		// the next try begins anew: it looks at everything itself, and starts the
+		// server into a fresh rescue system, which ends an erase that runs
+		return r.finishSteps(ctx, h, value, v1alpha1.OperationFailed, "interrupted: "+lostText(at, r.now()), nil, "did not start")
+	} else if lost {
 		return r.beginLost(ctx, h, value, requestOf(op), at)
 	}
 	info, known := lookupAction(op.Action)
@@ -293,6 +297,9 @@ func (r *HostReconciler) runForwardStep(ctx context.Context, h *v1alpha1.MeshiHo
 	}
 	if s.taken || errors.Is(out.err, errTaken) {
 		return r.standAside(ctx, s.host), nil
+	}
+	if s.refused != nil && out.err != nil {
+		out.err = s.refused // (and not that its context ended)
 	}
 	if verdict == checkUnknown {
 		return end(v1alpha1.CleanupInterrupted, "interrupted: meshi stopped during %s of %s, after it may have reached the ISP, and its check cannot tell whether it went through", step, action)

@@ -291,6 +291,9 @@ type rescueTrip struct {
 	// data mounted: neither a look without an answer nor a host key that meshi
 	// does not know is then a reason to cut it off.
 	keep *keptDisks
+	// rearm says that a rescue system which was armed before is armed anew: the
+	// server is claimed, and nobody else starts it (give-back).
+	rearm bool
 	// off says that the server is off as it is started into the rescue system
 	// (toRescue), and told is the power that the provider told of one that settled
 	// leaves as it is; "" where it was not asked, or did not say.
@@ -366,11 +369,14 @@ func (t *rescueTrip) provider(ctx context.Context) (*rescueProvider, error) {
 // entry is what ump's library is given to leave the rescue system, and
 // with the account's key (enter) to enter it.
 func (t *rescueTrip) entry(ctx context.Context, p *rescueProvider) *install.RescueEntry {
-	s := t.s
+	s, before := t.s, install.RefuseArmed
+	if t.rearm {
+		before = install.ReplaceArmed
+	}
 	return &install.RescueEntry{
 		Provider: p, Machine: ispclient.Machine(s.host),
 		Dial: s.r.Options.Dial, RunningPort: t.runningPort(), Waits: rescueWaits,
-		ArmedBefore: install.RefuseArmed,
+		ArmedBefore: before,
 		Record: func(ctx context.Context, _ install.Checkpoint) error {
 			t.rec.noteReset(s.r.now())
 			return t.save(ctx, "")
@@ -424,10 +430,11 @@ func (t *rescueTrip) notDisks(ctx context.Context, shown ssh.PublicKey) error {
 	return nil
 }
 
-// address is where the server answers.
+// address is where the server answers: as the provider said when it armed the
+// rescue system, and before that as it lists the server.
 func (t *rescueTrip) address() string {
-	if addr := t.rec.Rescue.Address; addr != "" {
-		return addr
+	if t.rec.Rescue != nil && t.rec.Rescue.Address != "" {
+		return t.rec.Rescue.Address
 	}
 	return t.s.host.Status.Addresses.IPv4
 }
@@ -1235,6 +1242,16 @@ func (t *rescueTrip) showedNoKey(err error) bool {
 type rescueSession struct {
 	inspect.Session
 	lost bool
+	// close ends the login (rescueAcquisition.logIn); nil for one that somebody else
+	// ends.
+	close func() error
+}
+
+// Close ends the login.
+func (c *rescueSession) Close() {
+	if c.close != nil {
+		_ = c.close()
+	}
 }
 
 func (c *rescueSession) Run(ctx context.Context, command string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {

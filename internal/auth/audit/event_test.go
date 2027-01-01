@@ -77,12 +77,12 @@ func TestEventNames(t *testing.T) {
 		}
 		seen[name] = true
 		group, _, ok := strings.Cut(name, ".")
-		if !ok || !slices.Contains([]string{"account", "audit", "auth", "session", "user", "binding", "keyring", "bootstrap", "access", "api", "operation", "disks", "secret", "host", "shell", "database"}, group) {
+		if !ok || !slices.Contains([]string{"account", "audit", "auth", "session", "user", "binding", "keyring", "bootstrap", "access", "api", "operation", "disks", "giveback", "secret", "host", "shell", "database"}, group) {
 			t.Errorf("%q is not a known group's event", name)
 		}
 	}
-	if len(Events) != 64 {
-		t.Errorf("%d events, want the 64 of the docs", len(Events))
+	if len(Events) != 67 {
+		t.Errorf("%d events, want the 67 of the docs", len(Events))
 	}
 }
 

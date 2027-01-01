@@ -1527,7 +1527,7 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) err
 			continue
 		}
 		if h.Spec.ConsumerRef != nil {
-			return errConflict("%s is claimed by %s; %s cannot be deleted while one of its hosts is claimed", hostRef(ns, h.Name), claimedBy(h), accountRef(ns, name))
+			return errConflict("%s is claimed by %s; %s cannot be deleted while one of its hosts is claimed%s", hostRef(ns, h.Name), claimedBy(h), accountRef(ns, name), givingBack(h))
 		}
 		if v1alpha1.IsHeld(h) {
 			return errConflict("%s cannot be deleted while one of its hosts is held: %s", accountRef(ns, name), v1alpha1.HeldRefusal(h, s.now()))

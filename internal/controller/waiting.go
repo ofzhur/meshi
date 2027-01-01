@@ -571,6 +571,7 @@ func (l *waitingLook) apply(h *v1alpha1.MeshiHost, now time.Time) {
 var restarts = map[string]string{
 	v1alpha1.ActionAcquireRescue: "a restart into the rescue system",
 	v1alpha1.ActionInstall:       "an install",
+	v1alpha1.ActionGiveBack:      "a give-back",
 }
 
 // askedBack is what somebody asked for with then=back, in a sentence, where nobody

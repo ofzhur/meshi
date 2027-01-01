@@ -371,8 +371,10 @@ session routes); unknown JSON fields are `400`.
 
   `reason` is `InUse` (a person left the server alone), `Install` (an
   install runs, or ran, on the server: it runs a system meshi installed
-  outside a cluster, [installing](hosts.md#installing-an-operating-system))
-  or one a later release adds: show a reason you do not know as
+  outside a cluster, [installing](hosts.md#installing-an-operating-system)),
+  `GivenBack` (a cluster [gave the server back](hosts.md#giving-a-claimed-host-back), and its
+  disks were not all erased, or whoever ordered that wanted it held; `note` says what is
+  known of them) or one a later release adds: show a reason you do not know as
   a hold like any other. `operationID`, `by` and `note` are `""`, and
   `at` is `null`, where a hold written with kubectl leaves them out. A
   `Missing` host may be held too: ask `hold`, not `phase`, whether a host
@@ -497,7 +499,8 @@ session routes); unknown JSON fields are `400`.
      "kept": 0, "keptRoot": "", "oldSystem": false,
      "by": "user:anna", "startedAt": "2026-12-12T11:00:00Z", "finishedAt": "2026-12-12T11:09:00Z",
      "state": "Succeeded", "message": "Debian GNU/Linux 13 is installed as web-01.example.com. Held until someone releases it"}
-  ]
+  ],
+  "giveBack": null
 }
 ```
 
@@ -558,6 +561,25 @@ each ended (`Running`, `Succeeded` or `Failed`); `[]` without any.
 too. `oldSystem` says that the server runs the system that it ran before
 that install, or has it on its disks as it was: the install wrote nothing,
 or the server started that system again.
+
+`giveBack` is `status.giveBack`
+([HostGiveBackStatus](reference.md#hostgivebackstatus)): how a claimed host is [given
+back](hosts.md#giving-a-claimed-host-back), or how that ended the last time; `null` while
+nobody ever ordered it, and again once the same object has claimed the host anew. The
+order itself is written with kubectl, not here.
+
+```json
+{"consumer": {"namespace": "clusters", "name": "first-abc"}, "state": "Erasing",
+ "stoppedAt": "2026-12-17T10:04:00Z", "tries": 0, "nextAt": null,
+ "done": 1240000000000, "total": 4000787030016, "message": ""}
+```
+
+`state` is `Stopping` (the cluster's system may still run), `Erasing` (it cannot start any
+more), `Waiting` (meshi does nothing with the server now: `message` says what it waits for,
+and `nextAt` when it tries again after a try that failed) or `Ended` (`message` says what became of the disks); later releases may add
+others. `stoppedAt` is since when nothing of the cluster runs there, `null` while that is not
+sure, whatever the state. `done` and `total` are
+bytes, `0` before an erase began.
 
 The record's `via` is where that acquisition read the hardware:
 `running`, the system the server runs, or `rescue`, the ISP's rescue
@@ -1247,7 +1269,7 @@ unavailable` when the storage cannot be read.
 | `DELETE /api/v1/hosts/{namespace}/{name}/login` | `hosts.update` | | HostDetail |
 | `GET /api/v1/hosts/{namespace}/{name}/terminal` | `hosts.shell`, a signed-in person | | [a WebSocket](#a-terminal-on-a-host); `404` while terminals are off |
 | `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and `hold`; `hosts.install` too for `install`, `release` and `inspect` with `folders`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}`; `200` for an `install` with [`?dryRun=true`](#checking-an-install) |
-| `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `install` and `release`); `hosts.force` too on a claimed host | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
+| `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `install` and `release`); `hosts.force` too on a claimed host | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, a running operation of one step, or a `give-back` |
 | `POST /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | `{"reason": "..."}`, optional | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | | HostDetail |
 
@@ -1819,7 +1841,9 @@ Action:
 `action` is one of `refresh`, `inspect`, `acquire`, `acquire-rescue`,
 `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`,
 `set-rdns`, `install`, `hold`, `release`
-([what each does](hosts.md#what-each-action-does)). `params` are the
+([what each does](hosts.md#what-each-action-does)). There is one more, `give-back`, which
+nobody asks for but meshi itself (`422`, `action: nobody asks for give-back but meshi
+itself, once spec.giveBack of a claimed host orders it`). `params` are the
 action's parameters, strings by name; only `set-rdns`, `accept`,
 `hold`, `release`, `inspect`, `acquire-rescue` and `install` take any.
 `accept` takes:
@@ -1961,6 +1985,12 @@ read: that event has only the method, path and status. It answers:
 - `409` for a power action on a claimed host without `force`, and for an
   `acquire-rescue` or `install` on a claimed host or on a server
   somebody left alone (`hold`), whatever `force` says,
+- `409` on a host that is [to be given back](hosts.md#giving-a-claimed-host-back): for
+  `power-on`, `reboot` and `reset`, whatever `force` says (`worker-07 is being given back,
+  and reboot would start the cluster's system on it again: the last try failed, and the
+  next one is at 14:20 UTC: ...`), and for every other action while meshi works on the
+  server (`worker-07 is being given back, and takes no other operation while meshi works
+  on it: its disks are being erased, 31 %`),
 - `409` for `acquire-rescue` on a host held for an install that did not
   succeed, whatever `force` says: its disks may be half-written, and
   `acquire-rescue` would start the server from them (`the disks of
@@ -2078,7 +2108,7 @@ those](hosts.md#a-new-server-that-meshi-moves-there-by-itself) that meshi moves 
 Later releases may add values.
 
 `step`, `stepIndex`, `stepCount`, `progress` and `cleanup` are for an
-operation of several steps, which `acquire-rescue` and `install` are. `step` is
+operation of several steps, which `acquire-rescue`, `install` and `give-back` are. `step` is
 the step under way, forward or of its cleanup, or the one it ended at.
 While it runs, `stepIndex` is the step's place (from 1) among the
 action's steps, or among the cleanup's steps while `cleanup` is `true`,
@@ -2120,7 +2150,10 @@ several steps stops after the step under way and runs its cleanup, then
 ends `Failed`. It answers `202` with the operation as it stood; `404`
 when the host has no request of that ID; `409` when that operation is
 cleaning up (`... its cleanup cannot be cancelled`), or is an operation
-of one step that runs (`<action> is running and runs to its end`). With a
+of one step that runs (`<action> is running and runs to its end`), or a
+`give-back`, which nobody cancels (`the give-back of worker-07 cannot be cancelled, as a
+part of its disks may be erased already; to end one that does not get through, set
+spec.giveBack.giveUp ...`, and how far it is). With a
 database on a PostgreSQL server it is `409` too for a request from before the
 database lost its last changes, as with a standby that took over: `<host>: the
 database lost its last changes, and the <action> may have begun before that:

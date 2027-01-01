@@ -587,7 +587,11 @@ func (r *AccountReconciler) createHost(ctx context.Context, acct *v1alpha1.Meshi
 			h.Namespace, h.Name, h.Spec.ServerID, h.Spec.AccountRef.Name, m.ID)
 	}
 	if ofFormerAccount(h, acct) {
-		return nil, false, fmt.Errorf("meshihost %s/%s still belongs to the account %s that was deleted: it goes with that one, and a sync makes it anew", h.Namespace, h.Name, acct.Name)
+		goes := "it goes with that one"
+		if h.Spec.ConsumerRef != nil {
+			goes = "a cluster has it, and it goes once it was given back"
+		}
+		return nil, false, fmt.Errorf("meshihost %s/%s still belongs to the account %s that was deleted: %s, and a sync makes it anew", h.Namespace, h.Name, acct.Name, goes)
 	}
 	return h, false, nil
 }

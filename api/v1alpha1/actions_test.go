@@ -140,7 +140,7 @@ func TestRescueProblem(t *testing.T) {
 }
 
 // TestActionSteps checks the steps of the table: the actions but
-// acquire-rescue have one step named after themselves with the limit an operation had before
+// acquire-rescue, install and give-back have one step named after themselves with the limit an operation had before
 // steps (10 minutes; inspect the 60 seconds of an inspection, acquire the
 // 3 minutes of an acquisition, each with the 75 seconds of the look at the
 // disks, accept, hold and release a minute), no deadline and no cleanup
@@ -151,8 +151,8 @@ func TestActionSteps(t *testing.T) {
 		if err := info.Check(); err != nil {
 			t.Errorf("%s: %v", a, err)
 		}
-		if a == ActionAcquireRescue || a == ActionInstall {
-			continue // TestAcquireRescueAction, TestInstallAction
+		if a == ActionAcquireRescue || a == ActionInstall || a == ActionGiveBack {
+			continue // TestAcquireRescueAction, TestInstallAction, TestGiveBackAction
 		}
 		want := 10 * time.Minute
 		switch a {

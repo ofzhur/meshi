@@ -117,6 +117,7 @@ const base = {
   accountExists: true,
   history: [],
   installs: [],
+  giveBack: null,
   reverseDNS: [],
 };
 

@@ -18,12 +18,12 @@ import (
 )
 
 // hostCounts counts the hosts by what is on their disks, by their condition
-// DisksFree, and by where their servers are, seen from the provider's rescue
-// system, when Prometheus asks, from the cache: the numbers are those of the
+// DisksFree, by where their servers are, seen from the provider's rescue
+// system, and by how far their give-back is, when Prometheus asks, from the cache: the numbers are those of the
 // host list, without archived hosts.
 type hostCounts struct {
-	hosts               atomic.Pointer[client.Reader]
-	words, free, rescue *prometheus.Desc
+	hosts                       atomic.Pointer[client.Reader]
+	words, free, rescue, giving *prometheus.Desc
 }
 
 // countTime is how long a count may take.
@@ -34,6 +34,7 @@ var hostsCounted = &hostCounts{
 	free:  prometheus.NewDesc("meshi_hosts_disks_free", "Hosts by the reason of their condition DisksFree.", []string{"reason"}, nil),
 	// (the hosts that the API's summary counts too: v1alpha1.CountedRescueState)
 	rescue: prometheus.NewDesc("meshi_hosts_rescue", "Hosts by whether their servers wait in the provider's rescue system, where their account requires it or somebody moved them, without Missing ones.", []string{"state"}, nil),
+	giving: prometheus.NewDesc("meshi_hosts_give_back", "Claimed hosts that are being given back, by how far that is.", []string{"state"}, nil),
 }
 
 func init() {
@@ -49,6 +50,7 @@ func (c *hostCounts) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.words
 	ch <- c.free
 	ch <- c.rescue
+	ch <- c.giving
 }
 
 func (c *hostCounts) Collect(ch chan<- prometheus.Metric) {
@@ -77,6 +79,10 @@ func (c *hostCounts) Collect(ch chan<- prometheus.Metric) {
 	for _, state := range v1alpha1.InRescueStates {
 		rescue[state] = 0
 	}
+	giving := map[string]float64{}
+	for _, state := range giveBackStates {
+		giving[string(state)] = 0
+	}
 	for i := range list.Items {
 		h := &list.Items[i]
 		if h.Spec.Archive != nil {
@@ -95,6 +101,9 @@ func (c *hostCounts) Collect(ch chan<- prometheus.Metric) {
 		if state, ok := v1alpha1.CountedRescueState(h); ok {
 			rescue[state]++
 		}
+		if state, ok := giveBackCount(h); ok {
+			giving[state]++
+		}
 	}
 	for w, n := range words {
 		ch <- prometheus.MustNewConstMetric(c.words, prometheus.GaugeValue, n, w)
@@ -104,5 +113,8 @@ func (c *hostCounts) Collect(ch chan<- prometheus.Metric) {
 	}
 	for state, n := range rescue {
 		ch <- prometheus.MustNewConstMetric(c.rescue, prometheus.GaugeValue, n, state)
+	}
+	for state, n := range giving {
+		ch <- prometheus.MustNewConstMetric(c.giving, prometheus.GaugeValue, n, state)
 	}
 }

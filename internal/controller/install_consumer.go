@@ -205,7 +205,7 @@ func addClaimed(was, adds *v1alpha1.DisksClaimed) (*v1alpha1.DisksClaimed, error
 	}
 	out := was.DeepCopy()
 	if out.OperationID != adds.OperationID {
-		out.At = adds.At
+		out.At, out.Erase = adds.At, "" // (an erase that began is one of what was there before)
 	}
 	out.Consumer, out.OperationID = adds.Consumer, adds.OperationID
 	had := map[int]bool{} // the entries of this look's disks so far

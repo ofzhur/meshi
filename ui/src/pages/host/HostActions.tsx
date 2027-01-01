@@ -13,6 +13,7 @@ import { Button } from '../../components/ui/Button';
 import { Checkbox } from '../../components/ui/form';
 import { Menu, MenuItem, MenuSeparator } from '../../components/ui/Menu';
 import { useToast } from '../../components/ui/toast-context';
+import { isGivenBack } from '../../lib/giveBack';
 import { heldText } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { installProblem } from '../../lib/install';
@@ -47,6 +48,8 @@ const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
   release: 'none',
   // In a dialog of its own (InstallDialog.tsx), which asks for the name.
   install: 'none',
+  // Nobody asks for it but meshi itself.
+  'give-back': 'none',
 };
 
 /**
@@ -84,6 +87,8 @@ export function HostActions({
   const caps = host.accountCapabilities;
   const canDescribe = caps.length === 0 || caps.includes('describe');
   const claimed = isClaimed(host);
+  // What starts the server would start the cluster's system again.
+  const starts = !isGivenBack(host);
   const busyReason = busyProblem(host);
   const powerReason = powerProblem(host, canForce);
   const accounts = useAccounts(host.namespace);
@@ -170,7 +175,7 @@ export function HostActions({
         </Button>
       )}
       <TerminalLink host={host} />
-      {host.power !== 'on' && (
+      {starts && host.power !== 'on' && (
         <Button
           size="sm"
           icon={<Power className="size-3.5" />}
@@ -194,16 +199,18 @@ export function HostActions({
           Power off
         </Button>
       )}
-      <Button
-        size="sm"
-        icon={<RotateCcw className="size-3.5" />}
-        onClick={() => request('reboot')}
-        disabled={Boolean(powerReason) || mutation.isPending}
-        loading={pending === 'reboot'}
-        title={powerReason ?? ACTION_HELP.reboot}
-      >
-        Reboot
-      </Button>
+      {starts && (
+        <Button
+          size="sm"
+          icon={<RotateCcw className="size-3.5" />}
+          onClick={() => request('reboot')}
+          disabled={Boolean(powerReason) || mutation.isPending}
+          loading={pending === 'reboot'}
+          title={powerReason ?? ACTION_HELP.reboot}
+        >
+          Reboot
+        </Button>
+      )}
       <Menu
         label="More actions"
         trigger={<EllipsisVertical className="size-4" />}
@@ -236,9 +243,11 @@ export function HostActions({
         >
           Power off (hard)…
         </MenuItem>
-        <MenuItem danger icon={<Zap className="size-3.5" />} disabled={Boolean(powerReason)} title={powerReason} onSelect={() => ask('reset')}>
-          Reset…
-        </MenuItem>
+        {starts && (
+          <MenuItem danger icon={<Zap className="size-3.5" />} disabled={Boolean(powerReason)} title={powerReason} onSelect={() => ask('reset')}>
+            Reset…
+          </MenuItem>
+        )}
         {offersMove && (
           <MenuItem
             danger

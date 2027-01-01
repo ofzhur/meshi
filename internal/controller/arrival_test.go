@@ -594,6 +594,42 @@ func TestArrivalAccountReplaced(t *testing.T) {
 	g.untouched(ids...)
 }
 
+// TestArrivalAccountReplacedClaimed: a host that a cluster has outlives its account, and
+// an account of the same name that is made then says what it waits for. The others are
+// its own.
+func TestArrivalAccountReplacedClaimed(t *testing.T) {
+	t.Parallel()
+	ids := []int{101, 102}
+	g := newGate(t, ids, auto, nil)
+	g.discover(ids...)
+	g.changeHost(101, func(h *v1alpha1.MeshiHost) {
+		h.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: "clusters", Name: "worker-1"}
+	})
+	g.run(101) // (it gets the finalizer of a claim)
+	old := g.account()
+	for _, o := range []client.Object{old, g.host(102), g.host(101)} {
+		if err := g.c.Delete(context.Background(), o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.create(&v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: old.Namespace, Name: old.Name}, Spec: old.Spec})
+	was := g.host(101).DeepCopy()
+	g.sync()
+	acct := g.account()
+	want := "meshihost " + gateNamespace + "/" + cloudHost(101) + " still belongs to the account cloud-main that was deleted: a cluster has it, and it goes once it was given back, and a sync makes it anew"
+	if c := meta.FindStatusCondition(acct.Status.Conditions, v1alpha1.ConditionSynced); c == nil || c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, want) {
+		t.Errorf("Synced %+v", c)
+	}
+	if h := g.host(101); h.ResourceVersion != was.ResourceVersion || h.DeletionTimestamp.IsZero() {
+		t.Errorf("the claimed host: deleted %v, %+v", h.DeletionTimestamp, h.Status)
+	}
+	if h := g.host(102); metav1.GetControllerOf(h).UID != acct.UID {
+		t.Errorf("the other host belongs to %+v", metav1.GetControllerOf(h))
+	}
+	g.run(102)
+	g.untouched(ids...)
+}
+
 // TestArrivalAccountReplacedDuringSync: the last sync of an account that is
 // deleted and made again while it runs writes nothing to the new account,
 // which then has a first sync of its own.

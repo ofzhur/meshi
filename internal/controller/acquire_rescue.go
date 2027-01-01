@@ -142,6 +142,9 @@ type rescueAcquisition struct {
 	// Hardware and Readings are what collect read.
 	Hardware *v1alpha1.HostHardware `json:"hardware,omitempty"`
 	Readings *inspect.Readings      `json:"readings,omitempty"`
+	// Give is the part of a give-back, which goes the same way (give_back_steps.go);
+	// nil for an acquisition.
+	Give *giveBackRecord `json:"give,omitempty"`
 }
 
 // readRescueAcquisition reads a checkpoint; "" is an empty one.
@@ -164,7 +167,7 @@ func (cp *rescueAcquisition) String() string {
 // trip is the part of a step's run that is about the rescue system.
 func (cp *rescueAcquisition) trip(s *stepRun) *rescueTrip {
 	return &rescueTrip{
-		s: s, rec: &cp.rescueRecord, checkpoint: cp.String,
+		s: s, rec: &cp.rescueRecord, checkpoint: cp.String, rearm: cp.Give != nil,
 		signer: func(ctx context.Context) (ssh.Signer, error) {
 			signer, _, err := cp.key(ctx, s)
 			return signer, err
@@ -281,20 +284,12 @@ func enterRescue(ctx context.Context, s *stepRun) stepOutcome {
 	return stepNext(v1alpha1.StepCollect).with(cp.String(), "")
 }
 
-// collectInRescue logs in to the rescue system as root, with the account's
-// key only and to the host key the entry pinned only, reads the hardware
-// as acquire does on the running system, and looks at the disks. This is
-// the one look that starts arrays and volume groups: meshi started the
-// rescue system itself, so nothing on the disks is in use. What it found is
-// the host's at once, however the operation ends.
-func collectInRescue(ctx context.Context, s *stepRun) stepOutcome {
-	cp, trip, err := resumeRescue(s)
-	if err != nil {
-		return stepFailed(err)
-	}
+// logIn logs in to the rescue system as root, with the account's key only and to
+// the host key the entry pinned only.
+func (cp *rescueAcquisition) logIn(ctx context.Context, s *stepRun, trip *rescueTrip) (*rescueSession, error) {
 	signer, _, err := cp.key(ctx, s)
 	if err != nil {
-		return stepFailed(err)
+		return nil, err
 	}
 	if !cp.Asked {
 		// a meshi before this one took it for the rescue system
@@ -302,36 +297,59 @@ func collectInRescue(ctx context.Context, s *stepRun) stepOutcome {
 		case systemInRescue:
 			cp.Asked, cp.Answered = true, ptrTime(s.r.now())
 		case systemDisks:
-			return stepFailed(trip.recordOwn(ctx, errOtherSystem))
+			return nil, trip.recordOwn(ctx, errOtherSystem)
 		default:
-			return stepFailed(errNotTold)
+			return nil, errNotTold
 		}
 	}
 	target, err := cp.Rescue.RescueTarget(signer)
 	if err != nil {
-		return stepFailed(err)
+		return nil, err
 	}
 	trip.at, target.Dial = sightSilent, trip.dial
-	s.progress(ctx, "reading the hardware in the rescue system")
 	conn, err := install.Dial(ctx, target)
 	if err != nil {
 		if !trip.showedNoKey(err) {
 			trip.answered(ctx, nil)
 		}
-		return stepFailed(fmt.Errorf("logging in to the rescue system: %w", quoting(err)))
+		return nil, fmt.Errorf("logging in to the rescue system: %w", quoting(err))
 	}
-	defer conn.Close()
-	c := &rescueSession{Session: conn}
+	return &rescueSession{Session: conn, close: conn.Close}, nil
+}
+
+// collectInRescue logs in to the rescue system (logIn), reads the hardware
+// as acquire does on the running system, and looks at the disks. This is
+// the one look that starts arrays and volume groups: meshi started the
+// rescue system itself, so nothing on the disks is in use. What it found is
+// the host's at once, however the operation ends.
+func collectInRescue(ctx context.Context, s *stepRun) stepOutcome {
+	out, _ := collected(ctx, s)
+	return out
+}
+
+// collected is collectInRescue, with what the look found of the disks; nil where it
+// did not come to that.
+func collected(ctx context.Context, s *stepRun) (stepOutcome, *diskNews) {
+	cp, trip, err := resumeRescue(s)
+	if err != nil {
+		return stepFailed(err), nil
+	}
+	s.progress(ctx, "reading the hardware in the rescue system")
+	c, err := cp.logIn(ctx, s, trip)
+	if err != nil {
+		return stepFailed(err), nil
+	}
+	defer c.Close()
 	res, err := inspect.Collect(ctx, c, inspect.ModeAcquire)
 	if err != nil {
 		trip.answered(ctx, c.until(s.r.now()))
-		return stepFailed(quoting(err))
+		return stepFailed(quoting(err)), nil
 	}
 	hw := res.Hardware.DeepCopy()
 	hw.Source, hw.CollectedAt = v1alpha1.HardwareSourceSSH, ptrTime(s.r.now())
 	cp.Hardware, cp.Readings = hw, &res.Readings
 	if size, most := len(cp.String()), MaxCheckpoint-checkpointReserve; size > most {
-		return stepFailed(fmt.Errorf("the server's answer describes more hardware than meshi keeps while an operation runs (%d bytes, at most %d)", size, most))
+		return stepFailed(fmt.Errorf("the server's answer describes more hardware than meshi keeps while an operation runs (%d bytes, at most %d)", size, most)), nil
 	}
 	s.progress(ctx, "looking at the disks in the rescue system")
 	disks := s.r.lookInRescue(ctx, s.disks(), s.host, s.account, s.id, c, machineUUID(hw), false)
@@ -339,7 +357,7 @@ func collectInRescue(ctx context.Context, s *stepRun) stepOutcome {
 	cp.Answered = c.until(now)
 	out := stepNext(v1alpha1.StepLeaveRescue).with(cp.String(), "read the hardware: "+oneLine(hardwareSummary(hw)))
 	out.mutate = func(h *v1alpha1.MeshiHost) { disks.apply(h, now) }
-	return out
+	return out, disks
 }
 
 // quoting is an error that may quote the server, on one line.

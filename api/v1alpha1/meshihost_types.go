@@ -63,6 +63,10 @@ const (
 // +kubebuilder:validation:XValidation:rule="!has(self.hold) || !has(self.consumerRef) || self.hold.reason == 'Install'",message="a claimed host cannot be held, but for an install"
 // +kubebuilder:validation:XValidation:rule="!has(self.consumerRef) || has(oldSelf.consumerRef) || !has(self.hold)",message="a held host cannot be claimed; release it first"
 // +kubebuilder:validation:XValidation:rule="!has(self.hold) || !has(self.archive)",message="a held host cannot be archived; release it first"
+// +kubebuilder:validation:XValidation:rule="!has(self.giveBack) || has(self.consumerRef)",message="only a claimed host is given back"
+// +kubebuilder:validation:XValidation:rule="!has(self.giveBack) || !has(oldSelf.giveBack) || self.consumerRef == oldSelf.consumerRef",message="the claim cannot change while the host is given back"
+// +kubebuilder:validation:XValidation:rule="!has(self.giveBack) || !has(oldSelf.giveBack) || self.giveBack.disks == oldSelf.giveBack.disks",message="giveBack.disks cannot change once the give-back was ordered"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.giveBack) || has(self.giveBack) || !has(self.consumerRef)",message="an order to give a host back goes only together with the claim; set giveBack.giveUp to end one that does not get through"
 type MeshiHostSpec struct {
 	// AccountRef names the MeshiAccount, in the host's namespace, that
 	// lists the server.
@@ -131,6 +135,14 @@ type MeshiHostSpec struct {
 	// requestedBy is "machine:<namespace>/<name>" then.
 	// +optional
 	ConsumerRef *corev1.ObjectReference `json:"consumerRef,omitempty"`
+
+	// GiveBack, when set, orders that a claimed host be given back: meshi
+	// stops the cluster's system, erases what it left on the disks or
+	// switches the server off, and ends the claim, which takes this away with
+	// it. The object that claimed the host writes it, or a person with
+	// kubectl. status.giveBack says how it goes.
+	// +optional
+	GiveBack *HostGiveBack `json:"giveBack,omitempty"`
 }
 
 // HostArchive records that a host was archived: by whom, when and why,
@@ -502,11 +514,16 @@ const (
 	// ActionRelease ends a hold: it removes spec.hold. What is on the
 	// server's disks stays.
 	ActionRelease = "release"
+	// ActionGiveBack takes a claimed server out of its cluster: it erases
+	// what the cluster left on the disks, or switches the server off, and
+	// ends the claim (spec.giveBack). meshi asks for it by itself once that
+	// is ordered, and nobody else does.
+	ActionGiveBack = "give-back"
 )
 
 // Actions are every operation action, in display order. LookupAction
 // says what each needs and takes.
-var Actions = []string{ActionRefresh, ActionInspect, ActionAcquire, ActionAcquireRescue, ActionAccept, ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset, ActionSetRDNS, ActionInstall, ActionHold, ActionRelease}
+var Actions = []string{ActionRefresh, ActionInspect, ActionAcquire, ActionAcquireRescue, ActionAccept, ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset, ActionSetRDNS, ActionInstall, ActionHold, ActionRelease, ActionGiveBack}
 
 // PowerActions are the actions that change a host's power.
 var PowerActions = []string{ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset}
@@ -529,7 +546,7 @@ type OperationStatus struct {
 	ID string `json:"id"`
 	// Action is one of refresh, inspect, acquire, acquire-rescue, accept,
 	// power-on, power-off, power-off-hard, reboot, reset, set-rdns,
-	// install, hold, release.
+	// install, hold, release, give-back.
 	Action string `json:"action"`
 	// State is Pending, Running, Succeeded or Failed.
 	State OperationState `json:"state"`
@@ -853,6 +870,12 @@ type MeshiHostStatus struct {
 	// Only the host controller writes it.
 	// +optional
 	Waiting *HostWaiting `json:"waiting,omitempty"`
+
+	// GiveBack says how the give-back that spec.giveBack orders goes, or how
+	// the last one ended: it stays until the next one, or until the same object
+	// claims the host again. Only the host controller writes it.
+	// +optional
+	GiveBack *HostGiveBackStatus `json:"giveBack,omitempty"`
 
 	// Installs are the installs of an operating system on the server,
 	// oldest first, at most 10 (the oldest go, but for the one whose system the

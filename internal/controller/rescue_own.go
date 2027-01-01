@@ -155,7 +155,8 @@ const maxOwnSays = 512
 
 // ownError is the end of an operation whose server runs its own system again
 // after the reset (Own): what happened, that nothing was changed, and what a
-// person does.
+// person does. A give-back has the server switched off after that, which its end says,
+// and tries again by itself.
 func (t *rescueTrip) ownError(err error) error {
 	if t.rec.Own.Waited {
 		return &endMessage{err: err, text: v1alpha1.Title(t.s.host) + " still runs the rescue system that it waited in: the reset did not restart it. Look at it at its provider, then try again"}
@@ -166,11 +167,18 @@ func (t *rescueTrip) ownError(err error) error {
 		b.WriteString(", or the reset did not restart it")
 	}
 	b.WriteString(": " + nonEmpty(t.rec.Own.Says, "its own system answers there"))
-	b.WriteString(". Nothing was written or changed there, and it runs on. Look at its console at the provider")
+	gives := t.s.action == v1alpha1.ActionGiveBack
+	if gives {
+		b.WriteString(". Nothing was written there. Look at its console at the provider")
+	} else {
+		b.WriteString(". Nothing was written or changed there, and it runs on. Look at its console at the provider")
+	}
 	if t.s.account.Spec.Type == v1alpha1.ProviderHetznerRobot {
 		b.WriteString(": its firmware has to try the network before the disks")
 	}
-	b.WriteString(". Then try again")
+	if !gives {
+		b.WriteString(". Then try again")
+	}
 	return &endMessage{text: b.String(), err: err}
 }
 
