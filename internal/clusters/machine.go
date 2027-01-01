@@ -16,6 +16,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
@@ -39,6 +40,10 @@ type machineReconciler struct {
 	// without a word.
 	objects client.Reader
 	live    client.Client
+	// group asks the API server which versions of a group it has, and serves which kinds of a
+	// group and version, and what can be done with each.
+	group   func(ctx context.Context, group string) (*metav1.APIGroup, error)
+	serves  func(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error)
 	checker checker
 	claims  claims
 	// every is how often a machine is looked at that waits for something no watch tells
@@ -126,8 +131,14 @@ func (p *pass) says(conditions ...metav1.Condition) {
 	}
 }
 
-// is says a condition of the machine.
+// is says a condition of the machine. Ready goes on saying that a CRD took the machine along,
+// whatever else there is to say, until its server is given back: nothing else tells of that
+// later (goes).
 func (p *pass) is(kind string, status metav1.ConditionStatus, reason, message string) {
+	if c := meta.FindStatusCondition(p.mm.Status.Conditions, kind); kind == v1alpha1.ConditionReady && c != nil && c.Reason == v1alpha1.ReasonCRDDeleted &&
+		reason != v1alpha1.ReasonCRDDeleted && reason != v1alpha1.ReasonGivingBack {
+		status, reason, message = c.Status, c.Reason, c.Message
+	}
 	p.says(condition(p.mm, kind, status, reason, message))
 }
 
@@ -256,6 +267,15 @@ func (p *pass) live(ctx context.Context, m *clusterv1.Machine, cluster *clusterv
 	case v1alpha1.Provisioned(mm):
 		if err := r.claims.renew(ctx, mm, h); err != nil {
 			return 0, err
+		}
+		if m != nil && cluster != nil && (m.DeletionTimestamp != nil || cluster.DeletionTimestamp != nil) {
+			// (said before Cluster API comes to the machine, as nobody can tell any more once the
+			// CRD was forced away and made again)
+			if why, err := r.withCRD(ctx, cluster, m); err != nil {
+				return 0, err
+			} else if why != "" {
+				p.is(v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonCRDDeleted, why+waitsForPerson(h))
+			}
 		}
 		p.watches(h)
 		return 0, p.write(ctx)

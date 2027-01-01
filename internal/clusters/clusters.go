@@ -231,6 +231,15 @@ func (c *controllers) missing(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
+// groupAsker asks the API server which versions of one group it has: the client itself has
+// nothing but all groups at once.
+func groupAsker(ask *discovery.DiscoveryClient) func(context.Context, string) (*metav1.APIGroup, error) {
+	return func(ctx context.Context, group string) (*metav1.APIGroup, error) {
+		out := &metav1.APIGroup{}
+		return out, ask.RESTClient().Get().AbsPath("/apis", group).Do(ctx).Into(out)
+	}
+}
+
 // run runs the controllers of every listed namespace until ctx ends or kinds that they need
 // are gone, which it returns.
 func (c *controllers) run(ctx context.Context) (gone []string, err error) {

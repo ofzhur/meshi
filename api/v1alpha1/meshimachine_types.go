@@ -99,6 +99,10 @@ const (
 	// Machine or an owner between them before: nobody says that the server may be
 	// stopped.
 	ReasonNamespaceDeleted = "NamespaceDeleted"
+	// ReasonCRDDeleted: the Machine or its Cluster is being deleted while the CRD of a
+	// kind that the Machine hangs on is, and with it every object of that kind: nobody
+	// says that the server may be stopped.
+	ReasonCRDDeleted = "CRDDeleted"
 )
 
 // The condition of a MeshiHost that the machines' side writes.

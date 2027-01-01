@@ -80,6 +80,20 @@ var clusterAPIKinds = sync.OnceValue(func() error {
 		}
 		crds = append(crds, crd)
 	}
+	// What owns Machines: meshi gives no server back where one of these kinds is missing. It
+	// asks only whether they are there, and so they have no fields here.
+	for _, kind := range []string{"MachineSet", "MachineDeployment"} {
+		one, any := strings.ToLower(kind), true
+		crds = append(crds, &apiextensionsv1.CustomResourceDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: one + "s." + clusterv1.GroupVersion.Group},
+			Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+				Group: clusterv1.GroupVersion.Group, Scope: apiextensionsv1.NamespaceScoped,
+				Names: apiextensionsv1.CustomResourceDefinitionNames{Kind: kind, ListKind: kind + "List", Plural: one + "s", Singular: one},
+				Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: clusterv1.GroupVersion.Version, Served: true, Storage: true,
+					Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: &any}}}},
+			},
+		})
+	}
 	_, err := envtest.InstallCRDs(suite.env.Config, envtest.CRDInstallOptions{CRDs: crds, MaxTime: time.Minute, PollInterval: 100 * time.Millisecond})
 	return err
 })

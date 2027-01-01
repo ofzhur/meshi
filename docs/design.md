@@ -3187,8 +3187,24 @@ waits for a person, and the condition has the command.
   The age of an object alone would be too strict: a cluster that was not being deleted yet lives on there, and
   somebody may delete it later. Without the namespace nothing in it can be written: that is an error,
   and not somebody else who was faster (`ofNamespace`).
-- **With a CRD everything of its kind goes as well**, and that is taken for an order, as meshi does not look
-  at CRDs: where somebody deletes that of the `Cluster`s, the servers of all clusters are given back.
+- **With a CRD everything of its kind goes as well**, in every namespace. So meshi asks the API server which
+  kinds it has (`crdsGoing`). Of a kind whose CRD is being deleted nobody can make an object, and the answer
+  leaves out the verb `create`: from the deletion of the CRD, before its first object is deleted, until the
+  last one is gone. Every account may ask that. To read the CRDs themselves meshi would need a right for
+  the whole cluster. It asks for the kinds that the machine hangs on: `Cluster`, `Machine`,
+  `MachineSet`, `MachineDeployment`, the control plane that the `Cluster` names, and what else owns the
+  `Machine`. Where the CRD of one is going, a person decides (`CRDDeleted`). An error is no answer, and orders nothing. The
+  answer has no time in it: so a `Cluster` that somebody deleted before the CRD counts for nothing either. The
+  control plane is looked for in the versions that its group has at that moment (`served`): an upgrade of the
+  provider may have taken one away, and that deletes no CRD.
+- **A CRD that hangs can be forced away too**, and once it is there again so is everything of its kind,
+  still being deleted. Nothing tells why then. So a machine says `CRDDeleted` as soon as its `Cluster`, its
+  `Machine` or itself is being deleted while a CRD goes, also before Cluster API comes to it. That condition
+  is the record: `Ready` stays at it until the host is given back, also where the host object is gone
+  meanwhile (`pass.is`). There is no record where meshi did not run, the cluster was paused, or the host was
+  not there when the CRD went. Nor is there one of a worker where only the CRD of the `MachineSet`s or the
+  `MachineDeployment`s goes and Cluster API does not run: nothing has deleted the `Machine` yet, and meshi
+  does not watch those kinds. All of that counts as deleted by somebody later.
 - **What may have changed a moment ago is read past the cache** right before the order: a pause, the
   annotation of a move, and `disksOnReturn`. An erase is not taken back.
 - The `MeshiMachine` goes at once where it never had a host, and else once `status.giveBack` of

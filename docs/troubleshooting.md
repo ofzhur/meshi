@@ -1495,6 +1495,7 @@ Its `MeshiMachine` waits for the server, and Cluster API waits for the
 | `MachineGone`, `meshi may not read what owns it` | meshi reads `MachineSet`s, `MachineDeployment`s, `TalosControlPlane`s and the `Cluster`. Give it `get` on the kind that the message names ([the rights](helm.md#rights)), and it goes on within a minute; or run the command |
 | `MachineGone`, `meshi may not read the namespace` | Somebody may be deleting the whole namespace, and meshi cannot tell. Give it `get` on `namespaces` ([the rights](helm.md#rights)), and it goes on within a minute; or run the command |
 | `NamespaceDeleted` | Somebody deleted the whole namespace and not the `Cluster` before it: [decide about the server](#a-namespace-with-clusters-stays-terminating). Where the message names something that meshi may not read, the machine's group may have been deleted before: give it that right ([the rights](helm.md#rights)), and meshi looks again within a minute |
+| `CRDDeleted` | Somebody deleted a CRD of Cluster API, and with it every object of its kind: [decide about the server](#the-crds-of-cluster-api-were-deleted) |
 | `EarlierMachine` | Its host is [claimed for an earlier machine](#a-host-is-claimed-for-an-earlier-machine) of this name |
 | `ForeignProviderID` | It [had no host](#a-machine-has-a-provider-id-that-meshi-did-not-write), and its `spec.providerID` names a server |
 | `HostDeleted` or `NotClaimed`, `... and may still run: nothing is stopped or erased` | meshi cannot reach the server for this machine any more. Look at it at the ISP. Once it may be forgotten, remove the finalizer `meshi.zhurko.de/machine` from the `MeshiMachine` |
@@ -1611,6 +1612,66 @@ clusters was made`, within twenty minutes. Decide for each as above.
 
 To delete a cluster with its namespace the next time, [delete the `Cluster`
 first](cluster-api.md#list-a-namespace).
+
+### The CRDs of Cluster API were deleted
+
+With a CRD Kubernetes deletes every object of its kind, in all namespaces: with that of the
+`Cluster`s every `Cluster`. meshi takes that for no order: [nobody said that the servers may
+go](cluster-api.md#when-a-machine-goes). They run on, and their `MeshiMachine`s say so, with the
+reason `CRDDeleted`:
+
+```
+CRDs are being deleted, or are gone, and every object of their kinds with them: clusters.cluster.x-k8s.io. meshi cannot tell whether somebody had deleted the Cluster first or this machine before: nothing was stopped or erased on the host robot-main-2345678. To give the server back: kubectl ...
+```
+
+The deletion of a CRD cannot be taken back, and the CRD stays until the last object of its kind is
+gone. So decide for each server. This lists them:
+
+```sh
+kubectl get meshimachines -A -o json | jq -r '.items[] | select(any(.status.conditions[]?; .reason == "CRDDeleted"))
+  | "\(.metadata.namespace)/\(.metadata.name) has \(.status.hostRef.name)"'
+```
+
+- **It is to go back to the inventory**: run the command in the message. It [erases the
+  disks](hosts.md#giving-a-claimed-host-back).
+- **It is to run on**: remove the finalizer of its `MeshiMachine`, once Cluster API has deleted that. The host
+  stays claimed, and its page says that [its machine is
+  gone](#a-claimed-host-says-that-its-machine-is-gone).
+
+  ```sh
+  kubectl -n clusters patch meshimachine first-workers-rhgnw-llcrv --type merge -p '{"metadata":{"finalizers":null}}'
+  ```
+
+Cluster API comes to the workers first, and to the control plane after the last of them. The CRD
+goes with the last object.
+
+**Was it only the CRD of the `MachineSet`s or the `MachineDeployment`s?** Then the cluster stays, and
+Cluster API takes the workers out of it, as it does with every machine that goes: it drains the
+nodes first, and deletes a `Node` once its `MeshiMachine` is gone. The servers run on here too.
+
+**Were the controllers of Cluster API deleted as well**, as with `kubectl delete -f` on its
+components? Then nobody else removes the finalizers. Order each server back that is not to run on,
+and wait until it is free. Then remove them all, in each namespace on the list, but not those of
+hosts and accounts that you may have there:
+
+```sh
+kubectl -n clusters get cluster-api -o name | grep -vE '^meshi(account|host|osprofile)' | xargs -I{} kubectl -n clusters patch {} --type merge -p '{"metadata":{"finalizers":null}}'
+```
+
+It says `NotFound` of what went with its owner meanwhile. Run it again after a minute, until
+it has nothing left to patch.
+
+**Do not remove the finalizer of a CRD**, as with `kubectl patch crd`, where one hangs. Only the CRD goes then.
+Its objects stay in the store, and with the next install of Cluster API they are there again, still being
+deleted. A `MeshiMachine` that said `CRDDeleted` before goes on waiting for a person. But one that
+did not say so counts as deleted by somebody, and **its server comes back erased**. That is so where
+
+- meshi did not run, the cluster was paused, or the host was not in the inventory at that time;
+- it was only the CRD of the `MachineSet`s or the `MachineDeployment`s, and Cluster API did not run: the
+  `MeshiMachine`s of the workers stay `Ready` then, as nothing has deleted their `Machine`s yet.
+
+If it happened, [take the namespaces off the list](#a-namespace-was-taken-off-the-list) before you
+install Cluster API again, and decide for each server there.
 
 ### A namespace was taken off the list
 

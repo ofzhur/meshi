@@ -16,7 +16,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -630,12 +629,11 @@ func TestOwnersThatCannotBeRead(t *testing.T) {
 	now := metav1.NewTime(lookedAt)
 	cluster := &clusterv1.Cluster{ObjectMeta: metav1.ObjectMeta{Namespace: clusterSpace, Name: "first", UID: "now"}}
 	cluster.Spec.ControlPlaneRef = clusterv1.ContractVersionedObjectReference{APIGroup: controlPlane.Group, Kind: controlPlane.Kind, Name: "first-control-plane"}
-	kinds := meta.NewDefaultRESTMapper([]schema.GroupVersion{controlPlane.GroupVersion()})
-	kinds.Add(controlPlane, meta.RESTScopeNamespace)
 	forbidden := apierrors.NewForbidden(schema.GroupResource{}, "", errors.New("no role gives it"))
 	for name, tc := range map[string]struct {
 		owner        metav1.OwnerReference
 		controlPlane bool
+		gone         bool // the kind of the control plane
 		err          error
 		want         string // what it says; "" for an error
 	}{
@@ -645,9 +643,10 @@ func TestOwnersThatCannotBeRead(t *testing.T) {
 		"the Machine's, and nobody answers":     {owner: before(machineDeployment, "first"), err: errors.New("no answer")},
 		"a MachineSet's, and nobody answers":    {owner: before(machineSet, "first-workers"), err: errors.New("no answer")},
 		"the control plane, and nobody answers": {controlPlane: true, err: errors.New("no answer")},
+		"the control plane, whose kind is gone": {controlPlane: true, gone: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := interceptor.NewClient(fake.NewClientBuilder().WithRESTMapper(kinds).Build(), interceptor.Funcs{
+			c := interceptor.NewClient(fake.NewClientBuilder().Build(), interceptor.Funcs{
 				Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, o client.Object, _ ...client.GetOption) error {
 					if o.GetObjectKind().GroupVersionKind() != machineSet {
 						return tc.err
@@ -662,7 +661,18 @@ func TestOwnersThatCannotBeRead(t *testing.T) {
 			if m.DeletionTimestamp = &now; tc.owner.Name != "" {
 				m.OwnerReferences = []metav1.OwnerReference{tc.owner}
 			}
-			why, err := orphaned(t.Context(), c, m, cluster, nil)
+			r := &machineReconciler{live: c,
+				group: func(context.Context, string) (*metav1.APIGroup, error) {
+					return &metav1.APIGroup{Versions: []metav1.GroupVersionForDiscovery{{GroupVersion: controlPlane.GroupVersion().String(), Version: controlPlane.Version}}}, nil
+				},
+				serves: func(context.Context, string) (*metav1.APIResourceList, error) {
+					if tc.gone {
+						return &metav1.APIResourceList{}, nil
+					}
+					return &metav1.APIResourceList{APIResources: []metav1.APIResource{{Kind: controlPlane.Kind}}}, nil
+				},
+			}
+			why, err := r.orphaned(t.Context(), m, cluster, nil)
 			if (err != nil) != (tc.want == "") || !strings.Contains(why, tc.want) || tc.want == "" && why != "" {
 				t.Errorf("it says %q and %v, want %q", why, err, tc.want)
 			}
