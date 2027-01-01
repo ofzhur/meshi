@@ -4,7 +4,7 @@
 
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostDetail, HostDisks, Permission, Session } from '../../api/types';
 import { acquisitionSetting, looked, rescue } from '../../test/fixtures';
 import { createMockState, mutations, syncAcquisition, type MockState } from '../../test/mockApi';
@@ -73,6 +73,10 @@ async function open(state: MockState, opts: Parameters<typeof renderApp>[0] = {}
 /** The changes that were asked for, in their order: the method, the path below the host, and the body. */
 const asked = (state: MockState) => mutations(state).map((r) => [r.method, r.path.replace(`/api/v1/hosts/${KEY}`, ''), r.body]);
 const MOVE = ['POST', '/actions', { action: 'acquire-rescue', confirm: ROBOT, params: { then: 'wait' } }];
+
+// A day names its year once another year began.
+beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-17T12:00:00Z') }));
+afterEach(() => void vi.useRealTimers());
 
 describe('what may happen to the disks later', () => {
   it('says what the last look found, and decides nothing unless somebody says so', async () => {

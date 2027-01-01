@@ -62,8 +62,8 @@ function subscribeNow(cb: () => void) {
 }
 
 function nowSnapshot() {
-  // Nobody listened for a while: start from a fresh time.
-  if (!nowTimer && Date.now() - nowValue > 15_000) nowValue = Date.now();
+  // Nobody listened for a while, or the clock was set back: start from a fresh time.
+  if (!nowTimer && Math.abs(Date.now() - nowValue) > 15_000) nowValue = Date.now();
   return nowValue;
 }
 

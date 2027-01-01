@@ -4,7 +4,7 @@
 
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DisksSummary, HostDetail, Permission, Session } from '../../api/types';
 import { FIRST_HOST_KEY_LABEL } from '../../lib/rescue';
 import { looked, NO_DECISION, ONE_STEP } from '../../test/fixtures';
@@ -54,6 +54,10 @@ const bars = (el: HTMLElement) =>
   within(el)
     .getAllByTestId('disk-bar')
     .map((b) => within(b).queryAllByTestId('disk-piece').map((p) => p.textContent));
+
+// It says "last month" or "last year" instead of "ago" on some days.
+beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-20T12:00:00Z') }));
+afterEach(() => void vi.useRealTimers());
 
 describe("a server's disks", () => {
   it('shows the word, the sentence, when and from where meshi looked', async () => {
