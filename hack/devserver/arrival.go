@@ -28,6 +28,7 @@ import (
 	"github.com/ofzhur/meshi/internal/inspect"
 	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
 	"github.com/ofzhur/meshi/internal/ispclient"
+	"github.com/ofzhur/meshi/internal/playserver"
 )
 
 // arrivalAccount is the seeded account whose new servers meshi moves to the ISP's
@@ -185,28 +186,22 @@ func startOrdered(srv fakehetzner.CloudServer, now time.Time) (*installtest.Mach
 	var m *installtest.Machine
 	age.Log = &inspecttest.SSHLog{}
 	m, err := installtest.Start(installtest.Options{Address: srv.IPv4, ImageVersion: controller.DefaultRescueVersion, Exec: func(c *installtest.Command) (int, bool) {
-		say := func(text string) (int, bool) {
-			_, _ = io.Copy(io.Discard, c.Stdin)
-			_, _ = io.WriteString(c.Stdout, text)
-			return 0, true
-		}
 		inRescue := c.System == installtest.SystemRescue
 		if !inRescue && c.Line != inspect.LookCommand && c.Line != inspect.AgeCommand {
 			// (these two come with a login that asked something else before)
 			age.Log.Meshi(time.Now())
 		}
-		switch {
-		case c.Line == inspect.AgeCommand && !inRescue:
+		if c.Line == inspect.AgeCommand && !inRescue {
 			// (meshi can ask sooner than the system would have started)
 			said, asked := age, time.Now()
 			if said.Made.After(asked) {
 				said.Made = asked
 			}
-			return say(said.Answer(asked, m.HostKeys(c.System)...))
-		case (c.Line == inspect.Command || c.Line == inspect.AcquireCommand) && inRescue:
-			return say(inspecttest.AcquireCloudRescue)
+			_, _ = io.Copy(io.Discard, c.Stdin)
+			_, _ = io.WriteString(c.Stdout, said.Answer(asked, m.HostKeys(c.System)...))
+			return 0, true
 		}
-		return answers(inspecttest.AcquireCloudDisk)(c)
+		return playserver.Server{Facts: inspecttest.AcquireCloudDisk, Rescue: inspecttest.AcquireCloudRescue}.Answer(c)
 	}})
 	if err != nil {
 		return nil, fmt.Errorf("starting what plays %s: %w", srv.Name, err)

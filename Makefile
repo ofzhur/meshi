@@ -29,9 +29,12 @@ RELEASE_VERSION ?= $(shell echo '$(VERSION)' | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]
 # While go.mod replaces ump with a local checkout, images build with that
 # checkout as the build context "ump" (make docker-build-dev).
 UMP_DIR ?= ../ump
-# kind and the image make kind-test builds and installs.
+# kind and the image make kind-test builds and installs; clusterctl and the
+# image of make cluster-test.
 KIND ?= kind
 KIND_IMG ?= meshi:kind-test
+CLUSTERCTL ?= clusterctl
+CLUSTER_IMG ?= meshi:cluster-test
 # make dist and make packages: the architectures, nfpm, which builds the
 # packages, and FORCE=1 for a version that ends with -dirty.
 DIST_ARCHS ?= amd64,arm64
@@ -245,6 +248,11 @@ release-manifests: tool-helm ## Render clusterctl's infrastructure-components.ya
 kind-test: tool-helm ## Build the image, install the chart into a kind cluster and check it (hack/kind-test.sh).
 	BUILDX_NO_DEFAULT_ATTESTATIONS=1 $(MAKE) $(if $(UMP_REPLACED),docker-build-dev,docker-build) IMG=$(KIND_IMG)
 	HELM=$(HELM) KIND=$(KIND) IMG=$(KIND_IMG) hack/kind-test.sh
+
+.PHONY: cluster-test
+cluster-test: tool-helm envtest ## Build the image, and make a first Talos cluster with the real Cluster API on servers that the test plays (hack/cluster-test.sh).
+	BUILDX_NO_DEFAULT_ATTESTATIONS=1 $(MAKE) $(if $(UMP_REPLACED),docker-build-dev,docker-build) IMG=$(CLUSTER_IMG)
+	HELM=$(HELM) KIND=$(KIND) CLUSTERCTL=$(CLUSTERCTL) KUBERNETES_BIN=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) IMG=$(CLUSTER_IMG) hack/cluster-test.sh
 
 .PHONY: help
 help: ## Show this help.

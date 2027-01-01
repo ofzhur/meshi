@@ -32,8 +32,9 @@ start](#quick-start) begins with the choice.
 > operates hosts (refresh, hardware inspection, power, reverse DNS, OS installs). Provisioning
 > hosts into clusters is step 2, and under way: in the namespaces that you
 > list, the machines of a cluster take free hosts, get Talos installed, and
-> give them back erased. Nobody has tried that with real servers yet. See
-> [Cluster API](docs/cluster-api.md) and the [roadmap](docs/roadmap.md).
+> give them back erased. Nobody has tried that with real servers yet. [A first
+> Talos cluster](docs/cluster-api.md#a-first-talos-cluster) is the way there, and the
+> [roadmap](docs/roadmap.md) says what comes next.
 
 ## What it does
 
@@ -176,7 +177,7 @@ First the choice: where is meshi to run?
 
 | You have | Take | You get | You do without |
 |---|---|---|---|
-| a Kubernetes cluster, 1.31 or later | [Helm](#with-helm), or [clusterctl](#with-clusterctl) in a Cluster API management cluster | `kubectl`, GitOps and Kubernetes' own rights for all that meshi keeps; several replicas; Cluster API in [step 2](docs/roadmap.md#step-2-provisioning) | nothing, but the cluster is yours to run |
+| a Kubernetes cluster, 1.31 or later | [Helm](#with-helm), or [clusterctl](#with-clusterctl) in a Cluster API management cluster | `kubectl`, GitOps and Kubernetes' own rights for all that meshi keeps; several replicas; [clusters with Cluster API](docs/cluster-api.md#a-first-talos-cluster) | nothing, but the cluster is yours to run |
 | one Linux machine | [the package](#with-a-package), deb or rpm | one program, one file with everything in it, and a service | `kubectl`, GitOps, Cluster API, a second replica |
 | several Linux machines, and a PostgreSQL server | [the package with PostgreSQL](docs/install.md#with-postgresql) | several meshis on one database: when one fails, the others go on | `kubectl`, GitOps, Cluster API |
 | Docker | [Docker Compose](#with-docker-compose) | one container and one volume with everything in it; HTTPS with a second file | `kubectl`, GitOps, Cluster API, a second replica |
@@ -186,8 +187,8 @@ It is the same meshi every way, with the same inventory, UI and API. For
 a fleet without Cluster API, the package or Docker Compose is the
 simpler choice: there is no cluster to run for it. Take Kubernetes when
 you have a cluster anyway, when you want your accounts in git, or when
-the servers are for Cluster API: creating clusters on them, in step 2,
-needs it.
+the servers are for Cluster API: [clusters on
+them](docs/cluster-api.md#a-first-talos-cluster) need it.
 
 Think of later, too. Nothing moves a meshi from a database into Kubernetes
 yet, or back
@@ -241,9 +242,9 @@ which you turn on first. Cluster API can come into the cluster later
 ### With clusterctl
 
 This is for a Cluster API management cluster, with clusterctl 1.11 or
-later. meshi does the same there as with Helm today; creating clusters on
-its hosts is [step 2](docs/roadmap.md#step-2-provisioning). Add meshi to
-clusterctl's configuration, `~/.cluster-api/clusterctl.yaml`:
+later. meshi does the same there as with Helm; [a first Talos
+cluster](docs/cluster-api.md#a-first-talos-cluster) goes on from there to clusters on its
+hosts. Add meshi to clusterctl's configuration, `~/.cluster-api/clusterctl.yaml`:
 
 ```yaml
 providers:
@@ -447,7 +448,7 @@ chart](docs/helm.md) explains what it installs and how it fits GitOps.
 |---|---|
 | [Getting started](docs/getting-started.md) | install, first account, first hosts, a first installed server |
 | [Concepts](docs/concepts.md) | accounts, hosts, phases, syncs, operations, hardware sources |
-| [Cluster API](docs/cluster-api.md) | a management cluster with `clusterctl init --infrastructure meshi`, what works today, clusters from the inventory (step 2) |
+| [Cluster API](docs/cluster-api.md) | a management cluster with `clusterctl init --infrastructure meshi`, what works today, [a first Talos cluster](docs/cluster-api.md#a-first-talos-cluster) on the servers of the inventory step by step |
 | [Installation](docs/install.md) | the ways to run meshi; Helm, upgrades, clusterctl, exposing the UI, sign-in for people in production; without Kubernetes: the package, Docker Compose, the binary, backup and update |
 | [Authentication](docs/authentication.md) | tokens, sign-in sessions, roles per namespace, role bindings, local users, identity providers |
 | [The Helm chart](docs/helm.md) | what the chart installs, CRDs and tokens across upgrades, accounts from values, GitOps ([values](charts/meshi/README.md)) |

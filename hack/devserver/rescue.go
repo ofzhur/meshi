@@ -13,17 +13,14 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/ofzhur/ump/pkg/disks"
 	"github.com/ofzhur/ump/pkg/install/installtest"
 	"golang.org/x/crypto/ssh"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
-	"github.com/ofzhur/meshi/internal/controller"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
-	"github.com/ofzhur/meshi/internal/hostdisks"
-	"github.com/ofzhur/meshi/internal/inspect"
 	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
+	"github.com/ofzhur/meshi/internal/playserver"
 	"github.com/ofzhur/meshi/internal/sshkey"
 )
 
@@ -68,10 +65,6 @@ func answered(enabled bool) *v1alpha1.AcquisitionSpec {
 	return &v1alpha1.AcquisitionSpec{Enabled: enabled, Rescue: &v1alpha1.RescueSpec{Required: new(false)}}
 }
 
-// stayCommand is what internal/controller runs in the rescue system that a
-// server is to stay in, to turn its password logins off.
-const stayCommand = "sh -s -- stay"
-
 // accountKey is the public half of the key that seedKey made for an account.
 func accountKey(ctx context.Context, c client.Client, name string) (ssh.PublicKey, error) {
 	acct := &v1alpha1.MeshiAccount{}
@@ -107,18 +100,11 @@ func (s *sshServers) startRescue(robot *fakehetzner.Robot, accountKey ssh.Public
 		if err != nil {
 			return fmt.Errorf("the address of %s: %w", srv.name, err)
 		}
-		survey, err := surveyOf(srv)
-		if err != nil {
-			return fmt.Errorf("the disks of %s: %w", srv.name, err)
-		}
-		m, err := installtest.Start(installtest.Options{Address: srv.ipv4, ImageVersion: controller.DefaultRescueVersion, Exec: answers(srv.facts), Talos: talos})
+		m, err := playserver.Server{Address: srv.ipv4, Facts: srv.facts, Disks: srv.disks, Talos: talos}.Start()
 		if err != nil {
 			return fmt.Errorf("starting what plays %s: %w", srv.name, err)
 		}
 		s.add(addr, m)
-		if err := m.SetDisks(survey); err != nil {
-			return fmt.Errorf("the disks of %s: %w", srv.name, err)
-		}
 		if srv.accountKey {
 			m.Allow(installtest.SystemRunning, srv.user, accountKey)
 		}
@@ -130,54 +116,6 @@ func (s *sshServers) startRescue(robot *fakehetzner.Robot, accountKey ssh.Public
 		}
 	}
 	return nil
-}
-
-// surveyOf is what a look finds on a server's disks. Its two recordings come
-// from different machines, so the look takes over which one the facts name: a
-// decision without a look, the only one there is while Talos runs, holds for
-// the machine that an inspection saw.
-func surveyOf(srv existingServer) (*disks.Survey, error) {
-	survey, err := inspecttest.SurveyOf(srv.disks)
-	if err != nil {
-		return nil, err
-	}
-	hw, err := inspect.Parse(srv.facts)
-	if err != nil {
-		return nil, err
-	}
-	survey.Machine = hostdisks.MachineOf(&v1alpha1.MeshiHost{Status: v1alpha1.MeshiHostStatus{Hardware: hw}})
-	return survey, nil
-}
-
-// answers has a machine answer meshi's own scripts: those that read the
-// hardware with facts. What is on its disks it knows itself, also after an
-// install.
-func answers(facts string) func(*installtest.Command) (int, bool) {
-	return func(c *installtest.Command) (int, bool) {
-		switch c.Line {
-		case inspect.LookCommand:
-			c.Line = disks.Command
-			return 0, false
-		case inspect.DiskUseCommand, inspect.HoldDisksCommand, inspect.ReleaseDisksCommand:
-			// nobody logs in there, and nothing writes to them
-			_, _ = io.Copy(io.Discard, c.Stdin)
-			_, _ = io.WriteString(c.Stdout, inspecttest.DiskUseAnswer())
-			return 0, true
-		case inspect.Command, inspect.AcquireCommand:
-			_, _ = io.Copy(io.Discard, c.Stdin)
-			_, _ = io.WriteString(c.Stdout, facts)
-			return 0, true
-		case inspect.AgeCommand:
-			// the systems of these servers were there before, and nobody asks them
-			_, _ = io.Copy(io.Discard, c.Stdin)
-			return 0, true
-		case stayCommand:
-			// it takes keys only anyway
-			_, _ = io.Copy(io.Discard, c.Stdin)
-			return 0, true
-		}
-		return 0, false
-	}
 }
 
 // printRescue says in the banner what the rescueServers are there for, and how

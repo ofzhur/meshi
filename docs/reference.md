@@ -473,7 +473,7 @@ status:
 ### MeshiHost spec
 
 The sync worker creates the host with `accountRef` and `serverID`; the
-rest is the operators' and, in step 2, the provisioning controller's.
+rest is the operators' and, for a claimed host, the controllers' for clusters.
 
 | Field | Type | Default | Validation | Description |
 |---|---|---|---|---|
@@ -1457,7 +1457,7 @@ name has at most 63 characters, as it can become the server's.
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
 kind: MeshiMachine
 metadata:
-  name: first-workers-9d4wq
+  name: first-workers-rhgnw-llcrv
   namespace: clusters
   annotations:
     clusterctl.cluster.x-k8s.io/block-move: "true"

@@ -4563,7 +4563,11 @@ with `-ldflags -X`.
   loses its answer, and two controllers look after the same machines. `cluster_machines_test.go` in `internal/controller` has no double: the
   machines' controller beside the real host controller, with the fake Hetzner APIs and
   `installtest.Machine`, from the claim to the next machine on the same server. In `internal/manager` the binary itself starts with
-  the flag, first without Cluster API.
+  the flag, first without Cluster API. With the real Cluster API and Talos's
+  providers runs `hack/cluster-test.sh` ([tests](development.md#tests)): it types the guide's
+  commands into two kind clusters, and shows what no played Cluster API can, such as the
+  rights in practice, clusterctl's manifests, the garbage collector of Kubernetes and a
+  move that is refused.
 - Integration tests with the fake Hetzner APIs: an account syncs, hosts
   appear with hardware, a server that goes is Missing, operations run.
 - The rescue system: `installtest.Machine` of ump's library plays a

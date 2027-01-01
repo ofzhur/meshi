@@ -279,8 +279,10 @@ has_no_tokens() {
 
 step "helm install: a new release asks people for a password and an app code"
 "$HELM" install "$RELEASE" "$CHART" --create-namespace "${install_args[@]}" | tee "$work/notes"
-kubectl get crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io \
-	meshihostdisks.infrastructure.cluster.x-k8s.io meshiosprofiles.infrastructure.cluster.x-k8s.io >/dev/null
+for file in "$CHART"/files/crds/*.yaml; do
+	crd=$(sed -n '/^  name: /{s///p;q;}' "$file")
+	kubectl get crd "$crd" >/dev/null || fail "the chart did not bring the CRD $crd"
+done
 kubectl -n "$NS" rollout status "deploy/$RELEASE" --timeout 120s
 sign_in_is two-factor
 has_no_tokens

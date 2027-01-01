@@ -242,8 +242,8 @@ address, so a link or the browser's Back returns to the same view. See
 ## Maintenance
 
 Maintenance takes a host out of provisioning: its phase becomes
-`Maintenance` (unless it is `Missing`, `Claimed` or `Held`), and step 2's
-machines will not claim it. It does not switch the server off, stop the
+`Maintenance` (unless it is `Missing`, `Claimed` or `Held`), and the
+machines of a cluster do not claim it. It does not switch the server off, stop the
 host's syncs or refuse operations; you can reboot a host in maintenance
 as any other. Put a host in maintenance while you work on it. A server
 that is in use is better [left alone](#held-hosts-and-release): that
@@ -279,8 +279,8 @@ A server may already run something: an old shop, a backup, a machine a
 customer rents. Leave such a server alone, and its host is `Held` until
 somebody releases it:
 
-- Nothing is installed on it, whatever else is asked, and no cluster of
-  [step 2](concepts.md#step-2-hosts-for-clusters) claims it. An
+- Nothing is installed on it, whatever else is asked, and no
+  [cluster](concepts.md#step-2-hosts-for-clusters) claims it. An
   [install](#installing-an-operating-system) is refused, whatever `force`
   says, also [from the UI](#installing-a-system-from-the-ui): release the
   host first.

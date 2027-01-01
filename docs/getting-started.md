@@ -40,9 +40,9 @@ decide: do it only on a server you may erase.
 - **You want the servers for Cluster API.** Follow [Cluster
   API](cluster-api.md) to add meshi to a management cluster with
   `clusterctl init --infrastructure meshi`, then continue here at [2.
-  Sign in to the UI](#2-sign-in-to-the-ui). meshi v0.1 keeps the
-  inventory; workload clusters on its hosts come with the roadmap's
-  [step 2](roadmap.md#step-2-provisioning).
+  Sign in to the UI](#2-sign-in-to-the-ui). With your servers in the
+  inventory, [a first Talos cluster](cluster-api.md#a-first-talos-cluster)
+  goes from there to a cluster on them.
 
 All ways lead to the same meshi. With Helm, you can install Cluster API
 into the same cluster later ([Helm instead of
@@ -269,9 +269,9 @@ What happened:
 3. **Available.** The refresh read the server's details and its
    hardware (for a Cloud server, its server type's vCPUs, memory and
    disk). Once it went through, the host is `Available`: listed,
-   described, and free to be given to a cluster when provisioning
-   arrives in step 2. (With the account's acquisition on, it waits for
-   that first: [from a new account to Available
+   described, and free to be given to a
+   [cluster](cluster-api.md#a-first-talos-cluster). (With the account's acquisition on,
+   it waits for that first: [from a new account to Available
    hosts](accounts.md#from-a-new-account-to-available-hosts).)
 
 From now on meshi lists the project every 15 minutes. A server you
@@ -451,7 +451,7 @@ sees, and the other way round. [Web UI](ui.md) is a tour of all of it.
 
 ## 8. Put a host in maintenance
 
-Maintenance takes a host out of provisioning: in step 2, machines will
+Maintenance takes a host out of provisioning: the machines of a cluster do
 not claim a host in maintenance. It does not switch the server off,
 stop its syncs or refuse operations. Use it while you work on a server.
 
@@ -555,8 +555,8 @@ Read & Write for them.
 
 ## 10. Label hosts for later
 
-In step 2, machines will choose hosts with label selectors. Label your
-hosts now the way you will want to select them:
+The machines of a [cluster](cluster-api.md#a-first-talos-cluster) choose hosts with
+label selectors. Label your hosts now the way you will want to select them:
 
 ```console
 $ kubectl label mhost robot-main-2345678 role=worker
@@ -704,7 +704,8 @@ If you only tried meshi:
 ## Next steps
 
 - [Cluster API](cluster-api.md): meshi in a management cluster with
-  clusterctl, and how clusters will be made from these hosts.
+  clusterctl, and [a first Talos cluster](cluster-api.md#a-first-talos-cluster) on
+  these hosts.
 - [ISP accounts](accounts.md): credentials per provider, rate limits
   and sync intervals, pausing, rotating credentials, SSH inspection for
   exact hardware facts, acquisition, accounts in GitOps.

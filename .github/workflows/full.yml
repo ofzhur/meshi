@@ -4,9 +4,10 @@
 
 # The full checks of meshi: CI's jobs (ci.yml), and what is too long or
 # too broad for every pull request: the chart with Helm 3, the install
-# into kind, the image for linux/amd64 and linux/arm64, the deb and rpm
-# packages on every distribution, the files for Docker Compose, the UI's
-# end-to-end tests (the inventory suite in Chromium, the sign-in suites
+# into kind, a first Talos cluster with the real Cluster API on servers
+# that the check plays, the image for linux/amd64 and linux/arm64, the deb
+# and rpm packages on every distribution, the files for Docker Compose, the
+# UI's end-to-end tests (the inventory suite in Chromium, the sign-in suites
 # in Chromium, Firefox and WebKit, with meshi on SQLite, and both suites
 # in Chromium with meshi on Kubernetes), and each fuzz target for 30
 # seconds.
@@ -141,6 +142,62 @@ jobs:
         run: GOBIN="$RUNNER_TEMP/bin" go install sigs.k8s.io/kind@v0.33.0
       - name: Build the image, install the chart, helm test, upgrade, uninstall
         run: make kind-test KIND="$RUNNER_TEMP/bin/kind"
+
+  cluster:
+    name: A first Talos cluster
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+          fetch-depth: 0
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v4.3.3
+      # The pinned kind, as above, and the clusterctl of the Cluster API that
+      # hack/cluster-test.sh installs.
+      - name: kind and clusterctl
+        env:
+          CLUSTERCTL_VERSION: v1.15.1
+          CLUSTERCTL_SHA256: 861c8f60bf400fe1a809ea055cbeff8684d842675df43146d540b15cf4c8591b
+        run: |
+          GOBIN="$RUNNER_TEMP/bin" go install sigs.k8s.io/kind@v0.33.0
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/bin/clusterctl" \
+            "https://github.com/kubernetes-sigs/cluster-api/releases/download/$CLUSTERCTL_VERSION/clusterctl-linux-amd64"
+          echo "$CLUSTERCTL_SHA256  $RUNNER_TEMP/bin/clusterctl" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/clusterctl"
+      - name: Go through the guide with both ways of installing meshi
+        # It takes a quarter of an hour. Where it hangs the step ends before the
+        # job does, so that the logs are kept.
+        timeout-minutes: 35
+        env:
+          # clusterctl reads the releases of the providers through GitHub's API,
+          # which lets a machine ask more often with a token
+          GITHUB_TOKEN: ${{ github.token }}
+        run: make cluster-test KIND="$RUNNER_TEMP/bin/kind" CLUSTERCTL="$RUNNER_TEMP/bin/clusterctl"
+      - name: Logs, events and objects
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cluster-test
+          path: |
+            meshi/out/cluster-test/*.log
+            meshi/out/cluster-test/*/logs/
+            meshi/out/cluster-test/*/*.txt
+            meshi/out/cluster-test/*/*.yaml
+          if-no-files-found: ignore
+          retention-days: 7
 
   docker:
     name: Image
