@@ -5,6 +5,7 @@
 package clusters
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -12,7 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 )
 
@@ -54,8 +58,38 @@ func TestChartRights(t *testing.T) {
 	for _, what := range got {
 		verb, resource, _ := strings.Cut(what, " ")
 		if verb == "create" || strings.HasPrefix(verb, "delete") || verb == "*" || strings.Contains(resource, "*") ||
-			resource == "/secrets" && verb != "get" || strings.HasPrefix(resource, "cluster.x-k8s.io/") && !slices.Contains([]string{"get", "list", "watch"}, verb) {
+			strings.HasPrefix(resource, "/") && verb != "get" || strings.HasPrefix(resource, "cluster.x-k8s.io/") && !slices.Contains([]string{"get", "list", "watch"}, verb) {
 			t.Errorf("meshi may %s", what)
 		}
+	}
+}
+
+// TestNamespaceRight: a Role in a listed namespace lets meshi read the object of that
+// namespace, and of no other one. In neither way meshi may list them.
+func TestNamespaceRight(t *testing.T) {
+	s := needAPIServer(t)
+	for _, everywhere := range []bool{false, true} {
+		t.Run(fmt.Sprintf("everywhere %v", everywhere), func(t *testing.T) {
+			listed, other := s.namespace(t, "clusters"), s.namespace(t, "other")
+			user := fmt.Sprintf("meshi-%d", s.users.Add(1))
+			cfg, err := s.env.AddUser(user)
+			must(t, err)
+			s.grant(t, user, everywhere, "meshi-clusters", listed)
+			c, err := client.New(cfg, client.Options{Scheme: s.scheme})
+			must(t, err)
+			read := func(name string) error { return c.Get(t.Context(), client.ObjectKey{Name: name}, &corev1.Namespace{}) }
+			eventually(t, func() string { // (the API server takes a moment to see a new role)
+				if err := read(listed); err != nil {
+					return err.Error()
+				}
+				return ""
+			})
+			if err := read(other); everywhere && err != nil || !everywhere && !apierrors.IsForbidden(err) {
+				t.Errorf("reading a namespace that is not listed: %v", err)
+			}
+			if err := c.List(t.Context(), &corev1.NamespaceList{}); !apierrors.IsForbidden(err) {
+				t.Errorf("listing the namespaces: %v", err)
+			}
+		})
 	}
 }

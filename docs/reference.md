@@ -1579,7 +1579,8 @@ the machine configuration, or what the host says of its server.
 |---|---|---|
 | `False` | `GivingBack` | the host is being given back; the object goes once the cluster's system was stopped |
 | `False` | `MachineNotDeleted` | its `Machine` is not being deleted, or Cluster API still waits for something else than the server |
-| `False` | `MachineGone` | its `Machine` or its `Cluster` is gone, or its `Machine` is being deleted and nothing that owns that is there any more, also where it goes along with an owner of which that is so, or with a control plane whose `Cluster` stays; or meshi may not read what owns it. The message has the command that gives the host back |
+| `False` | `MachineGone` | its `Machine` or its `Cluster` is gone, or its `Machine` is being deleted and nothing that owns that is there any more, also where it goes along with an owner of which that is so, or with a control plane whose `Cluster` stays or goes only with the namespace; or meshi may not read what owns it, or the namespace. The message has the command that gives the host back |
+| `False` | `NamespaceDeleted` | its namespace is being deleted, and its `Machine`, its `Cluster` or an owner between them was not before that, by a second at least; or one of them was deleted before the namespace was made, as somebody forced an earlier one of that name away. The message has the command that gives the host back |
 
 Without a host, `Ready` and `HostClaimed` of one that is being deleted have the reasons
 above: `HostDeleted`, `NotClaimed`, `ForeignProviderID` or `EarlierMachine`, and the message

@@ -177,12 +177,21 @@ func (p *pass) change(ctx context.Context, what string, change func(*v1alpha1.Me
 // wrote is the error of a write that did not go through. resource is what it wrote to.
 func wrote(err error, what, resource string) error {
 	switch {
-	case apierrors.IsConflict(err), apierrors.IsNotFound(err):
+	// (nobody was faster where the namespace is gone, as somebody forced it away: nothing in
+	// it can be written until it is made again)
+	case apierrors.IsConflict(err), apierrors.IsNotFound(err) && !ofNamespace(err):
 		return errFaster
 	case (apierrors.IsBadRequest(err) || apierrors.IsInvalid(err)) && strings.Contains(err.Error(), "unknown field"):
 		return fmt.Errorf("%s: the CRD %s.%s in the cluster is older than meshi: upgrade meshi's CRDs (docs/install.md)", what, resource, v1alpha1.GroupVersion.Group)
 	}
 	return fmt.Errorf("%s: %w", what, err)
+}
+
+// ofNamespace says whether an error of the API server is about a namespace, and not about an
+// object in it.
+func ofNamespace(err error) bool {
+	var s apierrors.APIStatus
+	return errors.As(err, &s) && s.Status().Details != nil && s.Status().Details.Kind == "namespaces"
 }
 
 // keep puts the finalizer and the annotation block-move on a machine.

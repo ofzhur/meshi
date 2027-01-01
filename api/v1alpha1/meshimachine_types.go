@@ -94,6 +94,11 @@ const (
 	// control plane goes without the Cluster: nobody says that the server may be
 	// stopped.
 	ReasonMachineGone = "MachineGone"
+	// ReasonNamespaceDeleted: the MeshiMachine is being deleted with its namespace,
+	// or with an earlier one of that name, and nobody had deleted its Cluster, its
+	// Machine or an owner between them before: nobody says that the server may be
+	// stopped.
+	ReasonNamespaceDeleted = "NamespaceDeleted"
 )
 
 // The condition of a MeshiHost that the machines' side writes.

@@ -339,7 +339,7 @@ helm upgrade --reuse-values keeps an older release's values, which have none.
 The rules meshi needs where clusters are (the markers in internal/clusters, the
 ClusterRole meshi-clusters in config/rbac): it reads Cluster API's objects,
 watches and changes its own three kinds, and reads Secrets by name, never
-listed. It makes and deletes nothing there.
+listed, and the namespace itself. It makes and deletes nothing there.
 */}}
 {{- define "meshi.clusterRules" -}}
 - apiGroups: ["cluster.x-k8s.io"]
@@ -361,7 +361,7 @@ listed. It makes and deletes nothing there.
   resources: ["meshiclusters/finalizers", "meshimachines/finalizers", "meshimachinetemplates/finalizers"]
   verbs: ["update"]
 - apiGroups: [""]
-  resources: ["secrets"]
+  resources: ["namespaces", "secrets"]
   verbs: ["get"]
 {{- end }}
 

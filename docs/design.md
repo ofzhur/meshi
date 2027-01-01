@@ -3170,6 +3170,25 @@ waits for a person, and the condition has the command.
   control plane machines of its cluster deleted, whoever owns them, and its `ownerReferences` do not say for
   long that Kubernetes deleted it: Cluster API writes the UID that the `Cluster` has now into them, also
   during the deletion. So whoever wants a control plane to go deletes the `Cluster`, or gives its servers back by hand.
+- **With a namespace everything in it goes**, the `Cluster` too, and nobody said of a server that it
+  may. So meshi reads the namespace, which takes the right `get` on `namespaces`. Where it is being
+  deleted, only what was deleted before it is an order (`withNamespace`): the `Cluster`, the `Machine`, or an
+  owner between them. The `Cluster` counts for all of its machines, as most of them are deleted only
+  after that. It goes by `deletionTimestamp`, in whole seconds, and the same second is not before. Kubernetes
+  begins with the contents 5 seconds after the namespace was deleted, so clocks of several API servers
+  that are a little apart make no order of it. What was deleted first must have been wanted as well: the
+  two checks above hold as before, and for `controlPlaneAlone` a `Cluster` that goes with its namespace has not been
+  deleted. meshi says so (`NamespaceDeleted`) before it looks how far Cluster API is, as no give-back
+  follows after that. Where its rights are a Role in the namespace, Kubernetes deletes that along with the rest, often
+  before meshi has said anything, and the chart cannot write it again. Then a person [gives meshi a ClusterRole
+  or removes the finalizers](troubleshooting.md#a-namespace-with-clusters-stays-terminating).
+- **A namespace that hangs can be forced away**, and what has a finalizer is there again in the next one
+  of that name, still being deleted. So what was deleted before its namespace was made orders nothing either.
+  The age of an object alone would be too strict: a cluster that was not being deleted yet lives on there, and
+  somebody may delete it later. Without the namespace nothing in it can be written: that is an error,
+  and not somebody else who was faster (`ofNamespace`).
+- **With a CRD everything of its kind goes as well**, and that is taken for an order, as meshi does not look
+  at CRDs: where somebody deletes that of the `Cluster`s, the servers of all clusters are given back.
 - **What may have changed a moment ago is read past the cache** right before the order: a pause, the
   annotation of a move, and `disksOnReturn`. An erase is not taken back.
 - The `MeshiMachine` goes at once where it never had a host, and else once `status.giveBack` of
@@ -3181,8 +3200,8 @@ waits for a person, and the condition has the command.
   host went from the inventory before anybody looked, nobody can tell whether the system was stopped, and a person decides.
 - A host whose server could not be installed is given back with `thenHold`, which has the last
   error: free, the next machine would take the same broken server.
-- The deletion of a `MeshiCluster` or a namespace waits for nothing of meshi's. The
-  `MeshiMachine`s have the finalizer, and need neither.
+- The deletion of a `MeshiCluster` waits for nothing of meshi's. The `MeshiMachine`s have the
+  finalizer, and do not need it. A namespace waits for them.
 
 **`ConsumerFound`** (`consumers.go`): once a minute meshi looks whether the machine of each claimed host
 is there, first in the cache and then past it. A condition on the host says where it is not, and the

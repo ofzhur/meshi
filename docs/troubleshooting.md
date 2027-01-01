@@ -1491,7 +1491,10 @@ Its `MeshiMachine` waits for the server, and Cluster API waits for the
 | `MachineGone`, `its Machine is gone` or `its Cluster is gone` | meshi erases nothing for an object that is missing. If the server is to go back, run the command in the message. The `MeshiMachine` goes once the server is stopped |
 | `MachineGone`, `what owned it is gone` | Nothing that the `Machine`'s `ownerReferences` name is there, or nothing that owns the `MachineSet` or the control plane which goes with it: the message names them. Then Kubernetes deletes it by itself, as [after a restore](#after-a-restore), and perhaps nobody wanted that: the server may run a cluster that lives. If it is to go back, run the command in the message |
 | `MachineGone`, `but not the Cluster` | The `TalosControlPlane` is being deleted and its `Cluster` is not. Kubernetes does that after a restore too. If you want the whole cluster to go, delete the `Cluster`, and meshi goes on within a minute. Else run the command in the message for each server that is to go back |
+| `MachineGone`, `but the Cluster ... only since its namespace is` | The same, and the whole namespace was deleted after that. The `Cluster` cannot be deleted any other way now, so meshi does not go on by itself: [decide about the server](#a-namespace-with-clusters-stays-terminating) |
 | `MachineGone`, `meshi may not read what owns it` | meshi reads `MachineSet`s, `MachineDeployment`s, `TalosControlPlane`s and the `Cluster`. Give it `get` on the kind that the message names ([the rights](helm.md#rights)), and it goes on within a minute; or run the command |
+| `MachineGone`, `meshi may not read the namespace` | Somebody may be deleting the whole namespace, and meshi cannot tell. Give it `get` on `namespaces` ([the rights](helm.md#rights)), and it goes on within a minute; or run the command |
+| `NamespaceDeleted` | Somebody deleted the whole namespace and not the `Cluster` before it: [decide about the server](#a-namespace-with-clusters-stays-terminating). Where the message names something that meshi may not read, the machine's group may have been deleted before: give it that right ([the rights](helm.md#rights)), and meshi looks again within a minute |
 | `EarlierMachine` | Its host is [claimed for an earlier machine](#a-host-is-claimed-for-an-earlier-machine) of this name |
 | `ForeignProviderID` | It [had no host](#a-machine-has-a-provider-id-that-meshi-did-not-write), and its `spec.providerID` names a server |
 | `HostDeleted` or `NotClaimed`, `... and may still run: nothing is stopped or erased` | meshi cannot reach the server for this machine any more. Look at it at the ISP. Once it may be forgotten, remove the finalizer `meshi.zhurko.de/machine` from the `MeshiMachine` |
@@ -1517,6 +1520,98 @@ and does nothing to the server.
   that the machine's `status.hostRef` names is right, or the one with the server of its
   provider ID. Look at the other server before you give that back.
 
+### A namespace with clusters stays Terminating
+
+Kubernetes deletes everything in a namespace at once, the `Cluster` too. meshi takes that for no
+order: [nobody said that the servers may go](cluster-api.md#when-a-machine-goes). They run on,
+and the `MeshiMachine`s wait for a person, and the namespace for them:
+
+```
+the namespace clusters is being deleted, and nobody had deleted the Cluster first or this machine before: nothing was stopped or erased on the host robot-main-2345678. To give the server back: kubectl ...
+```
+
+(A machine of the control plane says `MachineGone` where somebody had deleted the
+`TalosControlPlane` before. The same holds for it.)
+
+The deletion of a namespace cannot be taken back, and the Secrets of the cluster are gone already.
+So decide for each server. This lists them, with their machines:
+
+```sh
+kubectl get meshihosts -A -o json | jq -r '.items[] | select(.spec.consumerRef.namespace == "clusters")
+  | "\(.metadata.namespace)/\(.metadata.name) has \(.spec.consumerRef.name), \(if .spec.giveBack then "and is being given back" else "and runs on" end)"'
+```
+
+- **It is to go back to the inventory**: run the command in the message of its `MeshiMachine`. It
+  [erases the disks](hosts.md#giving-a-claimed-host-back). The `MeshiMachine` goes once the
+  server is stopped.
+
+  ```sh
+  kubectl -n default patch meshihost robot-main-2345678 --type merge -p '{"spec":{"giveBack":{"disks":"Erase","by":"anna","provisioned":true}}}'
+  ```
+
+- **It is to run on**: remove the finalizer of its `MeshiMachine`. The host stays claimed, and its
+  page says that [its machine is gone](#a-claimed-host-says-that-its-machine-is-gone). You get
+  into the cluster only with a kubeconfig or a talosconfig that you have somewhere else.
+
+  ```sh
+  kubectl -n clusters patch meshimachine first-workers-rhgnw-llcrv --type merge -p '{"metadata":{"finalizers":null}}'
+  ```
+
+The namespace goes after the last of them.
+
+**Is the `Cluster` paused?** Then the `MeshiMachine`s say nothing of this, and stay also where
+their server went back. [Set the cluster going again](#a-cluster-stays-paused-after-clusterctl-move).
+Its servers run on then too, and the `MeshiMachine`s say what is above.
+
+**With `watchNamespaces` in the chart's values the namespace never goes by itself**, unless
+`rbac.scope` is `cluster`. meshi's rights are a Role in the namespace then, and Kubernetes deletes
+that too, within seconds. From then on meshi can read and write nothing there: the `MeshiMachine`s
+go on saying what they said last, what is above or only that they are ready, and they stay also
+where their server went back. The log says once `meshi does not look after the clusters of a listed
+namespace`. `helm upgrade` cannot bring the Role back: `unable to create new content in namespace
+clusters because it is being terminated`. But it can give meshi a ClusterRole, which goes with no
+namespace:
+
+```sh
+helm upgrade meshi oci://ghcr.io/ofzhur/charts/meshi -n meshi-system --reuse-values --set rbac.scope=cluster
+```
+
+Within a minute the `MeshiMachine`s say what is above, and all of that holds. If the namespace was
+taken off the list before, add `--set 'clusters.namespaces={clusters}'` with all that are to be on
+it. With the next upgrade, `--set rbac.scope=auto` takes the ClusterRole back. Every namespace on
+the list must be there by then.
+
+Whoever may not make a ClusterRole goes through it by hand. The hosts are in another namespace, and
+there everything goes on, also a give-back that was ordered before:
+
+1. Order each server back that is not to run on, with the command for the host above.
+2. Wait until the list above has only those that are to run on.
+3. Remove the finalizers of all `MeshiMachine`s there are. Nothing else of meshi's holds the namespace.
+
+   ```sh
+   kubectl -n clusters get meshimachines -o name | xargs -I{} kubectl -n clusters patch {} --type merge -p '{"metadata":{"finalizers":null}}'
+   ```
+
+A server that runs on stays claimed here too. But meshi does not say that its machine is gone, as
+it may not look.
+
+**Do not force the namespace away**, as with `kubectl replace --raw
+/api/v1/namespaces/clusters/finalize`. Only the namespace goes then. The `MeshiMachine`s and
+everything else with a finalizer stay, and nobody can write to them, you neither: `namespaces
+"clusters" not found`. If it happened, make the namespace again. With Roles, run `helm upgrade`
+after that, which puts meshi's Role there again:
+
+```sh
+kubectl create namespace clusters
+```
+
+Everything that was left is in it, and is still being deleted. Nobody ordered anything by that
+either, and the servers run on. The `MeshiMachine`s say so, `was deleted before the namespace
+clusters was made`, within twenty minutes. Decide for each as above.
+
+To delete a cluster with its namespace the next time, [delete the `Cluster`
+first](cluster-api.md#list-a-namespace).
+
 ### A namespace was taken off the list
 
 The log says it at each start of meshi:
@@ -1529,7 +1624,8 @@ Nothing happens to the servers, and the machines there keep the conditions they 
 [List the namespace again](cluster-api.md#list-a-namespace) to delete the cluster the
 normal way. Where that is not wanted, [order each host
 back](hosts.md#giving-a-claimed-host-back) in the inventory, and remove the finalizer
-`meshi.zhurko.de/machine` from the `MeshiMachine`s.
+`meshi.zhurko.de/machine` from the `MeshiMachine`s. Was the namespace deleted meanwhile, [it
+stays `Terminating`](#a-namespace-with-clusters-stays-terminating).
 
 ### A cluster stays paused after clusterctl move
 

@@ -50,7 +50,8 @@ import (
 
 // The rights of the controllers in the listed namespaces. With them meshi neither makes
 // nor deletes an object of Cluster API, and reads a Secret only by its name. What owns a
-// Machine it reads before it has a server erased (orphaned).
+// Machine it reads before it has a server erased (orphaned), and the namespace itself
+// (withNamespace): a Role in a namespace reaches that one and no other.
 //
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters;machines,verbs=get;list;watch,roleName=meshi-clusters
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machinedeployments;machinesets,verbs=get,roleName=meshi-clusters
@@ -58,7 +59,7 @@ import (
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiclusters;meshimachines;meshimachinetemplates,verbs=get;list;watch;update;patch,roleName=meshi-clusters
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiclusters/status;meshimachines/status,verbs=get;update;patch,roleName=meshi-clusters
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiclusters/finalizers;meshimachines/finalizers;meshimachinetemplates/finalizers,verbs=update,roleName=meshi-clusters
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get,roleName=meshi-clusters
+// +kubebuilder:rbac:groups="",resources=namespaces;secrets,verbs=get,roleName=meshi-clusters
 
 // DefaultInterval is how often meshi looks for what no watch tells it of: whether Cluster
 // API is there, and what a machine waits for.

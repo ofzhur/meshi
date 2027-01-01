@@ -394,16 +394,21 @@ of those namespaces, which must exist when the chart is installed or upgraded:
 | `infrastructure.cluster.x-k8s.io` | `meshiclusters`, `meshimachines`, `meshimachinetemplates` | get, list, watch, update, patch |
 | `infrastructure.cluster.x-k8s.io` | `meshiclusters/status`, `meshimachines/status` | get, update, patch |
 | `infrastructure.cluster.x-k8s.io` | `meshiclusters/finalizers`, `meshimachines/finalizers`, `meshimachinetemplates/finalizers` | update |
-| `""` | `secrets` | get |
+| `""` | `namespaces`, `secrets` | get |
 
 Where a Role is missing, or went with its namespace, meshi says once in its
 log which namespace it may not read, and looks after the others. Take a
 namespace off the list before you delete it: the next `helm upgrade` cannot
-put a Role into one that is gone.
+put a Role into one that is gone. And before both, [delete its
+`Cluster`s](cluster-api.md#list-a-namespace) and wait until they are gone: Kubernetes
+deletes the Role while the machines are still there, and then the namespace [stays
+`Terminating`](troubleshooting.md#a-namespace-with-clusters-stays-terminating).
 
 meshi reads there the Secrets that `Machine`s name, by name. It reads `machinedeployments`,
 `machinesets` and `taloscontrolplanes` by name too, and only before it gives a server back:
-whether what owns the `Machine` [is still there](cluster-api.md#when-a-machine-goes). It gets no
+whether what owns the `Machine` [is still there](cluster-api.md#when-a-machine-goes). The
+namespace itself it reads for the same: whether somebody is deleting all of it. In a Role that
+right reaches this one namespace, in the ClusterRole every one. meshi gets no
 right to make or delete anything there, and none in the clusters that
 Cluster API makes. The chart refuses a namespace of the inventory in this
 list (`defaultNamespace`, `watchNamespaces`).

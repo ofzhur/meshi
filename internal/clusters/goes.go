@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -43,6 +44,11 @@ import (
 //
 // Kubernetes deletes the owners in the same way, and each of them deletes what it owns before
 // it goes. So an owner that is being deleted itself says nothing yet: what owns it does.
+//
+// And with a namespace Kubernetes deletes everything in it, the Cluster too. Nobody said of
+// the servers that they may go, so what was deleted with its namespace was not ordered. What
+// was deleted before it was. That holds for the namespace that is there, and for an earlier one
+// of its name that somebody forced away with its objects still in it.
 
 // goes goes on with a machine that is being deleted.
 func (p *pass) goes(ctx context.Context) (time.Duration, error) {
@@ -119,19 +125,38 @@ func (p *pass) goes(ctx context.Context) (time.Duration, error) {
 		}
 	}
 	byPerson := ": nothing was stopped or erased on the host " + h.Name + ". To give the server back: " + giveBackCommand(h)
-	switch {
-	case m == nil, cluster == nil:
+	if m == nil || cluster == nil {
 		what := "its Machine is"
 		if m != nil {
 			what = "its Cluster is"
 		}
 		return notReady(v1alpha1.ReasonMachineGone, what+" gone, or another one has its name by now"+byPerson)
+	}
+	// (Read after the Machine and the Cluster: what was being deleted then was so before a
+	// namespace that is not. And said before how far Cluster API is, as no give-back follows
+	// after that, and as meshi's right to write here may be a Role that goes any moment.)
+	var ns corev1.Namespace
+	err = r.live.Get(ctx, client.ObjectKey{Name: mm.Namespace}, &ns)
+	hidden := apierrors.IsForbidden(err)
+	if err != nil && !hidden {
+		return 0, fmt.Errorf("reading the namespace %s: %w", mm.Namespace, err)
+	}
+	if !hidden {
+		if why, err := withNamespace(ctx, r.live, cluster, m, &ns); err != nil {
+			return 0, err
+		} else if why != "" {
+			return notReady(v1alpha1.ReasonNamespaceDeleted, why+byPerson)
+		}
+	}
+	switch {
 	case m.DeletionTimestamp == nil:
 		return notReady(v1alpha1.ReasonMachineNotDeleted, "delete the Machine instead. Its node will not be drained any more: drain it by hand first")
 	case !waitsForInfrastructure(m):
 		return notReady(v1alpha1.ReasonMachineNotDeleted, "its Machine is being deleted, and Cluster API does not wait for the infrastructure yet: the host "+h.Name+" is given back after that")
+	case hidden:
+		return notReady(v1alpha1.ReasonMachineGone, "its Machine is being deleted, and meshi may not read the namespace "+mm.Namespace+" (the right get on namespaces), so it cannot tell whether somebody wanted that or the whole namespace is being deleted"+byPerson)
 	}
-	if orphan, err := orphaned(ctx, r.live, m, cluster); err != nil {
+	if orphan, err := orphaned(ctx, r.live, m, cluster, ns.DeletionTimestamp); err != nil {
 		return 0, err
 	} else if orphan != "" {
 		return notReady(v1alpha1.ReasonMachineGone, orphan+byPerson)
@@ -180,14 +205,90 @@ func (p *pass) mayGo(ctx context.Context) (h *v1alpha1.MeshiHost, why string, er
 	return h, "", nil
 }
 
+// deletedBefore says whether an object is being deleted, and was so before its namespace.
+// These times have whole seconds, and the same one proves nothing. Kubernetes begins with
+// what is in a namespace 5 seconds after its deletion, so none of that is taken for
+// something earlier, also where the clocks of two API servers are a little apart. since is
+// nil for a namespace that stays.
+func deletedBefore(o metav1.Object, since *metav1.Time) bool {
+	at := o.GetDeletionTimestamp()
+	return at != nil && (since == nil || at.Before(since))
+}
+
+// withNamespace says why the deletion of a Machine is no order, as it came with that of its
+// namespace. "" where that stays, and where somebody asked for it before: for that of its
+// Cluster, its own, or that of an owner between them. Who deletes a Cluster and then the
+// namespace wants all of its machines to go, and most of them are deleted only after the
+// namespace. Whether what was deleted first was wanted is another question (orphaned).
+//
+// Where somebody forced a namespace away that did not end, what has a finalizer stays. A new
+// namespace of that name has it all again, and it is still being deleted. So where one of
+// them was deleted before the namespace was made, nobody ordered anything, whatever followed.
+// (Times have whole seconds. In the same one it counts as before for what is older than the
+// namespace, and nothing but what an earlier one left is.)
+func withNamespace(ctx context.Context, r client.Reader, cluster *clusterv1.Cluster, m *clusterv1.Machine, ns *corev1.Namespace) (string, error) {
+	going, hidden, err := inDeletion(ctx, r, cluster, m)
+	if err != nil {
+		return "", err
+	}
+	if cluster.DeletionTimestamp != nil {
+		going = append(going, cluster)
+	}
+	left := func(o metav1.Object) bool {
+		made := o.GetCreationTimestamp()
+		return made.Before(&ns.CreationTimestamp) && !ns.CreationTimestamp.Before(o.GetDeletionTimestamp())
+	}
+	before := func(o metav1.Object) bool { return deletedBefore(o, ns.DeletionTimestamp) }
+	switch {
+	case slices.ContainsFunc(going, left):
+		return "the Cluster " + cluster.Name + " or this machine was deleted before the namespace " + ns.Name + " was made, and so perhaps only with an earlier one of that name", nil
+	case ns.DeletionTimestamp == nil, slices.ContainsFunc(going, before):
+		return "", nil
+	}
+	why := "the namespace " + ns.Name + " is being deleted, and nobody had deleted the Cluster " + cluster.Name + " or this machine before"
+	if len(hidden) > 0 {
+		why += ", as far as meshi can tell: it may not read what owns the machine (" + strings.Join(hidden, ", ") + ")"
+	}
+	return why, nil
+}
+
+// inDeletion are an object and what owns it, those that are being deleted, and hidden are the
+// owners that meshi may not read. It goes upwards as unwanted does, through owners that are
+// being deleted, and never past what that one looks at. way has the UIDs of the objects
+// below o.
+func inDeletion(ctx context.Context, r client.Reader, cluster *clusterv1.Cluster, o metav1.Object, way ...types.UID) (going []metav1.Object, hidden []string, err error) {
+	if o.GetDeletionTimestamp() != nil {
+		going = append(going, o)
+	}
+	way = append(way, o.GetUID())
+	for _, ref := range o.GetOwnerReferences() {
+		owner, err := ownerOf(ctx, r, cluster, schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind), ref.Name, ref.UID)
+		switch {
+		case apierrors.IsForbidden(err):
+			hidden = append(hidden, ref.Kind+" "+ref.Name)
+			continue
+		case err != nil:
+			return nil, nil, err
+		case owner == nil, owner.GetUID() != ref.UID, slices.Contains(way, ref.UID), owner.GetDeletionTimestamp() == nil:
+			continue
+		}
+		above, more, err := inDeletion(ctx, r, cluster, owner, way...)
+		if err != nil {
+			return nil, nil, err
+		}
+		going, hidden = append(going, above...), append(hidden, more...)
+	}
+	return going, hidden, nil
+}
+
 // orphaned says of a Machine that is being deleted why nobody may have wanted that; "" where
-// somebody did.
-func orphaned(ctx context.Context, r client.Client, m *clusterv1.Machine, cluster *clusterv1.Cluster) (string, error) {
+// somebody did. since is when its namespace was deleted, nil for one that stays.
+func orphaned(ctx context.Context, r client.Client, m *clusterv1.Machine, cluster *clusterv1.Cluster, since *metav1.Time) (string, error) {
 	const text = "its Machine is being deleted"
 	if why, err := unwanted(ctx, r, cluster, m, text); err != nil || why != "" {
 		return why, err
 	}
-	return controlPlaneAlone(ctx, r, cluster, m, text)
+	return controlPlaneAlone(ctx, r, cluster, m, since, text)
 }
 
 // unwanted says of an object that is being deleted why nobody may have wanted that: nothing
@@ -238,10 +339,10 @@ func unwanted(ctx context.Context, r client.Reader, cluster *clusterv1.Cluster, 
 // deletion has every control plane Machine of its cluster deleted, whoever owns that. And its
 // own ownerReferences do not tell for long that Kubernetes deleted it: Cluster API writes the
 // UID that the Cluster has now into them, also while it is being deleted. Who wants a cluster
-// to go deletes its Cluster.
-func controlPlaneAlone(ctx context.Context, r client.Client, cluster *clusterv1.Cluster, m *clusterv1.Machine, text string) (string, error) {
+// to go deletes its Cluster. What of the two is deleted only with the namespace says nothing.
+func controlPlaneAlone(ctx context.Context, r client.Client, cluster *clusterv1.Cluster, m *clusterv1.Machine, since *metav1.Time, text string) (string, error) {
 	ref := cluster.Spec.ControlPlaneRef
-	if !isControlPlane(m) || !ref.IsDefined() || cluster.DeletionTimestamp != nil {
+	if !isControlPlane(m) || !ref.IsDefined() || deletedBefore(cluster, since) {
 		return "", nil
 	}
 	kind, err := r.RESTMapper().RESTMapping(ref.GroupKind())
@@ -257,10 +358,14 @@ func controlPlaneAlone(ctx context.Context, r client.Client, cluster *clusterv1.
 		return text + ", and meshi may not read its control plane (" + what + "), so it cannot tell whether somebody wanted that or Kubernetes did it after a restore", nil
 	case err != nil:
 		return "", err
-	case o == nil, o.GetDeletionTimestamp() == nil:
+	case o == nil, !deletedBefore(o, since):
 		return "", nil
 	}
-	return text + ", and so is the " + what + ", but not the Cluster " + cluster.Name + ": Kubernetes deletes a control plane alone after a restore", nil
+	but := ", but not the Cluster " + cluster.Name
+	if cluster.DeletionTimestamp != nil {
+		but = ", but the Cluster " + cluster.Name + " only since its namespace is"
+	}
+	return text + ", and so is the " + what + but + ": Kubernetes deletes a control plane alone after a restore", nil
 }
 
 // ownerOf reads an object of a cluster that may own others: the Cluster as the caller has it,

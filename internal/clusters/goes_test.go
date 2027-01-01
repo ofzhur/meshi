@@ -8,18 +8,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 )
@@ -74,6 +79,77 @@ func (b *bench) clusterGoes(t *testing.T) {
 	t.Helper()
 	change(t, b.apiServer, b.first, func(c *clusterv1.Cluster) { c.Finalizers = []string{clusterv1.ClusterFinalizer} })
 	must(t, b.admin.Delete(t.Context(), b.first))
+}
+
+// ofWorkers makes Machines those of the MachineSet first-workers, which the
+// MachineDeployment first owns, and the Cluster owns that.
+func (b *bench) ofWorkers(t *testing.T, machines ...*clusterv1.Machine) {
+	t.Helper()
+	set := b.owns(t, machineSet, b.listed, "first-workers", b.owns(t, machineDeployment, b.listed, "first", b.isCluster()))
+	for _, m := range machines {
+		b.owned(t, m, set)
+	}
+}
+
+// nextSecond waits for it: what is being deleted, or was made, has whole seconds.
+func nextSecond() { time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second))) }
+
+// spaceGoes has somebody delete the namespace of the clusters, in a second of its own: what
+// is being deleted already was so before, and what goes now goes later.
+func (b *bench) spaceGoes(t *testing.T) {
+	t.Helper()
+	nextSecond()
+	must(t, b.admin.Delete(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: b.listed}}))
+	nextSecond()
+}
+
+// spaceForced has somebody force that namespace away, as kubectl replace --raw
+// /api/v1/namespaces/<name>/finalize does. What is in it stays, and nobody can write to it.
+func (b *bench) spaceForced(t *testing.T, mm *v1alpha1.MeshiMachine) {
+	t.Helper()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: b.listed}}
+	b.now(t, ns)
+	ns.Spec.Finalizers = nil
+	must(t, b.admin.SubResource("finalize").Update(t.Context(), ns))
+	eventually(t, func() string {
+		err := b.admin.Patch(t.Context(), mm.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)), client.DryRunAll)
+		if !ofNamespace(err) {
+			return fmt.Sprintf("writing to an object in it: %v", err)
+		}
+		return ""
+	})
+}
+
+// spaceAgain makes a namespace of that name.
+func (b *bench) spaceAgain(t *testing.T) {
+	t.Helper()
+	must(t, b.admin.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: b.listed}}))
+}
+
+// emptied deletes what is in that namespace, as Kubernetes does then and nothing here, and
+// Cluster API comes as far with each Machine as it does.
+func (b *bench) emptied(t *testing.T) {
+	t.Helper()
+	in := client.InNamespace(b.listed)
+	var clusters clusterv1.ClusterList
+	must(t, b.admin.List(t.Context(), &clusters, in))
+	for i := range clusters.Items { // (it goes last)
+		change(t, b.apiServer, &clusters.Items[i], func(c *clusterv1.Cluster) { c.Finalizers = []string{clusterv1.ClusterFinalizer} })
+	}
+	all := []client.Object{&v1alpha1.MeshiMachine{}, &v1alpha1.MeshiCluster{}, &clusterv1.Machine{}, &clusterv1.Cluster{}}
+	for _, kind := range owners {
+		o := &metav1.PartialObjectMetadata{}
+		o.SetGroupVersionKind(kind)
+		all = append(all, o)
+	}
+	for _, o := range all {
+		must(t, b.admin.DeleteAllOf(t.Context(), o, in))
+	}
+	var machines clusterv1.MachineList
+	must(t, b.admin.List(t.Context(), &machines, in))
+	for i := range machines.Items {
+		b.drained(t, &machines.Items[i], clusterv1.MachineDeletingWaitingForInfrastructureDeletionReason)
+	}
 }
 
 // ofControlPlane makes a Machine one of the control plane first-control-plane.
@@ -216,6 +292,62 @@ func TestNothingIsOrdered(t *testing.T) {
 			b.goesToo(t, controlPlane, b.listed, "first-control-plane", b.isCluster())
 			b.goes(t, m, mm)
 		}, reason: v1alpha1.ReasonMachineGone, words: []string{"but not the Cluster first"}, person: true},
+		"the namespace is deleted, and everything in it with it": {happens: func(t *testing.T, b *bench, m *clusterv1.Machine, _ *v1alpha1.MeshiMachine) {
+			b.ofWorkers(t, m)
+			b.spaceGoes(t)
+			b.emptied(t)
+		}, reason: v1alpha1.ReasonNamespaceDeleted, words: []string{"is being deleted, and nobody had deleted the Cluster first or this machine before", "nothing was stopped or erased on the host node-1",
+			`patch meshihost node-1 --type merge -p '{"spec":{"giveBack":{"disks":"Erase"`}, person: true},
+		"the namespace is deleted, and Kubernetes came to the MeshiMachine first": {happens: func(t *testing.T, b *bench, _ *clusterv1.Machine, mm *v1alpha1.MeshiMachine) {
+			b.spaceGoes(t)
+			deletes(t, b, mm)
+		}, reason: v1alpha1.ReasonNamespaceDeleted, words: []string{"nothing was stopped or erased on the host node-1"}, person: true},
+		"the namespace is deleted, and something keeps Cluster API from waiting for the infrastructure": {happens: func(t *testing.T, b *bench, m *clusterv1.Machine, _ *v1alpha1.MeshiMachine) {
+			b.ofWorkers(t, m)
+			b.spaceGoes(t)
+			b.emptied(t)
+			b.drained(t, m, clusterv1.MachineDeletingWaitingForPreDrainHookReason)
+		}, reason: v1alpha1.ReasonNamespaceDeleted, words: []string{"nothing was stopped or erased on the host node-1"}, person: true},
+		"the Cluster and its namespace are deleted in the same second": {happens: func(t *testing.T, b *bench, m *clusterv1.Machine, _ *v1alpha1.MeshiMachine) {
+			b.ofWorkers(t, m)
+			b.clusterGoes(t)
+			b.now(t, b.first)
+			b.spaceGoes(t)
+			b.sees = func(o client.Object) error {
+				if ns, ok := o.(*corev1.Namespace); ok {
+					ns.DeletionTimestamp = b.first.DeletionTimestamp
+				}
+				return nil
+			}
+			b.emptied(t)
+		}, reason: v1alpha1.ReasonNamespaceDeleted, words: []string{"nothing was stopped or erased on the host node-1"}, person: true},
+		"the control plane went without its Cluster, and somebody deletes the namespace then": {happens: func(t *testing.T, b *bench, m *clusterv1.Machine, mm *v1alpha1.MeshiMachine) {
+			b.ofControlPlane(t, m)
+			b.owned(t, m, b.goesToo(t, controlPlane, b.listed, "first-control-plane", b.isCluster()))
+			b.goes(t, m, mm)
+			b.spaceGoes(t)
+			b.emptied(t)
+		}, reason: v1alpha1.ReasonMachineGone, words: []string{"and so is the TalosControlPlane first-control-plane, but the Cluster first only since its namespace is", "nothing was stopped or erased on the host node-1"}, person: true},
+		"the MachineDeployment and then the namespace are deleted, and meshi may not read a MachineSet": {happens: func(t *testing.T, b *bench, m *clusterv1.Machine, _ *v1alpha1.MeshiMachine) {
+			b.ofWorkers(t, m)
+			b.ownerGoes(t, machineDeployment, b.listed, "first")
+			b.spaceGoes(t)
+			b.sees = func(o client.Object) error {
+				if o.GetObjectKind().GroupVersionKind() == machineSet {
+					return apierrors.NewForbidden(schema.GroupResource{Group: machineSet.Group, Resource: "machinesets"}, o.GetName(), errors.New("no right"))
+				}
+				return nil
+			}
+			b.emptied(t)
+		}, reason: v1alpha1.ReasonNamespaceDeleted, words: []string{"as far as meshi can tell: it may not read what owns the machine (MachineSet first-workers)", "nothing was stopped or erased on the host node-1"}, person: true},
+		"the Cluster is paused, its namespace is deleted, and then somebody ends the pause": {happens: func(t *testing.T, b *bench, m *clusterv1.Machine, _ *v1alpha1.MeshiMachine) {
+			b.ofWorkers(t, m)
+			change(t, b.apiServer, b.first, func(c *clusterv1.Cluster) { c.Spec.Paused = &yes })
+			b.spaceGoes(t)
+			b.emptied(t)
+			b.look(t)
+			change(t, b.apiServer, b.first, func(c *clusterv1.Cluster) { c.Spec.Paused = nil })
+		}, reason: v1alpha1.ReasonNamespaceDeleted, words: []string{"nothing was stopped or erased on the host node-1"}, person: true},
 		"the MeshiCluster is deleted": {happens: func(t *testing.T, b *bench, _ *clusterv1.Machine, _ *v1alpha1.MeshiMachine) {
 			must(t, b.admin.Delete(t.Context(), &v1alpha1.MeshiCluster{ObjectMeta: metav1.ObjectMeta{Namespace: b.listed, Name: "first"}}))
 		}},
@@ -264,6 +396,234 @@ func TestNothingIsOrdered(t *testing.T) {
 	}
 }
 
+// TestNamespaceGoes: with a namespace Kubernetes deletes everything in it. What somebody had
+// deleted before that goes back, and no other server of the namespace does.
+func TestNamespaceGoes(t *testing.T) {
+	_, profiles := storage(t)
+	for name, tc := range map[string]struct {
+		// deletes links the two Machines to what owns them, and deletes something of the
+		// first one, or that.
+		deletes func(t *testing.T, b *bench, m, other *clusterv1.Machine)
+		// cluster is that of the other Machine.
+		cluster string
+	}{
+		"the Cluster goes before it": {cluster: "second", deletes: func(t *testing.T, b *bench, m, _ *clusterv1.Machine) {
+			b.ofWorkers(t, m)
+			b.clusterGoes(t)
+		}},
+		"the Cluster goes before it, and nothing says what owns the Machine": {cluster: "second", deletes: func(t *testing.T, b *bench, _, _ *clusterv1.Machine) {
+			b.clusterGoes(t)
+		}},
+		"a MachineDeployment goes before it": {cluster: "first", deletes: func(t *testing.T, b *bench, m, other *clusterv1.Machine) {
+			b.ofWorkers(t, m)
+			b.owned(t, other, b.isCluster())
+			b.ownerGoes(t, machineDeployment, b.listed, "first")
+		}},
+		"one of two workers goes before it": {cluster: "first", deletes: func(t *testing.T, b *bench, m, other *clusterv1.Machine) {
+			b.ofWorkers(t, m, other)
+			must(t, b.admin.Delete(t.Context(), m))
+		}},
+		"one of two machines of the control plane goes before it": {cluster: "first", deletes: func(t *testing.T, b *bench, m, other *clusterv1.Machine) {
+			ref := b.owns(t, controlPlane, b.listed, "first-control-plane", b.isCluster())
+			for _, m := range []*clusterv1.Machine{m, other} {
+				b.ofControlPlane(t, m)
+				b.owned(t, m, ref)
+			}
+			must(t, b.admin.Delete(t.Context(), m))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newBench(t, profiles)
+			m, mm := b.ran(t, nil)
+			if tc.cluster != b.first.Name {
+				b.ready(t, tc.cluster)
+			}
+			b.add(t, another(t, "node-2", "2345679", "192.0.2.18"))
+			other, stays := b.worker(t, "other-1", func(m *clusterv1.Machine, _ *v1alpha1.MeshiMachine) { m.Spec.ClusterName = tc.cluster })
+			b.until(t, b.runs(t, stays))
+			tc.deletes(t, b, m, other)
+			b.spaceGoes(t)
+			b.emptied(t)
+			b.until(t, b.gone(t, mm))
+			b.until(t, b.given(t, "node-1"))
+			b.calm(t, b.saysNow(t, stays, v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDeleted, "nothing was stopped or erased on the host node-2"))
+			if orders := b.side.ordered(); len(orders) != 1 || orders[0].By != requester(mm) || b.host(t, "node-2").Spec.GiveBack != nil {
+				t.Errorf("the orders are %+v", orders)
+			}
+		})
+	}
+	t.Run("a give-back is under way, and a machine has no host", func(t *testing.T) {
+		t.Parallel()
+		b := newBench(t, profiles)
+		m, mm := b.ran(t, nil)
+		b.add(t, another(t, "node-2", "2345679", "192.0.2.18"))
+		_, stays := b.worker(t, "other-1", nil)
+		b.until(t, b.runs(t, stays))
+		_, without := b.worker(t, "other-2", nil)
+		b.until(t, b.saysNow(t, without, v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonNoHost))
+		b.side.stuck = true
+		b.goes(t, m, mm)
+		giving := b.saysNow(t, mm, v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonGivingBack)
+		b.until(t, giving)
+		b.spaceGoes(t)
+		b.emptied(t)
+		b.until(t, b.gone(t, without))
+		b.calm(t, giving)
+		b.side.stuck = false
+		b.until(t, b.gone(t, mm))
+		b.until(t, b.given(t, "node-1"))
+		b.calm(t, b.saysNow(t, stays, v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDeleted, "nothing was stopped or erased on the host node-2"))
+		if orders := b.side.ordered(); len(orders) != 1 {
+			t.Errorf("the orders are %+v", orders)
+		}
+	})
+}
+
+// TestNamespaceForcedAway: somebody forces a namespace away that waits for its machines. What
+// is in it stays, and is there again in the next one of that name. What was deleted with the
+// one before is no order there either.
+func TestNamespaceForcedAway(t *testing.T) {
+	_, profiles := storage(t)
+	all := func(t *testing.T, b *bench, _ *clusterv1.Machine, _ *v1alpha1.MeshiMachine) { b.emptied(t) }
+	for name, tc := range map[string]struct {
+		// goes deletes something in the namespace after that was deleted, and next does so, or
+		// something else, once it is there again.
+		goes, next func(*testing.T, *bench, *clusterv1.Machine, *v1alpha1.MeshiMachine)
+		// back says that the server goes back.
+		back bool
+	}{
+		"and it is made again": {goes: all},
+		"and it is made again in the second in which the Cluster was deleted": {goes: all, next: func(t *testing.T, b *bench, _ *clusterv1.Machine, _ *v1alpha1.MeshiMachine) {
+			b.now(t, b.first)
+			b.sees = func(o client.Object) error {
+				if ns, ok := o.(*corev1.Namespace); ok {
+					ns.CreationTimestamp = *b.first.DeletionTimestamp
+				}
+				return nil
+			}
+		}},
+		"and it is made again, and deleted again": {goes: all, next: func(t *testing.T, b *bench, _ *clusterv1.Machine, _ *v1alpha1.MeshiMachine) { b.spaceGoes(t) }},
+		"after the Cluster was deleted, and Cluster API deletes the Machine in the next one": {
+			goes: func(t *testing.T, b *bench, _ *clusterv1.Machine, _ *v1alpha1.MeshiMachine) { b.clusterGoes(t) },
+			next: func(t *testing.T, b *bench, m *clusterv1.Machine, mm *v1alpha1.MeshiMachine) {
+				nextSecond()
+				b.goes(t, m, mm)
+			}},
+		"before anything in it was deleted, and somebody deletes the Cluster in the next one": {
+			goes: func(*testing.T, *bench, *clusterv1.Machine, *v1alpha1.MeshiMachine) {},
+			next: func(t *testing.T, b *bench, _ *clusterv1.Machine, _ *v1alpha1.MeshiMachine) {
+				nextSecond()
+				b.emptied(t)
+			}, back: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newBench(t, profiles)
+			m, mm := b.ran(t, nil)
+			b.ofWorkers(t, m)
+			b.spaceGoes(t)
+			tc.goes(t, b, m, mm)
+			b.look(t)
+			b.spaceForced(t, mm)
+			b.untouched(t, mm)
+			b.spaceAgain(t)
+			if tc.next != nil {
+				tc.next(t, b, m, mm)
+			}
+			if tc.back {
+				b.until(t, b.gone(t, mm))
+				b.until(t, b.given(t, "node-1"))
+				return
+			}
+			b.calm(t, func() string { return "" })
+			b.untouched(t, mm)
+			b.calm(t, b.saysNow(t, mm, v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDeleted, "the Cluster first or this machine was deleted before the namespace "+b.listed+" was made", "nothing was stopped or erased on the host node-1"))
+			b.orders(t, "node-1")
+			b.until(t, b.gone(t, mm))
+			b.until(t, b.given(t, "node-1"))
+			if orders := b.side.ordered(); len(orders) != 1 || orders[0].By != "anna" {
+				t.Errorf("the orders are %+v", orders)
+			}
+		})
+	}
+	t.Run("and a person orders the server back meanwhile", func(t *testing.T) {
+		t.Parallel()
+		b := newBench(t, profiles)
+		_, mm := b.ran(t, nil)
+		b.spaceGoes(t)
+		b.emptied(t)
+		b.look(t)
+		b.spaceForced(t, mm)
+		looks := func() error {
+			_, err := b.r.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(mm)})
+			return err
+		}
+		missing := fmt.Sprintf("namespaces %q not found", b.listed)
+		if err := looks(); err == nil || !strings.Contains(err.Error(), "reading the namespace "+b.listed+": "+missing) {
+			t.Errorf("without the namespace: %v", err)
+		}
+		b.orders(t, "node-1")
+		for range 20 {
+			must(t, b.side.serve(t.Context()))
+		}
+		if what := b.given(t, "node-1")(); what != "" {
+			t.Fatal(what)
+		}
+		if err := looks(); err == nil || !strings.Contains(err.Error(), "removing the finalizer of the MeshiMachine: "+missing) {
+			t.Errorf("the finalizer cannot be removed without the namespace: %v", err)
+		}
+		b.spaceAgain(t)
+		b.until(t, b.gone(t, mm))
+	})
+}
+
+// TestNamespaceThatCannotBeRead: where meshi may not read the namespace, or cannot now, it
+// orders nothing. It names the right, and goes on once it has that.
+func TestNamespaceThatCannotBeRead(t *testing.T) {
+	_, profiles := storage(t)
+	b := newBench(t, profiles)
+	m, mm := b.ran(t, nil)
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: b.listed, Name: b.user + "-meshi-clusters-" + b.listed}}
+	must(t, b.admin.Get(t.Context(), client.ObjectKeyFromObject(role), role))
+	given := role.DeepCopy().Rules
+	// has changes the Role, and waits until the API server goes by it.
+	has := func(rules []rbacv1.PolicyRule, may bool) {
+		t.Helper()
+		change(t, b.apiServer, role, func(r *rbacv1.Role) { r.Rules = rules })
+		eventually(t, func() string {
+			if err := b.meshi.Get(t.Context(), client.ObjectKey{Name: b.listed}, &corev1.Namespace{}); apierrors.IsForbidden(err) == may {
+				return fmt.Sprintf("reading the namespace: %v", err)
+			}
+			return ""
+		})
+	}
+	without := role.DeepCopy().Rules
+	for i := range without {
+		without[i].Resources = slices.DeleteFunc(without[i].Resources, func(what string) bool { return what == "namespaces" })
+	}
+	has(without, false)
+	b.goes(t, m, mm)
+	b.look(t)
+	b.calm(t, b.saysNow(t, mm, v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonMachineGone, "meshi may not read the namespace "+b.listed+" (the right get on namespaces)", "nothing was stopped or erased on the host node-1"))
+	b.untouched(t, mm)
+
+	has(given, true)
+	b.sees = func(o client.Object) error {
+		if _, ok := o.(*corev1.Namespace); ok {
+			return errors.New("no answer")
+		}
+		return nil
+	}
+	if _, err := b.r.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(mm)}); err == nil || !strings.Contains(err.Error(), "reading the namespace "+b.listed) {
+		t.Errorf("without an answer about the namespace: %v", err)
+	}
+	b.untouched(t, mm)
+	b.sees = nil
+	b.until(t, b.gone(t, mm))
+	b.until(t, b.given(t, "node-1"))
+}
+
 // TestOwnersThatCannotBeRead: where meshi may not read one of the owners, or cannot now, it
 // does not take that for a yes.
 func TestOwnersThatCannotBeRead(t *testing.T) {
@@ -302,7 +662,7 @@ func TestOwnersThatCannotBeRead(t *testing.T) {
 			if m.DeletionTimestamp = &now; tc.owner.Name != "" {
 				m.OwnerReferences = []metav1.OwnerReference{tc.owner}
 			}
-			why, err := orphaned(t.Context(), c, m, cluster)
+			why, err := orphaned(t.Context(), c, m, cluster, nil)
 			if (err != nil) != (tc.want == "") || !strings.Contains(why, tc.want) || tc.want == "" && why != "" {
 				t.Errorf("it says %q and %v, want %q", why, err, tc.want)
 			}

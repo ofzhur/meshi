@@ -59,6 +59,8 @@ type bench struct {
 	lags   bool
 	// twoNamed says that a test has two hosts name one machine.
 	twoNamed bool
+	// sees changes what meshi reads past the caches, or has that fail; nil for what is there.
+	sees func(client.Object) error
 }
 
 // What goes wrong with a write.
@@ -261,7 +263,10 @@ func (b *bench) client() client.Client {
 			if b.stopped {
 				return errStopped
 			}
-			return c.Get(ctx, key, o, opts...)
+			if err := c.Get(ctx, key, o, opts...); err != nil || b.sees == nil {
+				return err
+			}
+			return b.sees(o)
 		},
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			if b.stopped {
