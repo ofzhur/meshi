@@ -32,7 +32,7 @@ wait for them:
 | [Two-factor sign-in from the start](#soon-two-factor-sign-in-from-the-start) | a new meshi asks for a person with a password and an app code instead of a shared token; can be turned off on purpose, and an update changes nobody's sign-in | done, in releases from v0.1.0-rc.6 on: a new meshi starts with it, with the chart, with clusterctl and without Kubernetes, and asks for a code again before somebody is let in or gets a right; the UI says what an installation from before lacks |
 | [Terminals on hosts](#soon-terminals-on-hosts) | a shell on a server with one click in the UI, for administrators with a second factor; off until somebody turns it on | done, in releases from v0.1.0-rc.7 on: a button on the host's page opens it, with the limits, the records and the ways out |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
-| [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, clusters with Talos on your own servers first | in progress: the machines of a cluster take free hosts, get Talos installed, and give their servers back with the disks erased. That is tested with a Cluster API and servers that the tests play, and not with real ones yet. Cluster templates, other systems, and control planes in pods come next |
+| [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, clusters with Talos on your own servers first | in progress: the machines of a cluster take free hosts, get Talos installed, and give their servers back with the disks erased. There is [a guide to a first cluster](cluster-api.md#a-first-talos-cluster), and a check goes that way with the real Cluster API, on servers that it plays. Nobody has tried it with real servers yet: that is next. Cluster templates, other systems, and control planes in pods come after it |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
 | [Add-ons](#add-ons) | CNI, DNS, authentication, backups, ingress and Cloudflare on those clusters, with their upgrades, once step 2 provisions | planned |
 | [Monitoring and self-recovery](#monitoring-and-self-recovery) | vital signs from a central monitoring system; power-cycling hung servers and alerts, off by default; once add-ons work | planned |
@@ -1019,9 +1019,11 @@ Built so far: the kinds `MeshiCluster`, `MeshiMachineTemplate` and
 server](cluster-api.md#7-clusters-on-your-servers) for a cluster with Talos, has it
 [installed](hosts.md#installing-a-claimed-host), reports it to Cluster API, and has it [given
 back](hosts.md#giving-a-claimed-host-back) as its `Machine` is deleted, with what the cluster
-left on the disks erased. **Not tried yet**: a real Cluster API with real
-servers. The tests play both. Next: that trial, files for a first cluster that
-were tried in it, and after that the other targets below.
+left on the disks erased. [A first Talos cluster](cluster-api.md#a-first-talos-cluster) goes
+through it step by step, and a check of the [full checks](development.md#ci) does the same with
+the real Cluster API and Talos's two providers, on servers that it plays. **Not tried
+yet**: a real server, and with it a Talos that starts and the Kubernetes on it. Next: Talos in
+virtual machines, and that trial. After that come the other targets below.
 
 meshi becomes an infrastructure provider in Cluster API's sense (see
 the [Cluster API book](https://cluster-api.sigs.k8s.io/)): it gives a

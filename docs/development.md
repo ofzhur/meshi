@@ -16,11 +16,12 @@ How to build meshi, run it on your machine, test it and release it.
 |---|---|---|
 | Go | the one `go.mod` names (`GOTOOLCHAIN=auto` fetches it) | meshi, its tests, the dev stack |
 | Node.js and npm | 22.12 or later | the web UI |
-| Docker with Buildx | 23 or later | the image, `make kind-test`, `make package-test` |
+| Docker with Buildx | 23 or later | the image, `make kind-test`, `make cluster-test`, `make package-test` |
 | Docker Compose | 2.24.4 or later | `make compose-test` |
 | Helm | 3.8 or later, or 4 | the chart; `make` builds one into `bin/` if none is on `PATH` |
 | kubeconform, helm-docs | | chart checks and docs; `make` builds them into `bin/` likewise |
-| kind | 0.30 or later | `make kind-test` only |
+| kind | 0.30 or later | `make kind-test` and `make cluster-test` |
+| clusterctl | 1.15 | `make cluster-test` only |
 
 Everything `make` downloads goes into `bin/` (ignored by git):
 envtest's `kube-apiserver` and `etcd` under `bin/k8s/`, and the chart
@@ -86,12 +87,13 @@ A release needs a released ump ([releasing](#releasing)).
 | `make chart-check` | lint the chart, validate what it renders, check the refusals and that its CRDs are current |
 | `make chart-docs` | write `charts/meshi/README.md` from `values.yaml` and `README.md.gotmpl` |
 | `make kind-test` | build the image, install the chart into kind, `helm test`, upgrade, uninstall |
+| `make cluster-test` | build the image, and make a [first Talos cluster](cluster-api.md#a-first-talos-cluster) with the real Cluster API, on servers that it plays (Linux) |
 | `make chart-package` | package the chart into `out/` |
 | `make release-manifests` | clusterctl's `infrastructure-components.yaml` and `metadata.yaml` into `out/` |
 
 Variables: `VERSION` (default `git describe`) is stamped into the
 binary and the image, and names the packages and archives; `IMG` names the
-image; `HELM`, `KUBECONFORM`, `HELM_DOCS`, `KIND` override the tools;
+image; `HELM`, `KUBECONFORM`, `HELM_DOCS`, `KIND`, `CLUSTERCTL` override the tools;
 `KUBERNETES_VERSION` is the version manifests are validated against.
 `DIST_ARCHS` (`amd64,arm64`) are the architectures of `make packages` and
 `make dist`, and `FORCE=1` lets them build from a tree with changes that
@@ -517,6 +519,26 @@ $ cd ui && npm run dev
   binding without them. It ends with the chart of v0.1.0-rc.5, from the
   registry: upgrades from it keep its tokens. `KEEP_CLUSTER=1` leaves the
   cluster for a look around.
+- **A first Talos cluster** (`make cluster-test`, `hack/cluster-test.sh`): goes
+  through [the guide](cluster-api.md#a-first-talos-cluster) in two kind clusters, side by
+  side: one with the chart, which is there before Cluster API, and one with the
+  components of clusterctl, over the last release. Cluster API, cert-manager and
+  Talos's two providers are the real ones, in the versions at the head of the script, which
+  are those that the guide names.
+  **The commands and the files come out of the document**: who changes the guide changes the
+  test. Each command stands in a `console` block after `$ `. A command that neither way runs
+  is a failure, and so is a block that the script does not know; only `talosctl` is left out,
+  as no Talos answers. A program in a container
+  beside them plays the rest (`hack/clustertest`): the two fake Hetzner APIs, servers
+  behind real addresses, ump's storage, and at a control plane's address a real
+  `kube-apiserver` in place of the one that Talos would start. Beyond the guide it
+  takes the namespace off the list, tries `clusterctl move`, brings the cluster
+  back from a backup as [troubleshooting](troubleshooting.md#after-a-restore) says, and
+  deletes the namespace while it is listed. No machine goes before its server has stopped. At
+  the end every server is free and erased, nothing of the cluster is left, no controller was
+  refused anything, meshi was never started again, and no planted secret is in a log, an event
+  or a condition. Logs, events and objects are in `out/cluster-test`. It needs Linux, and a
+  quarter of an hour.
 
 - **The packages** (`make package-test`, `packaging/test.sh`): a
   pre-release and its release of this tree, in containers of Debian 12 and
@@ -756,6 +778,7 @@ packages on every distribution, and the rest:
 | Helm (v3.22.2) | `make chart-check` and the clusterctl components with Helm 3 |
 | Fuzz | each fuzz target for 30 seconds; failing inputs kept |
 | Install into kind | `make kind-test` |
+| A first Talos cluster | `make cluster-test`: both ways of installing meshi, with the real Cluster API; the logs are kept on failure |
 | Image | the image for linux/amd64 and linux/arm64, not pushed; left out in a release, which builds it right after |
 | Packages | `make package-test` on every distribution, with the service on Rocky Linux 9, Debian 13 and Ubuntu 26.04 |
 | Docker Compose | `make compose-test` |

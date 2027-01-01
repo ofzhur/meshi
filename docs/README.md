@@ -11,7 +11,8 @@ web UI and an API for a fleet of servers without Cluster API. This is
 the map of its documentation: what each document is for and where it
 lives. Start with [getting started](getting-started.md) if you are
 new, with [Cluster API](cluster-api.md) if you manage providers with
-clusterctl, with [concepts](concepts.md) if you want to know how meshi
+clusterctl, with [a first Talos cluster](cluster-api.md#a-first-talos-cluster) if you
+want one on your servers, with [concepts](concepts.md) if you want to know how meshi
 thinks.
 
 ## Using meshi
@@ -21,8 +22,8 @@ For operators who install meshi and keep its inventory.
 | Document | What it covers |
 |---|---|
 | [Getting started](getting-started.md) | A tutorial: choose how to run meshi, install the chart, sign in to the UI, add a Hetzner Cloud account in the UI and a Hetzner Robot account with YAML, see the hosts, put one in maintenance, run a refresh and follow it, label hosts, install a system on a server, clean up. |
-| [Cluster API](cluster-api.md) | A management cluster with meshi: clusterctl's configuration, `clusterctl init --infrastructure meshi`, how people sign in, accounts, preparing hosts, checking the files of a cluster, upgrading and removing, Helm instead, a build that is not released; what works today, and how clusters will be made from the inventory in step 2. |
-| [Concepts](concepts.md) | Accounts and hosts, the sync worker and when it syncs, phases, operations and how they are requested, the requests meshi makes by itself, hardware sources and their precedence, acquisition, labels, ownership and deletion, what meshi never does by itself, what it does by itself, and when, what step 2 will do with hosts. |
+| [Cluster API](cluster-api.md) | A management cluster with meshi: clusterctl's configuration, `clusterctl init --infrastructure meshi`, how people sign in, accounts, preparing hosts, checking the files of a cluster, upgrading and removing, Helm instead, a build that is not released; what works today; [a first Talos cluster](cluster-api.md#a-first-talos-cluster) on servers of the inventory, step by step, from the empty management cluster to the nodes and back; which server a machine gets, when one is given back and erased; what the rest of step 2 is to add. |
+| [Concepts](concepts.md) | Accounts and hosts, the sync worker and when it syncs, phases, operations and how they are requested, the requests meshi makes by itself, hardware sources and their precedence, acquisition, labels, ownership and deletion, what meshi never does by itself, what it does by itself, and when, how clusters take hosts. |
 | [Installation](install.md) | The ways to run meshi and which one fits; Helm install, upgrade and uninstall; the values that matter; namespaces; exposing the UI (port-forward, Ingress, an authenticating proxy), what a load balancer or a monitor asks; production sign-in for people; upgrading, by the release that you have; clusterctl's provider configuration; meshi without Kubernetes: the deb and rpm packages with their service, Docker Compose with and without HTTPS, the binary, files, commands, backup and restore, update and going back, a new key and a lost one, sign-in, what is missing; several meshis on a PostgreSQL server. |
 | [The Helm chart](helm.md) | What the chart renders and when, its flags, CRDs and tokens across upgrades, sign-in settings (`auth.yaml`, client secrets, private CAs) and what the chart refuses, the rights it gives, metrics, network policy, accounts from values, GitOps and static manifests, an index of every value. |
 | [Authentication](authentication.md) | Who may sign in and what they may do: the shared tokens, sign-in sessions with `publicURL`, roles and permissions per namespace, role bindings, sessions and their limits, local users (passwords, two-factor authentication, lockout, resets), the first administrator, identity providers (Google, GitHub, Entra ID, GitLab, Okta, Keycloak, Auth0, generic OIDC) and test sign-in, auth mode `none` behind oauth2-proxy, runbooks, troubleshooting. |

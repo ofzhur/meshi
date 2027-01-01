@@ -1630,8 +1630,10 @@ stays `Terminating`](#a-namespace-with-clusters-stays-terminating).
 ### A cluster stays paused after clusterctl move
 
 `clusterctl move` says that a `MeshiMachine` [blocks the
-move](cluster-api.md#pause-move-and-restore), gives up after about two minutes, and
-leaves the `Cluster` paused. Nothing was moved. Set it going again:
+move](cluster-api.md#pause-move-and-restore) (`Move blocked by
+clusterctl.cluster.x-k8s.io/block-move annotation, waiting for it to be removed`), gives
+up after more than six minutes, and leaves the `Cluster` paused, as it does when you stop
+it. Nothing was moved. Set it going again:
 
 ```sh
 kubectl -n clusters patch cluster first --type merge -p '{"spec":{"paused":false}}'

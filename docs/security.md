@@ -1125,6 +1125,10 @@ back erased, and no person is asked. So list a namespace with care:
   learns whether the inventory has a `MeshiOSProfile` of that name, and
   whether it is valid and for Talos; what is in it stays there, also where
   it is wrong.
+- **Whoever may read the Secrets there is an administrator of the clusters.** Talos's
+  providers keep the authorities of each cluster and the files of its administrator beside the
+  `Machine`s: for the cluster `first` in `first-ca`, `first-talos`, `first-kubeconfig` and
+  `first-talosconfig`. Whoever has a backup of the management cluster has them too.
 - **The machine configuration** of a cluster holds its keys. meshi reads it
   from the Secret that the `Machine` names and checks it. For each install it stores it in
   the inventory's namespace, as [for a person's

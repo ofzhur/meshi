@@ -9,7 +9,8 @@ SPDX-License-Identifier: Apache-2.0
 meshi is a [Cluster API](https://cluster-api.sigs.k8s.io/)
 infrastructure provider. This page sets up a Cluster API management
 cluster with meshi in it, says what that management cluster can do with
-meshi today, and what the rest of step 2 is to add.
+meshi today, and what the rest of step 2 is to add. To make a cluster, start with
+[a first Talos cluster](#a-first-talos-cluster): it goes through everything in order.
 
 > **What works today.** clusterctl installs, upgrades and deletes meshi
 > like any other provider, and meshi keeps the inventory of your ISP
@@ -17,8 +18,9 @@ meshi today, and what the rest of step 2 is to add.
 > the [machines of a cluster take servers of the
 > inventory](#7-clusters-on-your-servers): meshi claims a free host for each
 > machine, has Talos installed on it, and erases its disks when the machine
-> goes. **Nobody has tried that yet with a real Cluster API and a real
-> server**: meshi's own tests play both. Only Talos goes on the servers so
+> goes. [A first Talos cluster](#a-first-talos-cluster) is the way there. A check of
+> meshi goes it with the real Cluster API, on servers that it plays. **Nobody has tried it
+> with a real server yet.** Only Talos goes on the servers so
 > far. Cluster templates come with the rest of step 2
 > ([roadmap](roadmap.md#step-2-provisioning)): until then
 > `clusterctl generate cluster --infrastructure meshi` has none to render,
@@ -126,10 +128,10 @@ provider, and kubeadm's control plane provider when you name no
 control plane provider ([clusterctl
 init](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/book/src/reference/clusterctl/commands/init.md),
 [code](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/cmd/clusterctl/client/init.go#L275-L297)).
-Step 2 is meant to work with others too, chosen with `--bootstrap` and
-`--control-plane`, such as Talos or Kamaji
-([step 2](#step-2-a-cluster-from-the-inventory-planned)). For the
-inventory alone they do not matter.
+For clusters on your servers you need Talos's in their place, with
+`--bootstrap talos --control-plane talos` ([a first Talos
+cluster](#prepare-the-management-cluster)). For the inventory alone they do
+not matter.
 
 Check what is installed:
 
@@ -225,8 +227,8 @@ it on.
 
 ## 6. Get hosts ready for clusters
 
-In step 2, machines pick their hosts with label selectors, and never
-take a held host or one in maintenance. What you do now carries over:
+The machines of a cluster pick their hosts with label selectors, and never
+take a held host or one in maintenance. So do this before you make one:
 
 - **Have the servers checked** before their hosts are `Available`: turn
   the accounts' [acquisition](accounts.md#acquisition) on. Only
@@ -489,6 +491,8 @@ Every field of meshi's kinds is in the
 what happens to a server's disks when its machine goes: `Erase`, the default, or
 `Keep` ([when a machine goes](#when-a-machine-goes)).
 
+[A first Talos cluster](#a-first-talos-cluster) says what to change in them, and how to go on.
+
 meshi takes a template as it is. Cluster API changes no machine that runs, so
 another selector, profile or `disksOnReturn` goes into a new
 `MeshiMachineTemplate`, and the machines are replaced one after the other.
@@ -500,14 +504,14 @@ $ kubectl -n clusters get mcluster,mmachine
 NAME                                                 CLUSTER   ENDPOINT                READY   AGE
 meshicluster.infrastructure.cluster.x-k8s.io/first   first     first.k8s.example.com   True    40m
 
-NAME                                                               CLUSTER   HOST                 PROVIDER ID                       READY   AGE
-meshimachine.infrastructure.cluster.x-k8s.io/first-7xk2p           first     robot-main-2345678   meshi://hetzner-robot/2345678     True    39m
-meshimachine.infrastructure.cluster.x-k8s.io/first-workers-9d4wq   first     robot-main-2345679                                     False   39m
+NAME                                                                     CLUSTER   HOST                 PROVIDER ID                     READY   AGE
+meshimachine.infrastructure.cluster.x-k8s.io/first-64qwm                 first     robot-main-2345678   meshi://hetzner-robot/2345678   True    39m
+meshimachine.infrastructure.cluster.x-k8s.io/first-workers-rhgnw-llcrv   first     robot-main-2345679                                   False   39m
 $ kubectl -n clusters get mmachine \
     -o custom-columns='NAME:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].reason,WHY:.status.conditions[?(@.type=="Ready")].message'
-NAME                  READY        WHY
-first-7xk2p           Installed
-first-workers-9d4wq   Installing   install 1 of 3 on the host robot-main-2345679 is at the step run-installer (operation machine-4f1c2d3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f-1)
+NAME                        READY        WHY
+first-64qwm                 Installed
+first-workers-rhgnw-llcrv   Installing   install 1 of 3 on the host robot-main-2345679 is at the step run-installer (operation machine-4f1c2d3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f-1)
 ```
 
 A machine has up to four conditions. `HostClaimed` says whether it has a host,
@@ -567,7 +571,7 @@ server.
 
 ### The install
 
-meshi asks for the install in the machine's name, `machine:clusters/first-7xk2p`.
+meshi asks for the install in the machine's name, `machine:clusters/first-64qwm`.
 It goes as [one that a person asks for](hosts.md#installing-a-claimed-host), and
 the host's page shows it with every step. Three things are different:
 
@@ -704,8 +708,9 @@ server already goes on, as half of one is worse than either end.
 **Move.** `clusterctl move` would take the cluster's objects to another management
 cluster, and leave the hosts, the accounts and their Secrets here. meshi refuses it:
 every `MeshiMachine` has the annotation `clusterctl.cluster.x-k8s.io/block-move`.
-clusterctl gives up after about two minutes, **and leaves the `Cluster` paused**.
-[Unpause it](troubleshooting.md#a-cluster-stays-paused-after-clusterctl-move).
+clusterctl gives up after more than six minutes, **and leaves the `Cluster` paused**,
+also where you stop it before. [Unpause
+it](troubleshooting.md#a-cluster-stays-paused-after-clusterctl-move).
 
 **Restore.** After a restore of the management cluster from a backup the objects
 have other UIDs, and some have no status. meshi finds the machines of its hosts
@@ -739,6 +744,470 @@ also the `MachineDeployment`, the `MachineSet` and the `TalosControlPlane` above
 have all their machines deleted once the cluster goes on. meshi gives no
 server back for that, but nobody can take the deletion itself back. Never let two meshis
 work on the same servers: they do not see each other.
+
+## A first Talos cluster
+
+From a management cluster with nothing in it to a Talos cluster whose nodes are
+`Ready`, and back to free servers. Each step has its commands, what one sees, and where
+to look if it goes another way. Why things are as they are stands in [clusters on your
+servers](#7-clusters-on-your-servers).
+
+> **What was tried, and what was not.** One of meshi's checks goes this way with the
+> commands and the files of this page (`hack/cluster-test.sh`), with the real Cluster API,
+> Talos's two providers and both ways of installing meshi. It plays the ISP and the
+> servers: meshi claims, installs and erases them as it would do with real ones, but no
+> Talos starts there, and another API server stands for the one of the new cluster.
+> **Nobody has gone this way with a real server yet.** So begin with servers that hold
+> nothing you need. What the check cannot do is named in the steps.
+
+> **Every machine that goes has its server erased**: all its disks, with everything that the
+> pods kept there. That is so when you take a worker away, replace a server, install a new
+> version or delete the cluster. So keep what has to stay somewhere else as well. Talos has one
+> disk, without a mirror: when that one breaks, the server's part of the cluster is gone too. With
+> `disksOnReturn: Keep` in a [template](#the-files) meshi erases nothing: it switches the server
+> off, and holds it until you [release it](hosts.md#held-hosts-and-release).
+
+### What the first cluster needs
+
+- **Two servers whose disks may be erased**: one for the control plane, one for a worker.
+  With a third one you can [add a worker](#more-workers-and-fewer) and [replace a
+  server](#replace-a-server). meshi orders no server and cancels none: a spare one, and one that
+  a cluster gave back, cost at the ISP what they did before.
+- **A management cluster** with Kubernetes 1.34 or later ([what you need](#what-you-need)). A local
+  [kind](https://kind.sigs.k8s.io/) cluster will do, if it lasts as long as the cluster
+  that you make: that one is changed and deleted from there.
+- **On your machine** `kubectl`, [clusterctl
+  1.15](https://cluster-api.sigs.k8s.io/user/quick-start#install-clusterctl), and `talosctl` 1.15
+  ([its releases](https://github.com/siderolabs/talos/releases)) to ask Talos itself.
+- **A meshi newer than v0.1.0-rc.7**: that release, and the ones before it, take no servers
+  for clusters.
+- **An address for the control plane**: [the address of the one
+  server](#the-address-of-the-control-plane), or a name.
+- **These connections.** Open them where a firewall is in the way, such as Hetzner's. No
+  server connects to the management cluster.
+
+  | From | To | Port | For |
+  |---|---|---|---|
+  | the management cluster | every server | 22 | the rescue systems: to install and to erase |
+  | the management cluster | every server | 50000 | Talos's API: meshi looks whether the cluster's Talos runs there, and Talos's provider starts the control plane |
+  | you | the control plane servers | 50000 | the same, for [`talosctl`](#get-into-the-cluster) |
+  | the management cluster, you | the control plane's address | 6443 | the API of the new cluster |
+  | the servers | the control plane's address | 6443 | the same |
+  | the control plane servers | every server | 50000 | Talos's API: they pass on what you ask of another server |
+  | the workers | the control plane servers | 50001 | their certificates |
+  | the servers | each other | 10250, 4789/UDP | the kubelet, and the pods' network ([Flannel](#the-network-plug-in)) |
+  | the control plane servers | each other | 2379, 2380 | etcd, with more than one of them |
+  | the servers | the internet | 443 | ump's storage, the images of Talos and Kubernetes, `discovery.talos.dev` |
+  | the servers | the internet | 53 and 53/UDP | names |
+  | the servers | the internet | 4460, 123/UDP | the time, from `time.cloudflare.com`. Talos starts neither the kubelet nor etcd before it has that |
+  | the management cluster | the internet | 443 | the ISP's API, ump's storage |
+
+  **The firewall of Hetzner Robot is stateless**: what a server asked for comes back only where a
+  rule lets the answer in. For TCP that is a rule for packets with the flag `ack`, and for UDP one
+  for the source ports 53 and 123 ([ump on Hetzner
+  Robot](https://github.com/ofzhur/ump/blob/main/docs/isps.md#hetzner-robot-hetzner-robot)).
+
+  **Without a firewall 6443 and 50000 are open to everybody**, on the servers' public addresses.
+  Both let in only who has a certificate of the cluster. Talos has a [firewall of its
+  own](https://github.com/ofzhur/ump/blob/main/docs/talos.md#the-open-ports); its documents go
+  into `strategicPatches` of the [files](#the-files), and have to let the management cluster in as
+  well.
+
+### Prepare the management cluster
+
+Two things go into `~/.cluster-api/clusterctl.yaml`: [where meshi
+is](#1-tell-clusterctl-where-meshi-is), and the [namespace whose clusters may take
+servers](#list-a-namespace):
+
+```yaml
+providers:
+  - name: meshi
+    type: InfrastructureProvider
+    url: https://github.com/ofzhur/meshi/releases/latest/infrastructure-components.yaml
+MESHI_CLUSTER_NAMESPACES: "clusters"
+```
+
+Make the namespace, and install Cluster API, Talos's providers and meshi:
+
+```console
+$ kubectl create namespace clusters
+$ clusterctl init --bootstrap talos --control-plane talos --infrastructure meshi
+```
+
+**With Helm** in place of clusterctl, leave meshi out there and name the namespace to the
+chart. Either may come first:
+
+```console
+$ clusterctl init --bootstrap talos --control-plane talos
+$ helm install meshi oci://ghcr.io/ofzhur/charts/meshi --version <version> \
+    --namespace meshi-system --create-namespace --set 'clusters.namespaces={clusters}'
+```
+
+`<version>` is one of the [releases](https://github.com/ofzhur/meshi/releases), without its `v`.
+Helm takes a pre-release only by its version.
+
+clusterctl takes the newest Cluster API and the newest providers of Talos. The check went through
+with Cluster API v1.15.1, and with Talos's bootstrap provider v0.7.0 and control plane provider
+v0.6.0. To have the same, put this in the place of `--bootstrap talos --control-plane talos`:
+
+```text
+--core cluster-api:v1.15.1 --bootstrap talos:v0.7.0 --control-plane talos:v0.6.0
+```
+
+Either way, look whether this meshi knows clusters:
+
+```console
+$ kubectl get crd meshimachines.infrastructure.cluster.x-k8s.io
+NAME                                            CREATED AT
+meshimachines.infrastructure.cluster.x-k8s.io   2027-01-01T12:00:00Z
+```
+
+**If it says `NotFound`, stop here**: this meshi is [too old](#what-the-first-cluster-needs), and
+with it the next steps would free the disks of your servers for nothing.
+
+Then [say how people sign in](#3-say-how-people-sign-in) (the chart does that itself), [open
+the UI](#4-open-the-ui) and [add your ISP account](#5-add-your-isp-accounts) there. A
+minute later the servers are in the inventory.
+
+| If | Look at |
+|---|---|
+| meshi does not start, or Helm refuses the install: the namespace `is a namespace of the inventory` | [List a namespace](#list-a-namespace): your accounts are in there |
+| no servers come | [Accounts](troubleshooting.md#accounts) |
+
+### Make the servers ready
+
+These are your servers:
+
+```console
+$ kubectl get mhost
+```
+
+They have other names than the ones on this page. Put yours into the commands from here on.
+
+Say with labels what each server is for. **Give `role=control-plane` to one server
+only**: the one whose address you take in the next step.
+
+```console
+$ kubectl label mhost robot-main-2345678 role=control-plane
+$ kubectl label mhost robot-main-2345679 robot-main-2345680 role=worker
+```
+
+Then make them ready in the UI. On the hosts page select the servers, and choose **Make
+ready for an install…**. meshi shuts their systems down and starts the ISP's rescue
+system, in which they wait. Once it has looked at their disks, each host's page asks
+**What happens to its disks**: have everything erased, and tick **Others may use this server
+without asking again**. Without that no machine takes it ([from a new account to
+`Available` hosts](accounts.md#from-a-new-account-to-available-hosts)).
+
+They are ready when they are `Available`:
+
+```console
+$ kubectl wait mhost -l 'role in (control-plane, worker)' --for=jsonpath='{.status.phase}'=Available --timeout=30m
+$ kubectl get mhost -L role
+NAME                 SERVER    ACCOUNT      IPV4           PRODUCT     LOCATION    CORES   MEMORY   POWER   PHASE       AGE   ROLE
+robot-main-2345678   rack-01   robot-main   203.0.113.11   AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   20m   control-plane
+robot-main-2345679   rack-02   robot-main   203.0.113.12   AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   20m   worker
+robot-main-2345680   rack-03   robot-main   203.0.113.13   AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   20m   worker
+```
+
+| If | Look at |
+|---|---|
+| a host stays `Pending` | [Hosts stay Pending](troubleshooting.md#hosts-stay-pending) |
+| a host is `Held` | [Releasing a host](hosts.md#held-hosts-and-release) |
+
+### The address of the control plane
+
+`controlPlaneEndpoint` is where you, the nodes and Cluster API find the API of the new
+cluster. Everything in the cluster is made for this address, so nobody can change it later.
+
+- **One control plane server**: take its own address. This prints it:
+
+  ```console
+  $ kubectl get mhost -l role=control-plane -o jsonpath='{.items[*].status.addresses.ipv4}{"\n"}'
+  203.0.113.11
+  ```
+
+  The cluster stays with this server for its whole life then. It cannot move to another
+  one, and a [new version](#a-new-version) cannot replace it.
+- **A cluster that is to last**: three control plane servers, and a name or an address that
+  always leads to one that runs ([ways to have one](#the-control-plane-endpoint)). Nobody
+  has tried that with meshi.
+
+### Make the cluster
+
+Save [the files](#the-files) as `first.yaml`. Change in them:
+
+- `first.k8s.example.com`, to the address from the last step,
+- `v1.38.0`, in two places, if you want another version of Kubernetes. It has to be one
+  that Talos 1.15 supports ([support
+  matrix](https://docs.siderolabs.com/talos/v1.15/getting-started/support-matrix)).
+
+```console
+$ sed -i.bak 's/first\.k8s\.example\.com/203.0.113.11/' first.yaml
+$ kubectl apply -f first.yaml
+```
+
+| If it says | Look at |
+|---|---|
+| `no matches for kind "MeshiCluster"` | This meshi is [too old](#what-the-first-cluster-needs) |
+| `failed calling webhook` | Cluster API or a provider of Talos still starts. Run the second command again in a minute |
+
+### Watch it
+
+Ask as often as you like. At the end it says this:
+
+```console
+$ kubectl -n clusters get machines,mmachine
+NAME                                                 CLUSTER   NODE NAME                   FAILURE DOMAIN   READY   AVAILABLE   UP-TO-DATE   PHASE     AGE   VERSION
+machine.cluster.x-k8s.io/first-64qwm                 first     first-64qwm                 fsn1-dc14        True    True        True         Running   21m   v1.38.0
+machine.cluster.x-k8s.io/first-workers-rhgnw-llcrv   first     first-workers-rhgnw-llcrv   fsn1-dc14        True    True        True         Running   21m   v1.38.0
+
+NAME                                                                     CLUSTER   HOST                 PROVIDER ID                     READY   AGE
+meshimachine.infrastructure.cluster.x-k8s.io/first-64qwm                 first     robot-main-2345678   meshi://hetzner-robot/2345678   True    21m
+meshimachine.infrastructure.cluster.x-k8s.io/first-workers-rhgnw-llcrv   first     robot-main-2345679   meshi://hetzner-robot/2345679   True    21m
+```
+
+This is what comes before, one after the other:
+
+1. Cluster API makes a `Machine` and a `MeshiMachine` for the control plane, and for the
+   worker. The worker's waits: `WaitingForControlPlane`.
+2. The control plane's `MeshiMachine` has a host: `HOST` has its name. meshi installs Talos
+   there, and the host's page shows each step.
+3. Talos runs with the cluster's certificate. The `MeshiMachine` is `READY`, and has its
+   provider ID.
+4. Talos's provider starts the control plane, and the API answers. Then the worker takes its
+   host, and goes the same way.
+
+These two wait for it. The first one ends when the API of the new cluster has answered,
+the second one when both machines have a node that is `Ready`:
+
+```console
+$ kubectl -n clusters wait cluster first --for=condition=ControlPlaneInitialized --timeout=60m
+$ kubectl -n clusters wait machines --all --for=condition=Ready --timeout=60m
+```
+
+`clusterctl` shows the same as a tree, with what each part waits for:
+
+```console
+$ clusterctl -n clusters describe cluster first
+```
+
+| If | Look at |
+|---|---|
+| a `MeshiMachine` has no conditions | [Its namespace is not listed, or Cluster API is not there](troubleshooting.md#a-meshicluster-or-meshimachine-has-no-conditions) |
+| it has no host | [A machine of a cluster waits](troubleshooting.md#a-machine-of-a-cluster-waits), and [for a host](troubleshooting.md#a-machine-of-a-cluster-waits-for-a-host) |
+| it has one and is not `READY` | [A machine of a cluster is not installed](troubleshooting.md#a-machine-of-a-cluster-is-not-installed) |
+| it is `READY`, and no node comes | The address of the control plane, and the [connections](#what-the-first-cluster-needs), those to the internet too. Ask [Talos itself](#get-into-the-cluster) |
+
+### Get into the cluster
+
+```console
+$ clusterctl -n clusters get kubeconfig first > first.kubeconfig
+$ kubectl --kubeconfig first.kubeconfig get nodes
+NAME                        STATUS   ROLES           AGE   VERSION
+first-64qwm                 Ready    control-plane   12m   v1.38.0
+first-workers-rhgnw-llcrv   Ready    <none>          2m    v1.38.0
+```
+
+The file is the key to the whole cluster. Keep it as you keep a password.
+
+**The management cluster has that key too.** The namespace `clusters` has the Secrets
+`first-kubeconfig` and `first-talosconfig`, and with `first-ca` and `first-talos` the authorities
+that every key of the cluster comes from. So whoever may read Secrets there is an administrator of
+the new cluster, and so is whoever has a backup of the management cluster
+([security](security.md#clusters-and-who-may-take-servers)).
+
+Talos has no SSH. `talosctl` asks it, with a key of its own, and says more than Kubernetes
+where a node does not come up:
+
+```console
+$ kubectl -n clusters get secret first-talosconfig -o jsonpath='{.data.talosconfig}' | base64 -d > first.talosconfig
+$ talosctl --talosconfig first.talosconfig -n 203.0.113.11 dmesg
+```
+
+| If | Look at |
+|---|---|
+| clusterctl finds no Secret `first-kubeconfig` | The control plane has not begun yet: [Watch it](#watch-it) |
+| `kubectl` or `talosctl` gets no answer | The [connections](#what-the-first-cluster-needs) from you, to 6443 and 50000 |
+| a node is there and not `Ready` | [The network plug-in](#the-network-plug-in) |
+
+### The network plug-in
+
+Talos brings Flannel, and the files leave it at that: there is nothing to do, and the nodes
+get `Ready` by themselves. Flannel enforces no network policies unless you [turn that
+on](https://docs.siderolabs.com/kubernetes-guides/cni/flannel).
+
+For another one, such as Cilium, take Flannel out **before** you apply the files, in the
+`TalosControlPlane`:
+
+```yaml
+spec:
+  controlPlaneConfig:
+    controlplane:
+      strategicPatches:
+        - |
+          apiVersion: v1alpha1
+          kind: KubeFlannelCNIConfig
+          $patch: delete
+```
+
+Then the nodes stay `NotReady` until you install the other one into the new cluster, with
+`first.kubeconfig` ([Cilium on
+Talos](https://docs.siderolabs.com/kubernetes-guides/cni/deploying-cilium)).
+
+| If | Look at |
+|---|---|
+| the nodes stay `NotReady` | The pods of the plug-in, with `kubectl --kubeconfig first.kubeconfig get pods -A`. Their images come from the internet |
+| pods on one server do not reach those on another | The plug-in's port [between the servers](#what-the-first-cluster-needs). Flannel's is 4789/UDP; another plug-in has others |
+
+### More workers, and fewer
+
+```console
+$ kubectl -n clusters scale machinedeployment first-workers --replicas=2
+```
+
+Cluster API makes another `Machine`, and that takes another free server with
+`role=worker`. Where there is none it waits, without an error, and takes the next one that
+is ready: `NoHost`.
+
+With fewer replicas a `Machine` goes, and its server is [given back](#delete-the-cluster): **all
+its disks are erased**, with what the pods kept there. Cluster API chooses which. To choose
+yourself, mark the machine first:
+
+```console
+$ kubectl -n clusters annotate machine first-workers-rhgnw-llcrv cluster.x-k8s.io/delete-machine=yes
+$ kubectl -n clusters scale machinedeployment first-workers --replicas=1
+```
+
+| If | Look at |
+|---|---|
+| a server is free, and the new machine says `NoHost` | [A machine of a cluster waits for a host](troubleshooting.md#a-machine-of-a-cluster-waits-for-a-host) |
+| no new machine comes | `kubectl -n clusters describe machinesets`. `Scale up on hold` means that the control plane is being changed: [A new version](#a-new-version) |
+| the machine that is to go stays | [A machine of a cluster does not go](troubleshooting.md#a-machine-of-a-cluster-does-not-go) |
+
+### Replace a server
+
+Delete the `Machine`, and never the `MeshiMachine` or the host:
+
+```console
+$ kubectl -n clusters delete machine first-workers-rhgnw-llcrv --wait=false
+```
+
+Cluster API drains the node, and makes a new `Machine` at once. With another free server
+with `role=worker` that is installed right away. Without one the new machine waits, and
+takes the same server after that. **The disks of the old server are erased** either way.
+
+Delete the old machine also where its server broke. meshi cannot erase a server that does not
+answer: it tries again, and the host stays `Claimed` until you [give
+up](hosts.md#when-a-give-back-does-not-get-through).
+
+> **Not the only control plane server.** The cluster's data is on it and nowhere else.
+> Delete its `Machine`, and the cluster is gone.
+
+| If | Look at |
+|---|---|
+| the old machine stays | [A machine of a cluster does not go](troubleshooting.md#a-machine-of-a-cluster-does-not-go) |
+| the new machine waits, and no server gets free | [A claimed host is not given back](troubleshooting.md#a-claimed-host-is-not-given-back) |
+| the new machine is `Ready`, and gets no node | [Two nodes have one provider ID](troubleshooting.md#two-nodes-have-one-provider-id) |
+
+### A new version
+
+Cluster API changes no machine that runs: a new version means new machines, one after the other.
+Each new one needs a free server before the old one goes ([why](#when-a-machine-goes)), and **the
+server of the old one is erased**, as when you [replace it](#replace-a-server).
+
+> **With one control plane server, as here, leave the `TalosControlPlane` as it is.** Its new
+> machine would be another server, with another address than the one that the cluster was made
+> for. For a new minor version of Kubernetes or of Talos make a new cluster, and move to it what
+> runs in the old one.
+
+**The workers** can have a newer patch release of Kubernetes than the control plane, and no newer
+minor version:
+
+```console
+$ kubectl -n clusters patch machinedeployment first-workers --type merge \
+    -p '{"spec":{"template":{"spec":{"version":"v1.38.1"}}}}'
+```
+
+**Talos**: a new minor version is another profile, such as `talos-1.16`, and a template
+cannot be changed. So make new ones, with new names: a `MeshiMachineTemplate` with the
+profile, and a `TalosConfigTemplate` with the `talosVersion`. Then name both in the
+`MachineDeployment`. Nobody has tried that yet.
+
+**With three control plane servers** and a fourth one that is free, all with `role=control-plane`,
+the control plane goes first, and the workers after it. Nobody has tried that yet either:
+
+```console
+$ kubectl -n clusters patch taloscontrolplane first --type merge -p '{"spec":{"version":"v1.38.1"}}'
+```
+
+A new minor version of Talos is a new `MeshiMachineTemplate` there, and the `talosVersion` in the
+`TalosControlPlane` itself.
+
+**If you changed a control plane that has one server**, take it back at once. The control plane
+has a second machine now, which waits for a server: `NoHost`. As soon as it gets one, the first
+server goes, and with it the address that everything in the cluster uses. Set the version back
+first, or Talos's provider makes another machine. Then delete the one that has no `HOST`:
+
+```console
+$ kubectl -n clusters patch taloscontrolplane first --type merge -p '{"spec":{"version":"v1.38.0"}}'
+$ kubectl -n clusters get mmachine
+$ kubectl -n clusters delete machine first-vj8jd
+```
+
+| If | Look at |
+|---|---|
+| the new machine says `NoHost` | It needs a free server with the same label. Without a spare one, [let the old machine go first](#when-a-machine-goes) |
+| the workers stay as they are | `kubectl -n clusters describe machinesets`. `Scale up on hold` means that the control plane is being changed: see above |
+
+### Delete the cluster
+
+```console
+$ kubectl -n clusters delete cluster first
+```
+
+The command waits until everything is gone, and **all servers of the cluster are erased**. Delete
+the `Cluster` and nothing else: that says that the servers may go. Where somebody deletes the
+whole namespace, the `MeshiCluster` or a `MeshiMachine`, [meshi erases
+none](#when-a-machine-goes), and somebody has to [decide about each
+server](troubleshooting.md#a-namespace-with-clusters-stays-terminating).
+
+What comes back when:
+
+1. First the workers, then the control plane. Each server is restarted into the ISP's rescue
+   system, and its partition tables are overwritten. Nothing of the cluster starts there any
+   more, and the `Machine` goes. That takes minutes for each.
+2. The rest of the disks is erased. The host stays `Claimed` meanwhile, and its page says how
+   far it is: seconds with most SSDs, hours with hard disks ([how long it
+   takes](hosts.md#how-long-it-takes)).
+3. The host is `Available`, waits in the rescue system, and can go into the next cluster. It
+   keeps your labels.
+
+```console
+$ kubectl wait mhost -l 'role in (control-plane, worker)' --for=jsonpath='{.status.phase}'=Available --timeout=24h
+```
+
+| If | Look at |
+|---|---|
+| a `Machine` does not go | [A machine of a cluster does not go](troubleshooting.md#a-machine-of-a-cluster-does-not-go) |
+| a host stays `Claimed` | [A claimed host is not given back](troubleshooting.md#a-claimed-host-is-not-given-back) |
+| nothing goes, and the `Cluster` is paused | [After clusterctl move](troubleshooting.md#a-cluster-stays-paused-after-clusterctl-move) |
+| somebody deleted the namespace first, and it stays `Terminating` | [A namespace with clusters stays Terminating](troubleshooting.md#a-namespace-with-clusters-stays-terminating) |
+
+Nothing of the cluster is left on the servers then, and nothing in the management cluster:
+
+```console
+$ kubectl -n clusters get cluster-api,secrets
+No resources found
+```
+
+Delete `first.kubeconfig` and `first.talosconfig` yourself. If you need the namespace no more,
+take it [off the list](#list-a-namespace) now, and then delete it. **Not before the `Cluster` is
+gone**: its servers would stay claimed, and run on.
+
+```console
+$ kubectl delete namespace clusters
+```
 
 ## Sign-in with clusterctl
 

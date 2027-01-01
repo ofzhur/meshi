@@ -16,8 +16,9 @@ Generated from README.md.gotmpl and values.yaml by `make chart-docs`
 The chart installs meshi (the controllers, the inventory API and the web
 UI, one binary), its CRDs `MeshiAccount`, `MeshiHost`, `MeshiHostDisks`
 and `MeshiOSProfile` and the sign-in CRDs `MeshiUser`, `MeshiRoleBinding`
-and `MeshiSession`, RBAC, a Service and the settings of sign-in. Step 1 of
-CAPSHI is the inventory; provisioning hosts into clusters comes with step 2.
+and `MeshiSession`, RBAC, a Service and the settings of sign-in. With
+`clusters.namespaces` the machines of Cluster API take hosts of the inventory:
+[a first Talos cluster](../../docs/cluster-api.md#a-first-talos-cluster).
 
 {{ template "chart.requirementsSection" . }}
 
