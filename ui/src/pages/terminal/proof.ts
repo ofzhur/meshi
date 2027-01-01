@@ -45,6 +45,13 @@ export function useProof(host: string, wanted: boolean): Proof {
   const { client, factors } = useAuth();
   const ticket = useSyncExternalStore(factors.subscribe, () => factors.ticket());
   const [asked, setAsked] = useState<ProofWay>({ way: 'looking' });
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
 
   const find = useCallback(async (): Promise<string | null> => {
     if (await factors.look()) return factors.ticket();
@@ -53,7 +60,8 @@ export function useProof(host: string, wanted: boolean): Proof {
       await within(READ_MS, () => client.proveFactor({ for: PURPOSE, host }));
       return factors.ticket();
     } catch (err) {
-      setAsked(wayOf(err));
+      // The page may be closed before meshi answers, or before it is given up.
+      if (!gone.current) setAsked(wayOf(err));
       return null;
     }
   }, [client, factors, host]);
