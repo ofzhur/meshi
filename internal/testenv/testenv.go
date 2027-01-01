@@ -183,13 +183,22 @@ func (e *Environment) startAPIServer() (err error) {
 	if os.Getenv(assetsVariable) == "" {
 		return errors.New(noAssets)
 	}
-	e.api = &envtest.Environment{
-		CRDDirectoryPaths:     e.CRDDirectoryPaths,
-		ErrorIfCRDPathMissing: e.ErrorIfCRDPathMissing,
-		Scheme:                e.Scheme,
+	// envtest tries again by itself, but each time with the port that it chose
+	// for etcd at first: when something else has taken that port since, only
+	// another environment gets another one.
+	for try := 1; ; try++ {
+		e.api = &envtest.Environment{
+			CRDDirectoryPaths:     e.CRDDirectoryPaths,
+			ErrorIfCRDPathMissing: e.ErrorIfCRDPathMissing,
+			Scheme:                e.Scheme,
+		}
+		if e.Config, err = e.api.Start(); err == nil || try == 3 {
+			return err
+		}
+		if stopped := e.api.Stop(); stopped != nil {
+			return errors.Join(err, stopped)
+		}
 	}
-	e.Config, err = e.api.Start()
-	return err
 }
 
 func (e *Environment) startDatabase() error {
