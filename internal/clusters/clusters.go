@@ -53,12 +53,18 @@ import (
 // Machine it reads before it has a server erased (orphaned), and the namespace itself
 // (withNamespace): a Role in a namespace reaches that one and no other.
 //
+// Its own kinds it changes with patch alone, and of a MeshiCluster only the status. The
+// MeshiMachineTemplates are Cluster API's to read, with rights of its own. Some API servers
+// (OpenShift's) want the right update on the finalizers of an owner from whoever writes an
+// ownerReference with blockOwnerDeletion to it: meshi writes none to these kinds. Its own
+// finalizer is a part of the object, which patch writes.
+//
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters;machines,verbs=get;list;watch,roleName=meshi-clusters
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machinedeployments;machinesets,verbs=get,roleName=meshi-clusters
 // +kubebuilder:rbac:groups=controlplane.cluster.x-k8s.io,resources=taloscontrolplanes,verbs=get,roleName=meshi-clusters
-// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiclusters;meshimachines;meshimachinetemplates,verbs=get;list;watch;update;patch,roleName=meshi-clusters
-// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiclusters/status;meshimachines/status,verbs=get;update;patch,roleName=meshi-clusters
-// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiclusters/finalizers;meshimachines/finalizers;meshimachinetemplates/finalizers,verbs=update,roleName=meshi-clusters
+// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiclusters,verbs=list;watch,roleName=meshi-clusters
+// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshimachines,verbs=get;list;watch;patch,roleName=meshi-clusters
+// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiclusters/status;meshimachines/status,verbs=patch,roleName=meshi-clusters
 // +kubebuilder:rbac:groups="",resources=namespaces;secrets,verbs=get,roleName=meshi-clusters
 
 // DefaultInterval is how often meshi looks for what no watch tells it of: whether Cluster

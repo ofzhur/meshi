@@ -338,8 +338,9 @@ helm upgrade --reuse-values keeps an older release's values, which have none.
 {{/*
 The rules meshi needs where clusters are (the markers in internal/clusters, the
 ClusterRole meshi-clusters in config/rbac): it reads Cluster API's objects,
-watches and changes its own three kinds, and reads Secrets by name, never
-listed, and the namespace itself. It makes and deletes nothing there.
+watches MeshiClusters and MeshiMachines and patches what it has to say there,
+and reads Secrets by name, never listed, and the namespace itself. It makes and
+deletes nothing there.
 */}}
 {{- define "meshi.clusterRules" -}}
 - apiGroups: ["cluster.x-k8s.io"]
@@ -352,14 +353,14 @@ listed, and the namespace itself. It makes and deletes nothing there.
   resources: ["taloscontrolplanes"]
   verbs: ["get"]
 - apiGroups: ["infrastructure.cluster.x-k8s.io"]
-  resources: ["meshiclusters", "meshimachines", "meshimachinetemplates"]
-  verbs: ["get", "list", "watch", "update", "patch"]
+  resources: ["meshiclusters"]
+  verbs: ["list", "watch"]
+- apiGroups: ["infrastructure.cluster.x-k8s.io"]
+  resources: ["meshimachines"]
+  verbs: ["get", "list", "watch", "patch"]
 - apiGroups: ["infrastructure.cluster.x-k8s.io"]
   resources: ["meshiclusters/status", "meshimachines/status"]
-  verbs: ["get", "update", "patch"]
-- apiGroups: ["infrastructure.cluster.x-k8s.io"]
-  resources: ["meshiclusters/finalizers", "meshimachines/finalizers", "meshimachinetemplates/finalizers"]
-  verbs: ["update"]
+  verbs: ["patch"]
 - apiGroups: [""]
   resources: ["namespaces", "secrets"]
   verbs: ["get"]

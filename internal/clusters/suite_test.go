@@ -47,7 +47,8 @@ import (
 
 // The controllers run here against a kube-apiserver and etcd with meshi's CRDs and the real
 // ones of Cluster API, as a user that has the rights of config/rbac and no others. The tests
-// play Cluster API: they link the objects as it does.
+// play Cluster API: they link the objects as it does. The API server asks for more rights
+// than most do, as OpenShift's does: of whoever writes ownerReferences.
 
 // clusterAPICRDs are the CRDs of Cluster API, unpacked from testdata.
 var clusterAPICRDs []*apiextensionsv1.CustomResourceDefinition
@@ -214,6 +215,7 @@ func startAPIServer(more ...string) (*apiServer, error) {
 	}
 	s := &apiServer{scheme: scheme, env: &testenv.Environment{
 		CRDDirectoryPaths: append([]string{filepath.Join("..", "..", "config", "crd", "bases")}, more...), ErrorIfCRDPathMissing: true, Scheme: scheme,
+		AdmissionPlugins: []string{"OwnerReferencesPermissionEnforcement"},
 	}}
 	cfg, err := s.env.Start()
 	if err != nil {
@@ -265,6 +267,9 @@ type asked struct {
 	what map[string]int // with the status of the last answer
 	// count is how often, without the namespace: "get meshihostdisks".
 	count map[string]int
+	// grouped is what was asked for with its API group, as flat has it:
+	// "get cluster.x-k8s.io/machines clusters-first".
+	grouped map[string]bool
 }
 
 // times is how often something was asked for.
@@ -278,6 +283,13 @@ func (a *asked) list() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return slices.Sorted(maps.Keys(a.what))
+}
+
+// inGroups is the list with the API groups.
+func (a *asked) inGroups() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Sorted(maps.Keys(a.grouped))
 }
 
 func (a *asked) refused() []string {
@@ -294,31 +306,33 @@ func (a *asked) refused() []string {
 
 // record notes a request for objects; one that asks which kinds there are is none.
 func (a *asked) record(r *http.Request, status int) {
-	what := request(r.Method, r.URL)
+	group, what := request(r.Method, r.URL)
 	if what == "" {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.what == nil {
-		a.what, a.count = map[string]int{}, map[string]int{}
+		a.what, a.count, a.grouped = map[string]int{}, map[string]int{}, map[string]bool{}
 	}
 	a.what[what] = status
 	a.count[what[:strings.LastIndex(what, " ")]]++
+	verb, rest, _ := strings.Cut(what, " ")
+	a.grouped[verb+" "+group+"/"+rest] = true
 }
 
-// request is what a request does, in the words of a role: the verb, the resource and the
-// namespace; "" for one that is about no objects. One for a namespace itself is in that
-// namespace, as a role there gives it.
-func request(method string, u *url.URL) string {
+// request is what a request does, in the words of a role: the API group, and the verb, the
+// resource and the namespace; "" for one that is about no objects. One for a namespace
+// itself is in that namespace, as a role there gives it.
+func request(method string, u *url.URL) (group, what string) {
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	switch {
 	case len(parts) > 2 && parts[0] == "api":
 		parts = parts[2:]
 	case len(parts) > 3 && parts[0] == "apis":
-		parts = parts[3:]
+		group, parts = parts[1], parts[3:]
 	default:
-		return ""
+		return "", ""
 	}
 	ns := "*"
 	if len(parts) > 1 && parts[0] == "namespaces" {
@@ -340,7 +354,7 @@ func request(method string, u *url.URL) string {
 	if len(parts) > 2 {
 		resource += "/" + parts[2]
 	}
-	return verb + " " + resource + " " + ns
+	return group, verb + " " + resource + " " + ns
 }
 
 type recorder struct {

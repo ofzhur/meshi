@@ -391,9 +391,9 @@ of those namespaces, which must exist when the chart is installed or upgraded:
 | `cluster.x-k8s.io` | `clusters`, `machines` | get, list, watch |
 | `cluster.x-k8s.io` | `machinedeployments`, `machinesets` | get |
 | `controlplane.cluster.x-k8s.io` | `taloscontrolplanes` | get |
-| `infrastructure.cluster.x-k8s.io` | `meshiclusters`, `meshimachines`, `meshimachinetemplates` | get, list, watch, update, patch |
-| `infrastructure.cluster.x-k8s.io` | `meshiclusters/status`, `meshimachines/status` | get, update, patch |
-| `infrastructure.cluster.x-k8s.io` | `meshiclusters/finalizers`, `meshimachines/finalizers`, `meshimachinetemplates/finalizers` | update |
+| `infrastructure.cluster.x-k8s.io` | `meshiclusters` | list, watch |
+| `infrastructure.cluster.x-k8s.io` | `meshimachines` | get, list, watch, patch |
+| `infrastructure.cluster.x-k8s.io` | `meshiclusters/status`, `meshimachines/status` | patch |
 | `""` | `namespaces`, `secrets` | get |
 
 Where a Role is missing, or went with its namespace, meshi says once in its
@@ -409,8 +409,8 @@ meshi reads there the Secrets that `Machine`s name, by name. It reads `machinede
 whether what owns the `Machine` [is still there](cluster-api.md#when-a-machine-goes). The
 namespace itself it reads for the same: whether somebody is deleting all of it. In a Role that
 right reaches this one namespace, in the ClusterRole every one. meshi gets no
-right to make or delete anything there, and none in the clusters that
-Cluster API makes. The chart refuses a namespace of the inventory in this
+right to make or delete anything there, none on `meshimachinetemplates`,
+which Cluster API reads, and none in the clusters that Cluster API makes. The chart refuses a namespace of the inventory in this
 list (`defaultNamespace`, `watchNamespaces`).
 
 When meshi can turn sign-in sessions on (a new release,

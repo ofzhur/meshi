@@ -139,6 +139,9 @@ type Environment struct {
 	ErrorIfCRDPathMissing bool
 	// Scheme is the scheme that envtest installs the CRDs with.
 	Scheme *runtime.Scheme
+	// AdmissionPlugins are those of the API server that are not on by themselves.
+	// A database has none.
+	AdmissionPlugins []string
 	// Store is the store to start, for a test that chooses one itself;
 	// empty is the one that MESHI_TEST_STORE selects.
 	Store Store
@@ -193,6 +196,9 @@ func (e *Environment) startAPIServer() (err error) {
 			CRDDirectoryPaths:     e.CRDDirectoryPaths,
 			ErrorIfCRDPathMissing: e.ErrorIfCRDPathMissing,
 			Scheme:                e.Scheme,
+		}
+		if len(e.AdmissionPlugins) > 0 {
+			e.api.ControlPlane.GetAPIServer().Configure().Append("enable-admission-plugins", e.AdmissionPlugins...)
 		}
 		if e.Config, err = e.api.Start(); err == nil || try == 3 {
 			return err

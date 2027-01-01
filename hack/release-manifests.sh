@@ -123,7 +123,7 @@ grep -A1 -xF "            - name: $VARIABLE" "$components" | grep -qxF "        
 grep -qxF -- "            - --cluster-namespaces=\$($VARIABLE)" "$components" || fail "$components lacks --cluster-namespaces=\$($VARIABLE)"
 if grep -q "$PLACE" "$components"; then fail "$components still has $PLACE"; fi
 # The list may be given, so the ClusterRole has the rights for clusters.
-grep -qxF '    resources: ["meshiclusters", "meshimachines", "meshimachinetemplates"]' "$components" || fail "$components lacks the rights for clusters"
+grep -qxF '    resources: ["meshiclusters/status", "meshimachines/status"]' "$components" || fail "$components lacks the rights for clusters"
 # clusterctl installs a provider into one namespace.
 if grep -E '^  namespace: ' "$components" | grep -v "^  namespace: $NAMESPACE\$"; then
 	fail "$components has objects outside the namespace $NAMESPACE"
