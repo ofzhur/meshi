@@ -1059,7 +1059,8 @@ After the line it says `Writing since 20:41.` (UTC), and **Cancel…** says `The
 disks are half-written: the server stays in the rescue system until you
 install again or release it.` Of an install that keeps the data it says
 that the new system may be half-written, and that what was to stay is
-not touched. After an install that wrote and failed,
+not touched. On a host that a cluster claimed it says that the cluster installs
+again, or that someone releases the host once the claim is gone. After an install that wrote and failed,
 the next one says before the line `This install has written nothing
 yet, but an earlier one wrote to the disks.`, and its **Cancel…** that
 the server stays in the rescue system: there is no old system to go

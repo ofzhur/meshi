@@ -390,8 +390,12 @@ func TestHostHoldValidation(t *testing.T) {
 		t.Errorf("a held host in maintenance: %v", err)
 	}
 	if err := s.dryRun(host(inUse, map[string]any{"consumerRef": map[string]any{"kind": "MeshiMachine", "name": "m-1"}})); err == nil ||
-		!strings.Contains(err.Error(), "a held host cannot be claimed; release it first") {
+		!strings.Contains(err.Error(), "a claimed host cannot be held, but for an install") {
 		t.Errorf("a held, claimed host: %v", err)
+	}
+	// (as a backup of Kubernetes puts it back)
+	if err := s.dryRun(host(map[string]any{"reason": "Install"}, map[string]any{"consumerRef": map[string]any{"kind": "MeshiMachine", "name": "m-1"}})); err != nil {
+		t.Errorf("a claimed host, held for its install: %v", err)
 	}
 	if err := s.dryRun(host(inUse, map[string]any{"archive": map[string]any{"archivedAt": "2026-12-15T10:00:00Z"}})); err == nil ||
 		!strings.Contains(err.Error(), "a held host cannot be archived; release it first") {

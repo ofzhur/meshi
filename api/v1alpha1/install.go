@@ -337,7 +337,11 @@ func HalfWritten(h *MeshiHost) bool {
 // from its disks does not run on a host whose disks an install may have
 // half-written (HalfWritten).
 func HalfWrittenRefusal(h *MeshiHost, action string) string {
-	return fmt.Sprintf("the disks of %s may be half-written by an install, and %s would start the server from them: install again, or release it first", Title(h), action)
+	next := "install again, or release it first"
+	if h.Spec.ConsumerRef != nil {
+		next = "its cluster installs again, or release it once the claim is gone"
+	}
+	return fmt.Sprintf("the disks of %s may be half-written by an install, and %s would start the server from them: %s", Title(h), action, next)
 }
 
 // UndecidedText is why an install does not write to a server with
@@ -376,9 +380,13 @@ func DecidedOtherText(h *MeshiHost, kept *DiskDecision, now time.Time) string {
 
 // RuleElsewhereText is why an install does not run with the decision of the
 // account's rule for new servers on a server that does not wait in the
-// rescue system.
+// rescue system. About a claimed host nobody decides.
 func RuleElsewhereText(h *MeshiHost) string {
-	return fmt.Sprintf("only the account's rule for new servers decided about %s, and that holds for an install only while the server waits in the rescue system: decide about its disks", Title(h))
+	text := fmt.Sprintf("only the account's rule for new servers decided about %s, and that holds for an install only while the server waits in the rescue system: decide about its disks", Title(h))
+	if h.Spec.ConsumerRef != nil {
+		text += " once the claim is gone"
+	}
+	return text
 }
 
 // InstallProblem says why an install cannot work on a host of an account

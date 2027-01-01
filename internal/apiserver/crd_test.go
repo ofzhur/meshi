@@ -447,7 +447,7 @@ func TestChecksAgreeWithTheCRDs(t *testing.T) {
 	t.Run("a held host", func(t *testing.T) {
 		hold := &v1alpha1.HostHold{Reason: v1alpha1.HoldInUse, By: "user:bob", At: mtime(t0)}
 		for want, mod := range map[string]func(*v1alpha1.MeshiHostSpec){
-			"a held host cannot be claimed; release it first": func(s *v1alpha1.MeshiHostSpec) {
+			"a claimed host cannot be held, but for an install": func(s *v1alpha1.MeshiHostSpec) {
 				s.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Name: "worker-1"}
 			},
 			"a held host cannot be archived; release it first": func(s *v1alpha1.MeshiHostSpec) {

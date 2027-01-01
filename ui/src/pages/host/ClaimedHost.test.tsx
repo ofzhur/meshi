@@ -223,6 +223,31 @@ describe('what an operation left behind on a host that a cluster claimed since',
     expect(screen.queryByRole('button', { name: 'Release…' })).not.toBeInTheDocument();
   });
 
+  it("shows an install that the cluster's machine asked for, and nobody else goes on after it", async () => {
+    const by = 'machine:default/md-0-abc';
+    const entry = installEntry({ operationID: ID, by, profile: 'talos-1.15', hostname: 'md-0-abc', state: 'Running', message: '', finishedAt: null });
+    const running = operation({ action: 'install', state: 'Running', requestedBy: by, startedAt: '2026-12-12T09:55:00Z', step: 'run-installer', stepIndex: 9, stepCount: 12 });
+    const held = hold({ reason: 'Install', operationID: ID, by, at: '2026-12-12T09:55:00Z', note: '' });
+    const first = underWay(running, { installs: [entry], hold: held });
+    const { user, unmount } = await open(first);
+    expect(screen.getByTestId('last-operation')).toHaveTextContent(by);
+    expect(screen.getByTestId('hold-line')).toHaveTextContent(`${by}, 12 Dec: held after an install`);
+    expect(screen.getByTestId('hold-means')).toHaveTextContent(/^The cluster that claimed the host installs it\./);
+    await user.click(cancel()!);
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'The disks are half-written: the server stays in the rescue system until its cluster installs again, or someone releases it once the claim is gone.',
+    );
+    unmount();
+
+    const message = 'Writing had begun: the image could not be fetched to its end; cleanup: done; the disks may be half-written: its cluster installs again, or release it once the claim is gone';
+    const failed = operation({ action: 'install', state: 'Failed', requestedBy: by, message, finishedAt: '2026-12-12T09:58:00Z' });
+    await open(claimed({ lastOperation: failed, installs: [{ ...entry, state: 'Failed', message, finishedAt: '2026-12-12T09:58:00Z' }], hold: held }));
+    expect(await screen.findByTestId('install-end')).toHaveAttribute('data-kind', 'half-written');
+    expect(buttons(screen.getByTestId('held-banner'))).toEqual([]);
+    expect(screen.queryByRole('button', { name: 'Release…' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Install again/ })).not.toBeInTheDocument();
+  });
+
   it('says why a release is refused where the cluster claimed the host meanwhile', async () => {
     const state = createMockState();
     Object.assign(hostOf(state), { phase: 'Held', hold: hold() });

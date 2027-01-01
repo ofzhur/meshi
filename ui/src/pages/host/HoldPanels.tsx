@@ -6,7 +6,7 @@ import { Hand, LockOpen } from 'lucide-react';
 import { useId, useState } from 'react';
 import { ApiError, errorMessage } from '../../api/client';
 import { useHostAction } from '../../api/queries';
-import type { HostDetail } from '../../api/types';
+import type { HostDetail, HostHold } from '../../api/types';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { HoldNoteDialog } from '../../components/HoldNoteDialog';
 import { Button } from '../../components/ui/Button';
@@ -48,6 +48,13 @@ export function HoldDialog({ host, onClose }: { host: HostDetail; onClose: () =>
   );
 }
 
+/** What a hold keeps from a host. An install's keeps out clusters, not the next install; one of a cluster's own install stands beside its claim. */
+function holdMeans(host: HostDetail, hold: HostHold): string {
+  if (isClaimed(host)) return 'The cluster that claimed the host installs it. The hold goes once that went through; until then nobody else installs or releases the host.';
+  if (hold.reason === 'Install') return 'No cluster claims the host, and meshi starts nothing on the server by itself until someone releases it. It can be installed again.';
+  return 'No cluster claims the host, nothing is installed on it, and meshi starts nothing on the server by itself until someone releases it.';
+}
+
 /**
  * Who holds a host, since when and why, and for those who may
  * (hosts.install in its namespace) Release….
@@ -71,11 +78,8 @@ export function HeldBanner({ host, canRelease }: { host: HostDetail; canRelease:
             </p>
           )}
           <p className="text-xs text-muted" data-testid="hold-means">
-            {/* an install's hold keeps out clusters, not the next install */}
-            {hold.reason === 'Install'
-              ? 'No cluster claims the host, and meshi starts nothing on the server by itself until someone releases it. It can be installed again.'
-              : 'No cluster claims the host, nothing is installed on it, and meshi starts nothing on the server by itself until someone releases it.'}
-            {!canRelease && ' Releasing it needs the permission hosts.install.'}
+            {holdMeans(host, hold)}
+            {!canRelease && !isClaimed(host) && ' Releasing it needs the permission hosts.install.'}
           </p>
         </div>
         {canRelease && !isClaimed(host) && (

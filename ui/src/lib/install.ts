@@ -231,6 +231,11 @@ export function installCancelSentence(op: Operation, before: boolean, keeps = fa
   return 'Nothing has been written yet: the old system starts again.';
 }
 
+/** That sentence for a host that a cluster claimed: nobody else installs it again, nor releases it while the claim stands. */
+export function clusterCancelSentence(sentence: string): string {
+  return sentence.replace(/until you install again.*$/, 'until its cluster installs again, or someone releases it once the claim is gone.');
+}
+
 /** A time of day in UTC, as decisions are shown: "20:41". */
 export function clockTime(at: string | null): string {
   const d = new Date(at ?? '');

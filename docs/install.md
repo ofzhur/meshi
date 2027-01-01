@@ -689,6 +689,7 @@ that part, and then the ones after it:
 | v0.1.0-rc.3 or v0.1.0-rc.4 | [v0.1.0-rc.4 or older](#upgrading-from-v010-rc4-or-older) |
 | v0.1.0-rc.5 | [v0.1.0-rc.5 or older](#upgrading-from-v010-rc5-or-older) |
 | v0.1.0-rc.6 | [v0.1.0-rc.6 or older](#upgrading-from-v010-rc6-or-older) |
+| v0.1.0-rc.7 | [v0.1.0-rc.7 or older](#upgrading-from-v010-rc7-or-older) |
 
 They hold without Kubernetes too, where [the update itself](#update-and-go-back) goes
 another way. [CRDs and new fields](#crds-and-new-fields) is for whoever upgrades the CRDs
@@ -950,6 +951,22 @@ them](#update-with-postgresql), one right after the other.
   `auth.yaml` of your own, or it refuses the file and lets nobody sign in but with a shared
   token; and `--node-addresses` in the flags, or it does not start.
 
+### Upgrading from v0.1.0-rc.7 or older
+
+**[Claimed hosts](hosts.md#installing-a-claimed-host)** can be installed for the
+machine that claimed them. No machine of meshi's asks for that yet, so nothing changes
+until somebody who may write `MeshiHost` objects and Secrets does it by hand.
+
+**Without Kubernetes** the database gets a new format with the first start here too, and no
+older release opens it any more. The copy's name begins with `meshi.db.for-v0.1.0-rc.7-`
+after an update from that release ([update and go back](#update-and-go-back)). With
+PostgreSQL, [make a backup, and update every meshi on the
+database](#update-with-postgresql).
+
+**To go back to v0.1.0-rc.7** on Kubernetes, read *Claimed hosts that were installed*
+[below](#crds-and-new-fields) first. Without Kubernetes you go back to the copy or your
+backup.
+
 ### Shared tokens and people after an upgrade
 
 From v0.1.0-rc.6 on, a new release of the chart has a first administrator with a password
@@ -1024,7 +1041,9 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   by itself** is not ticked; from the chart's values or with kubectl, Kubernetes drops
   it. With those of v0.1.0-rc.6 or older Kubernetes drops `oldSystem` from the record of an
   install that was refused, without a word, and meshi then logs in to that server as the
-  account says, which it may not take. A whole CRD that is missing is different: the
+  account says, which it may not take. With those of v0.1.0-rc.7 or older [an install of a
+  claimed host](hosts.md#installing-a-claimed-host) ends `Failed` with such a message, and
+  nothing is written. A whole CRD that is missing is different: the
   release with [OS
   profiles](profiles.md) added the kind `MeshiOSProfile`, and without
   its CRD meshi stops two minutes after each start, with `failed to wait
@@ -1055,7 +1074,8 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
 
   | Back to | Read |
   |---|---|
-  | v0.1.0-rc.6 | *An install that left the old system*, *Disks that an install wrote to*, *Talos* |
+  | v0.1.0-rc.7 | *Claimed hosts that were installed* |
+  | v0.1.0-rc.6 | this, *An install that left the old system*, *Disks that an install wrote to*, *Talos* |
   | v0.1.0-rc.5 | these, *New servers* |
   | v0.1.0-rc.4 | these, *Servers that were there before*, *Servers that wait in the rescue system*, *The shutdown before the rescue system*, *Accounts that require the rescue system*, *The key at the ISP*, *Kept data*, *A server's own login* |
   | v0.1.0-rc.2 | these, *Decisions about the disks*, *OS installs* |
@@ -1361,6 +1381,19 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   wait for their cleanup, before you roll back; *OS installs* above has the line that
   lists what runs. The older release does not know that a server with Talos has
   no SSH: its `inspect` and `acquire` try a login there, and fail.
+- **Claimed hosts that were installed and `helm rollback`**: the older CRDs refuse a hold
+  beside a claim, and Kubernetes may then refuse every change of such a host. Let these
+  installs end before you roll back, and look for hosts that one left half written: end
+  the claim and [release](hosts.md#releasing-a-host) them, or install them again. This
+  lists both:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[] | select(.spec.hold and .spec.consumerRef)
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+
+  The older CRDs also drop `status.claimed`, the record of [the disks that a cluster
+  took](reference.md#disksclaimed), at the next write of a `MeshiHostDisks`.
 - **A server's own login and `helm rollback`**: the release with [logins
   of a server's own](hosts.md#a-server-with-a-login-of-its-own) added
   `spec.login` and `status.inspection.loginHostKey` to MeshiHost. A

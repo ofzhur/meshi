@@ -183,6 +183,17 @@ func checkLoginIdle(h *v1alpha1.MeshiHost) error {
 	return nil
 }
 
+// checkLoginClaim refuses to set a login on a host that is being installed for a
+// cluster: that confirms a host key, and which key the server of such an install has
+// is no person's to say. A claimed host whose install went through, or that has none,
+// takes a login as any other.
+func checkLoginClaim(h *v1alpha1.MeshiHost) error {
+	if v1alpha1.InstallsForConsumer(h) {
+		return errConflict("%s is being installed for %s, or such an install did not finish: nobody confirms a host key for it", v1alpha1.Title(h), claimedBy(h))
+	}
+	return nil
+}
+
 // handleHostKey answers the host key that a host's server shows, for a
 // person who sets a login. It logs in to nothing, connects to no address but
 // the host's own, and changes nothing, so it is no write for the audit log.
@@ -280,6 +291,9 @@ func (s *Server) handleSetLogin(w http.ResponseWriter, r *http.Request) error {
 	if err := checkLoginHost(h); err != nil {
 		return err
 	}
+	if err := checkLoginClaim(h); err != nil {
+		return err
+	}
 
 	ctx, cancel := writeContext(r)
 	defer cancel()
@@ -295,6 +309,9 @@ func (s *Server) handleSetLogin(w http.ResponseWriter, r *http.Request) error {
 	err = s.patchHostLocked(ctx, ns, name, h, "spec.login", func(h *v1alpha1.MeshiHost) ([]map[string]any, error) {
 		auditLogin(w, h.Spec.Login, login)
 		if err := checkLoginHost(h); err != nil {
+			return nil, err
+		}
+		if err := checkLoginClaim(h); err != nil {
 			return nil, err
 		}
 		if err := checkLoginIdle(h); err != nil {

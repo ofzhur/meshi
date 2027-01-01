@@ -383,6 +383,9 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 	if err := r.tidyConfig(ctx, h); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.endHold(ctx, h); err != nil {
+		return ctrl.Result{}, err
+	}
 	again := due(h, disks, r.now())
 	next, err := r.syncNew(ctx, h, disks)
 	if next > 0 && (again == 0 || next < again) {
@@ -626,7 +629,8 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 // (ActionInfo.Unclaimed, SparesHeld), whatever force says, or a power
 // action without force on a claimed one. An acquisition through the rescue
 // system, which ends by starting the server from its disks, does not run
-// where an install may have half-written them.
+// where an install may have half-written them. An install that the machine of a
+// cluster asked for runs on the host that this machine claimed, and on no other.
 func hostRefuses(h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, info v1alpha1.ActionInfo, now time.Time) error {
 	c := h.Spec.ConsumerRef
 	switch {
@@ -634,6 +638,11 @@ func hostRefuses(h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, info v
 		return errors.New(v1alpha1.HeldRefusal(h, now))
 	case opReq.Action == v1alpha1.ActionAcquireRescue && v1alpha1.HalfWritten(h):
 		return errors.New(v1alpha1.HalfWrittenRefusal(h, opReq.Action))
+	case opReq.Action == v1alpha1.ActionInstall && v1alpha1.ForMachine(opReq.RequestedBy):
+		if why := v1alpha1.NotConsumerText(h, opReq.RequestedBy); why != "" {
+			return errors.New(why)
+		}
+		return nil
 	case c == nil:
 		return nil
 	case info.Unclaimed:

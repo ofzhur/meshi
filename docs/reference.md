@@ -466,9 +466,9 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `description` | string | `""` | at most 1024 characters, in Kubernetes and the API; characters, not bytes (`é` is one) | Free text for the operators. |
 | `price` | [PriceSpec](#pricespec) | | all three fields required | The price you pay for the server, set by hand. It wins over `status.price` in the UI, the API and the summary's monthly cost. meshi never writes it. |
 | `since` | string | | a date, `YYYY-MM-DD`, that exists; at most 10 characters | The day the server came to you, set by hand, from your order or contract. It wins over the date of `status.firstSeen`. meshi never writes it. |
-| `hold` | [HostHold](#hosthold) | | not with `consumerRef` (`a held host cannot be claimed; release it first`) or `archive` (`a held host cannot be archived; release it first`) | Keeps the host as it is: nothing is installed on the server, no cluster claims the host, and meshi neither inspects nor acquires it by itself, until somebody releases it. Phase `Held`. The host controller sets it for the actions `hold` and `install` and removes it for `release`; meshi does neither by itself. See [held hosts](hosts.md#held-hosts-and-release). |
+| `hold` | [HostHold](#hosthold) | | beside `consumerRef` only with the reason `Install` (`a claimed host cannot be held, but for an install`); not with `archive` (`a held host cannot be archived; release it first`) | Keeps the host as it is: nothing is installed on the server, no cluster claims the host, and meshi neither inspects nor acquires it by itself, until somebody releases it. Phase `Held`. The host controller sets it for the actions `hold` and `install` and removes it for `release`; meshi does neither by itself. See [held hosts](hosts.md#held-hosts-and-release). |
 | `login` | [HostLogin](#hostlogin) | | with `auth: Password` only with a `hostKey` | A login for this one server, which meshi uses instead of the account's SSH settings. The UI and the API ([a login for one server](api.md#a-login-for-one-server)) write it together with its [Secret](#host-login-secret). meshi removes it once an install has taken the server's old system away, and when the host is archived. |
-| `consumerRef` | ObjectReference | | not with `archive` or `hold` | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set and cleared by step 2's provisioning controller; phase `Claimed`. What meshi allows and refuses meanwhile: [claimed hosts](hosts.md#claimed-hosts). |
+| `consumerRef` | ObjectReference | | not with `archive`; not set while there is a `hold` (`a held host cannot be claimed; release it first`) | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set and cleared by step 2's provisioning controller; phase `Claimed`. What meshi allows and refuses meanwhile: [claimed hosts](hosts.md#claimed-hosts). |
 | `archive` | [HostArchive](#hostarchive) | | not with `consumerRef` (`an archived host cannot be claimed`) or `hold` | Set when a person archives the host: a server you gave up. Phase `Archived`; meshi runs no operations on the host and counts it nowhere. Removing it restores the host. See [archiving a host](hosts.md#archiving-a-host). |
 
 ### MeshiHost status
@@ -574,9 +574,9 @@ write it yourself (see [holds and kubectl](hosts.md#holds-and-kubectl)).
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
-| `reason` | string | required; a capital letter, then letters, at most 32 characters | Why the host is held. `InUse`: a person left the server alone; an install is refused. `Install`: an [install](hosts.md#installing-an-operating-system) took it, from its first step on, and the server runs, or is to run, the system it installed; it may be installed again. Later releases may add reasons; any reason holds the host. |
+| `reason` | string | required; a capital letter, then letters, at most 32 characters | Why the host is held. `InUse`: a person left the server alone; an install is refused. `Install`: an [install](hosts.md#installing-an-operating-system) took it, from its first step on, and the server runs, or is to run, the system it installed; it may be installed again. On a claimed host it is that of an [install for its cluster](hosts.md#installing-a-claimed-host), and goes once that went through. Later releases may add reasons; any reason holds the host. |
 | `operationID` | string | at most 64 characters | The ID of the operation that took the hold. |
-| `by` | string | at most 256 characters | Who: the principal's name of the request (`user:alice`, `token:admin`). |
+| `by` | string | at most 256 characters | Who: the principal's name of the request (`user:alice`, `token:admin`), or `machine:<namespace>/<name>`. |
 | `at` | time | | Since when. |
 | `note` | string | at most 256 characters, no control characters | Why, in the words of whoever left the server alone; may be empty. Never a secret: whoever reads the host reads it. |
 
@@ -828,7 +828,7 @@ A DetailField:
 | `action` | string | required | `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `install`, `hold` or `release`. |
 | `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused (but a `hold` or a `release` runs, and an `acquire` meshi asked for by itself ends, `skipped: the account is paused`), and a `refresh`, power or `set-rdns` operation that hit the provider's rate limit (or an `acquire` that had to ask the provider for the hardware) runs again 5 minutes later; the message says which. `Running`: running; an operation of several steps stays `Running` from its first step to its end, between its steps, while a step waits (also for the rate limit) and through its cleanup. `Succeeded`, `Failed`: done; `Failed` also for a request that was cancelled (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)), and for an operation of several steps that cleaned up. |
 | `message` | string | | What happened; the error when it failed. |
-| `requestedBy` | string | | Who asked: the name of the person or token that asked through the API (`user:alice`, `user:github-octocat`, `token:admin`, `proxy:alice@example.com` in auth mode `none` behind a proxy that names people, `anonymous` without one), `meshi` for the requests meshi makes by itself, or the note of a request written with kubectl. Hosts operated before this version show the role alone (`admin`). |
+| `requestedBy` | string | | Who asked: the name of the person or token that asked through the API (`user:alice`, `user:github-octocat`, `token:admin`, `proxy:alice@example.com` in auth mode `none` behind a proxy that names people, `anonymous` without one), `meshi` for the requests meshi makes by itself, `machine:<namespace>/<name>` for those of the [machine that claimed the host](hosts.md#installing-a-claimed-host), or the note of a request written with kubectl. Hosts operated before this version show the role alone (`admin`). |
 | `reason` | string | at most 64 characters | Why meshi asked for a move by itself: `restarted`, for a server that waited in the rescue system, restarted, and is [moved back](hosts.md#when-a-server-that-waits-restarts); `new server`, for [one of those](hosts.md#a-new-server-that-meshi-moves-there-by-itself). Absent for any other operation. |
 | `requestedAt` | time | | When it was asked for. |
 | `startedAt` | time | | When it started. |
@@ -970,7 +970,7 @@ the account's key.
 | `DisksFree` | `False` | `Undecided` | there is something on the disks and nobody decided (`there is something on its disks: decide what happens to it`), or the decision cannot be read, with why |
 | `DisksFree` | `False` | `Decided` | a person decided for an installation of their own: `decided by anna: ready to install` |
 | `DisksFree` | `False` | `KeepsData` | a person decided for an installation of their own that keeps data on a disk it writes to ([keeping the data](hosts.md#keeping-the-data)): `its data is to be kept: it can be installed, not claimed`. Of a server in the rescue system the message says whether [an install can start there](hosts.md#keep-on-waiting): `...: it can be installed from the rescue system that it waits in, not claimed`, or `..., and an install cannot start in the rescue system: ...` with why, and what to do |
-| `DisksFree` | `False` | `Changed` | a look since the decision found something it does not cover: `the disks changed since anna decided: data/mail (40 GB) is new`; or an install with the decision, which keeps the data, went through: `ax41-05 was installed with this decision already: look at it and decide again` |
+| `DisksFree` | `False` | `Changed` | a look since the decision found something it does not cover: `the disks changed since anna decided: data/mail (40 GB) is new`; or an install with the decision went through, which keeps the data or was [a cluster's](hosts.md#installing-a-claimed-host): `ax41-05 was installed with this decision already: look at it and decide again` |
 | `DisksFree` | `False` | `RunOut` | the decision loses something known and is older than 30 days: `the decision is older than 30 days`. Not while meshi sees the server ready in the rescue system, nor for 30 days after it last did ([when a decision holds](hosts.md#when-a-decision-holds)) |
 | `DisksFree` | `Unknown` | `NotLooked` | meshi has not read the disks: `meshi has not read its disks`; or an install wrote to the disks since, and the look had found them empty: `an install wrote to its disks since meshi last looked at them` |
 
@@ -1116,7 +1116,7 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 | `source` | string | required; `Person`, `Same`, `Policy` or `Release` | Who or what decided: a person; a person, the same as for another server (`like`); the account's rule (`policy`); a release with `disks` `free`. meshi writes `Person`, `Policy` and `Release` today. |
 | `like` | string | at most 253 characters; only with `Same` | The host whose decision this one is the same as. |
 | `policy` | string | at most 64 characters; only with `Policy` | The id of the account's rule that decided: `newServers`. Such a decision counts only while `status.acquisition.arrival` of the host is `New`, and for an install only while the server waits in the rescue system. |
-| `by` | string | at most 256 characters | Who decided: the principal's name (`user:anna`), `meshi` for the rule. |
+| `by` | string | at most 256 characters | Who decided: the principal's name (`user:anna`), `meshi` for the rule, `machine:clusters/first-abc` where the [install for a cluster](hosts.md#installing-a-claimed-host) wrote it, for empty disks, or took over the rule's. That one still holds for an install only while the server is in the rescue system. |
 | `at` | time | required | When. |
 | `expires` | time | | When it runs out: 30 days after `at` where something known is lost (ump's `Loses`); absent otherwise. While meshi sees the server [ready in the rescue system](hosts.md#a-server-that-waits-in-the-rescue-system) it does not run out, and after that not before 30 days have gone since it last did (`readyAt`, while `status.waiting` of the host has it); but a decision that has run out stays so. |
 | `note` | string | at most 256 characters, no control characters | Why, in the words of whoever decided. Everybody who reads the inventory reads it. |
@@ -1130,6 +1130,7 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 | `lastCheck` | [DiskCheck](#diskcheck) | The last look compared with the decision, or, without one, with the look before it. |
 | `written` | [DisksWritten](#diskswritten) | What the install that took the decision may write to, as ump found it in its rescue system: what a retry of a half-written install counts as its own. It goes with the decision once the install looked afterwards, and with an install that ended before its installer began. Without disks where the database lost its last changes with them. |
 | `afterwards` | [DisksAfterwards](#disksafterwards) | The last look after an install: whether what was to stay is there. |
+| `claimed` | [DisksClaimed](#disksclaimed) | What the cluster that claimed the host took with its installs. The host controller writes it before an [install for the cluster](hosts.md#installing-a-claimed-host) writes anything. No install takes it away, and neither does the end of the claim; an install for another machine replaces it. Absent while no such install came that far. |
 
 #### DiskSurvey
 
@@ -1174,7 +1175,17 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 | `table` | string | at most 36 characters | The GUID of its partition table before. |
 | `model` | string | at most 256 characters | The disk's model. |
 | `size` | integer (int64) | required | Its size in bytes. |
-| `use` | string | required; at most 16 characters | `system` or `erase`. |
+| `use` | string | required; at most 16 characters | `system` or `erase`; empty in `claimed` for a disk that the installs left alone. |
+
+#### DisksClaimed
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `consumer` | object | required | The machine, as `consumerRef` of the host named it: `namespace`, `name` and `uid`. It is known again by the first two: the UID is another one after a restore. |
+| `operationID` | string | required; at most 64 characters | Its last install that came this far. |
+| `at` | time | required | When that was. |
+| `disks` | list of [WrittenDisk](#writtendisk) | required; at most 64 | All of the server's own disks that its installs found, also those that they left alone. No volumes of the provider, no USB disks and no read-only ones. |
+| `tables` | list of strings | at most 256, of at most 36 characters | The GUIDs of the partition tables that its installs made. |
 
 #### DisksAfterwards
 
@@ -1872,7 +1883,7 @@ request in JSON:
 |---|---|---|---|
 | `id` | string | required, not empty | Identifies the request; a new request needs a new ID. The API uses 16 random hexadecimal digits. |
 | `action` | string | required; `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `install`, `hold` or `release` | The operation. |
-| `requestedBy` | string | | Who asked. `meshi` is meshi itself: an `acquire-rescue` with that name which this meshi did not ask for ends as `Failed`, and restarts nothing. |
+| `requestedBy` | string | | Who asked. `meshi` is meshi itself: an `acquire-rescue` with that name which this meshi did not ask for ends as `Failed`, and restarts nothing. `machine:<namespace>/<name>`, as `spec.consumerRef` of the host has it, is the only name whose `install` runs on a claimed host, and one of Talos only ([installing a claimed host](hosts.md#installing-a-claimed-host)). |
 | `reason` | string | | Why meshi asked for it by itself; not for people's requests. |
 | `requestedAt` | time | RFC 3339 when given | When. |
 | `force` | boolean | | Lets a power action through on a claimed host. It changes nothing for the other actions. |
@@ -1921,7 +1932,8 @@ hour](accounts.md#how-many-moves-an-hour) as its limit of requests leaves
 room for; the others stay `Pending` until their turn comes. One that meshi asked for
 itself comes after all others, and restarts a server only where all that it takes for
 that holds ([back after a restart](hosts.md#when-a-server-that-waits-restarts), [a new
-server](hosts.md#a-new-server-that-meshi-moves-there-by-itself)). For an `install` it checks the same, the profile, the
+server](hosts.md#a-new-server-that-meshi-moves-there-by-itself)). For an `install` it checks the same (a claimed host is installed for [the machine that
+claimed it](hosts.md#installing-a-claimed-host) alone), the profile, the
 decision about the disks against the request's `decision`, that a server in
 the rescue system whose data is to stay [shut its old system down
 before](hosts.md#keep-on-waiting), and the disks against the decision twice, the second time right before the first

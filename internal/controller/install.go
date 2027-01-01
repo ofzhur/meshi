@@ -155,14 +155,17 @@ type installRecord struct {
 	// writes by; Made says that check made it (a server that looks empty),
 	// Half that an earlier install with it may have written
 	// (status.written), and Rule that it is the account's rule for new servers
-	// that decided (hostdisks.Elsewhere).
+	// that decided (hostdisks.ByRule).
 	Decision string `json:"decision,omitempty"`
 	Made     bool   `json:"made,omitempty"`
 	Half     bool   `json:"half,omitempty"`
 	Rule     bool   `json:"rule,omitempty"`
 	// Way, LostCount and LostUsed are the decision's way, and how many
 	// things it loses and how much they hold, for the audit event.
-	Way       string `json:"way,omitempty"`
+	Way string `json:"way,omitempty"`
+	// Look is the hash of the last look at the disks in ump's rescue system, of
+	// an install for a cluster (claimLook).
+	Look      string `json:"look,omitempty"`
 	LostCount int    `json:"lostCount,omitempty"`
 	LostUsed  int64  `json:"lostUsed,omitempty"`
 	// Warnings are what the provider said stands in the way, for the
@@ -449,14 +452,15 @@ type endMessage struct {
 func (e *endMessage) Error() string { return e.text }
 func (e *endMessage) Unwrap() error { return e.err }
 
-// holdGone is why an install does not go on once its hold was removed.
-type holdGone struct{ host string }
+// holdGone is why an install does not go on once its hold was removed, or the
+// claim of the machine that asked for it ended (installStands).
+type holdGone struct{ text string }
 
-func (e *holdGone) Error() string {
-	return fmt.Sprintf("the hold on %s was removed during the install", e.host)
+func (e *holdGone) Error() string { return e.text }
+
+func errHoldGone(h *v1alpha1.MeshiHost) error {
+	return &holdGone{text: fmt.Sprintf("the hold on %s was removed during the install", v1alpha1.Title(h))}
 }
-
-func errHoldGone(h *v1alpha1.MeshiHost) error { return &holdGone{host: v1alpha1.Title(h)} }
 
 // holdsFor says whether the host is held for this operation's install.
 func holdsFor(h *v1alpha1.MeshiHost, id string) bool {
@@ -477,7 +481,9 @@ func heldHalfWritten(h *v1alpha1.MeshiHost, before *v1alpha1.HostHold) bool {
 // meshi starts nothing on it by itself. A host a cluster claimed, that is
 // archived, or that somebody left alone is refused, on the copy the write
 // is locked to; a hold of an earlier install is replaced, and the record
-// keeps it for the cleanup.
+// keeps it for the cleanup. An install that the machine of a cluster asked for
+// is refused on every host but the one that it claimed, and its hold stands
+// beside the claim.
 func takeHold(ctx context.Context, s *stepRun) stepOutcome {
 	h := s.host
 	rec, err := readInstallRecord(s.checkpoint())
@@ -508,7 +514,9 @@ func takeHold(ctx context.Context, s *stepRun) stepOutcome {
 		case taken:
 		case isArchived(h):
 			refused = fmt.Sprintf("%s was archived before the install began", v1alpha1.Title(h))
-		case c != nil:
+		case s.forMachine() && !v1alpha1.AskedByConsumer(h, op.RequestedBy):
+			refused = v1alpha1.NotConsumerText(h, op.RequestedBy)
+		case c != nil && !s.forMachine():
 			refused = fmt.Sprintf("%s was claimed by %s %s before the install began", v1alpha1.Title(h), strings.ToLower(c.Kind), c.Name)
 		case v1alpha1.LeftAlone(h):
 			refused = v1alpha1.HeldRefusal(h, now)
@@ -521,6 +529,9 @@ func takeHold(ctx context.Context, s *stepRun) stepOutcome {
 	case unknownField(err):
 		return stepFailed(fmt.Errorf("the MeshiHost CRD in the cluster (meshihosts.%s) is older than meshi and does not know spec.hold; "+
 			"upgrade meshi's CRDs (docs/install.md), then try again", v1alpha1.GroupVersion.Group))
+	case apierrors.IsInvalid(err) && s.forMachine():
+		return stepFailed(fmt.Errorf("the MeshiHost CRD in the cluster (meshihosts.%s) takes no hold beside a claim: it may be older than meshi; "+
+			"upgrade meshi's CRDs (docs/install.md), then try again: %w", v1alpha1.GroupVersion.Group, err))
 	case err != nil:
 		return stepFailed(fmt.Errorf("holding the host failed: %w", err))
 	case taken:
@@ -568,7 +579,8 @@ type installRun struct {
 }
 
 // beginInstall reads what a step after check needs: the record, the
-// host held for this operation, the account's key as check read it and,
+// host held for this operation and, for a cluster's install, still claimed by
+// the machine that asked for it, the account's key as check read it and,
 // with spec, the profile resolved again as check resolved it, and the machine
 // configuration of an install of Talos. A profile that cannot be read now has
 // the step look again after storageLook. ok false: the step ends with out.
@@ -583,14 +595,11 @@ func beginInstall(ctx context.Context, s *stepRun, spec bool) (run *installRun, 
 	if rec.Stranger != "" {
 		return nil, stepFailed(strangerThere(s.host, rec.Stranger)), false
 	}
-	if !holdsFor(s.host, s.id) {
-		return nil, stepFailed(errHoldGone(s.host)), false
+	if err := installStands(s.host, s.op()); err != nil {
+		return nil, stepFailed(err), false
 	}
 	s.guard = func(h *v1alpha1.MeshiHost, _ *v1alpha1.MeshiAccount) error {
-		if !holdsFor(h, s.id) {
-			return errHoldGone(h)
-		}
-		return nil
+		return installStands(h, h.Status.LastOperation)
 	}
 	run = &installRun{s: s, rec: rec, trip: rec.trip(s)}
 	if run.signer, run.pub, err = rec.key(ctx, s); err != nil {
@@ -708,8 +717,9 @@ func (run *installRun) save(ctx context.Context, cp install.Checkpoint) error {
 
 // installation is what ump's library gets for a step: the account's
 // provider through meshi's wrapper, the server, the specification, the
-// decision about the disks, the machine configuration of Talos, ump's storage
-// and rescue image, the account's key, and the record callback.
+// decision about the disks, the machine configuration of Talos, the ID that its
+// node gets where a cluster's machine asked for it, ump's storage and rescue
+// image, the account's key, and the record callback.
 func (run *installRun) installation(ctx context.Context, p *rescueProvider) *install.Installation {
 	s := run.s
 	in := &install.Installation{
@@ -723,6 +733,9 @@ func (run *installRun) installation(ctx context.Context, p *rescueProvider) *ins
 		Progress: run.note,
 		Record:   func(ctx context.Context, cp install.Checkpoint) error { return run.save(ctx, cp) },
 		Dial:     s.r.Options.Dial, RunningPort: run.trip.runningPort(), Waits: installWaits,
+	}
+	if s.forMachine() {
+		in.ProviderID = v1alpha1.ProviderID(s.account.Spec.Type, s.host.Spec.ServerID)
 	}
 	if rec := run.rec; rec.keeps() {
 		in.RunningUser, in.RunningHostKey = v1alpha1.LoginUser(s.host, s.account), rec.checkRunning
@@ -743,11 +756,13 @@ func (run *installRun) installation(ctx context.Context, p *rescueProvider) *ins
 // whether ump's storage has an installer that compares the disks once more
 // before it writes. On a server that looks empty and that nobody decided about,
 // it writes the decision that the install may write only while the server is
-// blank. Nothing is changed at the ISP or on the server.
+// blank; that of the account's rule for new servers becomes the cluster's machine's
+// own, where one asked for the install (ownRule). Nothing is changed at the ISP or on
+// the server.
 func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 	h, acct, params := s.host, s.account, s.params()
-	if !holdsFor(h, s.id) {
-		return stepFailed(errHoldGone(h))
+	if err := installStands(h, s.op()); err != nil {
+		return stepFailed(err)
 	}
 	if v1alpha1.ComputePhase(h) == v1alpha1.HostMissing {
 		return stepFailed(fmt.Errorf("account %s does not list server %s", acct.Name, h.Spec.ServerID))
@@ -778,6 +793,9 @@ func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 		return stepFailed(err)
 	}
 	rec.Spec = hash
+	if s.forMachine() && profile.Family(spec.OS) != "talos" {
+		return stepFailed(fmt.Errorf("the profile %s installs %s, and meshi installs nothing but Talos for a cluster", profileRef(params), spec.OS))
+	}
 	if err := s.r.checkArch(ctx, h, params); err != nil {
 		return stepFailed(err)
 	}
@@ -787,7 +805,7 @@ func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 	}
 	rec.Decision, rec.Made, rec.Half, rec.Way = use.decision.Hash(), use.made, use.half != nil, use.decision.Way
 	rec.Earlier = use.earlier || use.half != nil || heldHalfWritten(h, rec.PrevHold)
-	rec.Rule = v1alpha1.DecidedByRule(use.kept)
+	rec.Rule = hostdisks.ByRule(h, use.kept)
 	loss := hostdisks.LossOf(use.decision)
 	rec.LostCount, rec.LostUsed = loss.Count, loss.Used
 	if rec.keeps() {
@@ -832,7 +850,7 @@ func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 			return out
 		}
 		if rec.Rule && !v1alpha1.StillInRescue(s.host) {
-			// (the host said that the server waits there, and this look found its own system)
+			// (this look did not find it there, whatever the host said before)
 			return stepFailed(errors.New(v1alpha1.RuleElsewhereText(s.host)))
 		}
 	}
@@ -851,8 +869,13 @@ func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 		return stepFailed(quoting(err))
 	}
 	rec.Tries = 0
-	if use.made {
+	switch {
+	case use.made:
 		if err := s.r.writeMadeDecision(ctx, s, use); err != nil {
+			return stepFailed(err)
+		}
+	case s.forMachine() && v1alpha1.DecidedByRule(use.kept):
+		if err := s.r.ownRule(ctx, s, use); err != nil {
 			return stepFailed(err)
 		}
 	}
@@ -1438,6 +1461,9 @@ func leaveInstall(ctx context.Context, s *stepRun) stepOutcome {
 		if err := rec.writeLost(ctx, s); err != nil {
 			return stepFailed(err)
 		}
+		if err := rec.claimLost(ctx, s); err != nil {
+			return stepFailed(err)
+		}
 		rec.Key = lostKey(ctx, s, rec.Key)
 		return rec.trip(s).lostLeave(ctx, rec.Earlier)
 	}
@@ -1499,13 +1525,14 @@ func bootBackInstall(ctx context.Context, s *stepRun) stepOutcome {
 // and takes back what the install marked on the decision about the disks:
 // usedBy and status.written of this operation, in place of which those of
 // an earlier install come back. It runs only where this install wrote
-// nothing.
+// nothing: where the answer to the record of the installer's start was lost, the
+// cleanup was chosen without that, and all of it stays.
 func restoreHold(ctx context.Context, s *stepRun) stepOutcome {
 	rec, err := readInstallRecord(s.checkpoint())
 	if err != nil {
 		return stepFailed(err)
 	}
-	if rec.rescueRecord.Lost.ends() && !rec.stayedThere() {
+	if !rec.stayedThere() && (rec.rescueRecord.Lost.ends() || rec.mayHaveWritten()) {
 		return stepDone(outcome{message: "the host stays held: the installer may have written to its disks"})
 	}
 	if err := s.r.untakeDecision(ctx, s, rec); err != nil {
@@ -1563,6 +1590,9 @@ func installNote(op *v1alpha1.OperationStatus) string {
 		said = op.Cleanup.Message
 	}
 	note := rec.endNote(op.Action, err, said)
+	if v1alpha1.ForMachine(op.RequestedBy) {
+		note = goesOnText.Replace(note)
+	}
 	if err == nil && (rec.verified() || rec.mayHaveWritten()) {
 		return joinNotes(note, rec.warning())
 	}
@@ -1632,7 +1662,12 @@ func (rec *installRecord) endNote(action string, err error, said string) string 
 func endInstall(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Time) {
 	rec, err := readInstallRecord(op.Checkpoint)
 	lost := err == nil && !rec.verified() && rec.rescueRecord.Lost.ends()
-	if err == nil && (rec.keeps() || rec.isTalos()) && (rec.verified() || rec.mayHaveWritten() || lost && !rec.stayedThere()) && h.Status.Disks != nil {
+	switch wrote := err == nil && (rec.verified() || rec.mayHaveWritten() || lost && !rec.stayedThere()); {
+	case !wrote:
+	case v1alpha1.ForMachine(op.RequestedBy):
+		// (take-decision did so, unless the database lost that)
+		gateDisks(h)
+	case (rec.keeps() || rec.isTalos()) && h.Status.Disks != nil:
 		// the data, and what Talos keeps, outlasts the decision, which goes
 		// once the install went through, or with a release: somebody has to free
 		// the disks before the server is for others (v1alpha1.DisksGated)

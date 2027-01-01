@@ -140,7 +140,7 @@ Whichever option, a claim is a lease, not a flag:
   interface can replace.
 - A host's identity is its provider type and its server ID at the
   provider, not its Kubernetes object name nor the account meshi
-  reaches it through; step 2's provider ID is to use that identity:
+  reaches it through; the provider ID of a cluster's node is that identity:
   `meshi://<type>/<server-id>`, such as `meshi://hetzner-robot/2345678`
   ([provider IDs](cluster-api.md#provider-ids)).
 - Step 2 claims and releases hosts through one place in the code (a

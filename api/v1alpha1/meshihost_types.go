@@ -60,7 +60,8 @@ const (
 // +kubebuilder:validation:XValidation:rule="self.accountRef == oldSelf.accountRef",message="accountRef is immutable"
 // +kubebuilder:validation:XValidation:rule="self.serverID == oldSelf.serverID",message="serverID is immutable"
 // +kubebuilder:validation:XValidation:rule="!has(self.archive) || !has(self.consumerRef)",message="an archived host cannot be claimed"
-// +kubebuilder:validation:XValidation:rule="!has(self.hold) || !has(self.consumerRef)",message="a held host cannot be claimed; release it first"
+// +kubebuilder:validation:XValidation:rule="!has(self.hold) || !has(self.consumerRef) || self.hold.reason == 'Install'",message="a claimed host cannot be held, but for an install"
+// +kubebuilder:validation:XValidation:rule="!has(self.consumerRef) || has(oldSelf.consumerRef) || !has(self.hold)",message="a held host cannot be claimed; release it first"
 // +kubebuilder:validation:XValidation:rule="!has(self.hold) || !has(self.archive)",message="a held host cannot be archived; release it first"
 type MeshiHostSpec struct {
 	// AccountRef names the MeshiAccount, in the host's namespace, that
@@ -111,7 +112,10 @@ type MeshiHostSpec struct {
 	// releases it. The host controller sets it for the action hold and
 	// removes it for the action release, which a person asks for; meshi
 	// never does either by itself. Setting or removing it with kubectl
-	// bypasses the permissions those actions need.
+	// bypasses the permissions those actions need. An install holds the host
+	// as well. Beside a claim only such a hold stands, that of an install
+	// for the object which claimed the host, and a claim never begins beside
+	// a hold.
 	// +optional
 	Hold *HostHold `json:"hold,omitempty"`
 
@@ -122,7 +126,9 @@ type MeshiHostSpec struct {
 	Login *HostLogin `json:"login,omitempty"`
 
 	// ConsumerRef is the object that claimed the host for a cluster (a
-	// MeshiMachine). Set and cleared by the provisioning controller.
+	// MeshiMachine). Set and cleared by the provisioning controller. An
+	// install of a claimed host runs only where this object asked for it:
+	// requestedBy is "machine:<namespace>/<name>" then.
 	// +optional
 	ConsumerRef *corev1.ObjectReference `json:"consumerRef,omitempty"`
 }

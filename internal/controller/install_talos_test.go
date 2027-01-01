@@ -178,12 +178,22 @@ func (d *talosHost) erases() *v1alpha1.DiskDecision {
 	return d.decideInstall(umpdisks.Wish{Way: umpdisks.WayErase})
 }
 
-// expectNowhere looks for the machine configuration, its token and the
+// expectNowhere looks for the machine configuration in everything that meshi wrote
+// (expectUnsaid). And neither the installer's file nor the specification is in the
+// memory of the rescue system still.
+func (d *talosHost) expectNowhere() {
+	d.t.Helper()
+	d.expectUnsaid()
+	for path := range d.srv.Files() {
+		d.t.Errorf("%s is still in the memory of the rescue system", path)
+	}
+}
+
+// expectUnsaid looks for the machine configuration, its token and the
 // authority's key in everything that meshi wrote but the one Secret: the host,
 // what is kept of its disks, the account, every checkpoint and every progress
-// line, the audit log, the events and the log. And neither the installer's file
-// nor the specification is in the memory of the rescue system still.
-func (d *talosHost) expectNowhere() {
+// line, the audit log, the events and the log.
+func (d *talosHost) expectUnsaid() {
 	d.t.Helper()
 	acct, err := d.s.getAccount(d.key.Namespace, "rescue")
 	if err != nil {
@@ -219,9 +229,6 @@ func (d *talosHost) expectNowhere() {
 		}
 	}
 	d.expectNoSecrets()
-	for path := range d.srv.Files() {
-		d.t.Errorf("%s is still in the memory of the rescue system", path)
-	}
 }
 
 // quotedText is a text as it is within one of JSON.

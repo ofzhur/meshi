@@ -960,7 +960,10 @@ on every host. Who sets it on the node:
   afterwards
   ([Kubernetes](https://github.com/kubernetes/kubernetes/blob/b63bb470f728d1215ebf2aa9c11c91ca3cdcd210/pkg/apis/core/validation/validation.go#L8235-L8239)).
 
-Talos workers under Kamaji need meshi for it. Their configuration is
+Talos needs none of these. An [install for the machine that claimed a
+host](hosts.md#installing-a-claimed-host) writes the ID into the kubelet's part of
+the machine configuration, before the server starts. Without that a Talos worker
+under Kamaji would have none. Its configuration is
 the same for every machine, so it carries no provider ID; Talos's
 kubelet does not take the one its `nocloud` platform reads
 ([kubelet](https://github.com/siderolabs/talos/blob/e3d06c54ff647f9d532478881b710e6d02f25853/internal/app/machined/pkg/controllers/k8s/kubelet_spec.go#L145-L148));

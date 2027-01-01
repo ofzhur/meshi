@@ -859,6 +859,9 @@ func (r *HostReconciler) finishRun(ctx context.Context, s *stepRun, value string
 		if err := r.tidyConfig(ctx, h); err != nil {
 			log.Error(err, "the machine configuration of the install may be left over; meshi looks for it again")
 		}
+		if err := r.endHold(ctx, h); err != nil {
+			log.Error(quiet(err), "the host of a cluster is still held for its install; meshi tries again")
+		}
 	}
 	if requestID(value) == s.id {
 		return ctrl.Result{}, nil

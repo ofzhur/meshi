@@ -995,7 +995,8 @@ func (rec *installRecord) writeLost(ctx context.Context, s *stepRun) error {
 
 // holdLost holds the host of a lost install for it, where nothing else does: the
 // record of the hold may be gone. What held it before is recorded first, for
-// restore-hold.
+// restore-hold. The hold stands beside a claim, whoever has that: without it nothing
+// says that the server may be half written.
 func (rec *installRecord) holdLost(ctx context.Context, s *stepRun) error {
 	if holdsFor(s.host, s.id) {
 		return nil
@@ -1006,7 +1007,7 @@ func (rec *installRecord) holdLost(ctx context.Context, s *stepRun) error {
 	}
 	op, now, taken := s.op(), s.r.now(), false
 	err := changeHold(ctx, s.r.patcher(), s.host, func(h *v1alpha1.MeshiHost) {
-		if taken = !s.holds(h); taken || h.Spec.ConsumerRef != nil || v1alpha1.LeftAlone(h) {
+		if taken = !s.holds(h); taken || v1alpha1.LeftAlone(h) {
 			return
 		}
 		h.Spec.Hold = &v1alpha1.HostHold{

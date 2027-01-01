@@ -142,6 +142,8 @@ func terminalProblem(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, login s
 	case v1alpha1.StepsActive(h):
 		op := h.Status.LastOperation
 		return problemOperation, fmt.Sprintf("%s is under way, asked for by %s: wait for it.", operationWords(op.Action), v1alpha1.PersonText(op.RequestedBy))
+	case v1alpha1.HalfWritten(h) && h.Spec.ConsumerRef != nil:
+		return problemHalfWritten, "An install did not finish: its cluster installs again."
 	case v1alpha1.HalfWritten(h):
 		return problemHalfWritten, "An install did not finish: install again or release it."
 	case !isIPv4(login.Address):
