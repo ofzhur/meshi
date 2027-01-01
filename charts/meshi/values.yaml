@@ -61,8 +61,8 @@ multiNamespace: false
 clusters:
   # -- Namespaces whose clusters (Cluster API) may take servers of `defaultNamespace` (`--cluster-namespaces`); empty: no
   # clusters. Whoever may create a MeshiMachine in one of them may take every free server, so list namespaces that hold
-  # clusters and nothing else: never one of the inventory. This version says which servers fit, and takes none yet. Where
-  # meshi's rights are Roles (`rbac.scope`), the chart writes one into each of them, which must exist.
+  # clusters and nothing else: never one of the inventory. meshi has such a server written over, and erases its disks when
+  # the machine goes. Where meshi's rights are Roles (`rbac.scope`), the chart writes one into each of them, which must exist.
   namespaces: []
 
 # -- The sync interval of an account that sets none

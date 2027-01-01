@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,7 +29,10 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -36,6 +40,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/osprofile"
 	"github.com/ofzhur/meshi/internal/testenv"
 )
@@ -74,6 +79,15 @@ func runTests(m *testing.M) int {
 	clusterAPIFiles = dir
 	if clusterAPICRDs, err = unpack(dir); err != nil {
 		return fail("unpacking Cluster API's CRDs", err)
+	}
+	for _, kind := range owners {
+		text, err := yaml.Marshal(ownerCRD(kind))
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, strings.ToLower(kind.Kind)+".yaml"), text, 0o600)
+		}
+		if err != nil {
+			return fail("writing the CRD "+kind.Kind, err)
+		}
 	}
 	if skipReason = testenv.SkipReason(); skipReason == "" && testenv.OnDatabase() {
 		skipReason = "only with Kubernetes: a meshi with a database has no clusters"
@@ -116,13 +130,69 @@ func unpack(dir string) ([]*apiextensionsv1.CustomResourceDefinition, error) {
 	return out, nil
 }
 
+// owners are the kinds of Cluster API that own Machines, and one that owns an owner. meshi
+// looks at nothing of them but their metadata, and so they have no fields here.
+var owners = []schema.GroupVersionKind{machineSet, controlPlane, machineDeployment}
+
+var (
+	machineSet        = schema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: "v1beta2", Kind: "MachineSet"}
+	machineDeployment = schema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: "v1beta2", Kind: "MachineDeployment"}
+	controlPlane      = schema.GroupVersionKind{Group: "controlplane.cluster.x-k8s.io", Version: "v1alpha3", Kind: "TalosControlPlane"}
+)
+
+func ownerCRD(kind schema.GroupVersionKind) *apiextensionsv1.CustomResourceDefinition {
+	one, any := strings.ToLower(kind.Kind), true
+	return &apiextensionsv1.CustomResourceDefinition{
+		TypeMeta:   metav1.TypeMeta{APIVersion: apiextensionsv1.SchemeGroupVersion.String(), Kind: "CustomResourceDefinition"},
+		ObjectMeta: metav1.ObjectMeta{Name: one + "s." + kind.Group},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group: kind.Group, Scope: apiextensionsv1.NamespaceScoped,
+			Names: apiextensionsv1.CustomResourceDefinitionNames{Kind: kind.Kind, ListKind: kind.Kind + "List", Plural: one + "s", Singular: one},
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: kind.Version, Served: true, Storage: true,
+				Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: &any}}}},
+		},
+	}
+}
+
+// owns makes an object of a kind that owns others, which those of above own, and the
+// reference that says so.
+func (s *apiServer) owns(t *testing.T, kind schema.GroupVersionKind, ns, name string, above ...metav1.OwnerReference) metav1.OwnerReference {
+	t.Helper()
+	o := &unstructured.Unstructured{}
+	o.SetGroupVersionKind(kind)
+	o.SetNamespace(ns)
+	o.SetName(name)
+	o.SetOwnerReferences(above)
+	o.SetFinalizers([]string{"cluster.x-k8s.io/keeps"})
+	must(t, s.admin.Create(t.Context(), o))
+	yes := true
+	return metav1.OwnerReference{APIVersion: kind.GroupVersion().String(), Kind: kind.Kind, Name: name, UID: o.GetUID(), Controller: &yes}
+}
+
+// goesToo is owns for an object that is being deleted as well. Its finalizer keeps it, as
+// the kinds of Cluster API stay until what they own is gone.
+func (s *apiServer) goesToo(t *testing.T, kind schema.GroupVersionKind, ns, name string, above ...metav1.OwnerReference) metav1.OwnerReference {
+	t.Helper()
+	ref := s.owns(t, kind, ns, name, above...)
+	o := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
+	o.SetGroupVersionKind(kind)
+	must(t, s.admin.Delete(t.Context(), o))
+	return ref
+}
+
+// before is a reference to what had a name before a restore: nothing has its UID now.
+func before(kind schema.GroupVersionKind, name string) metav1.OwnerReference {
+	return metav1.OwnerReference{APIVersion: kind.GroupVersion().String(), Kind: kind.Kind, Name: name, UID: "3f2504e0-4f89-41d3-9a0c-0305e82c3301"}
+}
+
 // apiServer is a kube-apiserver with meshi's CRDs.
 type apiServer struct {
 	env    *testenv.Environment
 	scheme *runtime.Scheme
 	// admin may do everything: it plays persons and Cluster API.
-	admin client.Client
-	users int
+	admin client.WithWatch
+	// users counts those that the suite made.
+	users atomic.Int32
 }
 
 // startAPIServer starts one, with the CRDs of further files as well.
@@ -143,7 +213,7 @@ func startAPIServer(more ...string) (*apiServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.admin, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
+	if s.admin, err = client.NewWithWatch(cfg, client.Options{Scheme: scheme}); err != nil {
 		_ = s.env.Stop()
 		return nil, err
 	}
@@ -187,6 +257,15 @@ func rules(t *testing.T, role string) []rbacv1.PolicyRule {
 type asked struct {
 	mu   sync.Mutex
 	what map[string]int // with the status of the last answer
+	// count is how often, without the namespace: "get meshihostdisks".
+	count map[string]int
+}
+
+// times is how often something was asked for.
+func (a *asked) times(what string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.count[what]
 }
 
 func (a *asked) list() []string {
@@ -216,9 +295,10 @@ func (a *asked) record(r *http.Request, status int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.what == nil {
-		a.what = map[string]int{}
+		a.what, a.count = map[string]int{}, map[string]int{}
 	}
 	a.what[what] = status
+	a.count[what[:strings.LastIndex(what, " ")]]++
 }
 
 // request is what a request does, in the words of a role: the verb, the resource and the
@@ -293,6 +373,13 @@ func (l *logs) with(text string) []string {
 	return out
 }
 
+// clock is the time of a meshi, which a test sets forward.
+type clock struct{ since atomic.Int64 }
+
+func (c *clock) Now() time.Time { return lookedAt.Add(time.Hour + time.Duration(c.since.Load())) }
+
+func (c *clock) add(d time.Duration) { c.since.Add(int64(d)) }
+
 // running is a meshi with the controllers for clusters and nothing else.
 type running struct {
 	*apiServer
@@ -303,6 +390,8 @@ type running struct {
 	user, closed string
 	asked        asked
 	logs         logs
+	clock        clock
+	audit        audit.MemoryRecorder
 	// ended has how the manager ended.
 	ended chan error
 	stop  context.CancelFunc
@@ -319,8 +408,7 @@ func (s *apiServer) run(t *testing.T, everywhere bool, profiles *osprofile.Cache
 
 func (r *running) start(t *testing.T, everywhere bool, profiles *osprofile.Cache, listed ...string) {
 	t.Helper()
-	r.users++
-	r.user = fmt.Sprintf("meshi-%d", r.users)
+	r.user = fmt.Sprintf("meshi-%d", r.users.Add(1))
 	cfg, err := r.env.AddUser(r.user)
 	must(t, err)
 	r.grant(t, r.user, everywhere, "meshi-manager", r.stock)
@@ -331,30 +419,23 @@ func (r *running) start(t *testing.T, everywhere bool, profiles *osprofile.Cache
 	}
 	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper { return recorder{next: next, to: &r.asked} })
 
+	var watched []string
 	opts := ctrl.Options{Scheme: r.scheme, Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0", Logger: r.logs.logger()}
 	if !everywhere {
-		opts.Cache.DefaultNamespaces = map[string]cache.Config{r.stock: {}}
+		watched, opts.Cache.DefaultNamespaces = []string{r.stock}, map[string]cache.Config{r.stock: {}}
 	}
 	opts.Client.Cache = &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}
 	mgr, err := ctrl.NewManager(cfg, opts)
 	must(t, err)
 	must(t, Setup(mgr, Options{
 		Namespaces: listed, Inventory: r.stock, Profiles: profiles, Interval: interval, Log: r.logs.logger(),
-		Now: func() time.Time { return lookedAt.Add(time.Hour) },
+		Watched: watched, Now: r.clock.Now, Audit: &r.audit,
 	}))
 	ctx, stop := context.WithCancel(context.Background())
 	r.stop, r.ended = stop, make(chan error, 1)
 	go func() { r.ended <- mgr.Start(ctx) }()
 	t.Cleanup(func() {
-		stop()
-		select {
-		case err := <-r.ended:
-			if err != nil {
-				t.Errorf("the manager ended: %v", err)
-			}
-		case <-time.After(time.Minute):
-			t.Error("the manager does not end")
-		}
+		r.ends(t)
 		refused := slices.DeleteFunc(r.asked.refused(), func(what string) bool { return r.closed != "" && strings.HasSuffix(what, " "+r.closed) })
 		if len(refused) > 0 {
 			t.Errorf("refused, as no role gives it: %q", refused)
@@ -371,6 +452,24 @@ func (r *running) start(t *testing.T, everywhere bool, profiles *osprofile.Cache
 			t.Errorf("a text of a MeshiOSProfile is in the log: %q", lines)
 		}
 	})
+}
+
+// ends ends the manager, where it still runs.
+func (r *running) ends(t *testing.T) {
+	t.Helper()
+	if r.stop == nil {
+		return
+	}
+	r.stop()
+	r.stop = nil
+	select {
+	case err := <-r.ended:
+		if err != nil {
+			t.Errorf("the manager ended: %v", err)
+		}
+	case <-time.After(time.Minute):
+		t.Error("the manager does not end")
+	}
 }
 
 // interval is how often these controllers look for what no watch tells them.
@@ -445,7 +544,12 @@ func (r *running) add(t *testing.T, s *server) {
 	must(t, r.admin.Status().Update(ctx, host))
 	// a meshi that sees every namespace would find it a second time in a later test
 	t.Cleanup(func() {
-		if err := r.admin.Delete(context.Background(), host); client.IgnoreNotFound(err) != nil {
+		ctx := context.Background()
+		if err := client.IgnoreNotFound(r.admin.Delete(ctx, host)); err != nil {
+			t.Error(err)
+		}
+		torn := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))
+		if err := client.IgnoreNotFound(r.admin.Patch(ctx, host, torn)); err != nil {
 			t.Error(err)
 		}
 	})

@@ -13,6 +13,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	toolscache "k8s.io/client-go/tools/cache"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -128,6 +129,11 @@ func (n *namespace) run(ctx context.Context) error {
 			}
 		})
 	}
+	lost := &consumers{
+		hosts: n.strictly(), claims: n.claiming(), objects: objects, live: n.live, namespace: n.name, every: n.Interval,
+		log: n.Log.WithValues("clusterNamespace", n.name),
+	}
+	all.Go(func() { lost.keep(ctx, objects.WaitForCacheSync) })
 	look := time.NewTicker(n.Interval)
 	defer look.Stop()
 	for {
@@ -147,6 +153,20 @@ func (n *namespace) run(ctx context.Context) error {
 	}
 }
 
+// strictly is the manager's client whose writes the API server refuses where its CRD does
+// not know a field.
+func (c *controllers) strictly() client.Client {
+	return client.WithFieldValidation(c.inventory, client.FieldValidation(metav1.FieldValidationStrict))
+}
+
+// claiming is what claims hosts for the machines of the namespace.
+func (n *namespace) claiming() claims {
+	return claims{
+		inventory: inventory{cache: n.inventory, live: n.inventoryLive, namespace: n.Inventory, watched: n.Watched, judged: n.judged, now: n.Now},
+		hosts:     n.strictly(), objects: n.live, one: n.controllers.claims, audit: n.Audit,
+	}
+}
+
 // build makes the controllers on the cache of the namespace.
 func (n *namespace) build(objects cache.Cache) ([]controller.Controller, error) {
 	unchecked := true // each name is there once for a namespace, and again when they start again
@@ -161,9 +181,8 @@ func (n *namespace) build(objects cache.Cache) ([]controller.Controller, error) 
 	mm, err := controller.NewUnmanaged("meshimachine", controller.Options{
 		SkipNameValidation: &unchecked, Logger: log, MaxConcurrentReconciles: machineWorkers,
 		Reconciler: &machineReconciler{
-			objects: objects, writer: n.live, again: n.Interval,
+			objects: objects, live: n.live, every: n.Interval, claims: n.claiming(),
 			checker: checker{inventory: n.inventory, live: n.live, namespace: n.Inventory, profiles: n.Profiles},
-			hosts:   inventory{cache: n.inventory, live: n.inventoryLive, namespace: n.Inventory, now: n.Now},
 		},
 	})
 	if err != nil {
@@ -174,7 +193,7 @@ func (n *namespace) build(objects cache.Cache) ([]controller.Controller, error) 
 			return nil, fmt.Errorf("watching for MeshiClusters: %w", err)
 		}
 	}
-	for _, src := range machineSources(objects, n.hosts) {
+	for _, src := range machineSources(n.name, objects, n.hosts) {
 		if err := mm.Watch(src); err != nil {
 			return nil, fmt.Errorf("watching for MeshiMachines: %w", err)
 		}

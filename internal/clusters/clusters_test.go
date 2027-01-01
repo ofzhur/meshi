@@ -219,7 +219,8 @@ func (r *running) waitsFor(t *testing.T, mm *v1alpha1.MeshiMachine, reason strin
 }
 
 // TestMeshiMachine takes a worker through everything that it waits for, one thing after the
-// other, until a host is there for it. Nothing of that writes to a host.
+// other, until a host is there for it: nothing of that writes to a host. Then it runs, and
+// goes.
 func TestMeshiMachine(t *testing.T) {
 	files, profiles := storage(t)
 	r := needAPIServer(t).run(t, false, profiles)
@@ -273,16 +274,18 @@ func TestMeshiMachine(t *testing.T) {
 		t.Errorf("no host: %q", msg)
 	}
 
-	change(t, r.apiServer, node.host, func(h *v1alpha1.MeshiHost) { h.Labels["role"] = "worker" })
-	if msg := r.waitsFor(t, mm, v1alpha1.ReasonClaimsNone); !strings.Contains(msg, "the host node-1 fits") || !strings.Contains(msg, "claims no host yet") {
-		t.Errorf("a host that fits: %q", msg)
-	}
-	change(t, r.apiServer, node.host, func(h *v1alpha1.MeshiHost) { h.Spec.Maintenance = true })
-	if msg := r.waitsFor(t, mm, v1alpha1.ReasonNoHost); msg != "1 host has these labels: 1 in maintenance" {
-		t.Errorf("a host in maintenance: %q", msg)
+	change(t, r.apiServer, node.host, func(h *v1alpha1.MeshiHost) { h.Labels["role"], h.Spec.Maintenance = "worker", true })
+	eventually(t, func() string {
+		if msg := r.waitsFor(t, mm, v1alpha1.ReasonNoHost); msg != "1 host has these labels: 1 in maintenance" {
+			return "a host in maintenance: " + msg
+		}
+		return ""
+	})
+	if len(mm.Finalizers) != 1 || mm.Finalizers[0] != v1alpha1.FinalizerMachine || mm.Annotations[annotationBlockMove] != "true" || mm.Spec.ProviderID != "" {
+		t.Errorf("the machine could vanish, or move: %+v", mm)
 	}
 
-	// paused: the last word stays, and nothing new is said
+	// paused: the last word stays, and nothing new is said or done
 	change(t, r.apiServer, c, func(c *clusterv1.Cluster) { c.Spec.Paused = &yes })
 	r.says(t, mm, v1alpha1.ConditionPaused, metav1.ConditionTrue, clusterv1.PausedReason)
 	change(t, r.apiServer, node.host, func(h *v1alpha1.MeshiHost) { h.Spec.Maintenance = false })
@@ -293,31 +296,44 @@ func TestMeshiMachine(t *testing.T) {
 		}
 		return ""
 	})
-	change(t, r.apiServer, c, func(c *clusterv1.Cluster) { c.Spec.Paused = nil })
-	r.waitsFor(t, mm, v1alpha1.ReasonClaimsNone)
-
-	// nobody but this test wrote to the host, and the machine has nothing to keep it
+	// nobody but this test wrote to the host
 	h := &v1alpha1.MeshiHost{}
 	must(t, r.admin.Get(ctx, client.ObjectKeyFromObject(node.host), h))
 	if h.ResourceVersion != node.host.ResourceVersion || h.Spec.ConsumerRef != nil || len(h.Finalizers) > 0 {
 		t.Errorf("the host was written: %+v", h)
 	}
-	if len(mm.Finalizers) > 0 || mm.Spec.ProviderID != "" {
-		t.Errorf("the machine was written: %+v", mm)
+
+	hosts := r.hosts(t)
+	change(t, r.apiServer, c, func(c *clusterv1.Cluster) { c.Spec.Paused = nil })
+	r.says(t, mm, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonInstalled)
+	if !v1alpha1.Provisioned(mm) || mm.Spec.ProviderID != "meshi://hetzner-robot/2345678" {
+		t.Errorf("a machine that runs: %q, %+v", mm.Spec.ProviderID, mm.Status)
 	}
-	must(t, r.admin.Delete(ctx, mm))
-	if err := r.admin.Get(ctx, client.ObjectKeyFromObject(mm), mm); !apierrors.IsNotFound(err) {
-		t.Errorf("a deleted MeshiMachine is still there: %v", err)
+	change(t, r.apiServer, m, func(m *clusterv1.Machine) { m.Finalizers = []string{clusterv1.MachineFinalizer} })
+	r.goes(t, m, mm)
+	eventually(t, func() string {
+		if err := r.admin.Get(ctx, client.ObjectKeyFromObject(mm), mm); !apierrors.IsNotFound(err) {
+			return fmt.Sprintf("a deleted MeshiMachine is still there: %v, %+v", err, mm.Status)
+		}
+		must(t, r.admin.Get(ctx, client.ObjectKeyFromObject(h), h))
+		if h.Spec.ConsumerRef != nil || h.Spec.Hold != nil || h.Status.Phase != v1alpha1.HostAvailable {
+			return fmt.Sprintf("the host did not come back: %+v", h)
+		}
+		return ""
+	})
+	if asked, ordered := hosts.asked(), hosts.ordered(); len(asked) != 1 || len(ordered) != 1 {
+		t.Errorf("%q were asked for, and the orders are %+v", asked, ordered)
 	}
 }
 
-// TestControlPlaneMachine: one of the control plane waits for no control plane, takes the
-// location that Cluster API chose, and none with a provider ID of somebody else.
+// TestControlPlaneMachine: one of the control plane waits for no control plane and takes the
+// location that Cluster API chose; one with a provider ID of somebody else takes none.
 func TestControlPlaneMachine(t *testing.T) {
 	_, profiles := storage(t)
 	r := needAPIServer(t).run(t, true, profiles)
 	yes := true
 	r.add(t, freeServer(t, "node-1", "2345678"))
+	r.add(t, freeServer(t, "node-2", "2345679"))
 	c, _ := r.cluster(t, "first", func(mc *v1alpha1.MeshiCluster) {
 		mc.Spec.ControlPlaneEndpoint = &v1alpha1.ControlPlaneEndpoint{Host: "first.example.com", Port: 6443}
 	})
@@ -329,10 +345,13 @@ func TestControlPlaneMachine(t *testing.T) {
 	}
 	m, mm := r.machine(t, "first-1", true, in("fsn1"))
 	r.link(t, m, mm)
-	r.waitsFor(t, mm, v1alpha1.ReasonClaimsNone)
+	if msg := r.says(t, mm, v1alpha1.ConditionHostClaimed, metav1.ConditionTrue, v1alpha1.ReasonClaimed); msg != "the host node-1" {
+		t.Errorf("the host of the first: %q", msg)
+	}
+	r.says(t, mm, v1alpha1.ConditionInstalled, metav1.ConditionFalse, v1alpha1.ReasonInstalling)
 	m, mm = r.machine(t, "first-2", true, in("hel1"))
 	r.link(t, m, mm)
-	if msg := r.waitsFor(t, mm, v1alpha1.ReasonNoHost); msg != "1 host has these labels: 1 in another location (the Machine asks for the location hel1)" {
+	if msg := r.waitsFor(t, mm, v1alpha1.ReasonNoHost); msg != "2 hosts have these labels: 1 claimed, 1 in another location (the Machine asks for the location hel1)" {
 		t.Errorf("another location: %q", msg)
 	}
 	m, mm = r.machine(t, "first-3", true, func(_ *clusterv1.Machine, mm *v1alpha1.MeshiMachine) {
@@ -452,22 +471,30 @@ func TestNoNamespaces(t *testing.T) {
 }
 
 // TestRights compares what the controllers ask for in a listed namespace with what the role
-// meshi-clusters gives. The rest of the suite runs with that role alone, so nothing that they
-// ask for is missing; here nothing is there that nobody asks for, but for what is named.
+// meshi-clusters gives, from the first look at a machine to its last. The rest of the suite
+// runs with that role alone, so nothing that they ask for is missing; here nothing is there
+// that nobody asks for, but for what is named.
 func TestRights(t *testing.T) {
 	_, profiles := storage(t)
 	r := needAPIServer(t).run(t, false, profiles)
-	yes := true
 	r.add(t, freeServer(t, "node-1", "2345678"))
-	c, mc := r.cluster(t, "first", func(mc *v1alpha1.MeshiCluster) {
-		mc.Spec.ControlPlaneEndpoint = &v1alpha1.ControlPlaneEndpoint{Host: "first.example.com", Port: 6443}
-	})
-	changeStatus(t, r.apiServer, c, func(c *clusterv1.Cluster) { c.Status.Initialization.InfrastructureProvisioned = &yes })
-	must(t, r.admin.Create(t.Context(), bootstrapSecret(r.listed, secretName, machineConfig(t, "controlplane"))))
-	m, mm := r.machine(t, "first-1", true, nil)
-	r.link(t, m, mm)
-	r.says(t, mc, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonEndpointKnown)
-	r.waitsFor(t, mm, v1alpha1.ReasonClaimsNone)
+	r.hosts(t)
+	r.ready(t, "first")
+	for i, owner := range []metav1.OwnerReference{ // (a Machine is a MachineSet's, or one of a control plane)
+		r.goesToo(t, machineSet, r.listed, "first", r.owns(t, machineDeployment, r.listed, "first")), r.owns(t, controlPlane, r.listed, "first"),
+	} {
+		m, mm := r.worker(t, fmt.Sprintf("first-%d", i), func(m *clusterv1.Machine, _ *v1alpha1.MeshiMachine) {
+			m.OwnerReferences = []metav1.OwnerReference{owner}
+		})
+		r.says(t, mm, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonInstalled)
+		r.goes(t, m, mm)
+		eventually(t, func() string {
+			if r.now(t, mm) {
+				return fmt.Sprintf("the machine is still there: %+v", mm.Status)
+			}
+			return ""
+		})
+	}
 
 	given := map[string]bool{}
 	for _, rule := range rules(t, "meshi-clusters") {
@@ -477,30 +504,34 @@ func TestRights(t *testing.T) {
 			}
 		}
 	}
-	// What the claim of a host needs, which is not there yet: the finalizer and the provider
-	// ID of a machine. A client may read what it watches also by name, and write a status with
-	// the one verb or the other; an owner reference that blocks a deletion needs finalizers.
-	later := func(what string) bool {
-		verb, resource, _ := strings.Cut(strings.TrimSuffix(what, " "+r.listed), " ")
-		return strings.HasPrefix(resource, "meshi") && (verb == "get" || verb == "update" || verb == "patch" && !strings.HasSuffix(resource, "/status")) ||
-			strings.HasPrefix(resource, "meshimachinetemplates") || verb == "get" && resource != "secrets"
+	// What nobody asks for: meshi changes an object with patch and not with update, it reads
+	// its MeshiClusters from the cache and writes only their status, and the templates are
+	// Cluster API's to read.
+	unused := map[string]bool{}
+	for _, what := range []string{
+		"get meshiclusters", "update meshiclusters", "patch meshiclusters", "get meshiclusters/status", "update meshiclusters/status", "update meshiclusters/finalizers",
+		"update meshimachines", "get meshimachines/status", "update meshimachines/status", "update meshimachines/finalizers",
+		"get meshimachinetemplates", "list meshimachinetemplates", "watch meshimachinetemplates", "update meshimachinetemplates", "patch meshimachinetemplates", "update meshimachinetemplates/finalizers",
+	} {
+		if what += " " + r.listed; !given[what] {
+			t.Errorf("the role does not give %s any more", what)
+		}
+		unused[what] = true
 	}
 	asked := map[string]bool{}
 	for _, what := range r.asked.list() {
 		if asked[what] = true; strings.HasSuffix(what, " "+r.listed) && !given[what] {
 			t.Errorf("the role does not give %s", what)
 		}
-		if strings.Contains(what, " secrets ") && what != "get secrets "+r.listed {
+		// (the machine configuration goes into a Secret beside the host, for its install)
+		if strings.Contains(what, " secrets ") && !slices.Contains([]string{"get secrets " + r.listed, "get secrets " + r.stock, "create secrets " + r.stock}, what) {
 			t.Errorf("meshi asked to %s", what)
 		}
 	}
 	for what := range given {
-		if !asked[what] && !later(what) {
-			t.Errorf("the role gives %s, which nobody asks for", what)
+		if asked[what] == unused[what] {
+			t.Errorf("the role gives %s: asked for %v, named here as unused %v", what, asked[what], unused[what])
 		}
-	}
-	if !asked["get secrets "+r.listed] || !asked["patch meshimachines/status "+r.listed] {
-		t.Errorf("the test sees no requests: %v", r.asked.list())
 	}
 }
 

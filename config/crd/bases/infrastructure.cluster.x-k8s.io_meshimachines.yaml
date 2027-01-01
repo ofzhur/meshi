@@ -27,6 +27,9 @@ spec:
     - jsonPath: .metadata.labels.cluster\.x-k8s\.io/cluster-name
       name: Cluster
       type: string
+    - jsonPath: .status.hostRef.name
+      name: Host
+      type: string
     - jsonPath: .spec.providerID
       name: Provider ID
       type: string
@@ -187,10 +190,37 @@ spec:
           status:
             description: MeshiMachineStatus is what meshi says of a machine.
             properties:
+              addresses:
+                description: 'Addresses has one address: the server''s main public
+                  one.'
+                items:
+                  description: MachineAddress is an address of a machine.
+                  properties:
+                    address:
+                      description: Address is the address.
+                      maxLength: 256
+                      minLength: 1
+                      type: string
+                    type:
+                      description: Type is ExternalIP, the only one that meshi reports.
+                      enum:
+                      - Hostname
+                      - ExternalIP
+                      - InternalIP
+                      - ExternalDNS
+                      - InternalDNS
+                      type: string
+                  required:
+                  - address
+                  - type
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: atomic
               conditions:
                 description: |-
                   Conditions: Ready, HostClaimed (a host is this machine's; else what it
-                  waits for), Paused.
+                  waits for), Installed (the cluster's system was installed on it), Paused.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -250,6 +280,63 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              failureDomain:
+                description: FailureDomain is the location of the server.
+                maxLength: 256
+                type: string
+              hostRef:
+                description: |-
+                  HostRef is the host of the inventory that is this machine's. It is written
+                  right after the claim, before anything is asked of the server, and stays
+                  for good; the condition HostClaimed says whether the claim still stands.
+                properties:
+                  name:
+                    description: Name is the host's.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: Namespace is the inventory's.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - namespace
+                type: object
+              initialization:
+                description: Initialization is what Cluster API waits for.
+                properties:
+                  provisioned:
+                    description: |-
+                      Provisioned says that the server runs the cluster's system. It never goes
+                      back to false.
+                    type: boolean
+                type: object
+              install:
+                description: Install counts the installs of the server.
+                properties:
+                  attempts:
+                    description: |-
+                      Attempts is its number, from 1. It is written before the install is asked
+                      for.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  operationID:
+                    description: OperationID is the operation on the host that is
+                      the last attempt.
+                    maxLength: 64
+                    type: string
+                  retryAt:
+                    description: RetryAt is when meshi tries again, after an attempt
+                      that failed.
+                    format: date-time
+                    type: string
+                required:
+                - attempts
+                - operationID
+                type: object
             type: object
         required:
         - spec

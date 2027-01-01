@@ -26,8 +26,8 @@ it does the same to your servers.
   take Helm: meshi needs nothing of Cluster API there, neither its
   controllers nor its CRDs nor cert-manager.
 - **Servers for Cluster API**: the management cluster, with clusterctl or
-  with Helm. Creating clusters on meshi's hosts, in step 2, needs
-  Kubernetes.
+  with Helm. [Clusters on meshi's hosts](cluster-api.md#7-clusters-on-your-servers)
+  need Kubernetes.
 - **Changing later**: nothing moves a meshi from a database into
   Kubernetes yet, or back
   ([roadmap](roadmap.md#soon-a-database-instead-of-kubernetes)). Who
@@ -66,15 +66,13 @@ The sections from [Requirements](#requirements) to [Air-gapped
 clusters](#air-gapped-clusters) are about Kubernetes. [Without
 Kubernetes](#without-kubernetes) has the other ways.
 
-> **Step 1 installs the inventory only.** meshi keeps the inventory of
+> **This installs the inventory.** meshi keeps the inventory of
 > your ISP accounts' servers and operates them (refresh, inspection,
-> power). It does not provision clusters yet: it [checks the files of a
-> cluster](cluster-api.md#7-check-the-files-of-a-cluster) and says which
-> servers fit, and takes none until the rest of step 2 is there
-> ([roadmap](roadmap.md)). Installing it next to Cluster API is safe: it
-> writes to nothing of Cluster API's.
-> [Cluster API](cluster-api.md) walks through a management cluster with
-> meshi and shows what step 2 will add.
+> power, installs). It takes servers for [clusters](cluster-api.md#7-clusters-on-your-servers)
+> only once you list a namespace for them, and by default none is listed.
+> Installing it next to Cluster API is safe: it writes to nothing of Cluster
+> API's. [Cluster API](cluster-api.md) walks through a management cluster with
+> meshi, and the [roadmap](roadmap.md) has what is still to come.
 
 The examples use the release `meshi` in the namespace `meshi-system`.
 The chart's every value, with its default, is in
@@ -193,7 +191,7 @@ tokens and turning a role off; upgrades keep whatever the Secret holds.
 | `defaultNamespace` | first watched, else `default` | The namespace of meshi's accounts, hosts and OS profiles: the UI and the API put new accounts and profiles there ([below](#one-namespace-or-several)). |
 | `multiNamespace` | `false` | Show namespaces in the UI even while accounts, hosts and OS profiles are in one ([below](#one-namespace-or-several)). |
 | `watchNamespaces` | all | Namespaces meshi watches for accounts, hosts and OS profiles. With some, meshi's rights become Roles in them ([below](#restricting-meshi-to-namespaces)). |
-| `clusters.namespaces` | none | Namespaces whose Cluster API clusters may take servers ([a listed namespace](cluster-api.md#list-a-namespace)). This version checks their files and takes no server yet. |
+| `clusters.namespaces` | none | Namespaces whose Cluster API clusters may take servers ([a listed namespace](cluster-api.md#list-a-namespace)): whoever may create machines there has free servers written over. |
 | `defaultSyncInterval` | `15m` | The sync interval of accounts that set none. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
 | `maxConcurrentOperations` | `4` | Host operation steps that run at once: an operation of one step (refresh, inspect, acquire, power) is one step. |
 | `acquisition.enabledForNewAccounts` | `true` | Accounts added in the UI or through the API have meshi log in to each server and check it before its host is `Available`, unless they say otherwise ([acquisition](accounts.md#acquisition)). With an SSH key they also have their servers [wait in the rescue system](accounts.md#what-a-new-account-starts-with): a host is `Available` only there, and meshi moves its server back after a restart. `false` turns both off. |
@@ -958,9 +956,10 @@ them](#update-with-postgresql), one right after the other.
 
 ### Upgrading from v0.1.0-rc.7 or older
 
-**[Claimed hosts](hosts.md#installing-a-claimed-host)** can be installed for the
-machine that claimed them. No machine of meshi's asks for that yet, so nothing changes
-until somebody who may write `MeshiHost` objects and Secrets does it by hand.
+**[Clusters](cluster-api.md#7-clusters-on-your-servers)** of Cluster API can take servers of the
+inventory. They do so only in namespaces that you list, and none is listed after the
+upgrade, so nothing changes until then. Before you list one, read [who may take
+servers](security.md#clusters-and-who-may-take-servers).
 
 **Without Kubernetes** the database gets a new format with the first start here too, and no
 older release opens it any more. The copy's name begins with `meshi.db.for-v0.1.0-rc.7-`
@@ -968,8 +967,8 @@ after an update from that release ([update and go back](#update-and-go-back)). W
 PostgreSQL, [make a backup, and update every meshi on the
 database](#update-with-postgresql).
 
-**To go back to v0.1.0-rc.7** on Kubernetes, read *Claimed hosts that were installed*
-[below](#crds-and-new-fields) first. Without Kubernetes you go back to the copy or your
+**To go back to v0.1.0-rc.7** on Kubernetes, read *Machines of clusters* and *Claimed hosts
+that were installed* [below](#crds-and-new-fields) first. Without Kubernetes you go back to the copy or your
 backup.
 
 ### Shared tokens and people after an upgrade
@@ -1081,7 +1080,7 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
 
   | Back to | Read |
   |---|---|
-  | v0.1.0-rc.7 | *Claimed hosts that were installed*, *Claimed hosts that are given back* |
+  | v0.1.0-rc.7 | *Machines of clusters*, *Claimed hosts that were installed*, *Claimed hosts that are given back* |
   | v0.1.0-rc.6 | this, *An install that left the old system*, *Disks that an install wrote to*, *Talos* |
   | v0.1.0-rc.5 | these, *New servers* |
   | v0.1.0-rc.4 | these, *Servers that were there before*, *Servers that wait in the rescue system*, *The shutdown before the rescue system*, *Accounts that require the rescue system*, *The key at the ISP*, *Kept data*, *A server's own login* |
@@ -1388,6 +1387,12 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   wait for their cleanup, before you roll back; *OS installs* above has the line that
   lists what runs. The older release does not know that a server with Talos has
   no SSH: its `inspect` and `acquire` try a login there, and fail.
+- **Machines of clusters and `helm rollback`**: a release before the one in which machines
+  [take servers](cluster-api.md#7-clusters-on-your-servers) does nothing for them. Their servers
+  run on, and the hosts stay claimed. But a cluster or a `Machine` that you delete then waits:
+  nobody orders its server back, and nobody takes the finalizer
+  `meshi.zhurko.de/machine` off its `MeshiMachine`. So delete before the rollback what is to go, and
+  wait until it has gone. What waits goes on after the next upgrade.
 - **Claimed hosts that were installed and `helm rollback`**: the older CRDs refuse a hold
   beside a claim, and Kubernetes may then refuse every change of such a host. Let these
   installs end before you roll back, and look for hosts that one left half written: end
@@ -1499,9 +1504,10 @@ Your servers at the ISPs are not touched either way.
 
 To remove everything, delete the users first, while meshi still runs, and
 uninstall it then. If you have clusters of Cluster API with meshi's kinds,
-delete those before (`kubectl delete cluster`), while Cluster API still
-finds what belongs to them. [Give claimed hosts
-back](hosts.md#giving-a-claimed-host-back) before that, too, while meshi runs:
+delete those before (`kubectl delete cluster`), while meshi and Cluster API still
+run: that [erases their servers](cluster-api.md#when-a-machine-goes). Wait until no host is
+`Claimed` any more, and [give back](hosts.md#giving-a-claimed-host-back) what somebody
+claimed by hand:
 
 ```console
 $ kubectl -n meshi-system delete muser,mrb --all
@@ -1537,6 +1543,16 @@ nothing stops or erases their servers. Once you have done that yourself:
 $ kubectl get mhost -A -o json | jq -r '.items[] | select(.spec.consumerRef) | "\(.metadata.namespace) \(.metadata.name)"' |
     while read -r ns host; do
       kubectl -n "$ns" patch mhost "$host" --type merge -p '{"metadata":{"finalizers":null}}'
+    done
+```
+
+So do the `MeshiMachine`s of clusters, which carry the finalizer `meshi.zhurko.de/machine`
+until their server was stopped, and with them their `Machine`s and the `Cluster`:
+
+```console
+$ kubectl get mmachine -A -o json | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name)"' |
+    while read -r ns machine; do
+      kubectl -n "$ns" patch mmachine "$machine" --type merge -p '{"metadata":{"finalizers":null}}'
     done
 ```
 

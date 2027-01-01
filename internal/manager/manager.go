@@ -231,7 +231,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 	if err := controller.Setup(mgr, copts); err != nil {
 		return nil, fmt.Errorf("setting up the controllers: %w", err)
 	}
-	if err := addClusters(mgr, opts, profiles, log); err != nil {
+	if err := addClusters(mgr, opts, profiles, rec, log); err != nil {
 		return nil, err
 	}
 

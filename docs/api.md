@@ -566,7 +566,8 @@ or the server started that system again.
 ([HostGiveBackStatus](reference.md#hostgivebackstatus)): how a claimed host is [given
 back](hosts.md#giving-a-claimed-host-back), or how that ended the last time; `null` while
 nobody ever ordered it, and again once the same object has claimed the host anew. The
-order itself is written with kubectl, not here.
+order itself is not written here: meshi writes it for a [machine of a
+cluster](cluster-api.md#when-a-machine-goes), and a person with kubectl.
 
 ```json
 {"consumer": {"namespace": "clusters", "name": "first-abc"}, "state": "Erasing",

@@ -168,6 +168,12 @@ cat >"$work/want-rules" <<'EOF'
   - apiGroups: ["cluster.x-k8s.io"]
     resources: ["clusters", "machines"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: ["cluster.x-k8s.io"]
+    resources: ["machinedeployments", "machinesets"]
+    verbs: ["get"]
+  - apiGroups: ["controlplane.cluster.x-k8s.io"]
+    resources: ["taloscontrolplanes"]
+    verbs: ["get"]
   - apiGroups: ["infrastructure.cluster.x-k8s.io"]
     resources: ["meshiclusters", "meshimachines", "meshimachinetemplates"]
     verbs: ["get", "list", "watch", "update", "patch"]
@@ -442,7 +448,7 @@ for crd in 'MeshiHostDisks (mdisks)' 'MeshiOSProfile (mosp)' 'MeshiMachine (mmac
 done
 if grep -q 'Clusters (Cluster API)' "$work/notes"; then fail "NOTES default: want nothing of clusters, which nobody listed"; fi
 notes clusters -f "$CHART/ci/clusters-values.yaml"
-has 'team-a-clusters, team-b-clusters, once the kinds of Cluster API are there, and says in' "$work/notes" || fail "NOTES clusters: want the listed namespaces"
+has 'team-a-clusters, team-b-clusters, once the kinds of Cluster API are there. Whoever may' "$work/notes" || fail "NOTES clusters: want the listed namespaces"
 notes "CRDs of one's own" --set crds.install=false
 grep -q 'without the CRD of MeshiHostDisks (mdisks) or MeshiOSProfile (mosp) meshi stops' "$work/notes" || fail "NOTES crds.install=false: want what a missing CRD does"
 grep -qF 'spec.inspection.registerKey' "$work/notes" || fail "NOTES crds.install=false: want that older CRDs refuse a new account's registerKey"

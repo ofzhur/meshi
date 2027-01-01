@@ -201,20 +201,13 @@ func TestSecretRefused(t *testing.T) {
 // TestHostSelector: a selector with several mistakes is told of in the same words each
 // time, as a condition that changes is written again and wakes its machine.
 func TestHostSelector(t *testing.T) {
-	_, profiles := storage(t)
-	yes := true
-	c := &clusterv1.Cluster{}
-	c.Status.Initialization = clusterv1.ClusterInitializationStatus{InfrastructureProvisioned: &yes, ControlPlaneInitialized: &yes}
 	m, mm := machineOf("first-workers-1", false)
 	mm.Spec.HostSelector.MatchLabels = map[string]string{"role": "control plane", "zone": "fsn 1", "rack": "a b", "row": "7"}
-	scheme, err := newScheme()
-	must(t, err)
-	live := fake.NewClientBuilder().WithScheme(scheme).WithObjects(bootstrapSecret(clusterSpace, secretName, machineConfig(t, "worker"))).Build()
-	r := &machineReconciler{checker: checker{inventory: live, live: live, namespace: stock, profiles: profiles}}
 	for range 50 {
-		why, err := r.waits(t.Context(), mm, m, c)
+		p := &pass{r: &machineReconciler{}, mm: mm, before: mm.DeepCopy()}
+		why, _, err := p.take(t.Context(), m, &system{})
 		must(t, err)
-		if why.reason != v1alpha1.ReasonNoHost || !strings.Contains(why.message, "spec.hostSelector is wrong") || !strings.Contains(why.message, "[rack]") {
+		if why == nil || why.reason != v1alpha1.ReasonNoHost || !strings.Contains(why.message, "spec.hostSelector is wrong") || !strings.Contains(why.message, "[rack]") {
 			t.Fatalf("%+v", why)
 		}
 	}

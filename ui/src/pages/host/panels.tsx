@@ -36,6 +36,7 @@ import {
   totalDiskBytes,
 } from '../../lib/format';
 import { disksVersion } from '../../lib/disks';
+import { claimWithoutMachine } from '../../lib/consumer';
 import { giveBackLine } from '../../lib/giveBack';
 import { clusterCancelSentence, installCancelLabel, installCancelSentence, installKeeps, installStaysThere, writtenBefore } from '../../lib/install';
 import { LOGIN_HELP, LOGIN_MISSING, loginProblem, loginText, noLoginText, removeLoginProblem } from '../../lib/login';
@@ -443,6 +444,7 @@ export function OverviewPanel({
   // With one namespace in use, the host's goes without saying.
   const multi = useMultiNamespace();
   const givenBack = giveBackLine(host);
+  const noMachine = claimWithoutMachine(host);
   const [editing, setEditing] = useState(false);
   // The address whose reverse DNS entry is edited; '' for a new one of the IPv6 prefix.
   const [rdns, setRDNS] = useState<string | null>(null);
@@ -554,6 +556,11 @@ export function OverviewPanel({
                       {givenBack && (
                         <span className="block text-xs break-words text-muted" data-testid="give-back">
                           {givenBack}
+                        </span>
+                      )}
+                      {noMachine && (
+                        <span className="block text-xs break-words" data-testid="consumer-gone">
+                          {noMachine}
                         </span>
                       )}
                     </>

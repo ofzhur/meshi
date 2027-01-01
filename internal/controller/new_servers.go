@@ -955,7 +955,7 @@ func (t *rescueTrip) provenNow() bool {
 }
 
 // sameServer says whether another account that this meshi has, in any namespace,
-// has the same server of the same ISP.
+// has the same server of the same ISP, or a second host of this account stands for it.
 func (r *HostReconciler) sameServer(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) (bool, error) {
 	var hosts v1alpha1.MeshiHostList
 	// read only

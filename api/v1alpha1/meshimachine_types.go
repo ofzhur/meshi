@@ -12,12 +12,19 @@ import (
 // name of the server, and stands in what meshi records of who asked.
 const MaxMachineName = 63
 
+// FinalizerMachine keeps a MeshiMachine until the cluster's system on its server was
+// stopped: the object is what Cluster API waits for, and what knows of the server.
+const FinalizerMachine = Domain + "/machine"
+
 // Conditions of the kinds for Cluster API.
 const (
 	// ConditionHostClaimed (MeshiMachine): a host of the inventory is this
 	// machine's. While it is False, its reason says what the machine waits
 	// for.
 	ConditionHostClaimed = "HostClaimed"
+	// ConditionInstalled (MeshiMachine): the cluster's system was installed on
+	// the host. While it is False, its reason says how far that is.
+	ConditionInstalled = "Installed"
 	// ConditionPaused (MeshiCluster, MeshiMachine): the Cluster or the object
 	// is paused, and meshi writes nothing else to it.
 	ConditionPaused = "Paused"
@@ -53,9 +60,51 @@ const (
 	ReasonForeignProviderID = "ForeignProviderID"
 	// ReasonNoHost: no host of the inventory fits and is free.
 	ReasonNoHost = "NoHost"
-	// ReasonClaimsNone: a host fits, and this version of meshi claims none
-	// yet.
-	ReasonClaimsNone = "ClaimsNone"
+	// ReasonEarlierMachine: a host is still claimed for an object of this name
+	// that went, and nobody knows yet, or nobody but a person, whether that was
+	// this machine before a restore.
+	ReasonEarlierMachine = "EarlierMachine"
+	// ReasonClaimed: a host is this machine's.
+	ReasonClaimed = "Claimed"
+	// ReasonInstalling: the system is being installed, or an install failed and
+	// the next one waits for its time.
+	ReasonInstalling = "Installing"
+	// ReasonInstalled: the cluster's system runs on the server.
+	ReasonInstalled = "Installed"
+	// ReasonHostRefuses: something about the host keeps meshi from installing it,
+	// and no attempt is made until that is over.
+	ReasonHostRefuses = "HostRefuses"
+	// ReasonGaveUp: every attempt to install the server failed.
+	ReasonGaveUp = "GaveUp"
+	// ReasonServerMissing: the provider does not list the server any more.
+	ReasonServerMissing = "ServerMissing"
+	// ReasonHostDeleted: the host is gone from the inventory, is being deleted
+	// there, or was made anew and cannot be claimed again yet.
+	ReasonHostDeleted = "HostDeleted"
+	// ReasonNotClaimed: the host is not claimed for this machine any more. meshi
+	// does not claim it again.
+	ReasonNotClaimed = "NotClaimed"
+	// ReasonGivingBack: the host is being given back.
+	ReasonGivingBack = "GivingBack"
+	// ReasonMachineNotDeleted: the MeshiMachine is being deleted, and its
+	// Machine is not, or has not got so far.
+	ReasonMachineNotDeleted = "MachineNotDeleted"
+	// ReasonMachineGone: the MeshiMachine is being deleted, and its Machine, its
+	// Cluster, or what owned its Machine or something above that is gone, or its
+	// control plane goes without the Cluster: nobody says that the server may be
+	// stopped.
+	ReasonMachineGone = "MachineGone"
+)
+
+// The condition of a MeshiHost that the machines' side writes.
+const (
+	// ConditionConsumerFound (MeshiHost) is there, and False, while the host is
+	// claimed for a MeshiMachine that is gone, or that nobody can answer for.
+	ConditionConsumerFound = "ConsumerFound"
+	// ReasonConsumerGone: the MeshiMachine or its Machine is gone.
+	ReasonConsumerGone = "ConsumerGone"
+	// ReasonConsumerElsewhere: the MeshiMachine has another host.
+	ReasonConsumerElsewhere = "ConsumerElsewhere"
 )
 
 // DisksOnReturn is what happens to a server's disks when its machine goes.
@@ -131,10 +180,98 @@ type MeshiMachineSpec struct {
 	ProviderID string `json:"providerID,omitempty"`
 }
 
+// MachineInitialization is what Cluster API waits for.
+type MachineInitialization struct {
+	// Provisioned says that the server runs the cluster's system. It never goes
+	// back to false.
+	// +optional
+	Provisioned bool `json:"provisioned,omitempty"`
+}
+
+// MachineHostRef names a MeshiHost of the inventory.
+type MachineHostRef struct {
+	// Namespace is the inventory's.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +required
+	Namespace string `json:"namespace"`
+	// Name is the host's.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+}
+
+// MachineAddressType is what an address of a machine is good for, as Cluster API
+// names it.
+//
+// +kubebuilder:validation:Enum=Hostname;ExternalIP;InternalIP;ExternalDNS;InternalDNS
+type MachineAddressType string
+
+// MachineExternalIP is the type of a server's public address.
+const MachineExternalIP MachineAddressType = "ExternalIP"
+
+// MachineAddress is an address of a machine.
+type MachineAddress struct {
+	// Type is ExternalIP, the only one that meshi reports.
+	// +required
+	Type MachineAddressType `json:"type"`
+	// Address is the address.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +required
+	Address string `json:"address"`
+}
+
+// MaxMachineInstalls is how often meshi tries to install the server of a machine
+// before it gives up.
+const MaxMachineInstalls = 3
+
+// MachineInstall counts the installs of a machine's server.
+type MachineInstall struct {
+	// OperationID is the operation on the host that is the last attempt.
+	// +kubebuilder:validation:MaxLength=64
+	// +required
+	OperationID string `json:"operationID"`
+	// Attempts is its number, from 1. It is written before the install is asked
+	// for.
+	// +kubebuilder:validation:Minimum=1
+	// +required
+	Attempts int32 `json:"attempts"`
+	// RetryAt is when meshi tries again, after an attempt that failed.
+	// +optional
+	RetryAt *metav1.Time `json:"retryAt,omitempty"`
+}
+
 // MeshiMachineStatus is what meshi says of a machine.
 type MeshiMachineStatus struct {
+	// Initialization is what Cluster API waits for.
+	// +optional
+	Initialization *MachineInitialization `json:"initialization,omitempty"`
+
+	// HostRef is the host of the inventory that is this machine's. It is written
+	// right after the claim, before anything is asked of the server, and stays
+	// for good; the condition HostClaimed says whether the claim still stands.
+	// +optional
+	HostRef *MachineHostRef `json:"hostRef,omitempty"`
+
+	// Addresses has one address: the server's main public one.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=atomic
+	// +optional
+	Addresses []MachineAddress `json:"addresses,omitempty"`
+
+	// FailureDomain is the location of the server.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	FailureDomain string `json:"failureDomain,omitempty"`
+
+	// Install counts the installs of the server.
+	// +optional
+	Install *MachineInstall `json:"install,omitempty"`
+
 	// Conditions: Ready, HostClaimed (a host is this machine's; else what it
-	// waits for), Paused.
+	// waits for), Installed (the cluster's system was installed on it), Paused.
 	// +listType=map
 	// +listMapKey=type
 	// +kubebuilder:validation:MaxItems=32
@@ -153,6 +290,7 @@ type MeshiMachineStatus struct {
 // +kubebuilder:metadata:labels="clusterctl.cluster.x-k8s.io="
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63",message="the name of a MeshiMachine has at most 63 characters: it can become the server's name"
 // +kubebuilder:printcolumn:name="Cluster",type=string,JSONPath=`.metadata.labels.cluster\.x-k8s\.io/cluster-name`
+// +kubebuilder:printcolumn:name="Host",type=string,JSONPath=`.status.hostRef.name`
 // +kubebuilder:printcolumn:name="Provider ID",type=string,JSONPath=`.spec.providerID`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
@@ -172,6 +310,12 @@ type MeshiMachineList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []MeshiMachine `json:"items"`
+}
+
+// Provisioned says whether the server of a machine ran the cluster's system, as meshi
+// told Cluster API.
+func Provisioned(mm *MeshiMachine) bool {
+	return mm.Status.Initialization != nil && mm.Status.Initialization.Provisioned
 }
 
 func init() {

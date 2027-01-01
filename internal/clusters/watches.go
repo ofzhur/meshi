@@ -40,8 +40,8 @@ func clusterSources(objects cache.Cache) []source.Source {
 }
 
 // machineSources wake a MeshiMachine: its own changes, those of its Machine and its
-// Cluster, and those of a host while it looks for one.
-func machineSources(objects cache.Cache, hosts cache.Informers) []source.Source {
+// Cluster, those of its host, and those of every host while it looks for one.
+func machineSources(ns string, objects cache.Cache, hosts cache.Informers) []source.Source {
 	return []source.Source{
 		source.Kind(objects, &v1alpha1.MeshiMachine{}, &handler.TypedEnqueueRequestForObject[*v1alpha1.MeshiMachine]{}),
 		source.Kind(objects, &clusterv1.Machine{}, handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, m *clusterv1.Machine) []reconcile.Request {
@@ -53,7 +53,7 @@ func machineSources(objects cache.Cache, hosts cache.Informers) []source.Source 
 				return of == c.Name || of == "" // (not linked yet, and its Cluster may be paused)
 			}, client.InNamespace(c.Namespace))
 		})),
-		hostChanges(objects, hosts),
+		hostChanges(ns, objects, hosts),
 	}
 }
 
@@ -86,13 +86,32 @@ func machines(ctx context.Context, objects client.Reader, want func(*v1alpha1.Me
 // looksForHost says whether a machine waits for nothing but a host.
 func looksForHost(mm *v1alpha1.MeshiMachine) bool {
 	c := meta.FindStatusCondition(mm.Status.Conditions, v1alpha1.ConditionHostClaimed)
-	return c != nil && (c.Reason == v1alpha1.ReasonNoHost || c.Reason == v1alpha1.ReasonClaimsNone)
+	return c != nil && c.Reason == v1alpha1.ReasonNoHost
 }
 
-// hostChanges wakes the machines that look for a host when one changed in what they look
-// at. The hosts are in the manager's cache, which outlives the controllers for clusters: so
-// this source takes its handler away again when they stop.
-func hostChanges(objects client.Reader, hosts cache.Informers) source.Source {
+// consumerOf is the MeshiMachine of a namespace that claimed a host, and the one that gave
+// it back last.
+func consumerOf(ns string, h *v1alpha1.MeshiHost) []reconcile.Request {
+	var out []reconcile.Request
+	add := func(of, name string) {
+		if of == ns && name != "" {
+			out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: of, Name: name}})
+		}
+	}
+	if of := consumerNamespace(h); of != "" {
+		add(of, h.Spec.ConsumerRef.Name)
+	}
+	if st := h.Status.GiveBack; st != nil {
+		add(st.Consumer.Namespace, st.Consumer.Name)
+	}
+	return out
+}
+
+// hostChanges wakes the machine of a host that changed, and the machines that look for a
+// host when one changed in what they look at. The hosts are in the manager's cache, which
+// outlives the controllers for clusters: so this source takes its handler away again when
+// they stop.
+func hostChanges(ns string, objects client.Reader, hosts cache.Informers) source.Source {
 	return source.Func(func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
 		inf, err := hosts.GetInformer(ctx, &v1alpha1.MeshiHost{})
 		if err != nil {
@@ -105,12 +124,26 @@ func hostChanges(objects client.Reader, hosts cache.Informers) source.Source {
 			default: // the machines look again anyway
 			}
 		}
+		wake := func(o any) {
+			if gone, ok := o.(toolscache.DeletedFinalStateUnknown); ok {
+				o = gone.Obj
+			}
+			if h, ok := o.(*v1alpha1.MeshiHost); ok {
+				for _, req := range consumerOf(ns, h) {
+					queue.Add(req)
+				}
+			}
+		}
 		on, err := inf.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
-			AddFunc:    func(any) { tell() },
-			DeleteFunc: func(any) { tell() },
+			AddFunc:    func(h any) { wake(h); tell() },
+			DeleteFunc: func(h any) { wake(h); tell() },
 			UpdateFunc: func(before, now any) {
 				a, ok := before.(*v1alpha1.MeshiHost)
 				b, ok2 := now.(*v1alpha1.MeshiHost)
+				if ok && ok2 && a.ResourceVersion != b.ResourceVersion {
+					wake(a)
+					wake(b)
+				}
 				if !ok || !ok2 || changesChoice(a, b) {
 					tell()
 				}

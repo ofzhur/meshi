@@ -392,9 +392,10 @@ without its hold.
 
 `spec.consumerRef` names the object of a cluster that has the host. Its
 phase is `Claimed`, or `Missing` where the account does not list the server
-any more. meshi claims no host by itself: that comes with [step
-2](concepts.md#step-2-hosts-for-clusters). Today only somebody who writes
-the field with kubectl does. What is on the server is the cluster's then:
+any more. meshi claims a host for a [machine of a
+cluster](cluster-api.md#7-clusters-on-your-servers), and for nobody else. Somebody
+who may write `MeshiHost` objects can write the field with kubectl too. What is on
+the server is the cluster's then:
 
 | What | On a claimed host |
 |---|---|
@@ -412,19 +413,29 @@ Kubernetes refuses an archive of a claimed host, and any hold but an
 install's, whoever writes them. It does not refuse a change of its
 `MeshiHostDisks`: do not do that with kubectl.
 
-Who claimed a host with kubectl gives it back with kubectl too ([giving a
-claimed host back](#giving-a-claimed-host-back)).
+Delete the machine's `Machine` to get the server back: meshi orders the
+[give-back](#giving-a-claimed-host-back) then. Who claimed a host with kubectl gives
+it back with kubectl too.
+
+**Where the machine is gone**, the host stays claimed and the server runs on. meshi
+looks once a minute, and the host's condition `ConsumerFound` is `False` then. The
+host's page says it below **Claimed by**: `its machine clusters/first-abc is gone, and
+nothing was erased: the server may still run it`, with the command that gives the
+host back. Only a person decides that
+([troubleshooting](troubleshooting.md#a-claimed-host-says-that-its-machine-is-gone)).
 
 ### Installing a claimed host
 
-A claimed host is installed only for the machine that claimed it. meshi has no
-machines yet that ask for it ([step 2](concepts.md#step-2-hosts-for-clusters)).
-But whoever may write `MeshiHost` objects and Secrets in Kubernetes can do both,
+A claimed host is installed only for the machine that claimed it. A [machine of a
+cluster](cluster-api.md#the-install) asks for that by itself.
+Whoever may write `MeshiHost` objects and Secrets in Kubernetes can do both too,
 claim a host and have it installed. The machine that they name need not exist:
-meshi compares the name only. The API gives such a name to nobody, no user and
+the install compares the name only. The API gives such a name to nobody, no user and
 no token, and refuses the install to everybody.
 
-Claim an `Available` host, make the Secret with the [machine
+By hand it goes like this, and only in the name of a machine in a namespace that is
+[not listed](cluster-api.md#list-a-namespace), or meshi's own machines and you get in
+each other's way. Claim an `Available` host, make the Secret with the [machine
 configuration](#talos), and annotate the host:
 
 ```sh
@@ -493,12 +504,12 @@ The [steps](#its-steps) are those of every install of Talos. This is different:
 
 ### Giving a claimed host back
 
-A claim ends when the server was given back. Whoever has the claim orders that in
+A claim ends when the server was given back. The order for that is in
 `spec.giveBack` of the host. meshi's host controller does the rest: it stops the
-cluster's system, erases what that left on the disks, and ends the claim. The
-machines of Cluster API are to order it by themselves; that is [still to
-come](concepts.md#step-2-hosts-for-clusters). Whoever claimed a host with kubectl
-orders it with kubectl:
+cluster's system, erases what that left on the disks, and ends the claim. For a
+machine of a cluster meshi writes the order [as its `Machine` is
+deleted](cluster-api.md#when-a-machine-goes). For a host whose machine is gone, and
+for one that somebody claimed with kubectl, a person orders it:
 
 ```sh
 kubectl patch meshihost robot-main-2345678 --type merge -p '{"spec":{"giveBack":{"disks":"Erase","by":"anna","provisioned":true}}}'
@@ -4212,7 +4223,7 @@ is a person's to look at:
 | What has to hold | Else the host says `a new server that meshi left to a person: ...` |
 |---|---|
 | the server came to the account while meshi was watching ([which one that is](accounts.md#new-servers-by-themselves)) | for example `it came before meshi had seen the same list of the account's servers for 10 minutes`, or `meshi started anew, or the account was changed, since it came` |
-| no other account of this meshi has the same server | `another account of this meshi has the same server` |
+| no other account of this meshi has the same server, and no second host of its own account stands for it | `another account of this meshi has the same server` |
 | the account's key alone lets meshi in, as root. The server has no [login of its own](#a-server-with-a-login-of-its-own) | `it does not take the account's key`, `it did not let meshi in with the account's key alone` |
 | its system was made after the last listing that did not have the server: its SSH host keys, its `machine-id` and its last start are younger, by its own clock, and that is right to within 10 minutes. The host key that it shows is one of its system's | `its system was there before meshi listed the account without the server`, `its clock is more than 10 minutes off` |
 | ump did not install its system | `ump installed its system` |

@@ -152,6 +152,8 @@ type Environment struct {
 	api *envtest.Environment
 	db  *sqlstore.Store
 	dir string
+	// users has AddUser make one user after the other.
+	users sync.Mutex
 	// postgres is the database on a server, which drop removes.
 	postgres testpostgres.Database
 	drop     func() error
@@ -279,12 +281,15 @@ func (e *Environment) DatabaseFiles() ([]string, error) {
 	return filepath.Glob(filepath.Join(e.dir, "meshi.db*"))
 }
 
-// AddUser makes a Kubernetes user without any right. A database has no
-// users: see Forbidden.
+// AddUser makes a Kubernetes user without any right. Parallel tests may
+// call it, which envtest's own does not allow. A database has no users: see
+// Forbidden.
 func (e *Environment) AddUser(name string) (*rest.Config, error) {
 	if e.api == nil {
 		return nil, errors.New("a database has no Kubernetes users")
 	}
+	e.users.Lock()
+	defer e.users.Unlock()
 	u, err := e.api.AddUser(envtest.User{Name: name}, nil)
 	if err != nil {
 		return nil, err

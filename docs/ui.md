@@ -1634,7 +1634,8 @@ port.
   product, location, architecture, price, the namespace (with
   several), and the cluster machine that claimed it, if any. While that host is [given
   back](hosts.md#giving-a-claimed-host-back), a line below says how far it is: `being erased,
-  31 %`, or why it failed and when meshi tries again. The price
+  31 %`, or why it failed and when meshi tries again. Where the [machine is
+  gone](hosts.md#claimed-hosts), a line there says that. The price
   has a badge: `yours` for one set by hand, with what the provider says
   under it, `from the ISP` for the provider's. The pencil next to it
   opens **The price of ...**: amount, currency and `month` or `hour`.

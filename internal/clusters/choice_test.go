@@ -55,6 +55,16 @@ func inventoryOf(c client.Reader) inventory {
 	return inventory{cache: c, live: c, namespace: stock, now: func() time.Time { return lookedAt.Add(time.Hour) }}
 }
 
+// choose is the choice of a machine among the hosts that the cache has.
+func choose(t testing.TB, in inventory, w want) choice {
+	t.Helper()
+	all, err := in.cached(t.Context())
+	must(t, err)
+	got, err := in.choose(t.Context(), w, all)
+	must(t, err)
+	return got
+}
+
 // TestChooseRefuses has a server fail each single condition, and nothing else.
 func TestChooseRefuses(t *testing.T) {
 	now := metav1.NewTime(lookedAt)
@@ -165,6 +175,14 @@ func TestChooseRefuses(t *testing.T) {
 			s.decide(t, v1alpha1.DecisionByPerson, true, erase)
 			s.kept.Spec.Decision.Text = "{"
 		}, refusedDisks},
+		"empty disks beside the rule's decision, and the server is no new one": {func(t *testing.T, s *server) {
+			s.decide(t, v1alpha1.DecisionByPolicy, true, erase)
+			s.host.Status.Acquisition = nil
+		}, refusedDisks},
+		"a volume that a person had erased with the rest": {func(t *testing.T, s *server) {
+			s.look(t, disk("sda", disks.DiskSSD, disks.HasData), disk("sdb", disks.DiskVolume, disks.HasData))
+			s.decide(t, v1alpha1.DecisionByPerson, true, disks.Wish{Way: disks.WayDisks, Disks: []disks.DiskWish{{Key: diskKey("sda"), Use: disks.UseSystem}, {Key: diskKey("sdb"), Use: disks.UseErase}}})
+		}, refusedNotOwn},
 		"a volume with data": {func(t *testing.T, s *server) {
 			s.look(t, disk("sda", disks.DiskSSD, disks.Blank), disk("sdb", disks.DiskVolume, disks.HasData))
 		}, refusedLeaves},
@@ -189,6 +207,9 @@ func TestChooseRefuses(t *testing.T) {
 			twin("team-b", "robot-two", "2345678", v1alpha1.ProviderHetznerRobot)(t, s)
 			s.others[0].Spec.Archive = &v1alpha1.HostArchive{ArchivedAt: now}
 		}},
+		"somebody wrote a second host for it in its account": {func(_ *testing.T, s *server) {
+			s.others = []v1alpha1.MeshiHost{{ObjectMeta: metav1.ObjectMeta{Namespace: stock, Name: "node-1-again"}, Spec: s.host.Spec}}
+		}, refusedTwin},
 		"another ISP has a server of the same number": {change: twin("team-b", "cloud", "2345678", v1alpha1.ProviderHetznerCloud)},
 		"another account has another server":          {change: twin("team-b", "robot-two", "2345679", v1alpha1.ProviderHetznerRobot)},
 	} {
@@ -200,8 +221,7 @@ func TestChooseRefuses(t *testing.T) {
 			late := at
 			late.cache = reader(t, before) // it does not show the change yet
 			for cache, in := range map[string]inventory{"": at, "with an old cache: ": late} {
-				got, err := in.choose(t.Context(), workers())
-				must(t, err)
+				got := choose(t, in, workers())
 				switch {
 				case tc.want == fits:
 					if got.host == nil || got.host.Name != "node-1" {
@@ -241,8 +261,7 @@ func TestChooseWanted(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := workers()
 			tc.change(&w)
-			got, err := in.choose(t.Context(), w)
-			must(t, err)
+			got := choose(t, in, w)
 			if tc.text == "" && (got.host == nil || got.host.Name != "node-1" || got.host.Namespace != stock) {
 				t.Errorf("chose %v: %s", got.host, got)
 			}
@@ -270,8 +289,7 @@ func TestChooseOrder(t *testing.T) {
 		}
 	}
 	for _, next := range []string{"node-3", "node-4", "node-5", "node-1", "node-2"} {
-		got, err := inventoryOf(reader(t, all...)).choose(t.Context(), workers())
-		must(t, err)
+		got := choose(t, inventoryOf(reader(t, all...)), workers())
 		if got.host == nil || got.host.Name != next {
 			t.Fatalf("chose %v, want %s", got.host, next)
 		}
@@ -281,15 +299,13 @@ func TestChooseOrder(t *testing.T) {
 			}
 		}
 	}
-	got, err := inventoryOf(reader(t, all...)).choose(t.Context(), workers())
-	must(t, err)
+	got := choose(t, inventoryOf(reader(t, all...)), workers())
 	if got.host != nil || got.String() != "5 hosts have these labels: 5 whose disks nobody looked at" {
 		t.Errorf("chose %v: %s", got.host, got)
 	}
 	all[0].host.Spec.ConsumerRef, all[1].host.Spec.ConsumerRef = &corev1.ObjectReference{}, &corev1.ObjectReference{}
 	all[2].host.Status.Phase = v1alpha1.HostPending
-	got, err = inventoryOf(reader(t, all...)).choose(t.Context(), workers())
-	must(t, err)
+	got = choose(t, inventoryOf(reader(t, all...)), workers())
 	if got.host != nil || got.String() != "5 hosts have these labels: 2 claimed, 1 pending, 2 whose disks nobody looked at" {
 		t.Errorf("chose %v: %s", got.host, got)
 	}
@@ -302,15 +318,14 @@ func TestChooseReadsPastTheCache(t *testing.T) {
 	cached := reader(t, seen, freeServer(t, "node-2", "2345679"), freeServer(t, "node-0", "2345677"))
 	in := inventoryOf(cached)
 	in.live = reader(t, one, two) // and node-0 is gone
-	got, err := in.choose(t.Context(), workers())
-	must(t, err)
+	got := choose(t, in, workers())
 	if got.host == nil || got.host.Name != "node-2" || got.refused[refusedClaimed] != 1 {
 		t.Fatalf("chose %v: %s", got.host, got)
 	}
 	two.host.Labels["role"] = "storage"
 	in.live = reader(t, one, two)
-	if got, err = in.choose(t.Context(), workers()); err != nil || got.host != nil || got.String() != "1 host has these labels: 1 claimed" {
-		t.Errorf("chose %v: %s, %v", got.host, got, err)
+	if got = choose(t, in, workers()); got.host != nil || got.String() != "1 host has these labels: 1 claimed" {
+		t.Errorf("chose %v: %s", got.host, got)
 	}
 }
 
@@ -328,11 +343,78 @@ func TestChooseAsksLittle(t *testing.T) {
 	}
 	in := inventoryOf(reader(t, all...))
 	in.live = nobody{}
-	got, err := in.choose(t.Context(), workers())
-	must(t, err)
+	got := choose(t, in, workers())
 	if got.String() != "3 hosts have these labels: 1 of a paused account, 1 whose disks nobody looked at, 1 whose disks are not free" {
 		t.Errorf("chose %v: %s", got.host, got)
 	}
+}
+
+// TestChooseAsksOnce: what one machine found on the disks of a host is good for all others,
+// until the host changes or the next look is due. So many machines that look among many
+// hosts of which none fits ask past the cache for each host once, and not each of them.
+func TestChooseAsksOnce(t *testing.T) {
+	var all []*server
+	for i := range 20 {
+		s := freeServer(t, fmt.Sprintf("node-%02d", i), fmt.Sprintf("23456%02d", i))
+		s.look(t, disk("sda", disks.DiskSSD, disks.Blank), disk("sdb", disks.DiskVolume, disks.HasData))
+		all = append(all, s)
+	}
+	c := reader(t, all...)
+	now, asked := lookedAt.Add(time.Hour), 0
+	in := inventory{cache: c, live: counted{c, &asked}, namespace: stock, judged: &judged{every: time.Minute}, now: func() time.Time { return now }}
+	look := func(want int, text string) {
+		t.Helper()
+		asked = 0
+		for range 10 {
+			if got := choose(t, in, workers()); got.String() != text {
+				t.Fatalf("chose %v: %s", got.host, got)
+			}
+		}
+		if asked != want {
+			t.Errorf("10 machines asked %d questions past the cache, want %d", asked, want)
+		}
+	}
+	const none = "20 hosts have these labels: 20 with something on a disk that is not erased"
+	look(3*20, none) // (the host, its account, and what is on its disks)
+	look(0, none)
+	var h v1alpha1.MeshiHost
+	must(t, c.Get(t.Context(), client.ObjectKey{Namespace: stock, Name: "node-07"}, &h))
+	h.Labels["rack"] = "7"
+	must(t, c.Update(t.Context(), &h))
+	look(3, none)
+	now = now.Add(time.Minute)
+	look(3*20, none)
+
+	// a decision changes nothing of the host, and counts with the next look
+	d := &v1alpha1.MeshiHostDisks{}
+	must(t, c.Get(t.Context(), client.ObjectKey{Namespace: stock, Name: "node-03"}, d))
+	d.Status.Survey = freeServer(t, "node-03", "2345603").kept.Status.Survey
+	must(t, c.Update(t.Context(), d))
+	look(0, none)
+	now = now.Add(time.Minute)
+	if got := choose(t, in, workers()); got.host == nil || got.host.Name != "node-03" {
+		t.Errorf("chose %v: %s", got.host, got)
+	}
+
+	// and what the cache knows of a server is enough to say that the system does not fit it
+	now = now.Add(time.Minute)
+	w := workers()
+	w.installs = refusing(refusedArch)
+	asked = 0
+	if got := choose(t, in, w); got.host != nil || got.String() != "20 hosts have these labels: 20 of another architecture" || asked != 0 {
+		t.Errorf("chose %v: %s, with %d questions past the cache", got.host, got, asked)
+	}
+}
+
+// counted counts the questions to a reader.
+type counted struct {
+	client.Reader
+	asked *int
+}
+
+func (c counted) Get(ctx context.Context, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+	*c.asked++
+	return c.Reader.Get(ctx, key, o, opts...)
 }
 
 // nobody answers no question.

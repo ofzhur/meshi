@@ -30,9 +30,9 @@ start](#quick-start) begins with the choice.
 
 > **Status: step 1, the inventory.** meshi keeps the inventory and
 > operates hosts (refresh, hardware inspection, power, reverse DNS, OS installs). Provisioning
-> hosts into clusters is step 2: until it is done Cluster API installs
-> meshi, and meshi checks the files of a cluster (`MeshiCluster`,
-> `MeshiMachineTemplate`), but no server is taken for one. See
+> hosts into clusters is step 2, and under way: in the namespaces that you
+> list, the machines of a cluster take free hosts, get Talos installed, and
+> give them back erased. Nobody has tried that with real servers yet. See
 > [Cluster API](docs/cluster-api.md) and the [roadmap](docs/roadmap.md).
 
 ## What it does

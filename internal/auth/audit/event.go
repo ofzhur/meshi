@@ -173,6 +173,14 @@ const (
 	GiveBackEnded   = "giveback.ended"
 	GiveBackGivenUp = "giveback.given-up"
 
+	// HostClaimed is a host that a machine of a cluster claimed (actor
+	// meshi:cluster-machines): the consumer. Its install is an operation, and has the
+	// events of one. HostConsumerGone is a claim that nobody cares for any more, once
+	// each time that meshi finds it: the consumer, and the reason of the host's
+	// condition ConsumerFound. Nothing is done to the server then.
+	HostClaimed      = "host.claimed"
+	HostConsumerGone = "host.consumer-gone"
+
 	// DatabaseChangesLost is a database on a PostgreSQL server that may lack
 	// changes which were answered: another server has taken over, or a backup was
 	// put back. One process records it (actor meshi:database): why, and lostAt and
@@ -223,6 +231,7 @@ var Events = []string{
 	AccountKeyRegistered,
 	DisksDecided, DisksDecisionRemoved,
 	GiveBackOrdered, GiveBackEnded, GiveBackGivenUp,
+	HostClaimed, HostConsumerGone,
 	DatabaseChangesLost,
 	SecretSet, HostKeyForgotten, DatabaseRestored, DatabaseKeyAdded, DatabaseKeyRotated, DatabaseKeyForgotten,
 }

@@ -9,29 +9,30 @@ SPDX-License-Identifier: Apache-2.0
 meshi is a [Cluster API](https://cluster-api.sigs.k8s.io/)
 infrastructure provider. This page sets up a Cluster API management
 cluster with meshi in it, says what that management cluster can do with
-meshi today, and shows how clusters will be made from the inventory
-once step 2 is done.
+meshi today, and what the rest of step 2 is to add.
 
-> **What works today.** meshi v0.1 is step 1, the inventory. clusterctl
-> installs, upgrades and deletes meshi like any other provider, and
-> meshi keeps the inventory of your ISP accounts' servers and operates
-> them. You cannot create a workload cluster on meshi's hosts yet. The
-> kinds Cluster API needs for that (`MeshiCluster`, `MeshiMachine`,
-> `MeshiMachineTemplate`) are there, and meshi [checks a cluster's
-> files](#7-check-the-files-of-a-cluster) and says which servers fit. It
-> takes none of them: that, and cluster templates, come with the rest of
-> step 2 ([roadmap](roadmap.md#step-2-provisioning)). Until then,
-> `clusterctl generate cluster --infrastructure meshi` has no template
-> to render.
+> **What works today.** clusterctl installs, upgrades and deletes meshi
+> like any other provider, and meshi keeps the inventory of your ISP
+> accounts' servers and operates them. In the namespaces that you list,
+> the [machines of a cluster take servers of the
+> inventory](#7-clusters-on-your-servers): meshi claims a free host for each
+> machine, has Talos installed on it, and erases its disks when the machine
+> goes. **Nobody has tried that yet with a real Cluster API and a real
+> server**: meshi's own tests play both. Only Talos goes on the servers so
+> far. Cluster templates come with the rest of step 2
+> ([roadmap](roadmap.md#step-2-provisioning)): until then
+> `clusterctl generate cluster --infrastructure meshi` has none to render,
+> and you write the files yourself.
 
-| | v0.1 (step 1) | Step 2 |
+| | Today | With the rest of step 2 |
 |---|---|---|
 | `clusterctl init --infrastructure meshi`, `upgrade`, `delete` | yes | yes |
 | Accounts, hosts, the UI, the API, operations | yes | yes |
-| Labels, maintenance and holds to prepare hosts for clusters | yes | used by host selectors |
-| The files of a cluster are checked, and each machine says which host fits | yes, takes none | yes |
+| Labels, maintenance and holds to prepare hosts for clusters | yes | yes |
+| A `Cluster` with Talos on inventory hosts | yes, not tried on real servers | yes |
+| A `Cluster` with another system, or with its control plane in pods | no | yes |
 | `clusterctl generate cluster --infrastructure meshi` | no | yes |
-| A `Cluster` whose machines are inventory hosts | no | yes |
+| `clusterctl move` of a cluster on inventory hosts | no, [meshi refuses it](#pause-move-and-restore) | open |
 
 ## What you need
 
@@ -44,9 +45,9 @@ once step 2 is done.
   $ kind create cluster --name mgmt
   ```
 
-  The clusters you make in step 2 are managed from here for their whole
+  The clusters you make are managed from here for their whole
   life, so for real clusters keep the management cluster somewhere
-  that lasts. With Kamaji it is also where those clusters' control
+  that lasts, and back it up. With Kamaji it is also where those clusters' control
   planes run, as pods with their datastores: the hosts must reach it,
   and it should be highly available and backed up, as Kamaji's
   [backup
@@ -55,12 +56,11 @@ once step 2 is done.
   cluster of their own, behind an alpha feature gate of its provider
   ([external
   cluster](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/docs/content/cluster-api/external-cluster.md#L9-L14)).
-  Whether Cluster API's `clusterctl move` can move clusters on meshi
-  hosts to another management cluster is still open: it moves the
-  objects that belong to a cluster, and meshi's accounts, hosts and OS
-  profiles do not
-  ([clusterctl](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/book/src/developer/providers/contracts/clusterctl.md#L490-L512),
-  [roadmap](roadmap.md#open-questions)).
+  Cluster API's `clusterctl move` cannot move a cluster on meshi's
+  hosts to another management cluster: it moves the
+  objects that belong to a cluster, and meshi's accounts and hosts do not
+  ([clusterctl](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/book/src/developer/providers/contracts/clusterctl.md#L490-L512)).
+  So [meshi refuses it](#pause-move-and-restore).
 - **clusterctl 1.11 or later.** meshi's release series v0.1 implements
   the Cluster API contract `v1beta2`, which Cluster API implements from
   v1.11 on. [Install clusterctl](https://cluster-api.sigs.k8s.io/user/quick-start#install-clusterctl)
@@ -260,19 +260,33 @@ take a held host or one in maintenance. What you do now carries over:
 [Hosts](hosts.md) has selectors, held hosts, maintenance and operations
 in depth.
 
-## 7. Check the files of a cluster
+## 7. Clusters on your servers
 
-meshi knows the three kinds that a cluster on your servers needs, and
-checks them before anything happens: whether the endpoint is there, whether
-the machine configuration and the OS profile are right, and which servers
-fit. A machine says all of that in its conditions.
+A cluster on your servers needs three kinds of meshi beside Cluster API's
+own: a `MeshiCluster` has the address of its control plane, a
+`MeshiMachineTemplate` says which servers its machines take and with which
+system, and Cluster API makes a `MeshiMachine` from that for every machine.
+meshi does the rest for each of them, one after the other:
 
-> **No server is taken yet.** A machine ends at "the host … fits and is
-> free". meshi claims no host for it, installs nothing, and starts, stops
-> and erases no server. The cluster gets no further, and you can delete it
-> at any time.
+1. It **checks** the machine configuration and the OS profile. What is wrong
+   stands in the machine's [conditions](#read-the-conditions), and no server is
+   asked for anything.
+2. It **claims** a free host that the template's selector finds.
+3. It has Talos **installed** there, as [a person's
+   install](hosts.md#talos) does.
+4. It **reports** the server to Cluster API: its provider ID, its address and
+   its location.
+5. Once the machine is deleted, it orders the host to be [given
+   back](hosts.md#giving-a-claimed-host-back): the server is stopped and its
+   disks are erased.
 
-Only machines with Talos are checked, so the management cluster needs
+> **This erases disks, twice.** An install writes over the disks of a server
+> that is free, and the end of a machine erases what the cluster had on them.
+> meshi takes no server whose disks nobody freed
+> ([which](#which-server-a-machine-gets)), and gives back only what an
+> order of Cluster API covers ([when a machine goes](#when-a-machine-goes)).
+
+**Only Talos** goes on these servers so far, so the management cluster needs
 Talos's providers as well. This adds them to the ones of
 [step 2](#2-initialise-the-management-cluster):
 
@@ -291,7 +305,7 @@ meshi looks after clusters only in the namespaces that its own
 configuration lists. Without a list it does nothing for clusters.
 
 > **Whoever may create a `MeshiMachine` in a listed namespace may take every
-> free server that a selector finds**, once meshi takes servers. That is what
+> free server that a selector finds.** That is what
 > "listed" means. So list namespaces that hold clusters and nothing else, and
 > let in only people who may have the servers
 > ([security](security.md#clusters-and-who-may-take-servers)).
@@ -326,8 +340,14 @@ list of a meshi that runs already:
 $ kubectl -n meshi-system set env deploy/meshi MESHI_CLUSTER_NAMESPACES=clusters
 ```
 
-Take a namespace off the list, and meshi no longer looks at anything in it:
-the objects there keep the conditions they had, and new ones get none.
+**Take a namespace off the list while it has machines**, and nothing happens to
+their servers: they stay claimed and run on. meshi no longer looks at anything
+in the namespace. The objects there keep the conditions they had, new ones get
+none, and a machine that is deleted waits for its finalizer until the namespace
+is listed again. An install or a give-back that is under way goes on. As meshi
+starts it says so once in its log, for every such namespace and with the number
+of its servers. To get one back without listing the namespace again, [order it
+on the host](hosts.md#giving-a-claimed-host-back).
 
 ### The files
 
@@ -453,29 +473,39 @@ spec:
 
 Every field of meshi's kinds is in the
 [reference](reference.md#meshicluster). `disksOnReturn` in a template says
-what is to happen to a server's disks when its machine goes. It does
-nothing yet, as no machine has a server.
+what happens to a server's disks when its machine goes: `Erase`, the default, or
+`Keep` ([when a machine goes](#when-a-machine-goes)).
+
+meshi takes a template as it is. Cluster API changes no machine that runs, so
+another selector, profile or `disksOnReturn` goes into a new
+`MeshiMachineTemplate`, and the machines are replaced one after the other.
 
 ### Read the conditions
 
 ```console
 $ kubectl -n clusters get mcluster,mmachine
 NAME                                                 CLUSTER   ENDPOINT                READY   AGE
-meshicluster.infrastructure.cluster.x-k8s.io/first   first     first.k8s.example.com   True    2m
+meshicluster.infrastructure.cluster.x-k8s.io/first   first     first.k8s.example.com   True    40m
 
-NAME                                                               CLUSTER   PROVIDER ID   READY   AGE
-meshimachine.infrastructure.cluster.x-k8s.io/first-7xk2p           first                   False   1m
-meshimachine.infrastructure.cluster.x-k8s.io/first-workers-9d4wq   first                   False   1m
+NAME                                                               CLUSTER   HOST                 PROVIDER ID                       READY   AGE
+meshimachine.infrastructure.cluster.x-k8s.io/first-7xk2p           first     robot-main-2345678   meshi://hetzner-robot/2345678     True    39m
+meshimachine.infrastructure.cluster.x-k8s.io/first-workers-9d4wq   first     robot-main-2345679                                     False   39m
 $ kubectl -n clusters get mmachine \
-    -o custom-columns='NAME:.metadata.name,WAITS FOR:.status.conditions[?(@.type=="HostClaimed")].reason,WHY:.status.conditions[?(@.type=="HostClaimed")].message'
-NAME                  WAITS FOR                WHY
-first-7xk2p           ClaimsNone               the host robot-main-2345678 fits and is free. This version of meshi claims no host yet, and installs nothing for a cluster
-first-workers-9d4wq   WaitingForControlPlane   a worker takes no server before the cluster's control plane answers
+    -o custom-columns='NAME:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].reason,WHY:.status.conditions[?(@.type=="Ready")].message'
+NAME                  READY        WHY
+first-7xk2p           Installed
+first-workers-9d4wq   Installing   install 1 of 3 on the host robot-main-2345679 is at the step run-installer (operation machine-4f1c2d3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f-1)
 ```
 
-`HostClaimed` says what a machine waits for, and `Ready` says the same.
-meshi asks in this order, and a machine shows the first thing that is
-missing:
+A machine has up to four conditions. `HostClaimed` says whether it has a host,
+`Installed` how far the install is, `Ready` has the reason of whichever of the two
+is missing, and `Paused` says whether meshi [leaves it
+alone](#pause-move-and-restore). They name the host and the operation, and say
+nothing else of the server: who reads the machine may not be allowed to see the
+inventory. What went wrong on a server stands on the host's page.
+
+While `HostClaimed` is `False` the machine has no server. meshi asks in this
+order, and a machine shows the first thing that is missing:
 
 | `HostClaimed` is `False` with | It waits for |
 |---|---|
@@ -485,37 +515,208 @@ missing:
 | `WrongConfig` | a machine configuration that is right. The message says what is wrong, with the keys and the line numbers of the file, and never with a value of it |
 | `WrongProfile` | an OS profile that is right: one that exists, is Talos, and whose version of Talos ump's storage has |
 | `WaitingForStorage` | ump's storage, which has the published profiles and cannot be read now |
-| `ForeignProviderID` | nothing: somebody else wrote its `spec.providerID`. Delete its `Machine` |
-| `NoHost` | a host. The message counts why those with the labels do not fit: "5 hosts have these labels: 3 claimed, 2 pending" |
-| `ClaimsNone` | a version of meshi that takes servers. The message names the host that this one would take. Two machines may name the same one, as nobody claims it |
+| `ForeignProviderID` | nothing: somebody else wrote its `spec.providerID`. [Delete its `Machine`](troubleshooting.md#a-machine-has-a-provider-id-that-meshi-did-not-write) |
+| `EarlierMachine` | the host of an earlier machine of its name: until that is given back, or until a person says whose server it is ([below](#when-a-machine-goes)) |
+| `NoHost` | a host. The message counts why those with the labels do not fit: "5 hosts have these labels: 3 claimed, 2 pending". That is no error: the machine takes the next one that gets free |
 
-meshi and ump check the machine configuration as far as that goes without a
-server. **Talos's own check of it comes on the server**, in ump's rescue system
-before anything is written to the disks. So a mistake that only Talos knows,
-such as a document of a kind that it does not have, does not show here.
+With a host, `Installed` is `False` until Talos runs there
+([below](#the-install)). Every reason that comes later is in the
+[reference](reference.md#meshimachine), and
+[troubleshooting](troubleshooting.md#a-machine-of-a-cluster-waits-for-a-host)
+says what to do.
 
-As no control plane comes up yet, workers stay at `WaitingForControlPlane`,
-and nobody checks their files or looks for their servers.
-[Troubleshooting](troubleshooting.md#a-machine-of-a-cluster-waits-for-a-host)
-says what to do about each word of `NoHost`.
+### Which server a machine gets
 
-A free host is one that an install would accept without a question: it is
-`Available`, in the inventory's namespace, has disks that [are
-free](concepts.md#what-happens-to-the-disks) and nothing on a disk that the
-install would leave alone, and belongs to an account that meshi may
-restart servers of. Of several, meshi names first one whose server waits in
-the rescue system, then the first by name.
+One that the install would take without a question. All of this has to be so:
 
-`cluster.x-k8s.io/paused` on an object, or `paused: true` on its `Cluster`,
-stops all of this: meshi then writes nothing but the condition `Paused`.
+- The host is in the inventory's namespace (`--default-namespace`), has the
+  labels of the `hostSelector`, and is `Available`. Where Cluster API asks for a
+  failure domain, its location is the same.
+- Its disks are free, and not by its phase alone: they look empty, or somebody
+  decided that [others may erase them](concepts.md#what-happens-to-the-disks).
+  That may be the account's rule for new servers, as long as the server waits in
+  the rescue system.
+- Every disk that the install would leave alone looks empty: a volume of the
+  provider, a disk on USB, a read-only disk, and those that the decision does not
+  erase. What nobody can read counts as data.
+- Nothing else is under way on it, its account is not paused, and meshi may
+  restart servers there.
+- No other host stands for the same server, as with an account that is in the
+  inventory twice.
 
-### Delete it again
+Of several, a machine takes first one that waits in the rescue system, as it is
+installed minutes sooner, and then the first by name. Two machines never get the
+same server: one of them is faster, and the other one looks again.
+
+**A machine has one server for its whole life.** It never changes to another
+one: a machine whose server fails is deleted, and another machine takes another
+server.
+
+### The install
+
+meshi asks for the install in the machine's name, `machine:clusters/first-7xk2p`.
+It goes as [one that a person asks for](hosts.md#installing-a-claimed-host), and
+the host's page shows it with every step. Three things are different:
+
+- meshi writes the **provider ID** into the machine configuration, such as
+  `meshi://hetzner-robot/2345678`. Cluster API finds the node by it, and meshi
+  needs no access to the new cluster ([provider IDs](#provider-ids)).
+- The server gets the machine's **name**, unless the machine configuration has
+  another one.
+- **Talos's own check** of the configuration comes on the server, in ump's rescue
+  system before anything is written. So a mistake that only Talos knows, such as a
+  document of a kind that it does not have, does not show before.
+
+**Where an install fails, meshi tries again on the same server**, after one
+minute and then after five, three times in all. Most failures pass. It never goes
+on to another server by itself: a wrong template would write over one server after
+the other. After the third time the machine says `GaveUp` and does nothing more.
+Delete the `Machine` then: its host is given back and ends `Held`, with what went
+wrong in the note, and the new machine takes another host.
+
+What only a person can change is no failed attempt. The machine says `HostRefuses`
+with the reason, and goes on once that is over: a host in maintenance, a paused
+account, a server that the ISP does not list. One thing is never over by itself:
+where the decision about the disks does not hold any more, nobody can make another
+one while the host is claimed. Delete the `Machine` then.
+
+An install takes its turn: meshi starts ump's rescue system on one server at a
+time, and the others wait for that. Three attempts can take five hours.
+
+> **A `MachineHealthCheck` must wait that long.** It deletes a machine whose node
+> does not come up, 10 minutes after the `Machine` was made unless you tell it
+> otherwise, and the time without a free host counts. Set
+> `checks.nodeStartupTimeoutSeconds: 18000`. And know what it does here: it deletes
+> the machine of a server that does not answer, and the disks of a deleted machine
+> are erased.
+
+Once Talos answered with a certificate of this cluster, the machine is `Ready`,
+and Cluster API is told everything at once: `status.initialization.provisioned`,
+the provider ID, the server's main address and its location. Talos's control plane
+starts only then, so meshi does not wait for the node. A worker whose Talos cannot
+be asked counts as installed too, as with a person's install.
+
+**After that meshi changes nothing on the server.** It says `Ready=False` where the
+ISP does not list the server any more (`ServerMissing`), where its host is deleted
+in the inventory (`HostDeleted`), or where the host is not claimed for this machine
+any more (`NotClaimed`). It deletes no `Machine` for that.
+
+### When a machine goes
+
+Delete a `Machine`, scale a `MachineDeployment` down, or delete the `Cluster`:
 
 ```console
 $ kubectl -n clusters delete cluster first
 ```
 
-Nothing of it is on a server.
+Cluster API drains the node and waits for the volumes. Then it deletes the
+`MeshiMachine` and waits for that. Now meshi orders the host to be [given
+back](hosts.md#giving-a-claimed-host-back): the server is restarted into the
+ISP's rescue system, its partition tables are overwritten, and **from then on
+nothing of the cluster starts there again**. The `MeshiMachine` and the `Machine`
+go at that moment. The rest of the erase runs on, for hours with hard disks, and
+the host is `Available` again after it. With `disksOnReturn: Keep` the server is
+switched off, its disks stay as they are, and the host ends `Held`.
+
+Where the rescue system does not start, meshi has the server switched off, and they go
+at that moment too. Its disks are not erased yet then, and a later try may start the
+cluster's system [for some
+minutes](hosts.md#when-a-give-back-does-not-get-through). Cluster API has deleted the
+node by then, or you do that by hand.
+
+**An object that is gone is no permission to erase.** meshi orders it only while
+the `Machine` is there, is being deleted, and waits for nothing but its server.
+Everything else leaves the server as it is, and a person decides:
+
+| What happened | What meshi does | What you do |
+|---|---|---|
+| Somebody deleted the `MeshiMachine`, and not its `Machine` | It waits: `MachineNotDeleted` | Drain the node by hand, as Cluster API does not any more. Then delete the `Machine` |
+| The `Machine` or the `Cluster` is gone, as somebody removed its finalizer, or after a restore | The `MeshiMachine` waits: `MachineGone` | To give the server back, [order it on the host](hosts.md#giving-a-claimed-host-back); the message has the command. The `MeshiMachine` goes after that |
+| The `Machine` is being deleted, and nothing that owns it is there: no `MachineSet`, no control plane, no `Cluster` | The same. Kubernetes deletes such an object by itself, as [after a restore](#pause-move-and-restore) | The same |
+| The `MachineSet` of the `Machine` is being deleted too, and nothing that owns that is there | The same: Kubernetes deletes that one as well, and it takes its machines along | The same |
+| The `TalosControlPlane` is being deleted, and its `Cluster` is not | The same. Kubernetes does that after a restore, and meshi cannot tell it from a person | If the cluster is to go, delete the `Cluster`, and meshi goes on. Else the same |
+| The host is gone from the inventory, or is claimed for somebody else | The `MeshiMachine` waits, and says that its server may still run | Look at the server. Then remove the finalizer `meshi.zhurko.de/machine` of the `MeshiMachine` |
+| The `MeshiMachine` itself is gone, as somebody removed its finalizer | The host stays claimed. Its condition `ConsumerFound` and its page say that the machine is gone | Order it on the host |
+| The `MeshiCluster` or the whole namespace was deleted first | That is no order: for each machine the rows above hold | |
+
+A host that is not given back for hours has the reason in `status.giveBack`
+([when a give-back does not get
+through](hosts.md#when-a-give-back-does-not-get-through)). Where it waits before
+the cluster's system was stopped, the `Machine` waits too.
+
+**Replacing machines needs a spare server.** With the default `maxSurge: 1` Cluster
+API makes the new machine first. Without a spare one:
+
+- a `MachineDeployment` needs `maxSurge: 0` and, with it, `maxUnavailable: 1`. Every
+  server is erased before the next machine can have it.
+- a `TalosControlPlane` goes on with `maxSurge: 0` only where it has three machines or
+  more. With one it stands still, as it does not take its only machine away. That one
+  needs a spare server.
+
+**A new machine with the name of an earlier one** takes no host while one is still
+claimed for that name. Cluster API makes up a new name for each machine, but a person, or
+another program, may not. It says `EarlierMachine`, and what comes then depends on the
+server of the earlier machine:
+
+- It is being given back: the new machine waits for the end of that, and then takes a free
+  host. It does not take one before, also where there is one.
+- It is being installed: the new machine waits for the end of that too. If the install
+  fails, it goes on with this server.
+- It was installed, and nobody ordered it back: a cluster may run there, and a person
+  decides. The message has both commands: the one that gives the
+  server back, and the one for an object that [is that machine](#pause-move-and-restore).
+
+**The same server again in the same cluster** has the same provider ID. Cluster API
+deletes the old node as its machine goes. Where it could not, since the cluster did
+not answer, there are two nodes with one provider ID, and the new machine never gets
+its node: [delete the old
+one](troubleshooting.md#two-nodes-have-one-provider-id).
+
+### Pause, move and restore
+
+**Pause.** `cluster.x-k8s.io/paused` on an object, or `paused: true` on its
+`Cluster`, stops all of this: meshi then writes nothing but the condition `Paused`.
+It claims no host and orders none back. An install or a give-back that runs on a
+server already goes on, as half of one is worse than either end.
+
+**Move.** `clusterctl move` would take the cluster's objects to another management
+cluster, and leave the hosts, the accounts and their Secrets here. meshi refuses it:
+every `MeshiMachine` has the annotation `clusterctl.cluster.x-k8s.io/block-move`.
+clusterctl gives up after about two minutes, **and leaves the `Cluster` paused**.
+[Unpause it](troubleshooting.md#a-cluster-stays-paused-after-clusterctl-move).
+
+**Restore.** After a restore of the management cluster from a backup the objects
+have other UIDs, and some have no status. meshi finds the machines of its hosts
+again, and installs none a second time:
+
+- A host names a machine of this namespace and name, and has the server of the
+  machine's `spec.providerID`: it is that machine's again, and the machine is reported
+  as it was. Before the first sync of the account nobody knows which server a host is, so
+  the machine waits for that: `EarlierMachine`.
+- A host names a machine of this name, Talos was installed there, and the machine has no
+  provider ID, as in a backup from before the install. meshi cannot know whether it is the
+  machine that ran there or a new one with its name. It does nothing, and a person decides:
+  `EarlierMachine`, with the command for either.
+- No host names a machine that meshi had reported, as with a host that was deleted
+  and found again by the next sync. meshi claims the host of its server again, where
+  nobody else has it, and where nobody installed anything on it or gave it back since. A
+  hold, or a decision about its disks, has to go first: `HostDeleted` says so. A machine that
+  said `NotClaimed` before, or whose host was being given back, gets it no more.
+- A host is being given back, and the backup is from before that: the machine comes back with
+  the provider ID of a server that is being erased. meshi does not report it, and it says
+  `GivingBack`. Delete its `Machine`.
+- No host names it, and only its `spec.providerID` is left. That proves nothing, as
+  anybody can write it: `ForeignProviderID`. If you know that it is right, [write
+  the claim on the host](troubleshooting.md#after-a-restore) yourself.
+
+**Pause the clusters before meshi starts**, and go through [what to look
+at](troubleshooting.md#after-a-restore) before you let them go on. A server may have
+been given to somebody else since the backup. And Kubernetes deletes every object whose
+`metadata.ownerReferences` name owners by UIDs that are not there any more: a `Machine`, and
+also the `MachineDeployment`, the `MachineSet` and the `TalosControlPlane` above it, which
+have all their machines deleted once the cluster goes on. meshi gives no
+server back for that, but nobody can take the deletion itself back. Never let two meshis
+work on the same servers: they do not see each other.
 
 ## Sign-in with clusterctl
 
@@ -585,7 +786,9 @@ $ kubectl -n meshi-system delete muser,mrb --all
 ```
 
 Your servers are not touched either way: meshi never deletes or
-powers off a server because its object is gone.
+powers off a server because its object is gone. So delete your clusters first, while
+meshi and Cluster API run, if their servers are to be erased. Without meshi the
+`MeshiMachine`s wait for it, and nobody gives their servers back.
 
 ## Helm instead of clusterctl
 
@@ -636,10 +839,10 @@ the image and the release steps.
 
 ## Step 2: a cluster from the inventory (planned)
 
-> **Not in v0.1.** This is how clusters on meshi's hosts are meant to
-> work once step 2 is done. The flavor names are a draft and will change.
-> Of all this, meshi [checks the files](#7-check-the-files-of-a-cluster)
-> of clusters with Talos on its hosts today.
+> **Not there yet**: cluster templates, kubeadm, and Kamaji. This is how
+> clusters on meshi's hosts are meant to work once step 2 is done. The flavor
+> names are a draft and will change. A cluster with Talos on meshi's hosts
+> [works today](#7-clusters-on-your-servers), with files that you write.
 
 meshi gives a cluster its machines. Cluster API's control plane and
 bootstrap providers decide how the control plane runs and how a server
@@ -737,9 +940,9 @@ machines come from:
    konnectivity, no CNI
    ([addons](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/api/v1alpha1/tenantcontrolplane_types.go#L506-L516)).
 
-Deleting a machine, or scaling down, is to give its host back to the
-inventory, once what the cluster left on its disks is erased. For a host that
-somebody claimed by hand that is [there today](hosts.md#giving-a-claimed-host-back).
+Deleting a machine, or scaling down, gives its host back to the
+inventory, once what the cluster left on its disks is erased ([when a machine
+goes](#when-a-machine-goes)).
 
 ### kubeadm on meshi hosts
 
@@ -1206,7 +1409,7 @@ system: Talos has no shell and is managed through its API only
 Cluster API matches a node to its machine only by the provider ID: the
 node's `spec.providerID` must equal the machine's
 ([Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/core/reconcilers/machine/machine_controller_noderef.go#L227-L245)).
-Until it does, the machine has no node. meshi's is to be
+Until it does, the machine has no node. meshi's is
 `meshi://<type>/<server-id>`, such as `meshi://hetzner-robot/2345678`,
 on every host. Who sets it on the node:
 
@@ -1267,7 +1470,9 @@ without failure domains.
 
 ### Addresses and ports
 
-A machine reports its server's addresses. Talos's control plane
+A machine reports one address, the main public one of its server. Where the
+server has more, or a failover address, meshi does not name them: such an address
+may be the cluster's endpoint, and lead to another server. Talos's control plane
 provider reaches the control plane hosts at them
 ([source](https://github.com/siderolabs/cluster-api-control-plane-provider-talos/blob/d0a543f08d50374496c46fca6eedf702de037af3/controllers/taloscontrolplane_controller.go#L963-L1041)).
 
