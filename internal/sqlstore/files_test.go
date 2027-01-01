@@ -189,6 +189,16 @@ func copyFiles(t *testing.T, from, to, suffix string) {
 	}
 }
 
+// copyLive copies a database that is open, with its write-ahead log. The log
+// goes first: meshi may empty it into the database at any moment, and what
+// it held would be in neither copy when the database had gone first.
+func copyLive(t *testing.T, from, to string) {
+	t.Helper()
+	for _, end := range []string{"-wal", ""} {
+		must(t, os.WriteFile(to+end, []byte(readText(t, from+end)), 0o600))
+	}
+}
+
 // TestForeignFiles: another file in the place of the database or of the
 // key file stays as it is, with the rights that others have on it, and so
 // does what another program has left beside it.

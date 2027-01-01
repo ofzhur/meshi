@@ -4,7 +4,7 @@
 
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostDetail, HostDisks, Permission, Session } from '../../api/types';
 import { acquisitionSetting, fakeSSH, hold, looked, rescue } from '../../test/fixtures';
 import { fleetHost as id, requiredFleet as fleet } from '../../test/fleet';
@@ -64,6 +64,11 @@ function decide(state: MockState, name: string, way: 'erase' | 'keep', { noted =
 }
 
 const refusal = (message: string) => HttpResponse.json({ error: { code: 'conflict', message } }, { status: 409 });
+
+// A day names its year once another year began. The time goes on here: the dialog reads
+// again what is a few seconds old.
+beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-17T12:00:00Z'), shouldAdvanceTime: true }));
+afterEach(() => void vi.useRealTimers());
 
 describe('the dialog for a selection', () => {
   it('lists each server with what the last look found, and what its answer comes to', async () => {

@@ -550,6 +550,9 @@ func TestPostgresOlderDatabase(t *testing.T) {
 // what they were told is stored is there.
 func TestPostgresUpdateDeadlock(t *testing.T) {
 	shorter(t, &lookInterval, time.Millisecond)
+	// (here longer: a server with a slow disk takes more than a second for a
+	// COMMIT, and who waits for one that waits for it does so for ever)
+	shorter(t, &updateLock, 10*time.Second)
 	for range 8 {
 		opts := postgresOptions(t)
 		log := &logLines{}

@@ -602,9 +602,7 @@ func TestRestoreCopy(t *testing.T) {
 	must(t, newClient(t, s).Create(t.Context(), newHost("robot-main-1")))
 	dir := t.TempDir()
 	copied := filepath.Join(dir, "copy.db")
-	for _, suffix := range []string{"", "-wal"} {
-		copyFiles(t, opts.File, copied, suffix)
-	}
+	copyLive(t, opts.File, copied)
 	f := openFile(t, opts.File)
 	if _, err := f.Restore(t.Context(), copied, opts.KeyFile, time.Now()); !errors.Is(err, ErrInUse) {
 		t.Errorf("into a database that is open: %v", err)
@@ -701,9 +699,7 @@ func TestRestoreLog(t *testing.T) {
 	s := openTest(t, opts)
 	must(t, newClient(t, s).Create(t.Context(), newHost("robot-main-2")))
 	moved := filepath.Join(t.TempDir(), "moved.db")
-	for _, suffix := range []string{"", "-wal"} {
-		copyFiles(t, opts.File, moved, suffix)
-	}
+	copyLive(t, opts.File, moved)
 	closeTest(t, s)
 	must(t, os.Remove(opts.File))
 	must(t, os.Rename(moved+"-wal", opts.File+"-wal"))
