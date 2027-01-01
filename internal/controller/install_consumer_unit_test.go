@@ -22,16 +22,15 @@ import (
 // twoDisks is a look at a server whose first disk the installer writes to. The second
 // one is of a kind, and has a word and things of its own.
 func twoDisks(kind, word string, things ...umpdisks.Thing) (*umpdisks.Survey, *install.CheckedDisks) {
-	return &umpdisks.Survey{
+	survey := &umpdisks.Survey{
 		Format: umpdisks.Format, From: umpdisks.FromRescue, Root: true, Boot: "b1",
 		Disks: []umpdisks.Disk{
 			{Key: "d1", Name: "nvme0n1", Kind: umpdisks.DiskNVMe, Size: 1 << 40, Word: umpdisks.HasData, IDs: []umpdisks.Identity{{Kind: umpdisks.IDSerialNVMe, Value: "S675NX0T123456"}}},
 			{Key: "d2", Name: "sda", Kind: kind, Size: 1 << 39, Word: word, IDs: []umpdisks.Identity{{Kind: umpdisks.IDSerialVPD, Value: "V1G0AAAA"}}},
 		},
 		Things: things,
-	}, &install.CheckedDisks{BootID: "b1", Targets: []install.CheckedDisk{
-		{Path: "/dev/nvme0n1", Use: umpdisks.UseSystem},
-	}}
+	}
+	return survey, &install.CheckedDisks{BootID: "b1", Targets: []install.CheckedDisk{{Path: "/dev/nvme0n1", Use: umpdisks.UseSystem}}}
 }
 
 // TestNotEmpty: whatever is on a disk that the installer leaves alone counts, on every
