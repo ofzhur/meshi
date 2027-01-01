@@ -541,9 +541,7 @@ func (r *Robot) reset(w http.ResponseWriter, req *http.Request, number string) {
 		}
 		switch typ {
 		case "power":
-			if !s.on() || !s.boots.ignores {
-				s.setPower(!s.on())
-			}
+			s.press()
 		case "power_long":
 			s.setPower(false)
 		case "sw", "hw":

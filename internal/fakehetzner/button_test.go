@@ -74,6 +74,47 @@ func TestRobotButton(t *testing.T) {
 	}
 }
 
+// buttoned is a Machine whose system hears the button, and runs on.
+type buttoned struct {
+	Machine
+	presses int
+}
+
+func (b *buttoned) PressButton() { b.presses++ }
+
+// TestButtonOfTheSystem: a short press reaches the system of a Machine that
+// hears it, while the machine is on; switching it on is not its business.
+func TestButtonOfTheSystem(t *testing.T) {
+	r := NewDefaultRobot("u", "p")
+	m, err := installtest.Start(installtest.Options{Address: "192.0.2.1", BootTime: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	b := &buttoned{Machine: m}
+	if err := r.SetMachine(RobotWorker2, b); err != nil {
+		t.Fatal(err)
+	}
+	pw, server := robotProvider(t, r, "u", "p").(provider.Power), provider.Machine{ID: strconv.Itoa(RobotWorker2)}
+	for _, step := range []struct {
+		name    string
+		do      func() error
+		presses int
+		power   provider.PowerState
+	}{
+		{"a press", func() error { return pw.PowerOff(context.Background(), server, false) }, 1, provider.PowerOn},
+		{"a long one", func() error { return pw.PowerOff(context.Background(), server, true) }, 1, provider.PowerOff},
+		{"a press on a server that is off", func() error { return pw.PowerOn(context.Background(), server) }, 1, provider.PowerOn},
+	} {
+		if err := step.do(); err != nil {
+			t.Fatal(step.name, err)
+		}
+		if power := m.Power(); b.presses != step.presses || power != step.power {
+			t.Errorf("%s: its system heard %d presses, and it is %s", step.name, b.presses, power)
+		}
+	}
+}
+
 // TestIgnoredButton: a server whose system ignores the request to shut down
 // runs on, though the ISP took it, and starts all the same once it is off; and
 // Robot does not tell the power of every server.

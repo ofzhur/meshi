@@ -16,12 +16,13 @@ How to build meshi, run it on your machine, test it and release it.
 |---|---|---|
 | Go | the one `go.mod` names (`GOTOOLCHAIN=auto` fetches it) | meshi, its tests, the dev stack |
 | Node.js and npm | 22.12 or later | the web UI |
-| Docker with Buildx | 23 or later | the image, `make kind-test`, `make cluster-test`, `make package-test` |
+| Docker with Buildx | 23 or later | the image, `make kind-test`, `make cluster-test`, `make cluster-qemu`, `make package-test` |
 | Docker Compose | 2.24.4 or later | `make compose-test` |
 | Helm | 3.8 or later, or 4 | the chart; `make` builds one into `bin/` if none is on `PATH` |
 | kubeconform, helm-docs | | chart checks and docs; `make` builds them into `bin/` likewise |
-| kind | 0.30 or later | `make kind-test` and `make cluster-test` |
+| kind | 0.30 or later | `make kind-test`, `make cluster-test` and `make cluster-qemu` |
 | clusterctl | 1.15 | `make cluster-test` only |
+| QEMU with KVM, and more | | `make cluster-qemu` only ([its tools](#clusters-in-qemu)) |
 
 Everything `make` downloads goes into `bin/` (ignored by git):
 envtest's `kube-apiserver` and `etcd` under `bin/k8s/`, and the chart
@@ -88,6 +89,7 @@ A release needs a released ump ([releasing](#releasing)).
 | `make chart-docs` | write `charts/meshi/README.md` from `values.yaml` and `README.md.gotmpl` |
 | `make kind-test` | build the image, install the chart into kind, `helm test`, upgrade, uninstall |
 | `make cluster-test` | build the image, and make a [first Talos cluster](cluster-api.md#a-first-talos-cluster) with the real Cluster API, on servers that it plays (Linux) |
+| `make cluster-qemu` | build the image, and run clusters of real Talos on virtual machines ([clusters in QEMU](#clusters-in-qemu)); only on a machine to throw away |
 | `make chart-package` | package the chart into `out/` |
 | `make release-manifests` | clusterctl's `infrastructure-components.yaml` and `metadata.yaml` into `out/` |
 
@@ -540,6 +542,11 @@ $ cd ui && npm run dev
   or a condition. Logs, events and objects are in `out/cluster-test`. It needs Linux, and a
   quarter of an hour.
 
+- **Clusters in QEMU** (`make cluster-qemu`, `hack/cluster-qemu.sh`): real
+  Talos on servers that are virtual machines, from the install to the
+  erase. Somebody starts it [by hand](#clusters-in-qemu), before a release for
+  example.
+
 - **The packages** (`make package-test`, `packaging/test.sh`): a
   pre-release and its release of this tree, in containers of Debian 12 and
   13, Ubuntu 24.04 and 26.04, Fedora 43 and Rocky Linux 9 and 10
@@ -813,6 +820,100 @@ only read the repository (`permissions: contents: read`; the release jobs
 that publish may also write packages and releases), and checkouts do not
 keep it (`persist-credentials: false`), so a later step cannot push with it.
 
+### Clusters in QEMU
+
+`.github/workflows/cluster-qemu.yml` shows that servers become a cluster and
+come back empty. Nothing in it is made up but the provider:
+
+- **The management cluster** is kind with cert-manager, Cluster API, Talos's
+  two providers and meshi with its chart.
+- **The servers** are three virtual machines of a made-up Hetzner Robot account
+  (`hack/qemurobot`). Its API switches them on and off, resets them, and starts
+  them into a small Debian that stands in for Hetzner's rescue system.
+- **Everything else is as published**: ump's rescue system, its installer and
+  Talos's images come from where they always come from.
+- **The cluster's files** are those of [the guide](cluster-api.md#the-files),
+  read from the document. Only the address of the control plane is another one.
+
+Nothing starts it by itself. Start it before a release, and after a change of
+what claims, installs, erases or gives back a server:
+
+```console
+$ gh workflow run cluster-qemu.yml --ref <branch>
+$ gh workflow run cluster-qemu.yml --ref <branch> -f parts="cluster delete"
+```
+
+The first line runs all parts, in two jobs side by side. The second runs the parts
+that it names:
+
+| Part | What it shows |
+|---|---|
+| `cluster` | one control plane server and one worker become `Ready`, with the provider IDs that meshi reports, and a workload runs on them |
+| `upgrade` | Talos is upgraded in place with `talosctl`, and starts again when the plug is pulled after it. The GUIDs of the partition tables stay: by them meshi knows at the end that the disks are the cluster's |
+| `scale` | a second worker |
+| `replace` | a worker's machine is deleted while no server is free: the same server is erased, and comes back as another machine |
+| `delete` | the cluster is deleted. The disks are read from outside the servers: no secret of the cluster is on them, and no byte that is not zero. The same search finds secrets on each of them before, also on a worker's second disk, where a workload wrote some. The control plane's disk says of every discard that it did it, and keeps everything: only reading back and overwriting empty it. A disk that somebody added to a worker later is the same, byte for byte |
+| `second` | the same servers become another cluster, with the Talos version before, which is then upgraded |
+| `stop` | meshi is killed in the middle of an install, and in the middle of an erase: both go on |
+| `other` | the system disk of a worker gets another partition table and somebody's files, as after a restore. Its machine is deleted: nothing is erased, and the host is `Held` |
+| `keep` | a server is given back with `disksOnReturn: Keep`: it is switched off, and its disks are as they were |
+
+A part that needs a cluster makes one first. The job with `cluster` takes about
+35 minutes, the one with `stop` about 25. Both begin with about six minutes for
+the image, the management cluster and the servers' first start.
+
+Where something is not as it should be, the run stops there and writes what it
+saw: the servers, the machines, the last errors of meshi. The artifact
+`cluster-qemu-...` has more, also of a run that went through: meshi's log and
+those of Cluster API, conditions, events, and the console and the screen of
+every server. Before it is stored, the run looks for the clusters' secrets in
+all of it. Where it finds one, it takes the file out, and fails.
+
+Which patch release of Talos a server gets is the one that ump's storage has. The
+run reads it there. Only a new minor version in the guide needs a change, at the
+head of the script: it stops and says so.
+
+**What it does not show:** how real servers behave.
+
+- The disks are files. How long a hard disk takes is not to be seen, nor what real
+  disks do with a discard. Here those of one server do it, that of another says so
+  and does nothing, and those of the third know none.
+- A pulled plug is the end of QEMU. What a system wrote until then is in the file,
+  also where it never asked the disk to keep it. So no write is ever lost, and a
+  missing flush would not show.
+- No install fails here after it began to write. What the next attempt does then is
+  tested with servers that are played (`internal/controller`).
+- After an erase meshi looks at the disks once more by itself. That look finds them
+  empty here each time, so the run would also go through without it.
+- No server has NVMe disks: with UEFI, QEMU's now and then do not start.
+- The servers have one network card, no IPv6 and no RAID.
+- The provider never refuses a request, and its rescue system is not Hetzner's.
+- There is one control plane server. Three of them with a balancer in front are
+  not part of it.
+- The Talos that is upgraded is the same version again in `upgrade`, and the one
+  before in `second`.
+
+On a Linux machine of your own (amd64) it runs with `make cluster-qemu
+PARTS="cluster" THROWAWAY=1`. It needs KVM, `sudo`, 4 cores, 16 GB of memory and
+40 GB of disk, and these tools:
+
+- Go, Docker, kubectl, curl, Python 3, OpenSSL, `ssh-keygen`, `ip`, `iptables`,
+  `sfdisk` and `mkfs.ext4`, which GitHub's machines have;
+- kind, and the packages `qemu-system-x86`, `ovmf`, `zstd`, `cpio` and `jq`, which
+  the workflow installs.
+
+It makes a bridge and changes the firewall, which is why it asks for
+`THROWAWAY=1`: take a machine that you can throw away. At the end it takes down what
+it made. Docker's images stay, `/dev/kvm` and `/dev/net/tun` stay open to everybody,
+and the machine goes on passing packets between networks (`net.ipv4.ip_forward`).
+`KEEP=1` leaves the servers and the clusters running, for a look around; their
+disks and keys are in `~/cluster-qemu`. No other run starts until this has taken
+them away:
+
+```console
+$ THROWAWAY=1 hack/cluster-qemu.sh clear
+```
+
 ### The parts of the Go tests
 
 Each store's tests run in twelve jobs side by side. "Go tests (envtest)",
@@ -881,6 +982,9 @@ Before tagging:
   $ go mod tidy && make test
   ```
 
+- **The [clusters in QEMU](#clusters-in-qemu) went through** on the commit to
+  tag, where anything of installs or clusters changed since the last release.
+  The release workflow does not run them.
 - **`metadata.yaml` has the release series.** A new minor version
   (`v0.2.0`) needs its series (`major: 0, minor: 2`) and the Cluster
   API contract it implements; clusterctl refuses a version whose series
