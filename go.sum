@@ -138,8 +138,8 @@ github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
 github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL47Hk=
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
-github.com/ofzhur/ump v0.14.1-0.20261231121828-1485da845c3e h1:l7/m/xwUUGa8doh8eHKlRMs5DdvY9yqGZ/IfI2V/6fg=
-github.com/ofzhur/ump v0.14.1-0.20261231121828-1485da845c3e/go.mod h1:U3KfxE1F17yll4Z74XRqTcOjNqWANR+j0GsxbUKBju4=
+github.com/ofzhur/ump v0.14.1-0.20261231214011-3173b782bf2f h1:rKsyNSshYjTAY1M946//wpVg6tGvMka+TVxZ3OVtfuU=
+github.com/ofzhur/ump v0.14.1-0.20261231214011-3173b782bf2f/go.mod h1:U3KfxE1F17yll4Z74XRqTcOjNqWANR+j0GsxbUKBju4=
 github.com/onsi/ginkgo/v2 v2.27.4 h1:fcEcQW/A++6aZAZQNUmNjvA9PSOzefMJBerHJ4t8v8Y=
 github.com/onsi/ginkgo/v2 v2.27.4/go.mod h1:ArE1D/XhNXBXCBkKOLkbsb2c81dQHCRcF5zwn/ykDRo=
 github.com/onsi/gomega v1.39.0 h1:y2ROC3hKFmQZJNFeGAMeHZKkjBL65mIZcvrLQBF9k6Q=

@@ -47,11 +47,11 @@ func LeavesData(s *disks.Survey, dec *disks.Decision) bool {
 			left = true
 		}
 	}
-	return left && slices.ContainsFunc(s.Things, func(t disks.Thing) bool { return t.Role != disks.RoleEmpty && nowhere(s, t) })
+	return left && slices.ContainsFunc(s.Things, func(t disks.Thing) bool { return t.Role != disks.RoleEmpty && Nowhere(s, t) })
 }
 
-// nowhere says of a thing that nobody can tell on which disk it lies.
-func nowhere(s *disks.Survey, t disks.Thing) bool {
+// Nowhere says of a thing that nobody can tell on which disk it lies.
+func Nowhere(s *disks.Survey, t disks.Thing) bool {
 	seen := map[string]bool{}
 	for on := slices.Clone(t.On); len(on) > 0; {
 		key := on[0]

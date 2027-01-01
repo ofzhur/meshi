@@ -146,19 +146,21 @@ func notOwn(survey *umpdisks.Survey, checked *install.CheckedDisks) string {
 
 // notEmpty says what is on the first disk that the installer leaves alone and that
 // does not look empty: volumes of the provider, USB disks and read-only ones count
-// here too. What nobody can tell counts as data. "" where there is none.
+// here too. What nobody can tell counts as data. "" where there is none. It is what the
+// choice of a host for a machine goes by (hostdisks.LeavesData), for the disks that
+// this installer writes to.
 func notEmpty(survey *umpdisks.Survey, checked *install.CheckedDisks) string {
 	if survey.TooMany > 0 {
 		return survey.Sentence()
 	}
-	on := map[string][]string{}
-	for i := range survey.Things {
-		on[survey.Things[i].Key] = survey.Things[i].On
-	}
+	left := false
 	for i := range survey.Disks {
 		disk := &survey.Disks[i]
-		on[disk.Key] = nil
-		if useOf(checked, disk) != "" || disk.Word == umpdisks.Blank {
+		switch {
+		case useOf(checked, disk) != "":
+			continue
+		case disk.Word == umpdisks.Blank:
+			left = true
 			continue
 		}
 		if says := survey.DiskSentence(disk.Key); says != "" {
@@ -166,24 +168,12 @@ func notEmpty(survey *umpdisks.Survey, checked *install.CheckedDisks) string {
 		}
 		return surveyDiskName(*disk) + " does not look empty"
 	}
-	for i := range survey.Things {
-		if t := &survey.Things[i]; t.Role != umpdisks.RoleEmpty && !onDisk(survey, on, t.Key, map[string]bool{}) {
+	for _, t := range survey.Things {
+		if left && t.Role != umpdisks.RoleEmpty && hostdisks.Nowhere(survey, t) {
 			return fmt.Sprintf("nobody can tell on which disk %q is", t.Name)
 		}
 	}
 	return ""
-}
-
-// onDisk says whether a disk of the look is below a thing; on is what each lies on.
-func onDisk(survey *umpdisks.Survey, on map[string][]string, key string, seen map[string]bool) bool {
-	if slices.ContainsFunc(survey.Disks, func(d umpdisks.Disk) bool { return d.Key == key }) {
-		return true
-	}
-	if seen[key] {
-		return false
-	}
-	seen[key] = true
-	return slices.ContainsFunc(on[key], func(k string) bool { return onDisk(survey, on, k, seen) })
 }
 
 // claims is what the machine takes with this install: the server's own disks

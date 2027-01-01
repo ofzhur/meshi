@@ -74,6 +74,12 @@ func TestNotEmpty(t *testing.T) {
 		if got := notEmpty(twoDisks(umpdisks.DiskSSD, umpdisks.Blank, away...)); got != `nobody can tell on which disk "md0" is` {
 			t.Errorf("%s: %q", name, got)
 		}
+		// (where no disk is left alone, it goes with all the others)
+		survey, checked := twoDisks(umpdisks.DiskSSD, umpdisks.HasData, away...)
+		checked.Targets = append(checked.Targets, install.CheckedDisk{Path: "/dev/sda", Use: umpdisks.UseErase})
+		if got := notEmpty(survey, checked); got != "" {
+			t.Errorf("%s, with every disk erased: %q", name, got)
+		}
 		away[0].Role, away[1].Role = umpdisks.RoleEmpty, umpdisks.RoleEmpty
 		if got := notEmpty(twoDisks(umpdisks.DiskSSD, umpdisks.Blank, away...)); got != "" {
 			t.Errorf("%s, empty: %q", name, got)
