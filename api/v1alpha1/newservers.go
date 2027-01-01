@@ -128,3 +128,11 @@ func TakesNew(h *MeshiHost) bool {
 func DecidedByRule(d *DiskDecision) bool {
 	return d != nil && d.Source == DecisionByPolicy && d.Policy == PolicyNewServers
 }
+
+// TakenFromRule says whether a decision about the disks was that of the account's
+// rule for new servers before the machine of a cluster made it its own: still nobody
+// decided. A machine decides nothing itself: the only other decision under its name is
+// the one for empty disks, which its install makes without a look.
+func TakenFromRule(d *DiskDecision) bool {
+	return d != nil && d.Source == DecisionByPerson && ForMachine(d.By) && d.Survey != ""
+}

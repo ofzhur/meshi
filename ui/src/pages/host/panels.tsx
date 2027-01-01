@@ -36,11 +36,11 @@ import {
   totalDiskBytes,
 } from '../../lib/format';
 import { disksVersion } from '../../lib/disks';
-import { installCancelLabel, installCancelSentence, installKeeps, installStaysThere, writtenBefore } from '../../lib/install';
+import { clusterCancelSentence, installCancelLabel, installCancelSentence, installKeeps, installStaysThere, writtenBefore } from '../../lib/install';
 import { LOGIN_HELP, LOGIN_MISSING, loginProblem, loginText, noLoginText, removeLoginProblem } from '../../lib/login';
 import { useMultiNamespace } from '../../lib/namespace';
 import { ispPriceText } from '../../lib/price';
-import { busyProblem } from '../../lib/power';
+import { busyProblem, isClaimed } from '../../lib/power';
 import { groupPTRs } from '../../lib/rdns';
 import { CANCELLED_NEW_SERVER, isNewServerMove } from '../../lib/newServers';
 import { CANCELLED_RETURN, isReturn } from '../../lib/returns';
@@ -800,8 +800,10 @@ export function OperationStrip({
   const [cancelling, setCancelling] = useState<Operation | null>(null);
   let cancelExtra = '';
   if (cancelling && cancelling.state !== 'Pending') {
-    if (install && cancelling.action === 'install') cancelExtra = installCancelSentence(op, before, keeps, waited, install.rescue?.state === 'Ready');
-    else if (detail && cancelling.id === op.id) cancelExtra = shutdownCancelSentence(op, detail);
+    if (install && cancelling.action === 'install') {
+      cancelExtra = installCancelSentence(op, before, keeps, waited, install.rescue?.state === 'Ready');
+      if (isClaimed(install)) cancelExtra = clusterCancelSentence(cancelExtra);
+    } else if (detail && cancelling.id === op.id) cancelExtra = shutdownCancelSentence(op, detail);
   }
   return (
     <div

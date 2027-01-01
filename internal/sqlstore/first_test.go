@@ -69,7 +69,7 @@ func TestFirst(t *testing.T) {
 // TestFirstOnReleases: a database that a release has left is not new, also
 // when it is brought up to date.
 func TestFirstOnReleases(t *testing.T) {
-	for _, release := range []string{"v0.1.0-rc.4", "v0.1.0-rc.5", "v0.1.0-rc.6"} {
+	for _, release := range []string{"v0.1.0-rc.4", "v0.1.0-rc.5", "v0.1.0-rc.6", "v0.1.0-rc.7"} {
 		opts := fileOptions(t)
 		opts.First = []*unstructured.Unstructured{firstNote("new")}
 		statements, err := os.ReadFile(filepath.Join("testdata", release+".sql"))

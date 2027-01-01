@@ -177,7 +177,9 @@ spec:
               consumerRef:
                 description: |-
                   ConsumerRef is the object that claimed the host for a cluster (a
-                  MeshiMachine). Set and cleared by the provisioning controller.
+                  MeshiMachine). Set and cleared by the provisioning controller. An
+                  install of a claimed host runs only where this object asked for it:
+                  requestedBy is "machine:<namespace>/<name>" then.
                 properties:
                   apiVersion:
                     description: API version of the referent.
@@ -231,7 +233,10 @@ spec:
                   releases it. The host controller sets it for the action hold and
                   removes it for the action release, which a person asks for; meshi
                   never does either by itself. Setting or removing it with kubectl
-                  bypasses the permissions those actions need.
+                  bypasses the permissions those actions need. An install holds the host
+                  as well. Beside a claim only such a hold stands, that of an install
+                  for the object which claimed the host, and a claim never begins beside
+                  a hold.
                 properties:
                   at:
                     description: At is since when.
@@ -260,9 +265,9 @@ spec:
                   reason:
                     description: |-
                       Reason is why the host is held: InUse (a person left the server
-                      alone) or Install (it runs a system that was installed on it
-                      outside a cluster). The CRD checks its form, not a list, so that a
-                      later release may add one.
+                      alone) or Install (an install runs or did not finish, or the server
+                      runs a system that was installed on it outside a cluster). The CRD
+                      checks its form, not a list, so that a later release may add one.
                     maxLength: 32
                     minLength: 1
                     pattern: ^[A-Z][A-Za-z]*$
@@ -374,8 +379,11 @@ spec:
               rule: self.serverID == oldSelf.serverID
             - message: an archived host cannot be claimed
               rule: '!has(self.archive) || !has(self.consumerRef)'
+            - message: a claimed host cannot be held, but for an install
+              rule: '!has(self.hold) || !has(self.consumerRef) || self.hold.reason
+                == ''Install'''
             - message: a held host cannot be claimed; release it first
-              rule: '!has(self.hold) || !has(self.consumerRef)'
+              rule: '!has(self.consumerRef) || has(oldSelf.consumerRef) || !has(self.hold)'
             - message: a held host cannot be archived; release it first
               rule: '!has(self.hold) || !has(self.archive)'
           status:
@@ -906,8 +914,9 @@ spec:
                     description: |-
                       Gate says that the host is Pending until the condition DisksFree is
                       True. An acquisition whose look went through sets it when it ends
-                      well on a host of an account with acquisition, and an install that
-                      keeps the data sets it once it may have written; nothing unsets it.
+                      well on a host of an account with acquisition, an install that keeps
+                      the data and one of Talos set it once they may have written, and an
+                      install for a cluster before it writes; nothing unsets it.
                     type: boolean
                   reason:
                     description: |-

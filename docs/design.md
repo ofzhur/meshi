@@ -135,7 +135,8 @@ of `status.firstSeen` (`EffectivePrice`, `Since` in `api/v1alpha1`),
 reason, archivedBy, archivedAt, and the effective price and date then,
 `NewArchive`; CEL refuses it together with `consumerRef`), `hold`
 (`HostHold`: reason, operationID, by, at, note; CEL refuses it together
-with `consumerRef` and with `archive`; [below](#holds)), `login`
+with `archive`, any reason but `Install` beside `consumerRef`, and a new
+`consumerRef` beside any hold; [below](#holds)), `login`
 (`HostLogin`: user, port, auth, hostKey; CEL refuses a password without a
 host key; [below](#a-hosts-own-login)). Labels: the
 operators', plus the **system labels** the sync worker sets and keeps
@@ -432,7 +433,8 @@ server alone, or `hosts.install` for one that frees a held host), its
 provider capabilities and the parameters it takes, each with a check
 that may normalize the value, whether a request of the API must name the
 host (`Confirm`) and whether it never runs on a claimed host
-(`Unclaimed`), and its steps (`Steps`, each with a name and a time
+(`Unclaimed`; an `install` does [for its
+machine](#installs-for-the-machine-that-claimed-the-host)), and its steps (`Steps`, each with a name and a time
 limit), cleanup steps (`CleanupSteps`) and, for several steps, a
 `Deadline`; `Queued` marks an action whose requests by meshi itself are
 counted ([the queue](#the-queue)), `HostOnly` one that changes only the
@@ -752,7 +754,9 @@ knows what runs. The host controller writes it for the actions `hold` and
 `release`, only for a person's request (`internal/controller/hold.go`);
 meshi asks for neither by itself. An `install` takes a hold of its own
 in its first step, reason `Install`, keeps the one before in its record,
-and its cleanup puts that back or removes its own.
+and its cleanup puts that back or removes its own. That of an install for a
+claimed host's machine goes once it went through
+([below](#installs-for-the-machine-that-claimed-the-host)).
 
 - **`hold`** (param `note`, optional) sets the reason `InUse`, the
   request's ID, who asked and when, with a merge patch locked to the
@@ -2267,6 +2271,11 @@ installed also where the operation is cancelled or runs out of time in
 `look-after`. `boot-back` takes ump's rescue system for a rescue
 system, also where its host key was never proved; leave-rescue keeps
 where ump's checkpoint was (`leftFrom`), which it moves to its end.
+The steps are chosen by the copy of the host that the last step had. Where
+the store took the record of the installer's start and only its answer was
+lost, they are those of an install that wrote nothing. `boot-back` and
+`restore-hold` read the record again: the first starts nothing then, and
+the second leaves the hold, `usedBy` and `status.written` as they are.
 
 **After a half-written install.** `check` marks the record `earlier`
 where the `MeshiHostDisks` has `status.written` of another operation
@@ -2376,6 +2385,73 @@ with the operation's ID beside it.
   (`hostsecret.Unlogged`). `TestLeakMachineConfig` looks for the file in every
   answer, log, object and file of the database, and in what the ISP and ump's
   storage are asked.
+
+### Installs for the machine that claimed the host
+
+An install in the name of the machine that `spec.consumerRef` names is the one
+operation that a claimed host takes from its cluster ([installing a claimed
+host](hosts.md#installing-a-claimed-host)). `api/v1alpha1/consumer.go` has what
+the host's side and the machine's have to agree on, and
+`internal/controller/install_consumer.go` what is different from a person's.
+
+- **The name is the claim.** `ConsumerRequester` makes `machine:<namespace>/<name>`
+  of `consumerRef`, and `""` of one that names its machine incompletely or
+  ambiguously (no namespace, a `/` in a name, another kind or group): nobody
+  installs such a host. `AskedByConsumer` compares whole names. `hostRefuses`
+  asks before the install starts, `takeHold` on the copy of the host that it
+  writes the hold to, and `installStands` at every step. `force` is not looked at.
+- **Hold and claim.** Two CEL rules: beside a claim only an `Install` hold, and no
+  new claim beside any hold. The second compares with the object before, so it
+  is not evaluated as a host is created. `endHold` removes the hold after an
+  install that went through, only while the machine that asked still has the claim,
+  at the operation's end and at every sync of the host: so it does not matter
+  where meshi stopped. A lost install (`holdLost`) takes its hold whoever has
+  the claim by then.
+- **The rule's decision** holds only for a new server, which it is not once the
+  installer starts. So `check` makes it the machine's own (`ownRule`): the same
+  text and hash, `source` `Person`, `by` the machine, without `free`. Still nobody
+  decided, and the decision itself says so (`TakenFromRule`): a machine decides
+  nothing, and what an install writes about empty disks comes without a look. So
+  it holds, for whoever asks, only while the server is in the rescue system
+  (`hostdisks.Elsewhere`), where an earlier attempt may have left it, and lets
+  nobody cut a running system off (`NothingToLose`). That ends once an installer
+  started with it (`hostdisks.ByRule`): the system that the rule went by is gone.
+  A person's install is refused by what the host says of the server. That of the
+  machine whose own it is, is not: nobody can decide about a claimed host, and an
+  attempt during which nothing answered leaves it open which system runs. So `check`
+  looks at the server, and goes on only where that is in a rescue system after the
+  look, as far as meshi knows. Where nothing answers in the first attempt before the
+  decision is the machine's own, the server is new no more, and the rule's decision
+  ends as it does for any other new server.
+- **`take-decision`** does three things more, in this order, before it marks the
+  decision as used: it looks once more through the look that `check-disks` made
+  (`notOwn`: a target of ump's checkpoint may be no volume of the provider;
+  `notEmpty`: every disk that is no target has to be `blank`,
+  every thing has to lie on a known disk, and a look with too many things to list
+  counts as data); it writes `status.claimed` with strict field validation, so
+  that a CRD without the field fails the install and not the record; and it sets
+  the gate in the same write that goes on to `run-installer`. The look is known
+  again by its hash and by the boot that ump's checkpoint names: where it could not be
+  kept, the install stops.
+- **`status.claimed`** adds up over the installs of one machine (`addClaimed`): a
+  disk is known again (`sameWritten`) by its size with its key, a serial number or a
+  WWID, where no other identity contradicts. The number of an NVMe namespace is
+  none of these: two disks of one model have the same. Every disk of one look has an
+  entry of its own, and one that was replaced keeps its. A record that
+  would grow past its limits stops the install. The UID is kept and not
+  compared, since a restore gives another one.
+- **The decision that was used** frees the host for nobody, also where it outlasts
+  the install: `look-after` takes it away, but may be cancelled, be out of time or
+  not reach the store. `hostdisks.Free` says `Changed` of it, by the entry of the
+  install that went through (`installedWith`), as of one that keeps the data, and
+  the next install refuses it. `endHold` leaves the hold while the host still says
+  that its disks are free.
+- **The provider ID** (`ProviderID`) goes to ump with every step until the
+  installer is done: ump's checkpoint fits only the file and the ID that the install
+  was started with.
+- **The words.** The API's sentences and the notes of a person's install say to
+  install again or to release. `goesOnText` replaces that where a machine asked,
+  and keeps the beginning, which the UI knows the end of an install by.
 
 ### Installs on a server that waits
 

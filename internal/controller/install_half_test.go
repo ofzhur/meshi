@@ -5,7 +5,9 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,7 +17,10 @@ import (
 	umpdisks "github.com/ofzhur/ump/pkg/disks"
 	"github.com/ofzhur/ump/pkg/install"
 	"github.com/ofzhur/ump/pkg/install/installtest"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 )
@@ -301,5 +306,71 @@ func TestInstallRecordHalf(t *testing.T) {
 		if got := installNote(&v1alpha1.OperationStatus{Checkpoint: tc.rec.String()}); got != tc.want {
 			t.Errorf("%s: note %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// losesStart has the store take the record that the installer starts, and its answer get
+// lost: no installer starts then.
+func (d *rescueHost) losesStart() {
+	d.lost = apierrors.NewInternalError(errors.New("the store is down"))
+	lost := false
+	d.c = interceptor.NewClient(d.c.(client.WithWatch), interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			err := c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			h, ok := obj.(*v1alpha1.MeshiHost)
+			if err != nil || !ok || lost || h.Status.LastOperation == nil {
+				return err
+			}
+			rec, rerr := readInstallRecord(h.Status.LastOperation.Checkpoint)
+			if rerr != nil {
+				return rerr
+			}
+			if lost = rec.mayHaveWritten(); lost {
+				return d.lost
+			}
+			return nil
+		},
+	})
+	d.restart()
+}
+
+// TestInstallStartLost: the store has the record that the installer starts, and its answer
+// was lost. The host's message says that the disks may be half-written, and so do the hold
+// and the decision, which stay as the install left them, on a server that waited in the
+// rescue system and on one that ran. The next install goes on from there.
+func TestInstallStartLost(t *testing.T) {
+	s := needSuite(t)
+	for name, start := range map[string]func(*testing.T) (*rescueHost, *v1alpha1.DiskDecision){
+		"it ran": func(t *testing.T) (*rescueHost, *v1alpha1.DiskDecision) {
+			d := s.installHost(t, rescueSetup{typ: robotType})
+			d.keepSurvey()
+			return d, d.decideInstall(eraseWish)
+		},
+		"it waited": func(t *testing.T) (*rescueHost, *v1alpha1.DiskDecision) {
+			return s.waitingInstallHost(t, robotType, eraseWish, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d, decision := start(t)
+			d.losesStart()
+			first := d.install(decision)
+			h := d.run("")
+			if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, halfNote) || d.srv.Count("install") > 0 {
+				t.Errorf("ended %s: %s; the installer ran %d times", op.State, op.Message, d.srv.Count("install"))
+			}
+			written := s.hostDisks(t, d.key).Status.Written
+			if written == nil || written.OperationID != first.ID {
+				t.Errorf("written %+v", written)
+			}
+			d.expectHalfKept(h, first, written)
+			d.clock.Add(time.Minute)
+			d.once()
+			d.install(decision)
+			if op := d.run("").Status.LastOperation; op.State != v1alpha1.OperationSucceeded {
+				t.Errorf("the next install ended %s at %s: %s", op.State, op.Step, op.Message)
+			}
+			d.expectServer(installtest.SystemInstalled)
+		})
 	}
 }

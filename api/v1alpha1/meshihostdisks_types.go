@@ -103,8 +103,9 @@ type HostDisks struct {
 	DecidedAt *metav1.Time `json:"decidedAt,omitempty"`
 	// Gate says that the host is Pending until the condition DisksFree is
 	// True. An acquisition whose look went through sets it when it ends
-	// well on a host of an account with acquisition, and an install that
-	// keeps the data sets it once it may have written; nothing unsets it.
+	// well on a host of an account with acquisition, an install that keeps
+	// the data and one of Talos set it once they may have written, and an
+	// install for a cluster before it writes; nothing unsets it.
 	// +optional
 	Gate bool `json:"gate,omitempty"`
 }
@@ -338,6 +339,12 @@ type MeshiHostDisksStatus struct {
 	// stay is there.
 	// +optional
 	Afterwards *DisksAfterwards `json:"afterwards,omitempty"`
+	// Claimed is what the machine of a cluster that claimed the host took:
+	// the server's own disks, as its installs found them. An install for
+	// the machine writes it before it sends or writes anything, and the
+	// machine's next ones only add to it. No install takes it away.
+	// +optional
+	Claimed *DisksClaimed `json:"claimed,omitempty"`
 }
 
 // The most disks and partition tables status.written keeps, the most
@@ -387,10 +394,40 @@ type DisksWritten struct {
 	Run string `json:"run,omitempty"`
 }
 
-// WrittenDisk is a disk an install writes to, as ump names it
-// (pkg/disks' DiskRef).
+// MaxClaimedTables is how many partition tables status.claimed keeps.
+const MaxClaimedTables = 256
+
+// DisksClaimed says which disks of a server belong to a cluster, whose
+// machine claimed the host: what is erased of them once the cluster is done
+// with the server. Nothing else says so after the install, as nobody can
+// look at the disks while Talos runs.
+type DisksClaimed struct {
+	// Consumer is the machine that claimed the host.
+	Consumer HostConsumer `json:"consumer"`
+	// OperationID is its last install that came as far as this.
+	// +kubebuilder:validation:MaxLength=64
+	OperationID string `json:"operationID"`
+	// At is when that install wrote this.
+	At metav1.Time `json:"at"`
+	// Disks are the server's own disks, those that the installs leave alone
+	// too: neither volumes of the provider nor USB disks nor read-only ones.
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	Disks []WrittenDisk `json:"disks"`
+	// Tables are the GUIDs that the installs give the partition tables
+	// which they make.
+	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:items:MaxLength=36
+	// +listType=atomic
+	// +optional
+	Tables []string `json:"tables,omitempty"`
+}
+
+// WrittenDisk is a disk an install writes to, or one that a cluster took
+// with the server, as ump names it (pkg/disks' DiskRef).
 type WrittenDisk struct {
-	// Key is the disk's key in the look the decision was made from.
+	// Key is the disk's key in the look the decision was made from, in
+	// status.claimed in the one before the install wrote.
 	// +kubebuilder:validation:MaxLength=64
 	Key string `json:"key"`
 	// IDs are its identities: serial numbers, WWIDs.
@@ -408,7 +445,8 @@ type WrittenDisk struct {
 	Model string `json:"model,omitempty"`
 	// Size is its size in bytes.
 	Size int64 `json:"size"`
-	// Use is system or erase.
+	// Use is system or erase; empty in status.claimed for a disk that the
+	// installs leave alone.
 	// +kubebuilder:validation:MaxLength=16
 	Use string `json:"use"`
 }

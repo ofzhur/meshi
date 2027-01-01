@@ -660,6 +660,9 @@ type lookKeeper struct {
 func (k *lookKeeper) into(ctx context.Context, in *install.Installation) {
 	in.Surveyed = func(survey *umpdisks.Survey) {
 		k.survey = survey
+		if k.run.s.forMachine() {
+			k.run.rec.Look = survey.Hash()
+		}
 		k.keep(ctx)
 	}
 	in.Planned = func(text []byte) {

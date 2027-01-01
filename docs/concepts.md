@@ -1315,11 +1315,12 @@ What this means for the inventory today:
   disks nobody freed, whatever its phase; today nothing refuses such a
   claim.
 - A held host is never claimed: Kubernetes refuses a `spec.consumerRef`
-  on a host with a `spec.hold`, and a hold on a claimed host, whoever
-  writes them ([held hosts](hosts.md#held-hosts-and-release)).
+  on a host with a `spec.hold`, and any hold but an install's on a claimed
+  host, whoever writes them ([held hosts](hosts.md#held-hosts-and-release)).
 - A host that somebody claims with kubectl is protected today already:
   power actions on it need `force`, meshi refuses to install, release or
   hold it, and the API to archive or delete it, or an account with one
-  ([claimed hosts](hosts.md#claimed-hosts)).
+  ([claimed hosts](hosts.md#claimed-hosts)). In the name of the machine that
+  claimed it, it can be [installed](hosts.md#installing-a-claimed-host).
 
 The [roadmap](roadmap.md) has what follows.

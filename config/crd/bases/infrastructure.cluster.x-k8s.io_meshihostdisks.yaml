@@ -201,6 +201,117 @@ spec:
                 - operationID
                 - result
                 type: object
+              claimed:
+                description: |-
+                  Claimed is what the machine of a cluster that claimed the host took:
+                  the server's own disks, as its installs found them. An install for
+                  the machine writes it before it sends or writes anything, and the
+                  machine's next ones only add to it. No install takes it away.
+                properties:
+                  at:
+                    description: At is when that install wrote this.
+                    format: date-time
+                    type: string
+                  consumer:
+                    description: Consumer is the machine that claimed the host.
+                    properties:
+                      name:
+                        description: Name is the object's.
+                        maxLength: 253
+                        type: string
+                      namespace:
+                        description: Namespace is the object's.
+                        maxLength: 253
+                        type: string
+                      uid:
+                        description: UID is the object's when that was written.
+                        type: string
+                    required:
+                    - name
+                    - namespace
+                    type: object
+                  disks:
+                    description: |-
+                      Disks are the server's own disks, those that the installs leave alone
+                      too: neither volumes of the provider nor USB disks nor read-only ones.
+                    items:
+                      description: |-
+                        WrittenDisk is a disk an install writes to, or one that a cluster took
+                        with the server, as ump names it (pkg/disks' DiskRef).
+                      properties:
+                        ids:
+                          description: 'IDs are its identities: serial numbers, WWIDs.'
+                          items:
+                            description: |-
+                              DiskIdentity is one identity of a disk, a partition or a volume, as ump
+                              writes it.
+                            properties:
+                              kind:
+                                maxLength: 32
+                                type: string
+                              value:
+                                maxLength: 256
+                                type: string
+                            required:
+                            - kind
+                            - value
+                            type: object
+                          maxItems: 16
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        key:
+                          description: |-
+                            Key is the disk's key in the look the decision was made from, in
+                            status.claimed in the one before the install wrote.
+                          maxLength: 64
+                          type: string
+                        model:
+                          description: Model is the disk's model.
+                          maxLength: 256
+                          type: string
+                        size:
+                          description: Size is its size in bytes.
+                          format: int64
+                          type: integer
+                        table:
+                          description: Table is the GUID of its partition table before.
+                          maxLength: 36
+                          type: string
+                        use:
+                          description: |-
+                            Use is system or erase; empty in status.claimed for a disk that the
+                            installs leave alone.
+                          maxLength: 16
+                          type: string
+                      required:
+                      - key
+                      - size
+                      - use
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  operationID:
+                    description: OperationID is its last install that came as far
+                      as this.
+                    maxLength: 64
+                    type: string
+                  tables:
+                    description: |-
+                      Tables are the GUIDs that the installs give the partition tables
+                      which they make.
+                    items:
+                      maxLength: 36
+                      type: string
+                    maxItems: 256
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - at
+                - consumer
+                - disks
+                - operationID
+                type: object
               lastCheck:
                 description: |-
                   LastCheck is the last look compared with the decision, or, without
@@ -310,8 +421,8 @@ spec:
                     description: Disks are the disks it writes to, by their identities.
                     items:
                       description: |-
-                        WrittenDisk is a disk an install writes to, as ump names it
-                        (pkg/disks' DiskRef).
+                        WrittenDisk is a disk an install writes to, or one that a cluster took
+                        with the server, as ump names it (pkg/disks' DiskRef).
                       properties:
                         ids:
                           description: 'IDs are its identities: serial numbers, WWIDs.'
@@ -334,8 +445,9 @@ spec:
                           type: array
                           x-kubernetes-list-type: atomic
                         key:
-                          description: Key is the disk's key in the look the decision
-                            was made from.
+                          description: |-
+                            Key is the disk's key in the look the decision was made from, in
+                            status.claimed in the one before the install wrote.
                           maxLength: 64
                           type: string
                         model:
@@ -351,7 +463,9 @@ spec:
                           maxLength: 36
                           type: string
                         use:
-                          description: Use is system or erase.
+                          description: |-
+                            Use is system or erase; empty in status.claimed for a disk that the
+                            installs leave alone.
                           maxLength: 16
                           type: string
                       required:

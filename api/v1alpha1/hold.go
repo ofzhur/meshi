@@ -18,8 +18,10 @@ const (
 	// HoldInUse: a person said that the server is in use, and nothing is
 	// to be installed on it (the action hold).
 	HoldInUse = "InUse"
-	// HoldInstall: the server runs a system that was installed on it
-	// outside a cluster (the action install).
+	// HoldInstall: an install runs (the action install), or left the server
+	// half written, or the server runs a system that was installed on it
+	// outside a cluster. The hold of an install for a cluster stands beside
+	// the claim, and goes once the install went through.
 	HoldInstall = "Install"
 )
 
@@ -35,12 +37,12 @@ const (
 
 // HostHold keeps a host as it is: while it is there, no cluster claims
 // the host, nothing is installed on it, and meshi starts nothing on the
-// server by itself.
+// server by itself. The hold of an install stops no other install.
 type HostHold struct {
 	// Reason is why the host is held: InUse (a person left the server
-	// alone) or Install (it runs a system that was installed on it
-	// outside a cluster). The CRD checks its form, not a list, so that a
-	// later release may add one.
+	// alone) or Install (an install runs or did not finish, or the server
+	// runs a system that was installed on it outside a cluster). The CRD
+	// checks its form, not a list, so that a later release may add one.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z]*$`

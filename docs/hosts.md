@@ -318,6 +318,8 @@ Held: user:bob, 2026-12-17T10:00:00Z: runs the old shop
 An [install](#installing-an-operating-system) holds its host too, with
 the reason `Install`, from its first step on; after it the host stays
 `Held` until somebody releases it. Such a host can be installed again.
+On a [claimed host](#installing-a-claimed-host) that hold stands beside the
+claim, and goes by itself once the install went through.
 
 A host that is `Pending`, `Available`, in `Maintenance` or `Missing` can be
 left alone. A [claimed host](#claimed-hosts) cannot (what is on it is the
@@ -374,8 +376,8 @@ kubectl patch mhost robot-main-2345678 --type json -p '[{"op":"remove","path":"/
 That is in no audit log of meshi's, and whoever may patch hosts in
 Kubernetes may do it, whatever their role in meshi
 ([security](security.md#what-rights-on-meshis-objects-mean)). Kubernetes
-refuses a hold on a claimed or an archived host, and a claim or an archive
-of a held one, whoever writes them.
+refuses a hold on an archived host, any but an install's (`Install`) on a
+claimed one, and a claim or an archive of a held one, whoever writes them.
 
 A hold is part of the host object. `kubectl delete` does not ask for a
 release: a held host that is deleted comes back with the next sync
@@ -395,13 +397,15 @@ the field with kubectl does. What is on the server is the cluster's then:
 | `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` | with `force`, which needs `hosts.force` |
 | [cancel an operation](#cancelling-an-operation) | needs `hosts.force` besides the operation's own permission |
 | [a terminal](security.md#the-terminal) | with the host's name typed |
-| `install`, `acquire-rescue`, `hold`, `release` | refused, with `force` too, by the API and by the host controller |
+| `install` | refused to everybody, with `force` too, by the API and by the host controller; the controller lets the [machine that claimed the host](#installing-a-claimed-host) through |
+| `acquire-rescue`, `hold`, `release` | refused, with `force` too, by the API and by the host controller |
 | a decision about the disks, or taking one back | refused by the API |
+| setting [a login of the server's own](#a-server-with-a-login-of-its-own), and so confirming a host key | as on any other; refused by the API while its cluster's install is asked for, runs, or left the host held |
 | archive or delete the host, or delete its account | refused by the API |
 
-Kubernetes refuses a hold and an archive of a claimed host whoever writes
-them. It does not refuse to delete it, nor to change its
-`MeshiHostDisks`: do not do that with kubectl.
+Kubernetes refuses an archive of a claimed host, and any hold but an
+install's, whoever writes them. It does not refuse to delete it, nor to change
+its `MeshiHostDisks`: do not do that with kubectl.
 
 Who claimed a host with kubectl gives it back with kubectl:
 
@@ -412,12 +416,107 @@ kubectl patch mhost robot-main-2345678 --type merge -p '{"spec":{"consumerRef":n
 That changes nothing on the server, and what somebody decided about its
 disks before the claim still stands. From then on the host is one like any
 other: [decide about its disks](#what-happens-to-a-servers-disks) or install
-it as you would one that was never claimed.
+it as you would one that was never claimed. Where its cluster had it
+installed, [the system and its secrets are still
+there](#once-the-claim-has-ended).
 
-It needs no [release](#releasing-a-host): nobody holds it, as Kubernetes
-allows no hold beside a claim. The API refuses one (`409`, `... is not
+It needs no [release](#releasing-a-host), unless an install of its cluster
+left it held: nobody holds it. The API refuses one then (`409`, `... is not
 held`). One that is asked for with kubectl takes away what was decided about
 the disks, or, with `disks` `free`, decides anew that they may be erased.
+
+### Installing a claimed host
+
+A claimed host is installed only for the machine that claimed it. meshi has no
+machines yet that ask for it ([step 2](concepts.md#step-2-hosts-for-clusters)).
+But whoever may write `MeshiHost` objects and Secrets in Kubernetes can do both,
+claim a host and have it installed. The machine that they name need not exist:
+meshi compares the name only. The API gives such a name to nobody, no user and
+no token, and refuses the install to everybody.
+
+Claim an `Available` host, make the Secret with the [machine
+configuration](#talos), and annotate the host:
+
+```sh
+ns=default
+host=robot-main-2345678
+id=$(openssl rand -hex 8)
+kubectl -n "$ns" patch mhost "$host" --type merge -p '{"spec":{"consumerRef":{
+  "apiVersion":"infrastructure.cluster.x-k8s.io/v1alpha1","kind":"MeshiMachine","namespace":"clusters","name":"first-abc"}}}'
+kubectl -n "$ns" create secret generic "$host-install" \
+  --from-file=machineConfig=worker.yaml --from-literal=operation="$id"
+request=$(printf '{"id":"%s","action":"install","requestedBy":"%s","requestedAt":"%s","params":{"profile":"%s","hostname":"%s"}}' \
+  "$id" "machine:clusters/first-abc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" talos-1.15 first-abc)
+kubectl -n "$ns" annotate mhost "$host" "meshi.zhurko.de/operation=$request"
+```
+
+- **`requestedBy`** is `machine:<namespace>/<name>`, letter by letter as
+  `consumerRef` has it, whose `kind` is `MeshiMachine`. Anybody else is refused,
+  whatever `force` says: `robot-main-2345678 is claimed by MeshiMachine
+  clusters/first-abc, and machine:clusters/first-abd asked for the install: it
+  runs only for the machine that claimed the host`.
+- **The system** is [Talos](#talos). No other one is installed this way.
+- **The decision.** Disks that look empty need none. For others somebody
+  [decides](#what-happens-to-a-servers-disks) before the claim, and the request
+  has the hash as the parameter `decision`. Where the account's rule for [new
+  servers](#a-new-server-that-meshi-moves-there-by-itself) decided, that becomes
+  the machine's own decision as the install starts. So a second attempt with the
+  same hash is not refused while the server is in the rescue system. Each attempt
+  looks for itself whether it is there, also where nothing answered during the one
+  before. While nothing answers it is refused, and once the server runs its old
+  system again, as nobody saw what that did since: `only the account's rule for new
+  servers decided about ...`. Where nothing answers before the decision is the
+  machine's own, the server counts as a new one no more, and somebody decides after
+  the claim.
+- **The Secret** is yours: delete it when the install has ended.
+
+The [steps](#its-steps) are those of every install of Talos. This is different:
+
+- **The claim has to stand.** meshi compares it at every step. Where it ended,
+  or another machine has it, the install stops: `the claim of
+  machine:clusters/first-abc on robot-main-2345678 ended during the install`.
+  Before the installer starts nothing is written, and the host is not held.
+  Later the host stays held, and an installer that runs already goes on to its end
+  in ump's rescue system.
+- **No volume of the provider** is a cluster's. Where the decision has the install
+  write to one, nothing is written: `The decision erases 104233445, which is not the
+  server's own disk: a cluster takes no volume of the provider`.
+- **A disk that the install leaves alone has to look empty**, right before the
+  first write: also a USB disk or a volume of the provider. What nobody can tell
+  counts as data. Else nothing is written: `The install leaves a disk alone that
+  does not look empty: ...`, with what is there.
+- **What the cluster takes is written down first.** Before anything is sent or
+  written, `status.claimed` of the host's `MeshiHostDisks`
+  ([DisksClaimed](reference.md#disksclaimed)) names the server's own disks and the
+  partition tables that the installer makes. Where that cannot be written, the
+  install stops, and nothing was written. Later installs of the same machine only
+  add to it, and no install takes it away.
+- **The node gets a provider ID**, `meshi://hetzner-robot/2345678` here, in
+  Talos's configuration of the kubelet. A file that has another one is refused.
+- **The hold** (`Install`) stands beside the claim while the install runs. It
+  goes when the install went through or wrote nothing. After one that failed
+  while writing it stays: the server is half written, and the machine's next
+  install goes on from there.
+- **Persons.** To cancel it takes `hosts.force`. Nobody sets a login for the server
+  through the API meanwhile, nor while the hold is there: the host key of a server that
+  is being installed is not a person's to confirm.
+
+#### Once the claim has ended
+
+The end of a claim touches neither the server nor its disks:
+
+- The cluster's system goes on running. Switch the server off if its node is not
+  to come back.
+- Its disk keeps the machine configuration with the cluster's secrets, and what
+  the node stored ([security](security.md#the-machine-configuration-of-talos)).
+  The next install that erases writes over a part of it only. Wipe the disk
+  yourself where nobody may read it.
+- The host is `Pending` until somebody decided about its disks, like every
+  server [that Talos was installed on](#a-server-without-ssh). A decision from
+  before the claim does not count, also not one that freed the host. After an
+  install that failed while writing it is `Held` until somebody releases it.
+- `status.claimed` stays as the record of which disks the cluster had. Only
+  another machine's install replaces it.
 
 ## Descriptions
 
@@ -625,8 +724,9 @@ any action, `set-rdns`, `acquire-rescue` and `install` included, the
 latter two without the name to confirm. The host controller checks the
 request itself (the action, its parameters, the address, the capability,
 for `acquire-rescue` and `install` also that nobody claimed the host or
-left it alone, and what its account needs; for `hold` and `release` that
-nobody claimed it; for `install` the decision
+left it alone, and what its account needs; an `install` runs on a claimed host
+for [the machine that claimed it](#installing-a-claimed-host); for `hold` and
+`release` that nobody claimed it; for `install` the decision
 about the disks and the profile, and the disks again right before the
 first write), and a request it refuses ends as `Failed` with a message
 saying why. The exception is a paused account: there the
@@ -712,7 +812,7 @@ Write the request yourself as the value of the annotation. Its fields:
 |---|---|---|
 | `id` | yes | a new ID for every request; the API uses 16 random hexadecimal digits |
 | `action` | yes | `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `install`, `hold` or `release` |
-| `requestedBy` | no | who asked, free text; it shows in `status.lastOperation`. The API writes the principal's name here (`token:admin`, `user:alice`); a name of your own, such as `kubectl:alice`, keeps the two apart |
+| `requestedBy` | no | who asked, free text; it shows in `status.lastOperation`. The API writes the principal's name here (`token:admin`, `user:alice`); a name of your own, such as `kubectl:alice`, keeps the two apart. `machine:<namespace>/<name>` is the [machine that claimed the host](#installing-a-claimed-host) |
 | `requestedAt` | no, but give it | when, in RFC 3339 (`2026-12-12T10:01:00Z`); it shows in `status.lastOperation` |
 | `force` | no | `true` lets a power action through on a `Claimed` host |
 | `params` | for `set-rdns`, `accept` and `install`; `hold`, `release`, `inspect` and `acquire-rescue` may have them | the action's parameters, an object of strings: `{"ip": "192.0.2.17", "name": "mail.example.com"}`, where `name` `""` removes the entry; `{"note": "one drive is known to be missing"}`, also for `hold`; `{"disks": "free"}` or `{"disks": "ask"}` for `release`; `{"folders": "true"}` for `inspect`; `{"then": "wait"}` or `{"then": "back"}` for `acquire-rescue`; `{"profile": "debian-13", "hostname": "web-01.example.com", "decision": "5a0c…"}` for `install`. Other actions take none. A `release` with `disks` `free` written here frees the disks without the host's name that the API asks for, and an `install` written here runs without it. Never put a secret here: anyone who reads the host reads them, and the API's audit log records those it gets |
@@ -1191,7 +1291,8 @@ running system and shuts it down with the account's key too: of the
 server's own login it takes only the user, the port and the host key.
 
 You need the permission `hosts.update` to set, change or remove a login:
-the role `operator` has it. Everybody who may see the host sees the user,
+the role `operator` has it. While a [claimed host is being
+installed](#installing-a-claimed-host) nobody sets one. Everybody who may see the host sees the user,
 the port, the kind and the host key of its login. meshi never shows the
 password or the key again. On Kubernetes, whoever may read the Secrets of
 the namespace can read them there.
@@ -1671,7 +1772,7 @@ every look and every change of the decision:
 | `False` | `Undecided` | there is something on its disks: decide what happens to it |
 | `False` | `Decided` | decided by anna: ready to install |
 | `False` | `KeepsData` | its data is to be kept: it can be installed, not claimed; of a server that [waits in the rescue system](#keep-on-waiting), its data is to be kept: it can be installed from the rescue system that it waits in, not claimed; or, where that is not so, its data is to be kept, and an install cannot start in the rescue system: ..., with why, and what to do |
-| `False` | `Changed` | the disks changed since anna decided: data/mail (40 GB) is new; or, where [the data was kept](#keeping-the-data), ax41-05 was installed with this decision already: look at it and decide again |
+| `False` | `Changed` | the disks changed since anna decided: data/mail (40 GB) is new; or, where [the data was kept](#keeping-the-data) or a [cluster](#installing-a-claimed-host) had the server, ax41-05 was installed with this decision already: look at it and decide again |
 | `False` | `RunOut` | the decision is older than 30 days |
 | `Unknown` | `NotLooked` | meshi has not read its disks; or, where an install wrote to them since, and the look had found them empty, an install wrote to its disks since meshi last looked at them |
 
@@ -1836,7 +1937,8 @@ both). The account needs an SSH key: the rescue system is armed with it,
 and the new system's administrator gets its public half. A Hetzner Cloud
 account needs one setting more, as for [acquiring through the
 rescue system](#acquiring-through-the-rescue-system). It does not run on a
-claimed host, on one somebody left alone, on one the account does not
+claimed host ([but for the machine that claimed
+it](#installing-a-claimed-host)), on one somebody left alone, on one the account does not
 list, or on one whose details were not read or that waits for its
 acquisition ([when an operation is
 refused](#when-an-operation-is-refused)). It does run on a host that is

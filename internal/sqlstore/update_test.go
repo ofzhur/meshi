@@ -395,7 +395,8 @@ func TestUpdateKilled(t *testing.T) {
 // would drop what it does not know, so from here on it has to refuse the
 // database, and to open the copy. v0.1.0-rc.4 knows neither a host's own login
 // nor the servers that wait, v0.1.0-rc.5 no new servers that meshi takes by
-// itself, and v0.1.0-rc.6 not that an install left the server its old system.
+// itself, v0.1.0-rc.6 not that an install left the server its old system, and
+// v0.1.0-rc.7 not which disks a cluster took.
 func TestUpdateRelease(t *testing.T) {
 	for _, tc := range []struct {
 		release string
@@ -450,6 +451,33 @@ func TestUpdateRelease(t *testing.T) {
 			must(t, c.Get(t.Context(), client.ObjectKeyFromObject(host), host))
 			if !v1alpha1.RunsInstalledSystem(host) || v1alpha1.LoginUser(host, account) != "ump" {
 				t.Errorf("the installs are %+v", host.Status.Installs)
+			}
+		}},
+		{"v0.1.0-rc.7", versions{1, 4}, func(t *testing.T, c client.Client, _ *v1alpha1.MeshiAccount, host *v1alpha1.MeshiHost, disks *v1alpha1.MeshiHostDisks) {
+			if in := v1alpha1.SystemInstall(host); len(host.Status.Installs) != 2 || in == nil || in.Profile != "talos-1.15" || in.State != v1alpha1.InstallSucceeded ||
+				!host.Status.Installs[1].OldSystem || len(host.Status.History) != 2 || host.Spec.Hold == nil || host.Spec.Hold.Reason != v1alpha1.HoldInstall || host.Status.Phase != v1alpha1.HostHeld {
+				t.Errorf("the host is %+v", host)
+			}
+			if d := disks.Spec.Decision; d == nil || d.By != "user:alice" || disks.Status.Claimed != nil {
+				t.Errorf("the disks are %+v", disks)
+			}
+			// The release's own hold stays valid under the new rules, and nothing
+			// claims the host beside it.
+			claim := client.RawPatch(mergePatch, []byte(`{"spec":{"consumerRef":{"kind":"MeshiMachine","namespace":"clusters","name":"first-abc"}}}`))
+			if err := c.Patch(t.Context(), host, claim); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "a held host cannot be claimed") {
+				t.Errorf("the claim of a held host: %v", err)
+			}
+			must(t, c.Patch(t.Context(), host, client.RawPatch(mergePatch, []byte(`{"metadata":{"labels":{"rack":"b"}}}`))))
+			must(t, c.Patch(t.Context(), host, client.RawPatch(mergePatch, []byte(`{"spec":{"hold":null}}`))))
+			must(t, c.Patch(t.Context(), host, claim))
+			must(t, c.Patch(t.Context(), host, client.RawPatch(mergePatch, []byte(`{"spec":{"hold":{"by":"machine:clusters/first-abc","operationID":"machine-1","reason":"Install"}}}`))))
+			consumer := v1alpha1.HostConsumer{Namespace: "clusters", Name: "first-abc", UID: "1234"}
+			disks.Status.Claimed = &v1alpha1.DisksClaimed{Consumer: consumer, OperationID: "machine-1", At: disks.Spec.Decision.At,
+				Disks: []v1alpha1.WrittenDisk{{Key: "disk-1", Size: 480 << 30}}, Tables: []string{"11111111-2222-3333-4444-555555555555"}}
+			must(t, c.Status().Update(t.Context(), disks))
+			must(t, c.Get(t.Context(), client.ObjectKeyFromObject(disks), disks))
+			if w := disks.Status.Claimed; w == nil || w.Consumer != consumer || len(w.Disks) != 1 || len(w.Tables) != 1 {
+				t.Errorf("the cluster took %+v", w)
 			}
 		}},
 	} {

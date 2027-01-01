@@ -82,14 +82,15 @@ func HalfWritten(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks) bool {
 	return in == nil || in.State != v1alpha1.InstallSucceeded
 }
 
-// installedWith says whether an install with the host's decision, the way
-// keep, went through: the decision is about the system that it replaced.
+// installedWith says whether an install went through that made of the host's
+// decision one for itself alone: one of the way keep, which is about the system that
+// it replaced, or one that a cluster's machine asked for, whose system is on the disks.
 func installedWith(h *v1alpha1.MeshiHost, kept *v1alpha1.DiskDecision) bool {
 	if kept == nil || kept.UsedBy == "" {
 		return false
 	}
 	in := v1alpha1.InstallOf(h, kept.UsedBy)
-	return in != nil && in.Way == v1alpha1.DisksWayKeep && in.State == v1alpha1.InstallSucceeded
+	return in != nil && in.State == v1alpha1.InstallSucceeded && (in.Way == v1alpha1.DisksWayKeep || v1alpha1.ForMachine(in.By))
 }
 
 // StaleLook says whether an install wrote to the host's disks after the

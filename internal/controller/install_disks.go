@@ -98,14 +98,19 @@ func installSucceeded(h *v1alpha1.MeshiHost, id string) bool {
 
 // decisionFound is decisionForInstall's decision, of the MeshiHostDisks
 // it read. That of the account's rule for new servers holds only where the
-// server waits in the rescue system as the install begins.
+// server waits in the rescue system as the install begins. Where a cluster's machine
+// made that decision its own, what the host says of the server does not refuse the
+// next install of that machine: it may be from an attempt during which nothing
+// answered, and nobody can decide about a claimed host. check looks at the server
+// then, and refuses the install after that look (checkInstall).
 func (r *HostReconciler) decisionFound(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, s *stepRun, now time.Time) (*diskUse, error) {
 	want, by := s.params()[v1alpha1.ParamDecision], s.op().RequestedBy
 	var kept *v1alpha1.DiskDecision
 	if d != nil {
 		kept = d.Spec.Decision
 	}
-	if hostdisks.Elsewhere(h, kept) && !hostdisks.Void(h, kept) && (want == "" || want == kept.Hash) {
+	looks := s.forMachine() && v1alpha1.TakenFromRule(kept)
+	if !looks && hostdisks.Elsewhere(h, kept) && !hostdisks.Void(h, kept) && (want == "" || want == kept.Hash) {
 		return nil, errors.New(v1alpha1.RuleElsewhereText(h))
 	}
 	if want == "" {
@@ -270,6 +275,9 @@ func (r *HostReconciler) takenDecision(ctx context.Context, s *stepRun, rec *ins
 	}
 	if d == nil || d.Spec.Decision == nil || d.Spec.Decision.Hash != rec.Decision || d.Spec.Decision.UsedBy != s.id {
 		return nil, fmt.Errorf("the decision about the disks of %s was taken back during the install", v1alpha1.Title(s.host))
+	}
+	if s.forMachine() && !claimed(d, s.id) {
+		return nil, fmt.Errorf("the record of the disks of %s that the cluster takes was removed during the install", v1alpha1.Title(s.host))
 	}
 	dec, err := hostdisks.ReadDecision(d.Spec.Decision)
 	if err != nil {
@@ -495,7 +503,9 @@ func (r *HostReconciler) keepCheck(ctx context.Context, s *stepRun, survey *umpd
 // in one write locked to a fresh copy that still has it, and writes what
 // the installer writes to (status.written). From here on the API takes it
 // back no more. An earlier install's mark and status.written are recorded
-// before, for restore-hold to put back where this install writes nothing.
+// before, for restore-hold to put back where this install writes nothing. An
+// install for a cluster writes what the cluster takes before all that (claimDisks),
+// and has the host wait for a decision whatever becomes of its claim.
 func takeDecision(ctx context.Context, s *stepRun) stepOutcome {
 	run, out, ok := beginInstall(ctx, s, true)
 	if !ok {
@@ -523,6 +533,11 @@ func takeDecision(ctx context.Context, s *stepRun) stepOutcome {
 	}
 	if err := s.record(ctx, rec.String(), "taking the decision about the disks"); err != nil {
 		return stepFailed(err)
+	}
+	if s.forMachine() {
+		if err := rec.claimDisks(ctx, s, d); err != nil {
+			return stepFailed(err)
+		}
 	}
 	gone := false
 	err = patchMeta(ctx, s.disks(), d, true, func(d *v1alpha1.MeshiHostDisks) {
@@ -553,7 +568,7 @@ func decisionTaken(ctx context.Context, s *stepRun) (stepOutcome, checkVerdict) 
 		return stepOutcome{}, checkUnknown
 	}
 	d, err := s.r.hostDisks(ctx, s.host)
-	if err != nil || d == nil || d.Spec.Decision == nil || d.Spec.Decision.UsedBy != s.id {
+	if err != nil || d == nil || d.Spec.Decision == nil || d.Spec.Decision.UsedBy != s.id || s.forMachine() && !claimed(d, s.id) {
 		return stepOutcome{}, checkNotDone
 	}
 	if w := d.Status.Written; w == nil || w.OperationID != s.id {
@@ -565,10 +580,17 @@ func decisionTaken(ctx context.Context, s *stepRun) (stepOutcome, checkVerdict) 
 }
 
 // toInstaller goes on to the installer with a decision that is this install's: what is on
-// the disks is that of no new server any more.
+// the disks is that of no new server any more, and where it is to be a cluster's, nobody
+// else gets the host without a decision about them.
 func (s *stepRun) toInstaller(rec *installRecord) stepOutcome {
 	out := stepNext(v1alpha1.StepRunInstaller).with(rec.String(), "the decision about the disks is the install's now")
-	out.mutate = func(h *v1alpha1.MeshiHost) { newNoMore(h, s.r.now()) }
+	forMachine := s.forMachine()
+	out.mutate = func(h *v1alpha1.MeshiHost) {
+		newNoMore(h, s.r.now())
+		if forMachine {
+			gateDisks(h)
+		}
+	}
 	return out
 }
 
@@ -999,19 +1021,19 @@ func markInstalled(h *v1alpha1.MeshiHost, id, by string, params map[string]strin
 // installed is the outcome of an install that went through: the
 // install's entry completed, the new system's host key, the history, and
 // what the look afterwards found. The host is held until someone releases
-// it, unless somebody removed the hold meanwhile.
+// it, unless somebody removed the hold meanwhile; that of a cluster only where the
+// claim ended (heldText).
 func (run *installRun) installed(after *v1alpha1.DisksAfterwards, why string, news *diskNews, now time.Time) outcome {
 	s := run.s
 	params := s.params()
 	sys, hostname := run.rec.newSystem(run.spec0()), params[v1alpha1.ParamHostname]
-	held := "Held until someone releases it"
-	if !holdsFor(s.host, s.id) {
-		held = "The hold was removed during the install"
-	}
+	held := heldText(s.host, s.op())
 	msg := fmt.Sprintf("%s is installed as %s. %s", sys.name, hostname, held)
 	switch {
 	case run.rec.isTalos():
-		msg = run.rec.talosInstalled(sys.name, hostname) + ". " + held
+		if msg = run.rec.talosInstalled(sys.name, hostname); held != "" {
+			msg += ". " + held
+		}
 	case after.Result == v1alpha1.AfterwardsFailed:
 		msg = notAsBefore(after.Missing)
 	case after.Result == v1alpha1.AfterwardsNotLooked:

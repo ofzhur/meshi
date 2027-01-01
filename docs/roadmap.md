@@ -112,7 +112,10 @@ meshi claims no host yet. Where somebody claims a host with kubectl, what is
 on the server is the cluster's: meshi refuses to install it, to move it to the
 rescue system, to hold or release it, and to decide about its disks, the API
 refuses to archive or delete it, and power actions need `force` ([claimed
-hosts](hosts.md#claimed-hosts)).
+hosts](hosts.md#claimed-hosts)). Only an install in the name of the machine that
+claimed it runs there, of Talos so far, and gives the node its provider ID
+([installing a claimed host](hosts.md#installing-a-claimed-host)): the first piece
+of step 2 on the host's side.
 
 ## First: inventory fixes
 
@@ -345,7 +348,7 @@ for a rescue system and an install a person asks for, they are.
 | Erasing the disks on release | planned |
 
 What ump adds for these parts is in its releases v0.11.0, v0.11.1,
-v0.12.0 and, for Talos, v0.14.0.
+v0.12.0 and, for Talos, v0.14.0 and v0.15.0.
 The installs also need ump's rescue image, which is published as version
 2026.12.16; meshi loads that version unless `--ump-rescue-version` names
 another.
@@ -1215,9 +1218,9 @@ clusterctl next to meshi ([Cluster API](cluster-api.md#step-2-a-cluster-from-the
   its own value, as kubeadm's can through cloud-init's meta-data; a
   cloud controller manager sets it where one runs; otherwise meshi is
   meant to set it on the Node in the workload cluster once the node
-  has registered, as the Metal3 provider does. Talos workers under
-  Kamaji need meshi for it: their configuration is the same for every
-  machine ([provider IDs](cluster-api.md#provider-ids)).
+  has registered, as the Metal3 provider does. For Talos that is not needed:
+  ump writes the ID into the machine configuration as it installs, also into one
+  that is the same for every machine ([provider IDs](cluster-api.md#provider-ids)).
 - **Failure domains**: a `MeshiCluster` lists the locations its
   control planes may use as failure domains, and a `MeshiMachine`
   claims only a host in the failure domain Cluster API gives it, so
@@ -1291,7 +1294,8 @@ Once the first targets work:
 ### Open questions
 
 - **The provider ID format**: answered: `meshi://<type>/<server-id>`
-  (`meshi://hetzner-robot/2345678`) everywhere, not built yet. Hetzner's
+  (`meshi://hetzner-robot/2345678`) everywhere. Built for Talos on a [claimed
+  host](hosts.md#installing-a-claimed-host). Hetzner's
   cloud controller manager needs IDs of its own, together with node names
   equal to the servers' names ([provider IDs](cluster-api.md#provider-ids)):
   whether a cluster may choose those as it is made is open.

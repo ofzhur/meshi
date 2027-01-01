@@ -427,6 +427,58 @@ func TestFreeUsed(t *testing.T) {
 	}
 }
 
+// TestFreeUsedByMachine: any decision with which the install of a cluster's machine went
+// through frees the disks for nobody any more, however free a person had made them, with
+// a look or without one: the cluster's system is on them. That of a person's own install
+// stays as it is, for the host is held then.
+func TestFreeUsedByMachine(t *testing.T) {
+	now := time.Date(2026, 12, 17, 19, 12, 0, 0, time.UTC)
+	old := survey(t, inspecttest.DisksOldSystem)
+	encoded, err := Encode(old, now, "op-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wish := range []disks.Wish{{Way: disks.WayErase}, {Way: disks.WayErase, Allow: disks.AllowAnything}} {
+		for _, looked := range []bool{false, true} {
+			for _, tc := range []struct {
+				name, by, usedBy string
+				state            v1alpha1.InstallState
+				used             bool
+			}{
+				{"went through", "machine:clusters/worker-1", "op-1", v1alpha1.InstallSucceeded, true},
+				{"failed", "machine:clusters/worker-1", "op-1", v1alpha1.InstallFailed, false},
+				{"runs", "machine:clusters/worker-1", "op-1", v1alpha1.InstallRunning, false},
+				{"made since", "machine:clusters/worker-1", "", v1alpha1.InstallSucceeded, false},
+				{"a person's", "user:anna", "op-1", v1alpha1.InstallSucceeded, false},
+			} {
+				from := old
+				if wish.Allow != "" {
+					from = nil
+				}
+				k := kept(t, from, wish, now, true)
+				k.UsedBy = tc.usedBy
+				h := installedHost(tc.state, k.Hash, now)
+				h.Status.Installs[0].Way, h.Status.Installs[0].By = disks.WayErase, tc.by
+				d := &v1alpha1.MeshiHostDisks{Spec: v1alpha1.MeshiHostDisksSpec{Decision: k}}
+				if looked {
+					d.Status.Survey = encoded
+				}
+				v := Free(h, d, now)
+				free := !tc.used && (looked || from == nil)
+				if (v.Status == metav1.ConditionTrue) != free || (v.State == v1alpha1.DecisionChanged) != tc.used {
+					t.Errorf("%s, %q, a look %t: %+v", tc.name, wish.Allow, looked, v)
+				}
+				if tc.used && (v.Reason != v1alpha1.DisksFreeChanged || v.Message != "node-1 was installed with this decision already: look at it and decide again") {
+					t.Errorf("%s, %q, a look %t: %s: %s", tc.name, wish.Allow, looked, v.Reason, v.Message)
+				}
+				if tc.used && NothingToLose(h, d, now) {
+					t.Errorf("%s, %q: the cluster's system may be cut off", tc.name, wish.Allow)
+				}
+			}
+		}
+	}
+}
+
 // TestStaleLook: a look is older than what is on the disks where an install
 // that wrote started after it, or in the same second.
 func TestStaleLook(t *testing.T) {

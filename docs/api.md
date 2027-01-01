@@ -1625,11 +1625,12 @@ of these refusals come before anything is written:
 | `409` | `worker-07 is archived: restore it first` |
 | `409` | `worker-07 is not listed by its account any more, and its address may be another server's by now` |
 | `409` | `worker-07 has inspect, asked for by alice; wait for it`: an operation is requested or under way |
+| `409` | `worker-07 is being installed for meshimachine clusters/first-abc, or such an install did not finish: nobody confirms a host key for it`: an [install for the cluster](hosts.md#installing-a-claimed-host) that claimed the host is asked for, runs, or left it held |
 | `409` | `the Secret robot-main-2345678-login was not made by meshi: change it there, or delete it` |
 | `500` | the cluster's MeshiHost CRD is older than meshi and does not know `spec.login` (upgrade the CRDs) |
 
-A claimed or held host and one in maintenance take a login too: it is only
-stored. Two refusals come after `spec.login` was written. meshi then sends
+A held host and one in maintenance take a login too, and so does a claimed one that is
+not being installed: it is only stored. Two refusals come after `spec.login` was written. meshi then sends
 nothing to the server that was not given for the login the host has: where
 only the password is a new one, the one before stays in use. The same
 request again sets the login:

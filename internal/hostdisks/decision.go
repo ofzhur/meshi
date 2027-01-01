@@ -160,7 +160,9 @@ const WrittenSince = "an install wrote to its disks since meshi last looked at t
 // once it went through, the decision is about a system that is gone; until
 // then neither its age nor what a look finds takes it back (Unfinished).
 // Nor does the age of any decision while meshi sees the server ready in the
-// ISP's rescue system (Ends).
+// ISP's rescue system (Ends). Any decision that a cluster's machine used is for its
+// install alone too: the cluster's system is on the disks then, and frees them for
+// nobody, whether or not the install could take the decision away.
 //
 // The decision of the account's rule for new servers counts only while the
 // server is a new one (Void): without that, nobody decided.
@@ -215,7 +217,7 @@ func Free(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) Verd
 			v.Message = "its data is to be kept, and an install cannot start in the rescue system: " + why
 		}
 	}
-	if v.Way == disks.WayKeep && installedWith(h, kept) {
+	if v.Way != "" && installedWith(h, kept) {
 		v.State, v.Status, v.Reason = v1alpha1.DecisionChanged, metav1.ConditionFalse, v1alpha1.DisksFreeChanged
 		v.Message = v1alpha1.Title(h) + " was installed with this decision already: look at it and decide again"
 	}
@@ -243,12 +245,26 @@ func Void(h *v1alpha1.MeshiHost, kept *v1alpha1.DiskDecision) bool {
 	return kept != nil && kept.Source == v1alpha1.DecisionByPolicy && !v1alpha1.CameNew(h)
 }
 
+// ByRule says of a stored decision whether nobody but the account's rule for new
+// servers decided: it is the rule's, or a cluster's machine made it its own and what the
+// rule went by is still there. That is gone once an installer started with the decision,
+// but where the server started its old system again after it.
+func ByRule(h *v1alpha1.MeshiHost, kept *v1alpha1.DiskDecision) bool {
+	if !v1alpha1.TakenFromRule(kept) {
+		return kept != nil && kept.Source == v1alpha1.DecisionByPolicy
+	}
+	in := v1alpha1.InstallOf(h, kept.UsedBy)
+	return in == nil || in.OldSystem
+}
+
 // Elsewhere says of a stored decision whether it is that of the account's rule for
-// new servers, and the server does not wait in the rescue system: what ran on it since
-// is not in the look that the rule went by, and nobody saw that before an install. A
-// person decides then.
+// new servers (ByRule), and the server does not wait in the rescue system: what ran on
+// it since is not in the look that the rule went by, and nobody saw that before an
+// install. A person decides then. With a decision that a cluster's machine made its
+// own, a server that is in a rescue system without being ready there counts as one that
+// waits: an earlier install of that machine left it there.
 func Elsewhere(h *v1alpha1.MeshiHost, kept *v1alpha1.DiskDecision) bool {
-	return kept != nil && kept.Source == v1alpha1.DecisionByPolicy && !v1alpha1.WaitsInRescue(h)
+	return ByRule(h, kept) && !v1alpha1.WaitsInRescue(h) && !(v1alpha1.TakenFromRule(kept) && v1alpha1.StillInRescue(h))
 }
 
 // Undecided is what a host's condition DisksFree says where nobody decided, by the
