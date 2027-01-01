@@ -348,7 +348,7 @@ for a rescue system and an install a person asks for, they are.
 | Erasing the disks on release | planned |
 
 What ump adds for these parts is in its releases v0.11.0, v0.11.1,
-v0.12.0 and, for Talos, v0.14.0.
+v0.12.0 and, for Talos, v0.14.0 and v0.15.0.
 The installs also need ump's rescue image, which is published as version
 2026.12.16; meshi loads that version unless `--ump-rescue-version` names
 another.
