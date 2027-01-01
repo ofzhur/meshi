@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DisksFree, HostDisks } from '../api/types';
 import { hosts, looked } from '../test/fixtures';
 import { mockDecision, mockPlan } from '../test/mockDisks';
@@ -10,6 +10,10 @@ import { createMockState } from '../test/mockApi';
 import { answerHere, asksAboutDisks, DISK_ANSWERS, knownDisks, pastDecision, pastKeep, SEEN, wishText, withDisks, type DiskAnswer, type KnownDisks } from './diskAnswers';
 
 const free = (reason: string): DisksFree => ({ status: 'False', reason, message: '' });
+
+// A day names its year once another year began.
+beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-20T12:00:00Z') }));
+afterEach(() => void vi.useRealTimers());
 
 describe('what is known of the disks', () => {
   it.each<[string, string, KnownDisks]>([

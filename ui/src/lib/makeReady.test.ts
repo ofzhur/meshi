@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiClient } from '../api/client';
 import { ApiError } from '../api/client';
 import type { Account, AccountRescue, HostDetail, Operation } from '../api/types';
@@ -42,6 +42,10 @@ const op = (o: Partial<Operation> = {}): Operation => ({
   finishedAt: null,
   ...o,
 });
+
+// A day names its year once another year began.
+beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-20T12:00:00Z') }));
+afterEach(() => void vi.useRealTimers());
 
 describe('which servers of a selection can be moved to the rescue system', () => {
   const may = { operate: true, update: true, writeAccount: true };

@@ -968,10 +968,14 @@ func TestNewTokenFiles(t *testing.T) {
 				}
 				for role, value := range values {
 					waitFor(t, "the new token of "+role, 30*time.Second, func() error {
-						if code, body, err := get(m.api+"/api/v1/info", value); err != nil || code != http.StatusOK {
-							return fmt.Errorf("%d %s (%v)", code, body, err)
+						code, body, err := get(m.api+"/api/v1/info", value)
+						if err == nil && code == http.StatusOK {
+							return nil
 						}
-						return nil
+						// Not too often: meshi refuses an address for a while after
+						// 30 tokens that it does not know.
+						time.Sleep(time.Second)
+						return fmt.Errorf("%d %s (%v)", code, body, err)
 					})
 					if strings.Contains(m.log.String(), value) {
 						t.Error("the log has the token")

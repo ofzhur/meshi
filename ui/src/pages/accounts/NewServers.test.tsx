@@ -5,7 +5,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account, AccountRescue, Session } from '../../api/types';
 import { acquisitionSetting } from '../../test/fixtures';
 import { createMockState, mutations, syncAcquisition, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
@@ -63,6 +63,10 @@ const mayNotInstall = http.get('*/api/v1/session', () =>
     roles: [],
   }),
 );
+
+// A day names its year once another year began.
+beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-17T12:00:00Z') }));
+afterEach(() => void vi.useRealTimers());
 
 describe('new servers by themselves, in the dialog of an account', () => {
   it('is off in one that is there, says what it does, and holds what it asks for', async () => {
