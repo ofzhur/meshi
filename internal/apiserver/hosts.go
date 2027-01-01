@@ -608,7 +608,7 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) error 
 		}
 		attempt++
 		if h.Spec.ConsumerRef != nil {
-			return errConflict("%s is claimed by %s; it cannot be deleted while claimed", hostRef(ns, name), claimedBy(h))
+			return errConflict("%s is claimed by %s; it cannot be deleted while claimed%s", hostRef(ns, name), claimedBy(h), givingBack(h))
 		}
 		if v1alpha1.IsHeld(h) {
 			return errConflict("%s", v1alpha1.HeldRefusal(h, s.now()))
@@ -687,6 +687,9 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 	if h.Spec.Archive != nil {
 		return errConflict("%s is archived: meshi runs no operations on archived hosts; restore it first", hostRef(h.Namespace, h.Name))
 	}
+	if err := checkGivingBack(h, in.Action); err != nil {
+		return err
+	}
 	if info, _ := lookupAction(in.Action); info.HostOnly {
 		return s.checkHostOnlyAction(h, in.Action)
 	}
@@ -764,7 +767,10 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if !slices.Contains(v1alpha1.Actions, in.Action) {
-		return errInvalid("action: must be one of %s, not %q", strings.Join(v1alpha1.Actions, ", "), in.Action)
+		return errInvalid("action: must be one of %s, not %q", strings.Join(askedActions(), ", "), in.Action)
+	}
+	if err := checkOwnAction(in.Action); err != nil {
+		return err
 	}
 	if check && in.Action != v1alpha1.ActionInstall {
 		return errBadRequest("dryRun: only install can be checked without starting it")
@@ -917,7 +923,7 @@ func cleaningUp(h *v1alpha1.MeshiHost) error {
 // several steps stops after the step under way and runs its cleanup. It
 // needs the action's own permission, as asking for it did, and on a claimed
 // host hosts.force as well. An operation of one step that runs runs to its
-// end, and a cleanup cannot be cancelled. With the query waiting=true only a request that waits goes: whoever
+// end, and a cleanup and a give-back cannot be cancelled. With the query waiting=true only a request that waits goes: whoever
 // withdraws many of them stops none that began meanwhile. One that may have begun
 // in what the database lost stays until meshi has looked at the server (withdrawal).
 func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) error {
@@ -1006,6 +1012,8 @@ func (s *Server) cancellable(r *http.Request, w http.ResponseWriter, h *v1alpha1
 		}
 	}
 	switch {
+	case action == v1alpha1.ActionGiveBack && (req != nil || v1alpha1.StepsActive(h)):
+		return nil, errConflict("%s", v1alpha1.GiveBackCannotBeCancelled(h))
 	case last != nil && v1alpha1.StepsActive(h) && last.Cleanup != nil:
 		return nil, errConflict("%s: %s (id %s) is cleaning up; its cleanup cannot be cancelled", ref, last.Action, id)
 	case req == nil:

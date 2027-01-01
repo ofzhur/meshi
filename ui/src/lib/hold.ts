@@ -30,7 +30,7 @@ export function holdDay(at: string | null, now: number = Date.now()): string {
 /** A hold next to its badge: "bob, 17 Dec: it is in use". */
 export function holdLine(hold: HostHold, now?: number): string {
   const who = [holderText(hold.by), holdDay(hold.at, now)].filter(Boolean).join(', ');
-  const why = hold.reason === 'InUse' ? 'it is in use' : hold.reason === 'Install' ? 'held after an install' : hold.reason;
+  const why = hold.reason === 'InUse' ? 'it is in use' : hold.reason === 'Install' ? 'held after an install' : hold.reason === 'GivenBack' ? 'given back by a cluster' : hold.reason;
   return `${who}: ${why}`;
 }
 
@@ -48,6 +48,8 @@ export function heldText(host: Pick<Host, 'name' | 'serverName' | 'hold'>, now?:
       return `${who} left ${hostTitle(host)} alone${day && ` on ${day}`}: it is in use`;
     case 'Install':
       return `${hostTitle(host)} is held after an install by ${who}`;
+    case 'GivenBack':
+      return `${hostTitle(host)} was given back${day && ` on ${day}`}, and is held: ${hold.note}`;
   }
   return `${hostTitle(host)} is held by ${who}${day && ` since ${day}`} (${hold.reason})`;
 }
@@ -68,6 +70,8 @@ export function releasedHold(hold: HostHold, now?: number): string {
       return `${who} left this server alone${day && ` on ${day}`}${note || ': it is in use'}`;
     case 'Install':
       return `This server is held after an install by ${who}${note}`;
+    case 'GivenBack':
+      return `A cluster gave this server back${day && ` on ${day}`}${note}`;
   }
   return `This server is held by ${who}${day && ` since ${day}`} (${hold.reason})${note}`;
 }

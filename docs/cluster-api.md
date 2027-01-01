@@ -737,8 +737,9 @@ machines come from:
    konnectivity, no CNI
    ([addons](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/api/v1alpha1/tenantcontrolplane_types.go#L506-L516)).
 
-Deleting a machine, or scaling down, gives its host back to the
-inventory.
+Deleting a machine, or scaling down, is to give its host back to the
+inventory, once what the cluster left on its disks is erased. For a host that
+somebody claimed by hand that is [there today](hosts.md#giving-a-claimed-host-back).
 
 ### kubeadm on meshi hosts
 

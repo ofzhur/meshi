@@ -12,6 +12,7 @@ import { HoldNoteDialog } from '../../components/HoldNoteDialog';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
+import { isGivenBack } from '../../lib/giveBack';
 import { afterRelease, holdLine, releasedHold } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
 import { endsOwnMove } from '../../lib/newServers';
@@ -50,6 +51,7 @@ export function HoldDialog({ host, onClose }: { host: HostDetail; onClose: () =>
 
 /** What a hold keeps from a host. An install's keeps out clusters, not the next install; one of a cluster's own install stands beside its claim. */
 function holdMeans(host: HostDetail, hold: HostHold): string {
+  if (isGivenBack(host)) return 'The host is being given back. The hold goes with the claim, and stays only where the server is not free then.';
   if (isClaimed(host)) return 'The cluster that claimed the host installs it. The hold goes once that went through; until then nobody else installs or releases the host.';
   if (hold.reason === 'Install') return 'No cluster claims the host, and meshi starts nothing on the server by itself until someone releases it. It can be installed again.';
   return 'No cluster claims the host, nothing is installed on it, and meshi starts nothing on the server by itself until someone releases it.';

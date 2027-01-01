@@ -479,6 +479,21 @@ func TestUpdateRelease(t *testing.T) {
 			if w := disks.Status.Claimed; w == nil || w.Consumer != consumer || len(w.Disks) != 1 || len(w.Tables) != 1 {
 				t.Errorf("the cluster took %+v", w)
 			}
+			// It is given back, and how far that is stays.
+			must(t, c.Patch(t.Context(), host, client.RawPatch(mergePatch, []byte(`{"spec":{"giveBack":{"disks":"Erase","by":"alice","provisioned":true}}}`))))
+			if err := c.Patch(t.Context(), host, client.RawPatch(mergePatch, []byte(`{"spec":{"giveBack":null}}`))); !apierrors.IsInvalid(err) {
+				t.Errorf("the order taken back: %v", err)
+			}
+			must(t, c.Get(t.Context(), client.ObjectKeyFromObject(host), host))
+			host.Status.GiveBack = v1alpha1.NewGiveBack(consumer, "")
+			must(t, c.Status().Update(t.Context(), host))
+			disks.Status.Claimed.Erase = "how far it is"
+			must(t, c.Status().Update(t.Context(), disks))
+			must(t, c.Get(t.Context(), client.ObjectKeyFromObject(host), host))
+			must(t, c.Get(t.Context(), client.ObjectKeyFromObject(disks), disks))
+			if st := host.Status.GiveBack; !v1alpha1.GivingBack(host) || st == nil || st.Consumer != consumer || st.State != v1alpha1.GiveBackStopping || disks.Status.Claimed.Erase != "how far it is" {
+				t.Errorf("the order is %+v, the answer %+v, the record %+v", host.Spec.GiveBack, st, disks.Status.Claimed)
+			}
 		}},
 	} {
 		t.Run(tc.release, func(t *testing.T) {

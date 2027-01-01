@@ -830,7 +830,10 @@ panel](#the-panels).
   **Cancel…** is not there. What the API refuses on such a host is not
   there either: leaving it alone, moving it to the rescue system, an
   install, a release, a decision about its disks, **Archive…** and
-  **Delete from inventory**.
+  **Delete from inventory**. Once the host is [to be given
+  back](hosts.md#giving-a-claimed-host-back), **Power on**, **Reboot**, **Reset…** and
+  **Start from its disks…** are not there, as they would start the cluster's system again,
+  and neither is **Cancel…** for the give-back.
 - On a [held host](#held-hosts) every power action asks, **Power on**
   too, and the dialog says first who left the server alone, when and why.
 - Where the server waits in the [rescue
@@ -1629,7 +1632,9 @@ port.
 - **Server**: the addresses and server ID (each with a copy button),
   the server's name, account, provider (the ISP and its product), kind,
   product, location, architecture, price, the namespace (with
-  several), and the cluster machine that claimed it, if any. The price
+  several), and the cluster machine that claimed it, if any. While that host is [given
+  back](hosts.md#giving-a-claimed-host-back), a line below says how far it is: `being erased,
+  31 %`, or why it failed and when meshi tries again. The price
   has a badge: `yours` for one set by hand, with what the provider says
   under it, `from the ISP` for the provider's. The pencil next to it
   opens **The price of ...**: amount, currency and `month` or `hour`.

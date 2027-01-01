@@ -138,11 +138,15 @@ func lostText(at, now time.Time) string {
 // database may have lost that it ran, and what was asked for since: every
 // repeatable one but those that switch a server on or off. Somebody may have
 // switched it the other way since. And where the provider does not know the power of
-// a server, a second power-on is a press of the button of one that runs.
+// a server, a second power-on is a press of the button of one that runs. A give-back
+// has several steps, and begins anew: it goes by what it finds, and nothing is erased
+// without the order, the record and the look.
 func repeatableLost(action string) bool {
 	switch action {
 	case v1alpha1.ActionPowerOn, v1alpha1.ActionPowerOff, v1alpha1.ActionPowerOffHard:
 		return false
+	case v1alpha1.ActionGiveBack:
+		return true
 	}
 	return repeatable(action)
 }

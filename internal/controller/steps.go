@@ -171,7 +171,7 @@ type actionEnds struct {
 	audit func(op *v1alpha1.OperationStatus) map[string]string
 }
 
-// stepsTable is the code of every action. acquire-rescue and install
+// stepsTable is the code of every action. acquire-rescue, install and give-back
 // have several steps; every other action has its one step, named after it,
 // which runs in one go.
 var stepsTable = map[string]actionCode{
@@ -191,6 +191,7 @@ var stepsTable = map[string]actionCode{
 
 	v1alpha1.ActionAcquireRescue: acquireRescueCode,
 	v1alpha1.ActionInstall:       installCode,
+	v1alpha1.ActionGiveBack:      giveBackCode,
 }
 
 // oneStepCode is the code of an action of one step, named after it.
@@ -263,6 +264,11 @@ type stepRun struct {
 	// as accounts has it at that moment (nil: the cache), and nil where it is gone.
 	guard    func(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) error
 	accounts client.Reader
+	// strict has a progress line end the run as well where guard refuses the host, and
+	// refused is why it did: that line is the last that is written before a side effect,
+	// after its record (a give-back, whose server may be another one's by then).
+	strict  bool
+	refused error
 }
 
 // stepRun is a run of the step that the operation under way on h is at.
@@ -401,11 +407,23 @@ func (s *stepRun) recordWith(ctx context.Context, checkpoint, progress string, a
 
 // progress writes the progress line while the step runs, so that a person
 // sees what a long step waits for. It records nothing and stops nothing:
-// a line that cannot be written is lost.
+// a line that cannot be written is lost. Only a strict run is stopped by it, as the
+// record of a step that guard refuses stops it.
 func (s *stepRun) progress(ctx context.Context, line string) {
+	var refused error
 	_, err := s.write(ctx, s.r.patcher(), s.host, func(h *v1alpha1.MeshiHost) {
-		h.Status.LastOperation.Progress = cutProgress(line)
+		refused = nil
+		if s.strict && s.guard != nil && !s.cleaning {
+			refused = s.guard(h, nil)
+		}
+		if refused == nil {
+			h.Status.LastOperation.Progress = cutProgress(line)
+		}
 	})
+	if refused != nil && s.stop != nil {
+		s.refused = refused
+		s.stop()
+	}
 	if err != nil && ctx.Err() == nil {
 		logf.FromContext(ctx).Info("writing the operation's progress failed", "error", err.Error())
 	}

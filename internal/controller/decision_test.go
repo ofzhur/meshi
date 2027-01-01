@@ -1180,7 +1180,7 @@ func TestHostCounts(t *testing.T) {
 		host("d", "", "", false),
 		waits(host("e", v1alpha1.DisksHasData, v1alpha1.DisksFreeUndecided, true), v1alpha1.WaitingReady),
 	).Build()
-	counts := &hostCounts{words: hostsCounted.words, free: hostsCounted.free, rescue: hostsCounted.rescue}
+	counts := &hostCounts{words: hostsCounted.words, free: hostsCounted.free, rescue: hostsCounted.rescue, giving: hostsCounted.giving}
 	var reader client.Reader = c
 	counts.hosts.Store(&reader)
 	got := map[string]float64{}

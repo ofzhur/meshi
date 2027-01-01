@@ -34,6 +34,8 @@ export const HOST_ACTIONS = [
   'install',
   'hold',
   'release',
+  // Nobody asks for it but meshi itself, once a claimed host is to be given back.
+  'give-back',
 ] as const;
 export type HostAction = (typeof HOST_ACTIONS)[number];
 
@@ -210,7 +212,8 @@ export interface Operation {
 /**
  * Why a host is held, so that nothing is installed on it and no cluster
  * claims it: InUse (a person left the server alone), Install (it runs a
- * system that was installed on it outside a cluster), or a reason of a
+ * system that was installed on it outside a cluster), GivenBack (a cluster
+ * gave it back; the note says what is known of its disks), or a reason of a
  * later meshi.
  */
 export interface HostHold {
@@ -869,6 +872,29 @@ export interface HostDetail extends Host {
    * 10: an entry from the moment the installer was started.
    */
   installs: HostInstall[];
+  /** How the claimed host is given back, or how that ended the last time; null without one, absent in an older meshi's answer. */
+  giveBack?: HostGiveBack | null;
+}
+
+/** How a claimed host is given back (status.giveBack). */
+export interface HostGiveBack {
+  /** The object whose claim it is about. */
+  consumer: { namespace: string; name: string };
+  /**
+   * Stopping (the cluster's system may still run), Erasing (it cannot start any
+   * more), Waiting (for the next try at nextAt, or for what message says), Ended,
+   * or a state of a later meshi.
+   */
+  state: string;
+  /** Since when nothing of the cluster runs on the server. */
+  stoppedAt: string | null;
+  /** How many tries failed. */
+  tries: number;
+  nextAt: string | null;
+  /** The bytes that were erased, and all of them; 0 before an erase began. */
+  done: number;
+  total: number;
+  message: string;
 }
 
 /** What a host's own login logs in with: the account's key, a password of the host's own, or a private key of its own. */

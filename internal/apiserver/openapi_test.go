@@ -478,6 +478,7 @@ func TestOpenAPISchemas(t *testing.T) {
 		"DisksWritten":    DisksWritten{},
 		"WrittenDisk":     WrittenDisk{},
 		"DisksAfterwards": DisksAfterwards{},
+		"HostGiveBack":    HostGiveBack{},
 	} {
 		if props, got := schemaProperties(t, raw, name), jsonFields(t, v); !slices.Equal(sorted(props), sorted(got)) {
 			t.Errorf("schema %s names %v, the API sends %v", name, props, got)

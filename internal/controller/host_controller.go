@@ -15,6 +15,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -173,7 +174,8 @@ func failed(err error) outcome { return outcome{err: err} }
 
 // Reconcile runs the host's operation request, if it has one, or the
 // next step of its operation of several steps under way, and recomputes
-// its phase.
+// its phase. A deleted host that is claimed goes on until it was given back
+// (keepClaim).
 func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var cached v1alpha1.MeshiHost
 	if err := r.Get(ctx, req.NamespacedName, &cached); err != nil {
@@ -187,7 +189,10 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{}, fmt.Errorf("reading meshihost %s: %w", req.NamespacedName, err)
 	}
 	r.mindReturns(&cached)
-	if !cached.DeletionTimestamp.IsZero() {
+	if gone, err := r.keepClaim(ctx, &cached); gone || err != nil {
+		return ctrl.Result{}, err
+	}
+	if deleted(&cached) {
 		return ctrl.Result{}, nil
 	}
 	if err := r.leaveLost(ctx, &cached); err != nil {
@@ -211,11 +216,14 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{}, fmt.Errorf("reading meshihost %s: %w", req.NamespacedName, err)
 	}
 	h := *fresh
-	if !h.DeletionTimestamp.IsZero() {
+	if deleted(&h) {
 		return ctrl.Result{}, nil
 	}
 	if wait := r.Options.asides.left(req.NamespacedName, h.Status.LastOperation, r.now()); wait > 0 {
 		return ctrl.Result{RequeueAfter: wait}, nil
+	}
+	if err := r.giveBackFirst(ctx, &h); err != nil {
+		return ctrl.Result{}, err
 	}
 	value := h.Annotations[v1alpha1.AnnotationOperation]
 	if v1alpha1.StepsActive(&h) {
@@ -310,7 +318,7 @@ func repeatable(action string) bool {
 // a login of its own may be there since the last sync. What a login left
 // behind goes after that (tidyLogin), so that a Secret meshi may not read or delete
 // holds up nothing else but what comes last: how meshi goes on with a new server
-// (syncNew).
+// (syncNew), and with a claimed one that is to be given back (syncGiveBack).
 func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (ctrl.Result, error) {
 	if isArchived(h) && accountOwned(h) {
 		if err := r.disown(ctx, h); err != nil {
@@ -334,7 +342,7 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 	}
 	now := metav1.NewTime(r.now())
 	var closed *v1alpha1.OperationStatus
-	recorded := false
+	recorded, stays := false, false
 	var change phaseChange
 	phases := phasesOf(r.Client, h)
 	err = patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
@@ -348,6 +356,7 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 			op.State, op.Message, op.FinishedAt = v1alpha1.OperationFailed, msg, now.DeepCopy()
 			powerTookOut(h, op)
 			returnEnded(h, op)
+			giveBackEnded(h, op, "", now.Time)
 			r.returnTaken(h, phases.account, op, now.Time)
 			closed = op.DeepCopy()
 			if op.Action == v1alpha1.ActionAcquire && (ran || acquiredReason(h) == v1alpha1.AcquiredInProgress) {
@@ -360,6 +369,7 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 			setWaiting(h, waits, r.Options, now.Time)
 		}
 		noteDisks(h, disks, now.Time, nil)
+		stays = noteDeletion(h, now.Time)
 		change = phases.setPhase(h, now.Time)
 		h.Status.ObservedGeneration = h.Generation
 	})
@@ -370,6 +380,10 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 		return ctrl.Result{}, err
 	}
 	recordPhaseEvent(r.Recorder, h, change)
+	if stays {
+		r.event(h, nil, corev1.EventTypeWarning, EventDeletionWaits, "Delete", "the host was deleted, and stays while %s has it: %s",
+			consumerText(*v1alpha1.ConsumerOf(h)), meta.FindStatusCondition(h.Status.Conditions, v1alpha1.ConditionDeleting).Message)
+	}
 	if closed != nil {
 		r.event(h, nil, corev1.EventTypeWarning, EventOperationFailed, closed.Action, "%s failed: %s", closed.Action, closed.Message)
 		if recorded {
@@ -388,6 +402,13 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 	}
 	again := due(h, disks, r.now())
 	next, err := r.syncNew(ctx, h, disks)
+	if next > 0 && (again == 0 || next < again) {
+		again = next
+	}
+	if err != nil {
+		return ctrl.Result{RequeueAfter: again}, err
+	}
+	next, err = r.syncGiveBack(ctx, h, disks)
 	if next > 0 && (again == 0 || next < again) {
 		again = next
 	}
@@ -479,6 +500,10 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		if why != "" {
 			return r.endOwn(ctx, h, value, opReq, failed(errors.New(why)))
 		}
+	}
+	if acct.Spec.Paused && opReq.Action == v1alpha1.ActionGiveBack {
+		// (syncGiveBack waits for the account, and says so)
+		return r.finish(ctx, h, value, opReq, nil, failed(fmt.Errorf("account %s is paused", acct.Name)))
 	}
 	if acct.Spec.Paused {
 		if queued(opReq.Action, opReq.RequestedBy) {
@@ -630,8 +655,12 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 // action without force on a claimed one. An acquisition through the rescue
 // system, which ends by starting the server from its disks, does not run
 // where an install may have half-written them. An install that the machine of a
-// cluster asked for runs on the host that this machine claimed, and on no other.
+// cluster asked for runs on the host that this machine claimed, and on no other. A host
+// that is being given back refuses what would start its old system (giveBackRefuses).
 func hostRefuses(h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, info v1alpha1.ActionInfo, now time.Time) error {
+	if err := giveBackRefuses(h, opReq.Action); err != nil {
+		return err
+	}
 	c := h.Spec.ConsumerRef
 	switch {
 	case info.SparesHeld && v1alpha1.LeftAlone(h):
@@ -1129,6 +1158,7 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 		}
 		h.Status.LastOperation = operationStatus(opReq, state, msg, started, &now)
 		powerTookOut(h, h.Status.LastOperation)
+		giveBackEnded(h, h.Status.LastOperation, "", now.Time)
 		if opReq.Action == v1alpha1.ActionAcquire && (started != nil || acquiredReason(h) == v1alpha1.AcquiredInProgress) {
 			endAcquisition(h, h.Status.LastOperation, out.checks, enabled, now.Time)
 			if out.via != "" {

@@ -30,6 +30,9 @@ describe('the sentences about a hold', () => {
       'someone left robot-main-2345678 alone: it is in use',
     );
     expect(heldText({ ...named, hold: hold({ reason: 'Install' }) }, NOW)).toBe('ax41-05 is held after an install by bob');
+    expect(heldText({ ...named, hold: hold({ reason: 'GivenBack', note: 'not erased: may hold the secrets of default/md-0-abc' }) }, NOW)).toBe(
+      'ax41-05 was given back on 17 Dec, and is held: not erased: may hold the secrets of default/md-0-abc',
+    );
     expect(heldText({ ...named, hold: hold({ reason: 'Later' }) }, NOW)).toBe('ax41-05 is held by bob since 17 Dec (Later)');
     expect(heldText({ ...named, hold: null }, NOW)).toBe('');
   });
@@ -44,6 +47,7 @@ describe('the sentences about a hold', () => {
     expect(holdLine(hold(), NOW)).toBe('bob, 17 Dec: it is in use');
     expect(holdLine(hold({ by: '', at: null }), NOW)).toBe('someone: it is in use');
     expect(holdLine(hold({ reason: 'Install' }), NOW)).toBe('bob, 17 Dec: held after an install');
+    expect(holdLine(hold({ reason: 'GivenBack' }), NOW)).toBe('bob, 17 Dec: given back by a cluster');
     expect(holdLine(hold({ reason: 'Later' }), NOW)).toBe('bob, 17 Dec: Later');
   });
 
@@ -51,6 +55,7 @@ describe('the sentences about a hold', () => {
     expect(releasedHold(hold(), NOW)).toBe('bob left this server alone on 17 Dec: "runs the old shop"');
     expect(releasedHold(hold({ note: '' }), NOW)).toBe('bob left this server alone on 17 Dec: it is in use');
     expect(releasedHold(hold({ reason: 'Install', note: '' }), NOW)).toBe('This server is held after an install by bob');
+    expect(releasedHold(hold({ reason: 'GivenBack', note: 'not erased' }), NOW)).toBe('A cluster gave this server back on 17 Dec: "not erased"');
     expect(releasedHold(hold({ reason: 'Later', at: null }), NOW)).toBe('This server is held by bob (Later): "runs the old shop"');
   });
 });

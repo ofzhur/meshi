@@ -147,9 +147,9 @@ func repeatsAutomaticFailure(hist []v1alpha1.HistoryEntry, e v1alpha1.HistoryEnt
 
 // automaticFailure says whether e is the failure of an operation meshi
 // asked for itself, whatever its action (refresh, inspect and acquire
-// today).
+// today, and each try of a give-back, whoever ordered that).
 func automaticFailure(e v1alpha1.HistoryEntry) bool {
-	return e.By == RequestedBy && e.State == string(v1alpha1.OperationFailed)
+	return (e.By == RequestedBy || e.Action == v1alpha1.ActionGiveBack) && e.State == string(v1alpha1.OperationFailed)
 }
 
 // operationEntry is the history entry of an operation that ended; false

@@ -190,6 +190,9 @@ type HostDetail struct {
 	// AcquisitionRecord is the record of the host's acquisitions; null
 	// before there is one.
 	AcquisitionRecord *AcquisitionRecord `json:"acquisitionRecord"`
+	// GiveBack is how the host is given back, or how that ended the last time;
+	// null while nobody ever ordered it (status.giveBack).
+	GiveBack *HostGiveBack `json:"giveBack"`
 	// AccountExists says whether the host's account is there: an
 	// archived host outlives it.
 	AccountExists bool `json:"accountExists"`
@@ -611,6 +614,7 @@ func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDe
 		SSH:                 newHostSSH(h, account),
 		AccountCapabilities: []string{},
 		AcquisitionRecord:   newAcquisitionRecord(h.Status.Acquisition),
+		GiveBack:            newGiveBack(h),
 		AccountExists:       account != nil,
 		History:             newHistory(h),
 		Installs:            newInstalls(h),

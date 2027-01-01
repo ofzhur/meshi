@@ -65,6 +65,24 @@ const (
 	StepBootBack = "boot-back"
 )
 
+// The further steps of give-back: check, enter-rescue, collect, leave-rescue and
+// stay do there what those of acquire-rescue do. StepSwitchOff is a cleanup step
+// too, and so is StepLeaveRescue.
+const (
+	// StepCompare looks whether the disks still hold what the cluster left
+	// there. Nothing is erased where they do not.
+	StepCompare = "compare"
+	// StepUnbootable erases the partition tables and the small partitions, so
+	// that nothing starts from the disks any more.
+	StepUnbootable = "unbootable"
+	// StepErase erases the disks as a whole, and reads them back.
+	StepErase = "erase"
+	// StepSwitchOff ends an erase that runs, or switches the server off.
+	StepSwitchOff = "switch-off"
+	// StepEnd ends the claim.
+	StepEnd = "end"
+)
+
 // The parameters of set-rdns.
 const (
 	// ParamIP is the address whose entry is set: one of the host's
@@ -238,6 +256,9 @@ type ActionInfo struct {
 	// capability, and it runs whatever its account is (paused, deleted)
 	// and on a Missing host.
 	HostOnly bool
+	// Own says that meshi asks for the action by itself, and nobody else does:
+	// the API refuses it from everybody, whatever they may do.
+	Own bool
 }
 
 // actionTable is LookupAction's table, one entry per action of Actions.
@@ -357,6 +378,33 @@ var actionTable = map[string]ActionInfo{
 			{Name: StepRestoreHold, Limit: 30 * time.Second},
 		},
 		Deadline: 90 * time.Minute,
+	},
+	// check logs in to the system that runs, and looks at its disks, where that
+	// lets meshi in. unbootable and erase ask ump how far the erase is, which
+	// takes seconds, or minutes where one of the disks hardly answers: the look at
+	// the disks may take 10 minutes then, and the start of the erase 5. The erase
+	// itself runs in the rescue system, for hours perhaps, and no worker waits for it.
+	ActionGiveBack: {
+		Permission:   PermissionHostsInstall,
+		Capabilities: []string{CapabilityRescue, CapabilityPower},
+		Own:          true,
+		Steps: []ActionStep{
+			{Name: StepCheck, Limit: 5 * time.Minute},
+			{Name: StepEnterRescue, Limit: 4 * time.Minute},
+			{Name: StepCompare, Limit: 6*time.Minute + 30*time.Second},
+			{Name: StepUnbootable, Limit: 17 * time.Minute},
+			{Name: StepErase, Limit: 17 * time.Minute},
+			{Name: StepCollect, Limit: 6*time.Minute + 30*time.Second},
+			{Name: StepLeaveRescue, Limit: time.Minute},
+			{Name: StepStay, Limit: 30 * time.Second},
+			{Name: StepSwitchOff, Limit: 4 * time.Minute},
+			{Name: StepEnd, Limit: time.Minute},
+		},
+		CleanupSteps: []ActionStep{
+			{Name: StepSwitchOff, Limit: 4 * time.Minute},
+			{Name: StepLeaveRescue, Limit: time.Minute},
+		},
+		Deadline: 72 * time.Hour,
 	},
 }
 

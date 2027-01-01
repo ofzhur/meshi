@@ -124,10 +124,12 @@ Whichever option, a claim is a lease, not a flag:
   an expired lease does not free the host by itself (a server that may
   still run a node is never handed out silently) but marks it for an
   operator to release.
-- **Release:** deleting the machine gives the server back. Its disks are
-  to be erased first, by default, and the claim ends after that; the
-  erasing can be turned off. None of it is built yet ([releasing
-  hosts](roadmap.md#what-meshi-provides)).
+- **Release:** the holder orders the server back. What the cluster left on its
+  disks is erased first, by default, and the claim ends after that; the
+  erasing can be turned off. The host controller does this today, for whoever
+  claimed the host ([giving a claimed host
+  back](hosts.md#giving-a-claimed-host-back)); that deleting a machine orders it
+  is not built yet ([releasing hosts](roadmap.md#what-meshi-provides)).
 
 ## What steps 1 and 2 keep open now
 

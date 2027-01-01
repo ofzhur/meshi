@@ -64,6 +64,7 @@ import {
   type RecordedRequest,
 } from './mockAuth';
 import { mockDecision, mockFree, mockNothingToLose, mockPlan, noteDisks } from './mockDisks';
+import { giveBackRefusal } from './mockGiveBack';
 import { installCheck, installed, installParamProblems, installParams, installRefusal, newHostKeyRefusal } from './mockInstall';
 import { createMockLogins, dropLogin, knownKey, loginHandlers, noLogin, type MockLogins } from './mockLogin';
 import { createMockProfiles, profileHandlers, type MockProfiles } from './mockProfiles';
@@ -407,6 +408,7 @@ function toHost(h: HostDetail) {
     accountExists: _ae,
     history: _h,
     installs: _in,
+    giveBack: _gb,
     ...rest
   } = h;
   return rest;
@@ -1082,6 +1084,8 @@ export function handlers(state: MockState) {
       }
       const key = `${h.namespace}/${h.name}`;
       if (h.archive) return apiError(409, 'conflict', `meshihost ${key} is archived: meshi runs no operations on archived hosts; restore it first`);
+      const back = giveBackRefusal(h, body.action);
+      if (back) return back;
       const waiting = state.operationRequests[key];
       const hostOnly = body.action === 'hold' || body.action === 'release';
       const inTheWay = standsInTheWay(waiting, body.action);

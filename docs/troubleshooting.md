@@ -161,7 +161,7 @@ condition's reason says which case it is:
 | `RateLimited` | The ISP refused the listing for its rate limit. | [rate limits](#rate-limits) |
 | `ListFailed` | Any other failure of the listing: the network, the ISP's API. | [network](#network) |
 | `ProviderNotReady` | `Ready` is `False`; no listing was tried. | [Ready is False](#ready-is-false) |
-| `HostUpdateFailed` | The listing went through, but meshi could not create or update some hosts in Kubernetes. (A host deleted during the sync is not such a failure; the next sync creates it again.) | meshi's log; its RBAC ([security](security.md#kubernetes-rbac)). `meshihost ... still belongs to the account ... that was deleted`: you added an account again right after you deleted it, and Kubernetes has not removed its old hosts yet. Wait: the sync is tried again by itself. `the MeshiAccount CRD in the cluster ... is older than meshi and does not know status.acquisition.known`: the account has [`newServers`](accounts.md#new-servers-by-themselves), and meshi cannot keep the list of its servers. [Upgrade the CRDs](install.md#crds-and-new-fields), or turn that setting off. Until then no host of the account changes with a listing |
+| `HostUpdateFailed` | The listing went through, but meshi could not create or update some hosts in Kubernetes. (A host deleted during the sync is not such a failure; the next sync creates it again.) | meshi's log; its RBAC ([security](security.md#kubernetes-rbac)). `meshihost ... still belongs to the account ... that was deleted`: you added an account again right after you deleted it, and Kubernetes has not removed its old hosts yet. Wait: the sync is tried again by itself. With `a cluster has it`, that host stays until its claim ends: [give it back](hosts.md#when-the-host-or-its-account-is-deleted). `the MeshiAccount CRD in the cluster ... is older than meshi and does not know status.acquisition.known`: the account has [`newServers`](accounts.md#new-servers-by-themselves), and meshi cannot keep the list of its servers. [Upgrade the CRDs](install.md#crds-and-new-fields), or turn that setting off. Until then no host of the account changes with a listing |
 
 #### The account is paused
 
@@ -690,7 +690,8 @@ A claimed or a held host cannot be archived, nor deleted through the API
 nothing is installed on it and no cluster claims it until somebody
 releases it. An [install](hosts.md#installing-an-operating-system) holds
 its host too, with the reason `Install`, and the host stays `Held`
-after it. A hold has no end of its own, and meshi never releases a
+after it. A host that a cluster [gave back](hosts.md#giving-a-claimed-host-back) is held
+with the reason `GivenBack` where its disks were not all erased. A hold has no end of its own, and meshi never releases a
 host by itself. The host page says who holds the host, since when and
 why, and so does `spec.hold`:
 
@@ -703,6 +704,7 @@ $ kubectl -n default get mhost robot-main-2345678 -o jsonpath='{.spec.hold}{"\n"
 | The host is `Held`, and the server is not in use any more | Nobody released it. | Ask whoever left it alone, then press **Release…** on its page, or ask for `release` ([releasing a host](hosts.md#releasing-a-host)). What is on its disks stays. |
 | No **Release…** on the page | Releasing needs `hosts.install` and `hosts.operate` in the host's namespace, as the page says. Those who may leave a server alone (`hosts.update`) need not be able to release it. | Ask an `operator` or `admin` of the namespace. |
 | **Release…** is off, or `409` `an operation is under way on ...: cancel it or wait for it` | Another operation of the host is asked for, waits or runs. On a paused account it waits until the account is resumed. | Wait for it, or cancel it, then release the host. |
+| The host is held with the reason `GivenBack` | A cluster gave the server back, and not all of its disks were erased, or whoever ordered that wanted it held. The note says which: `there is something else on it than clusters/first-abc left: nothing was erased` (with the name of another system where meshi knows it), `its disks were kept: the old node of clusters/first-abc runs again when the server starts from them`, `not in the server any more, and not erased: V1G0AAAA: may hold the secrets of clusters/first-abc`. | Look at the disks ([looking again](hosts.md#looking-again-and-through-the-rescue-system)), see to the ones that the note names, then release the host. An [install](hosts.md#installing-an-operating-system) that erases writes over a part of a disk only: wipe one yourself where nobody may read the cluster's secrets. |
 | The host is released, and not `Available` | It has the phase it would have had without the hold: `Maintenance`, `Missing`, or `Pending` where it is not acquired yet, or waits for a decision about its disks. | [Hosts stay Pending](#hosts-stay-pending), [there is something on its disks](#a-host-stays-pending-there-is-something-on-its-disks), [Hosts are Missing](#hosts-are-missing), or switch maintenance off. Releasing with *They may be erased, by others too* frees the disks. |
 | The host is held with the reason `Install` | An install held it: it runs, ran, or failed while writing. A [claimed host](hosts.md#installing-a-claimed-host) is held so only while its cluster's install runs, and after one that failed while writing. | When the system is no longer needed as it is, release it; the disks stay as they are. After a half-written install, [install again](hosts.md#installing-again) or release. |
 | The host is held with a reason other than `InUse` and `Install` | Somebody wrote `spec.hold` with kubectl, or a later meshi did. Every reason holds the host. | Find out who and why, then release it as any other. |
@@ -853,6 +855,8 @@ are on.
 | `409` `conflict` for `hold` or `release`, `an operation is under way on ...: cancel it or wait for it` | Another operation of the host is asked for, waits or runs; the message names it and who asked for it. | Wait for it, or cancel it. |
 | `409` `conflict` for `hold`, `... left ... alone on ...: it is in use` | The server is left alone already. | Nothing: whoever was first holds it. |
 | `409` `conflict` for `hold`, `release` or a decision about the disks, `is claimed by ...: what is on it is the cluster's` | A cluster machine holds the host. `force` does not change that. | Nothing: a claimed host is the cluster's. One that somebody claimed with kubectl is [given back with kubectl](hosts.md#claimed-hosts). |
+| `409` `conflict`, `... is being given back, and ...` | A claimed host is [to be given back](hosts.md#giving-a-claimed-host-back): nobody starts its server, and while meshi works on it, it takes no other operation. The message says how far it is. | Wait. Where it does not get through: [a claimed host is not given back](#a-claimed-host-is-not-given-back). |
+| `409` `conflict` for a cancel, `the give-back of ... cannot be cancelled` | A part of the disks may be erased already. | Wait, or [give up](hosts.md#when-a-give-back-does-not-get-through). |
 | `403` `forbidden` for a cancel, `hosts.force` | The host is claimed: what runs on it is the cluster's, and cancelling it needs `hosts.force` too, whatever the operation. | Ask an `admin` of the namespace. |
 | `409` `conflict` for `release`, `is not held` | Nobody holds the host, or somebody released it a moment before; the message says who and when. | Nothing. |
 | `409` `conflict`, `acquire-rescue never runs on a claimed host` | An `acquire-rescue` on a host a cluster machine holds: it would stop the machine. `force` does not change that. | None while the host is claimed. |
@@ -1406,6 +1410,47 @@ role=worker`).
 | `with something on a disk that is not erased` | The decision leaves a disk alone that has something on it. A cluster gets the whole server, and Talos may use its other disks as well | Decide again, with every disk |
 | `whose decision gives Talos several disks` | Talos goes on one disk | Decide again, with one disk for the system |
 | `in the inventory twice` | Another host stands for the same server, from another account or namespace. meshi cannot know which of them is right | Archive or delete one; an archived host does not count |
+
+### A claimed host is not given back
+
+Somebody ordered that the host be [given back](hosts.md#giving-a-claimed-host-back), and it
+is still `Claimed`. `status.giveBack` says how far it is, and why it waits:
+
+```console
+$ kubectl get mhost -A -o json | jq -r '.items[] | select(.spec.giveBack)
+    | "\(.metadata.namespace)/\(.metadata.name): \(.status.giveBack | "\(.state), \(.tries // 0) tries failed, next \(.nextAt // "-"): \(.message)")"'
+```
+
+`Erasing` for hours is no fault: a hard disk is overwritten whole ([how long it
+takes](hosts.md#how-long-it-takes)). After a try that failed meshi tries again by itself,
+every hour in the end, and does so without end. What you mend is found at the next
+try.
+
+| What the message says | Why | What to do |
+|---|---|---|
+| `it waits until ... has ended` | Another operation runs on the host, or waits, such as one on a paused account. | Wait for it, or [cancel](hosts.md#cancelling-an-operation) it. |
+| `account ... is paused: resume it` | meshi starts nothing on the servers of a paused account. | Resume the account, or give up. |
+| `its account ... does not exist: create it again, with the same name` | Somebody deleted the account with kubectl. Without it meshi reaches neither the ISP nor the server. | Create the account again in the same namespace, with the same name, its credentials and its SSH key, or give up. |
+| `account ... does not list the server any more` | The server was cancelled or deleted at the ISP, or the account's rights do not reach it. Nothing can be erased there. | Where it comes back, meshi goes on by itself. Where it is gone for good, give up. |
+| `the way into the rescue system needs ...` | The account has no SSH key, the server no IPv4 address, or a Hetzner Cloud account does not [trust a rescue system's first host key](accounts.md#a-rescue-systems-first-host-key). | Mend what it names. |
+| The rescue system does not answer, or does not let meshi in | As for an [`acquire-rescue`](#an-operation-failed). The server is off between the tries. Each try restarts it, and may start the cluster's system for some minutes. | See to the server at the ISP. |
+| `the server was not switched off: ...` | The ISP refused to switch it off, or does not say whether it is off. Then meshi cannot be sure that the old node does not run. | Switch the server off at the ISP. Where the ISP does not tell the power, give up once you made sure of it. |
+| `the system that runs on the server lets meshi in, and may be somebody else's; what is there could not be read (...), so meshi does nothing to the server` | The system that runs takes meshi's login, as with [a login of the server's own](hosts.md#a-server-with-a-login-of-its-own). A cluster's with Talos takes none. | Look what runs there. Where it may go, switch the server off: then nothing speaks against the rescue system. |
+| `nobody could ask the system that runs on the server whose it is, so meshi does nothing to the server: ...` | The server has a login of its own, and meshi has nothing to log in with: the account has lost its SSH key, or the Secret of the login is gone. | Mend what it names; or switch the server off, as above. |
+| `a person gave up, and took that back` | `giveUp` was set and then `false` again. | Nothing: the next try goes on. |
+| `disk ... was erased, and the look after that finds something on it` | Somebody wrote to the disk in the rescue system right after the erase. | As for `somebody has written to it since`, below. |
+| `not all disks of ... could be erased: /dev/sda: it cannot be written: Input/output error; the others are erased` | The disk takes no zeros, or does not read back empty. While the others are still being erased, the message names it by its serial number. | Have the ISP replace the disk, then the next try goes through and holds the host for the one that is gone; or give up. |
+| `/dev/sda was erased, and somebody has written to it since`, or that something uses a disk | Somebody works on the server in the rescue system. meshi does not erase again what somebody put there. | Leave the rescue system alone. Where something was written to a disk that was erased, take it away (`wipefs -a`, and zeros over the first and the last MiB), or give up. |
+| `the MeshiHostDisks CRD in the cluster (...) is older than meshi and does not know status.claimed.erase` | meshi cannot write down how far the erase is, so it erases nothing. | [Upgrade meshi's CRDs](install.md#crds-and-new-fields). |
+| The try ended after 72 hours | A disk does not answer any more, and its erase never ends. | Have the ISP look at the disk, or give up. |
+
+To give up means that nobody erases the disks: the claim ends, and the host is `Held` with
+what is known of them ([how](hosts.md#when-a-give-back-does-not-get-through)).
+
+A host with `spec.consumerRef` and without `spec.giveBack` was never ordered back. A
+machine that is gone orders nothing any more, and meshi erases nothing for that: a person
+[writes the order](hosts.md#giving-a-claimed-host-back). `kubectl delete` of such a host, or of
+its account, waits for that too.
 
 ## Inspections
 

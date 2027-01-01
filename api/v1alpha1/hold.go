@@ -23,9 +23,14 @@ const (
 	// outside a cluster. The hold of an install for a cluster stands beside
 	// the claim, and goes once the install went through.
 	HoldInstall = "Install"
+	// HoldGivenBack: a cluster gave the server back, and its disks were not
+	// erased, or whoever ordered that wanted it held (the action give-back). The
+	// note says what is known of the disks.
+	HoldGivenBack = "GivenBack"
 )
 
-// MaxHoldNote is the longest note of a hold, in bytes.
+// MaxHoldNote is the longest note of a hold: in bytes where a person writes it through
+// the API, and in characters in the CRD.
 const MaxHoldNote = 256
 
 // The longest operation ID and name a hold keeps, in bytes (the CRD's
@@ -40,9 +45,10 @@ const (
 // server by itself. The hold of an install stops no other install.
 type HostHold struct {
 	// Reason is why the host is held: InUse (a person left the server
-	// alone) or Install (an install runs or did not finish, or the server
-	// runs a system that was installed on it outside a cluster). The CRD
-	// checks its form, not a list, so that a later release may add one.
+	// alone), Install (an install runs or did not finish, or the server
+	// runs a system that was installed on it outside a cluster) or GivenBack
+	// (a cluster gave it back, and note says what is known of its disks). The
+	// CRD checks its form, not a list, so that a later release may add one.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z]*$`
@@ -147,6 +153,8 @@ func HeldText(h *MeshiHost, now time.Time) string {
 		return fmt.Sprintf("%s left %s alone%s: it is in use", who, Title(h), on)
 	case HoldInstall:
 		return fmt.Sprintf("%s is held after an install by %s", Title(h), who)
+	case HoldGivenBack:
+		return fmt.Sprintf("%s was given back%s, and is held: %s", Title(h), on, hold.Note)
 	}
 	return fmt.Sprintf("%s is held by %s%s (%s)", Title(h), who, since, hold.Reason)
 }
@@ -162,7 +170,8 @@ func HeldRefusal(h *MeshiHost, now time.Time) string {
 
 // ClaimedRefusal refuses what nobody does with a host while a cluster has
 // it (leaving it alone, releasing it, deciding about its disks): it names
-// the cluster's object; "" for a host that nobody claimed.
+// the cluster's object, and says how far its give-back is; "" for a host that
+// nobody claimed.
 func ClaimedRefusal(h *MeshiHost) string {
 	c := h.Spec.ConsumerRef
 	if c == nil {
@@ -172,7 +181,11 @@ func ClaimedRefusal(h *MeshiHost) string {
 	if ns == "" {
 		ns = h.Namespace
 	}
-	return fmt.Sprintf("%s is claimed by %s %s/%s: what is on it is the cluster's", Title(h), strings.ToLower(c.Kind), ns, c.Name)
+	why := fmt.Sprintf("%s is claimed by %s %s/%s: what is on it is the cluster's", Title(h), strings.ToLower(c.Kind), ns, c.Name)
+	if GivingBack(h) {
+		why += "; it is being given back: " + GiveBackSays(h)
+	}
+	return why
 }
 
 // HoldProblem says why a host cannot be left alone as it is now: a

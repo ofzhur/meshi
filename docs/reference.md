@@ -485,7 +485,8 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `since` | string | | a date, `YYYY-MM-DD`, that exists; at most 10 characters | The day the server came to you, set by hand, from your order or contract. It wins over the date of `status.firstSeen`. meshi never writes it. |
 | `hold` | [HostHold](#hosthold) | | beside `consumerRef` only with the reason `Install` (`a claimed host cannot be held, but for an install`); not with `archive` (`a held host cannot be archived; release it first`) | Keeps the host as it is: nothing is installed on the server, no cluster claims the host, and meshi neither inspects nor acquires it by itself, until somebody releases it. Phase `Held`. The host controller sets it for the actions `hold` and `install` and removes it for `release`; meshi does neither by itself. See [held hosts](hosts.md#held-hosts-and-release). |
 | `login` | [HostLogin](#hostlogin) | | with `auth: Password` only with a `hostKey` | A login for this one server, which meshi uses instead of the account's SSH settings. The UI and the API ([a login for one server](api.md#a-login-for-one-server)) write it together with its [Secret](#host-login-secret). meshi removes it once an install has taken the server's old system away, and when the host is archived. |
-| `consumerRef` | ObjectReference | | not with `archive`; not set while there is a `hold` (`a held host cannot be claimed; release it first`) | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set and cleared by step 2's provisioning controller; phase `Claimed`. What meshi allows and refuses meanwhile: [claimed hosts](hosts.md#claimed-hosts). |
+| `consumerRef` | ObjectReference | | not with `archive`; not set while there is a `hold` (`a held host cannot be claimed; release it first`) | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set by step 2's provisioning controller, and removed by the host controller once the host [was given back](hosts.md#giving-a-claimed-host-back); phase `Claimed`. What meshi allows and refuses meanwhile: [claimed hosts](hosts.md#claimed-hosts). |
+| `giveBack` | [HostGiveBack](#hostgiveback) | | only with `consumerRef` (`only a claimed host is given back`), which cannot change while it is there; it goes only together with that (`an order to give a host back goes only together with the claim; set giveBack.giveUp to end one that does not get through`) | The order to [give the host back](hosts.md#giving-a-claimed-host-back). The object that claimed it writes it, or a person with kubectl. The host controller removes it with the claim. |
 | `archive` | [HostArchive](#hostarchive) | | not with `consumerRef` (`an archived host cannot be claimed`) or `hold` | Set when a person archives the host: a server you gave up. Phase `Archived`; meshi runs no operations on the host and counts it nowhere. Removing it restores the host. See [archiving a host](hosts.md#archiving-a-host). |
 
 ### MeshiHost status
@@ -508,8 +509,9 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `inspection` | [InspectionStatus](#inspectionstatus) | The state of the SSH inspection; unset before the first one. |
 | `acquisition` | [HostAcquisition](#hostacquisition) | The record of the host's acquisitions. The condition `Acquired` says what holds now. |
 | `waiting` | [HostWaiting](#hostwaiting) | Whether the server waits in the ISP's rescue system, or how it left it; absent while nobody ever left it there. Only the host controller writes it. |
+| `giveBack` | [HostGiveBackStatus](#hostgivebackstatus) | How the host is being given back, or how that ended the last time: it stays until the next one, or until the same object claims the host again; absent while nobody ordered it. Only the host controller writes it. |
 | `installs` | list of [HostInstall](#hostinstall) | The installs of an operating system on the server, oldest first: at most 10; the oldest go first, but not the one whose system the server runs. An install gets its entry, `Running`, right before its installer starts; one that ends before has none. Only the host controller writes it. |
-| `conditions` | list of [Condition](#conditions) | `Listed`, `Described`, `Inspected`, `Acquired`, `InRescue`, `DisksFree`; one per type. |
+| `conditions` | list of [Condition](#conditions) | `Listed`, `Described`, `Inspected`, `Acquired`, `InRescue`, `DisksFree`, `Deleting`; one per type. |
 | `history` | list of [HistoryEntry](#historyentry) | The host's life, oldest first: at most 100 entries; the oldest go first. Only meshi writes it. |
 | `observedGeneration` | integer (int64) | The generation of the spec the status is about. |
 
@@ -591,11 +593,25 @@ write it yourself (see [holds and kubectl](hosts.md#holds-and-kubectl)).
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
-| `reason` | string | required; a capital letter, then letters, at most 32 characters | Why the host is held. `InUse`: a person left the server alone; an install is refused. `Install`: an [install](hosts.md#installing-an-operating-system) took it, from its first step on, and the server runs, or is to run, the system it installed; it may be installed again. On a claimed host it is that of an [install for its cluster](hosts.md#installing-a-claimed-host), and goes once that went through. Later releases may add reasons; any reason holds the host. |
+| `reason` | string | required; a capital letter, then letters, at most 32 characters | Why the host is held. `InUse`: a person left the server alone; an install is refused. `Install`: an [install](hosts.md#installing-an-operating-system) took it, from its first step on, and the server runs, or is to run, the system it installed; it may be installed again. On a claimed host it is that of an [install for its cluster](hosts.md#installing-a-claimed-host), and goes once that went through. `GivenBack`: a cluster [gave the host back](hosts.md#giving-a-claimed-host-back), and its disks were not erased, or not all of them, or whoever ordered that wanted it held; an install is refused. Later releases may add reasons; any reason holds the host. |
 | `operationID` | string | at most 64 characters | The ID of the operation that took the hold. |
 | `by` | string | at most 256 characters | Who: the principal's name of the request (`user:alice`, `token:admin`), or `machine:<namespace>/<name>`. |
 | `at` | time | | Since when. |
-| `note` | string | at most 256 characters, no control characters | Why, in the words of whoever left the server alone; may be empty. Never a secret: whoever reads the host reads it. |
+| `note` | string | at most 256 characters, no control characters | Why, in the words of whoever left the server alone; may be empty. With `GivenBack`: what is known of the disks, then the order's `thenHold`. Where there is no room for both, the first ends with `...` or is left out, and `status.giveBack.message` has it whole. Never a secret: whoever reads the host reads it. |
+
+### HostGiveBack
+
+`spec.giveBack`: the order to [give a claimed host
+back](hosts.md#giving-a-claimed-host-back).
+
+| Field | Type | Default | Validation | Description |
+|---|---|---|---|---|
+| `disks` | string | | required; `Erase` or `Keep`; cannot be changed (`giveBack.disks cannot change once the give-back was ordered`) | `Erase`: the disks that the cluster took are erased, and the host can be used again. `Keep`: the server is switched off, nothing on its disks changes, and the host is `Held`. |
+| `by` | string | `""` | at most 256 characters, no control characters | Who ordered it, for the history and the audit log. |
+| `at` | time | | | When. |
+| `provisioned` | boolean | `false` | | The cluster's system ran on the server. It matters only where the [record of its disks](#disksclaimed) is lost: the server is switched off then, whatever runs on it. |
+| `thenHold` | string | `""` | at most 256 characters, no control characters | Has the host end `Held` with this note, also when its disks were erased. It stands whole in the note of the hold. |
+| `giveUp` | boolean | `false` | | A person ends a give-back that [does not get through](hosts.md#when-a-give-back-does-not-get-through): the claim ends, and the host is `Held` with what is known of its disks. |
 
 ### HostLogin
 
@@ -842,10 +858,10 @@ A DetailField:
 | Field | Type | Validation | Description |
 |---|---|---|---|
 | `id` | string | required | The operation request's ID. |
-| `action` | string | required | `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `install`, `hold` or `release`. |
+| `action` | string | required | `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `install`, `hold`, `release` or `give-back`. |
 | `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused (but a `hold` or a `release` runs, and an `acquire` meshi asked for by itself ends, `skipped: the account is paused`), and a `refresh`, power or `set-rdns` operation that hit the provider's rate limit (or an `acquire` that had to ask the provider for the hardware) runs again 5 minutes later; the message says which. `Running`: running; an operation of several steps stays `Running` from its first step to its end, between its steps, while a step waits (also for the rate limit) and through its cleanup. `Succeeded`, `Failed`: done; `Failed` also for a request that was cancelled (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)), and for an operation of several steps that cleaned up. |
 | `message` | string | | What happened; the error when it failed. |
-| `requestedBy` | string | | Who asked: the name of the person or token that asked through the API (`user:alice`, `user:github-octocat`, `token:admin`, `proxy:alice@example.com` in auth mode `none` behind a proxy that names people, `anonymous` without one), `meshi` for the requests meshi makes by itself, `machine:<namespace>/<name>` for those of the [machine that claimed the host](hosts.md#installing-a-claimed-host), or the note of a request written with kubectl. Hosts operated before this version show the role alone (`admin`). |
+| `requestedBy` | string | | Who asked: the name of the person or token that asked through the API (`user:alice`, `user:github-octocat`, `token:admin`, `proxy:alice@example.com` in auth mode `none` behind a proxy that names people, `anonymous` without one), `meshi` for the requests meshi makes by itself, `machine:<namespace>/<name>` for those of the [machine that claimed the host](hosts.md#installing-a-claimed-host), or the note of a request written with kubectl. Of a `give-back`: `spec.giveBack.by`, or `meshi` without one. Hosts operated before this version show the role alone (`admin`). |
 | `reason` | string | at most 64 characters | Why meshi asked for a move by itself: `restarted`, for a server that waited in the rescue system, restarted, and is [moved back](hosts.md#when-a-server-that-waits-restarts); `new server`, for [one of those](hosts.md#a-new-server-that-meshi-moves-there-by-itself). Absent for any other operation. |
 | `requestedAt` | time | | When it was asked for. |
 | `startedAt` | time | | When it started. |
@@ -859,7 +875,7 @@ A DetailField:
 | `progress` | string | at most 1024 characters | An operation of several steps only: the last progress line a step wrote, or why a step waits; never a secret. Emptied when the operation ends: `message` says how it ended. |
 | `cleanup` | [OperationCleanup](#operationcleanup) | | An operation of several steps only: its cleanup, once its forward steps ended without success. |
 
-`acquire-rescue` and `install` are the actions of several steps.
+`acquire-rescue`, `install` and `give-back` are the actions of several steps.
 `acquire-rescue` has `check`, `arm-rescue`, `shut-down`, `enter-rescue`,
 `collect`, `leave-rescue`
 and, as its parameter `then` says, `stay` or `boot-back`, with the
@@ -869,7 +885,11 @@ cleanup steps `leave-rescue` and `boot-back`, and a deadline of 60 minutes
 `wait-image`, `check-disks`, `take-decision`, `run-installer`,
 `boot-from-disks`, `reboot`, `verify` and `look-after`, with the cleanup
 steps `leave-rescue`, `boot-back` and `restore-hold`, and a deadline of
-90 minutes ([hosts](hosts.md#installing-an-operating-system)). Every
+90 minutes ([hosts](hosts.md#installing-an-operating-system)). `give-back` has
+`check`, `enter-rescue`, `compare`, `unbootable`, `erase`, `collect`,
+`leave-rescue`, `stay`, `switch-off` and `end`, of which a try runs those that it needs,
+with the cleanup steps `switch-off` and `leave-rescue`, and a deadline of 72
+hours ([hosts](hosts.md#giving-a-claimed-host-back)). Every
 other action has one step, and no step fields.
 
 #### OperationCleanup
@@ -925,6 +945,21 @@ what to do.
 | `name` | string | required; a lower-case letter, then letters and digits, at most 32 characters | What was checked: `diskHealth`, `diskCount` or `memory`. Later releases may add checks. |
 | `result` | string | required; `passed`, `failed` or `notChecked` | `notChecked` when the server or the provider did not say enough. A host is ruled out only by a check that failed. |
 | `message` | string | at most 1024 characters | What was found and what was expected: `the server has 1 disk, the provider names 2`. |
+
+### HostGiveBackStatus
+
+`status.giveBack`: how the host is [being given
+back](hosts.md#giving-a-claimed-host-back), or how that ended.
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `consumer` | object | required | The object whose claim it is about, as `consumerRef` named it: `namespace`, `name` and `uid`. |
+| `state` | string | required; a capital letter, then letters, at most 32 characters | `Stopping`: the cluster's system may still run, or start again. `Erasing`: it cannot start any more, and the disks are being erased. `Waiting`: meshi does nothing with the server now, and `message` says what it waits for; whether the cluster's system has stopped is in `stoppedAt`. `Ended`: the claim is gone. Later releases may add states. |
+| `stoppedAt` | time | | Since when it is sure that the cluster's system does not run and does not start by itself: nothing starts from its disks any more, the provider says that the server is off, the last listing that went through does not have the server, or the give-back ended. It is written once. Where the disks are not erased yet, a later try [may start the system again](hosts.md#when-a-give-back-does-not-get-through) for some minutes. |
+| `tries` | integer (int32) | 0 or more | How many tries failed. |
+| `nextAt` | time | | When meshi tries again, after a try that failed. |
+| `done`, `total` | integer (int64) | 0 or more | The bytes of the disks that were erased, and all of them, as the last look at the erase found it. |
+| `message` | string | at most 1024 characters | What it waits for, why the last try failed, or how it ended. |
 
 ### HostWaiting
 
@@ -990,13 +1025,15 @@ the account's key.
 | `DisksFree` | `False` | `Changed` | a look since the decision found something it does not cover: `the disks changed since anna decided: data/mail (40 GB) is new`; or an install with the decision went through, which keeps the data or was [a cluster's](hosts.md#installing-a-claimed-host): `ax41-05 was installed with this decision already: look at it and decide again` |
 | `DisksFree` | `False` | `RunOut` | the decision loses something known and is older than 30 days: `the decision is older than 30 days`. Not while meshi sees the server ready in the rescue system, nor for 30 days after it last did ([when a decision holds](hosts.md#when-a-decision-holds)) |
 | `DisksFree` | `Unknown` | `NotLooked` | meshi has not read the disks: `meshi has not read its disks`; or an install wrote to the disks since, and the look had found them empty: `an install wrote to its disks since meshi last looked at them` |
+| `Deleting` | `True` | `Claimed` | the host is being deleted, and [stays while it is claimed](hosts.md#when-the-host-or-its-account-is-deleted): `it goes once its server was given back: order that in spec.giveBack`, or, once that is ordered, `..., which status.giveBack tells of` |
 
 A condition appears once it applies: a host that was never inspected
 has no `Inspected` condition. `Acquired` appears with the first sync
 that lists the host; a host without it counts as one whose account's
 acquisition is off. `InRescue` is only on the hosts of an account that
 requires it (`spec.acquisition.rescue.required`), and goes when the account
-does not any more. `DisksFree` is on every host that the host
+does not any more. `Deleting` is only on a deleted host that is claimed.
+`DisksFree` is on every host that the host
 controller has written since this version, `NotLooked` until a look or a
 decision; it writes it again after every look, every change of the
 decision, when the `MeshiHostDisks` is deleted, and when the decision
@@ -1147,7 +1184,7 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 | `lastCheck` | [DiskCheck](#diskcheck) | The last look compared with the decision, or, without one, with the look before it. |
 | `written` | [DisksWritten](#diskswritten) | What the install that took the decision may write to, as ump found it in its rescue system: what a retry of a half-written install counts as its own. It goes with the decision once the install looked afterwards, and with an install that ended before its installer began. Without disks where the database lost its last changes with them. |
 | `afterwards` | [DisksAfterwards](#disksafterwards) | The last look after an install: whether what was to stay is there. |
-| `claimed` | [DisksClaimed](#disksclaimed) | What the cluster that claimed the host took with its installs. The host controller writes it before an [install for the cluster](hosts.md#installing-a-claimed-host) writes anything. No install takes it away, and neither does the end of the claim; an install for another machine replaces it. Absent while no such install came that far. |
+| `claimed` | [DisksClaimed](#disksclaimed) | What the cluster that claimed the host took with its installs. The host controller writes it before an [install for the cluster](hosts.md#installing-a-claimed-host) writes anything. No install takes it away; the end of the [give-back](hosts.md#giving-a-claimed-host-back) does, and an install for another machine replaces it. It stays where somebody takes the claim away by hand. Absent while no such install came that far. |
 
 #### DiskSurvey
 
@@ -1202,7 +1239,8 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 | `operationID` | string | required; at most 64 characters | Its last install that came this far. |
 | `at` | time | required | When that was. |
 | `disks` | list of [WrittenDisk](#writtendisk) | required; at most 64 | All of the server's own disks that its installs found, also those that they left alone. No volumes of the provider, no USB disks and no read-only ones. |
-| `tables` | list of strings | at most 256, of at most 36 characters | The GUIDs of the partition tables that its installs made. |
+| `tables` | list of strings | at most 256, of at most 36 characters | The GUIDs of the partition tables that its installs made. A give-back knows the cluster's system by them ([what is erased](hosts.md#what-is-erased)). |
+| `erase` | string | at most 16384 characters | Once a give-back began to erase these disks: ump's record of it, as text, with the places that held data and how far it came. The erase goes on from it after a restart of the server, and in the next try. It holds nothing that was on the disks. |
 
 #### DisksAfterwards
 
@@ -2076,7 +2114,7 @@ request in JSON:
 | Field | Type | Validation | Description |
 |---|---|---|---|
 | `id` | string | required, not empty | Identifies the request; a new request needs a new ID. The API uses 16 random hexadecimal digits. |
-| `action` | string | required; `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `install`, `hold` or `release` | The operation. |
+| `action` | string | required; `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `install`, `hold` or `release` | The operation. meshi asks for one more by itself, `give-back`, once `spec.giveBack` of a claimed host orders it; the API refuses it from everybody, and without that order it ends as `Failed`. |
 | `requestedBy` | string | | Who asked. `meshi` is meshi itself: an `acquire-rescue` with that name which this meshi did not ask for ends as `Failed`, and restarts nothing. `machine:<namespace>/<name>`, as `spec.consumerRef` of the host has it, is the only name whose `install` runs on a claimed host, and one of Talos only ([installing a claimed host](hosts.md#installing-a-claimed-host)). |
 | `reason` | string | | Why meshi asked for it by itself; not for people's requests. |
 | `requestedAt` | time | RFC 3339 when given | When. |
@@ -2099,6 +2137,7 @@ interruption:
 | `install` | `hosts.operate` and `hosts.install` | `rescue` and `power` | `profile`, `hostname`; `profileSource`, `decision`, `networkFromConfig`, optional | at the step it was at |
 | `hold` | `hosts.operate` and `hosts.update` | | `note`, optional | yes |
 | `release` | `hosts.operate` and `hosts.install` | | `disks`, optional | yes |
+| `give-back` | nobody asks for it | `rescue` and `power` | | at the step it was at |
 
 `hold` changes only the `MeshiHost`, and `release` that and the decision
 in the host's `MeshiHostDisks`: they ask nothing of the server, the
@@ -2156,7 +2195,7 @@ upgrade, a lost leader lease, a crash), or cannot record how it went,
 the annotation stays too, and the request is taken up again: `refresh`,
 `inspect`, `acquire`, `accept`, `power-on`, `power-off`,
 `power-off-hard`, `set-rdns`, `hold` and `release` run again; an
-`acquire-rescue` or `install` goes on at the step it was at; every
+`acquire-rescue`, `install` or `give-back` goes on at the step it was at; every
 other action is not sent again. A `reboot`
 or `reset`, which may already
 have reached the provider, ends `Failed` with `interrupted: meshi
@@ -2199,7 +2238,8 @@ Removing the annotation cancels:
 
 The API's cancel (`DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}`)
 removes the annotation the same way, with the action's permissions
-([API](api.md#hosts)). Archiving a host with kubectl while an operation
+([API](api.md#hosts)). It refuses that for a `give-back`; where its annotation is removed with
+kubectl, that try ends, and the next one follows ([hosts](hosts.md#cancelling-an-operation)). Archiving a host with kubectl while an operation
 of several steps runs on it ends its forward steps (`archived: the host
 was archived while <action> ran`), and only its cleanup runs.
 
@@ -2318,6 +2358,8 @@ its objects. The sync worker reports as
 | `MeshiHost` | `OperationFailed` | Warning | an operation failed, was refused, withdrawn (`cancelled`) or interrupted; an operation asked of an archived host fails with `the host is archived` |
 | `MeshiHost` | `InRescue` | Normal, Warning | the server waits in the ISP's rescue system: it was left there, or answers there again, or was found there; as a warning, it does not answer any more |
 | `MeshiHost` | `LeftRescue` | Normal, Warning | the server waits there no more: somebody took it out; as a warning, a check found that it left it |
+| `MeshiHost` | `GivenBack` | Normal | the claim of the host ended after it was [given back](hosts.md#giving-a-claimed-host-back); the note says what became of its disks |
+| `MeshiHost` | `DeletionWaits` | Warning | the host was deleted while it is claimed, and nobody has ordered that it be given back: it stays until then; once for each such deletion |
 
 `Archived` and `Restored` come from whichever of the two writes the
 host's new phase first. `kubectl describe` shows an object's events.
@@ -2551,7 +2593,11 @@ A `MeshiOSProfile` has no owner, and nothing goes with it. Cluster API
 makes its `Cluster` the owner of a `MeshiCluster`, and its `Machine` that of a
 `MeshiMachine`.
 
-meshi puts no finalizers on accounts, hosts, their `MeshiHostDisks`,
+Every claimed host (`spec.consumerRef`), whoever claimed it, carries the finalizer
+`meshi.zhurko.de/claimed`. The host controller puts it there, and takes it away with the
+claim: a host that is deleted, alone or with its account, stays until its server [was given
+back](hosts.md#when-the-host-or-its-account-is-deleted). meshi puts none on accounts, other
+hosts, `MeshiHostDisks`,
 OS profiles and the kinds for clusters: deleting them is not held up by meshi. A local `MeshiUser` carries the finalizer
 `auth.meshi.zhurko.de/credentials`: meshi deletes the user's
 credentials before the object goes. A user deleted while meshi does
@@ -2827,6 +2873,9 @@ commands and `database.changes-lost` have no address as `source` and no
 | `api.write` | a write to accounts, hosts and OS profiles, done or not: method, path, target, status. An allowed check of a profile or of an install (`?dryRun=true`) writes nothing and leaves none, and a profile's event never holds its YAML, nor an install's its machine configuration. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For a host's own login, what the request does to it (`login`: `set`, `replaced`, `removed`), and for one that is set `loginAuth`, `loginUser`, `loginPort` and `hostKey` (a fingerprint), never the password or the key. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); for `acquisition.rescue`, `rescueRequired` (`on`, `off`, `not answered`), `trustFirstHostKey` and `newServers` (`on`, `off`), for a patch only what it changed, with `rescueRequiredBefore`, `trustFirstHostKeyBefore` and `newServersBefore`; `force` (`true`) for another key while servers of the account still let the old one in; for the registration of its key at the ISP, `registerKey` (`on`, `off`), when the account is created with inspection settings and when a patch changes it; and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
 | `disks.decided` | a person saved a decision about a server's disks through the API, or a release with `disks=free` wrote one (the actor `meshi:host-controller`, with `operationID` and `requestedBy` in `details`), or the account's rule for new servers did (that actor, `requestedBy` `meshi`, `reason` `new server`); `details` has `way`, `allow`, `source`, `free`, `hash`, how many things are lost (`lost`), how much they hold (`lostUsed`, bytes) and up to 20 of their names (`lostNames`, then `and 14 more`); never a folder's name, never the note |
 | `disks.decision-removed` | a person took a decision back through the API, or a release with `disks=ask` did (as above), or the server of a decision by the account's rule is no new one any more (as above); `details` as for `disks.decided`, of the decision taken back |
+| `giveback.ordered` | a claimed host is [to be given back](hosts.md#giving-a-claimed-host-back) (actor `meshi:host-controller`, kind `System`), once for each order, as the host controller first sees it. `details` has the `consumer` whose claim it is, `disks` (`Erase` or `Keep`), and what the order says of itself: `by`, `at`, `provisioned` and `thenHold`. Who wrote it is in the cluster's own audit log |
+| `giveback.given-up` | a person gave up on it (`giveUp`); `details` has the `consumer`, the `operationID`, and as `message` what is known of the disks. `giveback.ended` follows |
+| `giveback.ended` | the claim ended (that actor); `details` has the `consumer`, the `operationID`, whether the disks were `erased` and the host is `held` (`true` or `false`), and as `message` what became of the disks. Where meshi was stopped right after the claim ended, it may come twice |
 | `api.read` | a read, with `audit.reads: true` only |
 | `shell.opened` | a person opened [a terminal](security.md#the-terminal) on a host, or it did not open: then the `outcome` is `failure`, and the `reason` is the `problem` or the end's reason that [the API](api.md#a-terminal-on-a-host) gives (a missing right is `access.denied`). `details` has the terminal's `id`; `user`, `address`, `port`, `hostKey` and whose `login` it is (`rescue`, `host`, `installed`, `account`); `with`, the fingerprint of the key, `password`, or `none` where the server asked for nothing; `looked`, whether the person confirmed the host key `now` or somebody did `before`; the kind of second `factor` (`code`, `sign_in`) and when it was given (`factorAt`); meshi's own address and port of the connection (`localAddress`); and `endsAt`, the latest end. Each as far as it was known |
 | `shell.closed` | an open terminal ended; `reason` as the API gives it, and in `details` its `id`, the `duration`, and how many bytes went each way (`bytesToServer`, `bytesFromServer`). It is missing where meshi was killed or crashed, and may be where a leader of several [on PostgreSQL](install.md#when-another-server-takes-over) ended at once while something held the terminal |
@@ -2938,6 +2987,7 @@ own.
 | `meshi_hosts_disks` | gauge | `word` (`has-data`, `cannot-tell`, `old-system`, `blank`, `not-looked`) | hosts, not archived, by what is on their disks; counted from the cache when Prometheus asks |
 | `meshi_hosts_disks_free` | gauge | `reason` (`Blank`, `Freed`, `Policy`, `Undecided`, `Decided`, `KeepsData`, `Changed`, `RunOut`, `NotLooked`) | hosts, not archived, by the reason of their condition `DisksFree`; `Undecided`, `Changed` and `RunOut` wait for a person |
 | `meshi_hosts_rescue` | gauge | `state` (`Ready`, `Moving`, `NoAnswer`, `NotThere`) | hosts, neither archived nor `Missing`, by [where their servers are, seen from the ISP's rescue system](hosts.md#what-the-host-says): all of the accounts that require it, and of the others those that somebody moved there or asked to move |
+| `meshi_hosts_give_back` | gauge | `state` (`Stopping`, `Erasing`, `Waiting`) | claimed hosts, not archived, that are [being given back](hosts.md#giving-a-claimed-host-back), by how far that is. One that stays `Waiting` needs a person |
 
 With `--database` there are these too:
 

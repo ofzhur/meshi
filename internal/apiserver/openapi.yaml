@@ -1320,6 +1320,16 @@ paths:
         with `force` also `hosts.force` (403 otherwise). `force` lets a power
         action through on a claimed host, and nothing else.
 
+        `give-back` is meshi's own: it takes a claimed server out of its
+        cluster, once `spec.giveBack` of the MeshiHost orders that, and
+        nobody can ask for it here (422). From that order on, `power-on`,
+        `reboot` and `reset` are refused with 409, also with `force`: they
+        would start the cluster's system again. While meshi works on the
+        server, so is every other action. The message says how far it is
+        ('node-7 is being given back, and takes no other operation while
+        meshi works on it: its disks are being erased, 31 %'); `giveBack` of
+        the host says the same.
+
         `acquire-rescue` arms the provider's rescue system, asks the system
         that the server runs to shut down, with the provider's power button,
         and starts the server into the rescue system once the provider says
@@ -1569,9 +1579,10 @@ paths:
         On a claimed host it needs `hosts.force` too, whatever the operation:
         what runs there is the cluster's. 404
         when the host has no request of that ID; 409 when that operation
-        is cleaning up ('its cleanup cannot be cancelled') and when it is
+        is cleaning up ('its cleanup cannot be cancelled'), when it is
         an operation of one step that is running ('<action> is running and
-        runs to its end'). With a database on a PostgreSQL server, 409 too
+        runs to its end'), and when it is a `give-back`: a part of the disks
+        may be erased already. The message says what a person does instead. With a database on a PostgreSQL server, 409 too
         for a request from before the database lost its last changes ('the
         database lost its last changes, and the reboot may have begun before
         that: ...'): meshi finds out first how the server is. The `api.write`
@@ -4849,8 +4860,11 @@ components:
             also on disks that the decision leaves alone.
     ActionName:
       type: string
+      description: |
+        The actions. Nobody asks for `give-back` but meshi itself, once
+        `spec.giveBack` of a claimed host orders it.
       enum: [refresh, inspect, acquire, acquire-rescue, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns,
-        install, hold, release]
+        install, hold, release, give-back]
     Action:
       type: object
       required: [action]
@@ -6420,8 +6434,10 @@ components:
             `InUse`: a person left the server alone; an install is refused.
             `Install`: an install took it, from its first step on, and the
             server runs, or is to run, the system it installed; it may be
-            installed again. Later releases may add reasons; any reason
-            holds the host.
+            installed again. `GivenBack`: a cluster gave the server back, and
+            its disks were not erased, or whoever ordered that wanted it
+            held; `note` says what is known of the disks. Later releases may
+            add reasons; any reason holds the host.
           example: InUse
         operationID:
           type: string
@@ -6436,6 +6452,66 @@ components:
           type: string
           description: Why, in the words of whoever holds it; may be empty.
           example: runs the old shop
+    HostGiveBack:
+      type: object
+      required: [consumer, state, stoppedAt, tries, nextAt, done, total, message]
+      description: |
+        How a claimed host is given back: meshi stops the cluster's system,
+        erases what it left on the disks or switches the server off, and ends
+        the claim. It stays after that until the next give-back.
+      properties:
+        consumer:
+          type: object
+          required: [namespace, name]
+          description: The object whose claim it is about.
+          properties:
+            namespace:
+              type: string
+              example: clusters
+            name:
+              type: string
+              example: example-workers-7xk2p
+        state:
+          type: string
+          pattern: "^[A-Z][A-Za-z]*$"
+          maxLength: 32
+          description: |
+            `Stopping`: the cluster's system may still run, or start again.
+            `Erasing`: it cannot start any more, and the disks are being
+            erased. `Waiting`: meshi does nothing with the server now;
+            `message` says what it waits for, and `nextAt` when meshi tries
+            again. Whether the cluster's system has stopped is in `stoppedAt`.
+            `Ended`: the claim is gone. Later releases may add states.
+          example: Erasing
+        stoppedAt:
+          description: |
+            Since when it is sure that the cluster's system does not run on the
+            server and does not start by itself; null before that. It is written
+            once: until the disks are erased, a later try may start that system
+            again for some minutes.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        tries:
+          type: integer
+          description: How many tries failed.
+        nextAt:
+          description: When meshi tries again after one that failed; null otherwise.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        done:
+          type: integer
+          format: int64
+          description: The bytes of the disks that were erased, as the last look at the erase found it; 0 before one began.
+        total:
+          type: integer
+          format: int64
+          description: All bytes of the disks that are erased; 0 before an erase began.
+        message:
+          type: string
+          description: What it waits for, why the last try failed, or how it ended; may be empty.
+          example: 'the claim of clusters/example-workers-7xk2p ended: its disks were erased, and read back empty'
     ArchiveRequest:
       type: object
       additionalProperties: false
@@ -6628,7 +6704,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/Host"
         - type: object
-          required: [details, reverseDNS, inspection, login, ssh, accountCapabilities, inspectionConfigured, acquisitionRecord, accountExists, history, installs]
+          required: [details, reverseDNS, inspection, login, ssh, accountCapabilities, inspectionConfigured, acquisitionRecord, giveBack, accountExists, history, installs]
           properties:
             details:
               type: array
@@ -6676,6 +6752,13 @@ components:
               description: The record of the host's acquisitions; null before there is one.
               oneOf:
                 - $ref: "#/components/schemas/AcquisitionRecord"
+                - type: "null"
+            giveBack:
+              description: |
+                How the host is given back, or how that ended the last time;
+                null while nobody ever ordered it (`status.giveBack`).
+              oneOf:
+                - $ref: "#/components/schemas/HostGiveBack"
                 - type: "null"
             accountExists:
               type: boolean

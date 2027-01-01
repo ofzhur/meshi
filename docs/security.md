@@ -820,6 +820,7 @@ administrators cannot change them.
 | `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
 | `disks.decided`, `disks.decision-removed` | a decision about a server's disks saved or taken back through the API, with the person as the actor, or by a release (`disks=free`, `disks=ask`), recorded by the host controller with the actor `meshi:host-controller`, `operationID` and `requestedBy` ([deciding about the disks](#deciding-about-the-disks)); or by the account's rule for [new servers](#new-servers-that-meshi-restarts), with that actor, `source` `Policy`, `requestedBy` `meshi` and the `reason` `new server` |
 | `api.write` | every change to accounts, hosts and OS profiles, done or not (an allowed check of a profile, `?dryRun=true`, changes nothing and leaves none, and a profile's event does not hold its YAML); for a host action, its `action`, `force` and `params` in `details`; for a cancel, the operation's `id` and `action`; for a host's own login, what it does to it (`login`: `set`, `replaced`, `removed`) and the new one's kind, user, port and host key (`loginAuth`, `loginUser`, `loginPort`, `hostKey`; never the password or the key); for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value), whether it turned its acquisition `on` or `off` (`acquisition`) and the registration of its key at the ISP (`registerKey`), what [the three settings of the rescue system](#servers-that-wait-in-the-rescue-system) are and were (`rescueRequired` and `rescueRequiredBefore`: `on`, `off` or `not answered`; `trustFirstHostKey` and `trustFirstHostKeyBefore`, `newServers` and `newServersBefore`: `on` or `off`), `force` for another key while servers still let the old one in, and `account` when it is created with inspection settings |
+| `giveback.ordered`, `giveback.ended`, `giveback.given-up` | a claimed host is [to be given back](#a-server-that-a-cluster-gives-back), as the host controller first sees the order, with whose claim it is, whether its disks are to be erased, and who the order says it is from (`by`, which nobody checks: who wrote it is in the Kubernetes audit log); the claim ended, with what became of the disks; and before that, that a person gave up. The actor is `meshi:host-controller` |
 | `api.read` | every read, with `api.auth.audit.reads: true` only |
 | `shell.opened`, `shell.closed` | [a terminal](#the-terminal) on a server opened, or did not, and why; and one that was open ended, and why. With the person, their session, the user, address and host key, whether they had to confirm that key now, what meshi logged in with (a key's fingerprint, or `password`), its own address and port of the connection, how long it was open and how many bytes went each way. Never what was typed or shown |
 | `operation.succeeded`, `operation.failed`, `operation.cancelled` | an operation on a host ended (`cancelled`: it was cancelled, or a waiting request was withdrawn), recorded by the host controller with the actor `meshi:host-controller` (kind `System`), never the requester, as a kubectl request's `requestedBy` is not checked. `details` has `action`, `operationID`, `requestedBy`, `force`, `params` as JSON, the `reason` of a move that meshi asked for by itself (`restarted` or `new server`), the `message` cut to 256 characters and, for an operation of several steps, the `step` it ended at and the `cleanup`'s result, for an `acquire-rescue` where it was to leave the server (`then`: `back` or `wait`), whether it was allowed to reset a server that did not shut down (`hard`) and, once the server was started into the rescue system, how its own system ended (`clean`: `true` where it shut down and the ISP said that the server was off, `false` where meshi cut it off while it ran; absent where nobody knows, as of a server that was off before), and `login` (`removed`) where the host's own login was removed as it ended. Recorded exactly when the host's history gets the entry: not for meshi's own `refresh` and `inspect` that went through, nor for its own `acquire` that was no longer due, and once for automatic failures that repeat. |
@@ -1050,10 +1051,10 @@ such:
 |---|---|
 | `get`, `list` `meshihosts`, `meshiaccounts` | read the inventory and the accounts' settings (not their credentials) |
 | `get`, `list` `meshihostdisks` | read what is on the servers' disks: volumes, labels, mount points, systems, sizes; the installer's plan of an install that keeps the data (`status.lastCheck.plan`), with folders of the old system and their sizes; after an `inspect` with `folders`, also the names of the 64 largest folders on each system's root, home folders and so user names among them, which the API shows only to people with `hosts.install` |
-| `patch` `meshihostdisks/status` | change what the host page and the API show of a server's disks, until the next look, and so what a decision is made from: a forged look can make a server's disks look empty, and the server free to be erased; set `status.written`: where the decision is marked as used by an install that ended (one that may have half-written the disks), the next install with that decision counts the disks and partition tables named there as that install's leftovers, and does not compare them with the decision before its first write; set `status.written.run` (ump's checkpoint of that install, with the host key of its rescue system): the next install with that decision that keeps the data goes on in the system that shows that key at the server's address, without a look, a shutdown, a restart or a new rescue image before it, and otherwise takes the keys named there for the server's own when it shuts the server down, and the administrator named there for the one to log in as; change or remove `status.claimed`, the record of the disks that a cluster took |
+| `patch` `meshihostdisks/status` | change what the host page and the API show of a server's disks, until the next look, and so what a decision is made from: a forged look can make a server's disks look empty, and the server free to be erased; set `status.written`: where the decision is marked as used by an install that ended (one that may have half-written the disks), the next install with that decision counts the disks and partition tables named there as that install's leftovers, and does not compare them with the decision before its first write; set `status.written.run` (ump's checkpoint of that install, with the host key of its rescue system): the next install with that decision that keeps the data goes on in the system that shows that key at the server's address, without a look, a shutdown, a restart or a new rescue image before it, and otherwise takes the keys named there for the server's own when it shuts the server down, and the administrator named there for the one to log in as; change or remove `status.claimed`, the record of the disks that a cluster took: who may also patch `meshihosts` can so have meshi [erase the disks](#a-server-that-a-cluster-gives-back) that they name there, on any server that they claim and order back |
 | `create`, `patch`, `update` `meshihostdisks` | write or remove the decision about a server's disks (`spec.decision`), and with `create` write one for a host that has no `MeshiHostDisks` yet: allow the loss of anything on it, for others too (`free`), without the typed name the API asks for and without a trace in meshi's audit log. The next install on that server writes by it |
 | `get`, `list` `meshiosprofiles` | read the OS profiles of your own whole, their scripts included |
-| `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`), `set-rdns`, `acquire-rescue` and `install` (not on a server left alone while its hold is there, nor on a claimed host, but for an `install` of Talos in the name of the machine that `spec.consumerRef` names, which they can write too: so they can have [a claimed host installed](hosts.md#installing-a-claimed-host)), past meshi's own permissions and without the host's name to confirm, an install too within what the decision about the disks allows; hold and release a host, whoever held it, by annotation or, without a trace in meshi's audit log, in its `spec.hold`; archive a host, which takes it out of the counts and out of its account's ownership; remove a [host's own login](#a-login-of-the-servers-own), or break it by changing it, but not redirect its password or key: the login's Secret names the user, the port and the host key it is for; have meshi log in to a host with the account's key as another user and on another port |
+| `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`), `set-rdns`, `acquire-rescue` and `install` (not on a server left alone while its hold is there, nor on a claimed host, but for an `install` of Talos in the name of the machine that `spec.consumerRef` names, which they can write too: so they can have [a claimed host installed](hosts.md#installing-a-claimed-host)), past meshi's own permissions and without the host's name to confirm, an install too within what the decision about the disks allows; hold and release a host, whoever held it, by annotation or, without a trace in meshi's audit log, in its `spec.hold`; archive a host, which takes it out of the counts and out of its account's ownership; claim an `Available` host, or end a claim; order a claimed host back (`spec.giveBack`), which stops its cluster's system and erases the [disks that the cluster took](#a-server-that-a-cluster-gives-back); remove a [host's own login](#a-login-of-the-servers-own), or break it by changing it, but not redirect its password or key: the login's Secret names the user, the port and the host key it is for; have meshi log in to a host with the account's key as another user and on another port |
 | `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key, which [a terminal](#the-terminal) goes to as well (who may also patch `meshihosts` can write the annotation `meshi.zhurko.de/terminal-login`, and then nobody is asked to compare that key): the next inspection or acquisition goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey` (a password of the [host's own login](#a-login-of-the-servers-own) still goes only to the host key that somebody confirmed in its `spec`); set the condition `Acquired`, and so make a host `Available` that meshi ruled out, or `InRescue`, until meshi writes the host again; set `status.disks`: clear its `gate`, or set its `word` to `Blank` until the next look, and so make a host that waits for a decision about its disks `Available`, its disks counted as free to be erased (`DisksFree` `True`); write or change `status.waiting`, and so have meshi log in as `root`, with the account's key, to the address and the host key they choose, there and in every `inspect`, `acquire` and look before an install, and have the host say that a server waits in the rescue system that does not; and so send an [install that erases](hosts.md#an-install-on-a-server-that-waits), which somebody asks for, to that address: meshi loads ump's rescue system on the machine there, gives it the installer's specification (the OS profile resolved, with the hostname and the public key of the account; for Talos also the [machine configuration](#the-machine-configuration-of-talos), which holds the cluster's keys), and has it write that machine's disks where they pass the comparison with the decision; the host then says that the system is installed, and its own server was not touched; write an operation under way (`status.lastOperation`), whose cleanup meshi then runs: so they can have meshi reset a server or switch it off, a claimed one too, without a request and past meshi's own permissions |
 | `patch` `meshiaccounts/status` | set an account's `status.ssh` to a public key of their own: the card and the API show it as the account's key until the account controller reads the key again (at the account's next reconcile; a paused account's only when it is changed or resumed). The API works the fingerprints out of that key itself, shows only a single key, and never marks one made by meshi that the account's annotation does not name, so the fingerprint shown is that of their key. Whoever puts that key into `authorized_keys` lets them in; [check a key against its Secret](accounts.md#2-authorize-it-on-the-servers) before you do. |
 | `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials, and one that it made for a host: with [its own login](#a-login-of-the-servers-own), or with the [machine configuration](#the-machine-configuration-of-talos) of an install); let the password go to servers whose host key meshi has not recorded, and trust the first host key of a Hetzner Cloud rescue system (`passwordToNewHostKey`), or only the latter (`acquisition.rescue.trustFirstHostKey`); turn acquisition on, which has meshi log in to every new host by itself, or off, which makes every host that waits or is ruled out `Available`; have the hosts be `Available` only while their servers wait in the rescue system (`acquisition.rescue.required`), or no longer, which makes hosts `Available` whose servers run something; have meshi restart [new servers](#new-servers-that-meshi-restarts) of the account into the rescue system, whose fresh systems may be erased then (`acquisition.rescue.newServers`), for which the API wants `hosts.install`; have the public half of the key registered at the ISP (`registerKey`). None of it is in meshi's audit log, which has the changes in the UI and with the API |
@@ -1232,8 +1233,10 @@ where the file is, from the request on:
   installer that runs already goes on after a cancel or the deadline, and
   removes the file at its own end. meshi does not wait for that, and the
   message does not say it: until then `root` there can read the file.
-- **The disk keeps it.** A release, an archive, a deletion and the end of a
-  cluster's claim erase nothing. Wipe that disk, such as from the ISP's rescue system, before
+- **The disk keeps it.** A release, an archive and a deletion erase nothing, and
+  neither does a claim that somebody takes away by hand. Only a claimed host that is [given
+  back](#a-server-that-a-cluster-gives-back) has the cluster's disks erased. Wipe the disk
+  yourself in all other cases, such as from the ISP's rescue system, before
   the server goes back to the ISP or to somebody else.
 - **The storage.** The installer comes from [ump's
   storage](profiles.md#the-storage) and reads the file as `root`. Who
@@ -2090,6 +2093,52 @@ history has `DisksDecided`, `DisksChanged`, `DisksRunOut`,
 `DisksDecisionRemoved` and `Installed`. The note is in the decision, which whoever may
 read the inventory reads: write no secret there.
 
+### A server that a cluster gives back
+
+A cluster's servers hold its secrets: the [machine
+configuration](#the-machine-configuration-of-talos), its keys, and what its
+programs stored. So a claimed host is to be [given
+back](hosts.md#giving-a-claimed-host-back), and meshi erases what the cluster left on
+its disks before the claim ends.
+
+**What it takes.** This is the one thing that meshi erases without a decision about the
+disks. It takes three things together, and the lack of one is never a reason to erase:
+
+- The order, `spec.giveBack` with `disks: Erase`, on a host that is claimed. The API
+  writes no such order: whoever may patch `meshihosts` does. In a
+  management cluster these are to be meshi itself for its machines, and administrators.
+- meshi's record of the disks that installs of this machine took (`status.claimed`),
+  written before their first write. Without it nothing is erased, whatever the order
+  says: the server is switched off.
+- Disks that still hold what the cluster left there, looked at in the rescue system right
+  before the first write ([what is erased](hosts.md#what-is-erased)). A server on
+  which somebody installed or restored another system since is not touched.
+
+A claim, a machine, a host or an account that has disappeared erases nothing. The
+API refuses the action from everybody. What the host controller cannot see
+through is a forged record: whoever may write `meshihostdisks/status` and `meshihosts`
+can have any server of the namespace erased ([what rights on meshi's objects
+mean](#what-rights-on-meshis-objects-mean)).
+
+**What erased means.** The partition tables and the small partitions, where Talos has its
+keys, are overwritten first, so that nothing starts from the disks any more. Then
+each disk is told to discard everything, and that counts only when it is read back; else
+the whole disk is overwritten with zeros and read back. meshi says `erased, and read
+back empty`, and that is all it knows. A drive may keep copies in blocks that it
+has replaced or put aside, which only its own secure erase reaches. Where that is not
+enough, destroy the cluster's secrets as well, by making new ones, and have the ISP
+replace the disks.
+
+**What is not erased** is named: a disk that was missing, one that failed, and
+everything where a person gave up. The host is `Held` then, and its note says so: `not
+erased: may hold the secrets of clusters/first-abc`.
+
+**Until it is done** the host stays claimed, so that nobody else gets the server. A host
+that is deleted meanwhile, with its account or alone, stays for that as well.
+
+What the cluster knows does not end with that. Its secrets may be on its other
+servers, in the management cluster and in backups.
+
 ## The terminal
 
 meshi can open a shell on a server for a person. Whoever has it has what the
@@ -2273,7 +2322,9 @@ meshi's safety rails:
   in an account that wants its servers there. A server that somebody had
   moved there meshi [moves back](#a-server-that-meshi-moves-back) after a restart. And
   where somebody turned that on for the account, it moves a [new
-  server](#new-servers-that-meshi-restarts) there that nobody has used.
+  server](#new-servers-that-meshi-restarts) there that nobody has used. It erases disks
+  only on an order for that host, as an install or as a [claimed host that is given
+  back](#a-server-that-a-cluster-gives-back).
 - **Claimed hosts need `force`.** A power operation on a host that a
   cluster machine holds is refused unless the request says `force`: the
   API answers `409`, and a request by annotation fails without
@@ -2282,7 +2333,9 @@ meshi's safety rails:
   needs it too. An `acquire-rescue`, an `install`, a `hold` and a `release` are
   refused on a claimed host, with `force` or without, and so is a
   decision about its disks: its machine runs there ([claimed
-  hosts](hosts.md#claimed-hosts)). Whoever may patch `meshihosts` in
+  hosts](hosts.md#claimed-hosts)). Once the host is to be given back, what would start
+  its old system is refused with `force` too, and nobody cancels the give-back. Whoever may
+  patch `meshihosts` in
   Kubernetes can clear `spec.consumerRef`, and whoever may write
   `meshihostdisks` can decide there all the same.
 - **Only its machine has a claimed host installed.** The host controller lets

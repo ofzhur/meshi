@@ -32,7 +32,7 @@ wait for them:
 | [Two-factor sign-in from the start](#soon-two-factor-sign-in-from-the-start) | a new meshi asks for a person with a password and an app code instead of a shared token; can be turned off on purpose, and an update changes nobody's sign-in | done, in releases from v0.1.0-rc.6 on: a new meshi starts with it, with the chart, with clusterctl and without Kubernetes, and asks for a code again before somebody is let in or gets a right; the UI says what an installation from before lacks |
 | [Terminals on hosts](#soon-terminals-on-hosts) | a shell on a server with one click in the UI, for administrators with a second factor; off until somebody turns it on | done, in releases from v0.1.0-rc.7 on: a button on the host's page opens it, with the limits, the records and the ways out |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
-| [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, clusters with Talos on your own servers first | in progress: meshi has the kinds for Cluster API, checks the files of a cluster and says which servers fit; it takes none yet |
+| [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, clusters with Talos on your own servers first | in progress: meshi has the kinds for Cluster API, checks the files of a cluster and says which servers fit; it takes none yet. A host that somebody claimed by hand can be installed for its cluster and given back, with the cluster's disks erased |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
 | [Add-ons](#add-ons) | CNI, DNS, authentication, backups, ingress and Cloudflare on those clusters, with their upgrades, once step 2 provisions | planned |
 | [Monitoring and self-recovery](#monitoring-and-self-recovery) | vital signs from a central monitoring system; power-cycling hung servers and alerts, off by default; once add-ons work | planned |
@@ -1019,8 +1019,11 @@ Cluster API cluster whose machines are servers from the inventory.
 Built so far: the kinds `MeshiCluster`, `MeshiMachineTemplate` and
 `MeshiMachine`, in the namespaces that somebody lists. meshi [checks the files
 of a cluster](cluster-api.md#7-check-the-files-of-a-cluster) with Talos and
-says which servers fit. Next: taking a server, installing it, and giving it
-back.
+says which servers fit. On the host's side, what a machine will ask for is
+there: [an install for it](hosts.md#installing-a-claimed-host), and [giving the host
+back](hosts.md#giving-a-claimed-host-back), with what the cluster left on the disks
+erased. Whoever claims a host with kubectl can use both. Next: machines
+that take a server by themselves, have it installed, and give it back.
 
 meshi becomes an infrastructure provider in Cluster API's sense (see
 the [Cluster API book](https://cluster-api.sigs.k8s.io/)): it gives a
@@ -1248,13 +1251,16 @@ clusterctl next to meshi ([Cluster API](cluster-api.md#step-2-a-cluster-from-the
   workers are replaced; the control plane is upgraded as pods
   ([Kamaji](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/docs/content/guides/upgrade.md#L3-L13)).
   The cluster templates are meant to say which they use.
-- **Releasing hosts**: when a machine is deleted, meshi erases what the
-  cluster left on the server's disks, as the bootstrap data on them
+- **Releasing hosts**: when a machine is deleted, it orders its host back, and
+  meshi erases what the cluster left on the server's disks, as the bootstrap data on them
   holds the cluster's secrets. That is the default, and whoever writes
   the machine or its template can turn it off; the host is then `Held`
   until a person looks at the server. The host keeps its `consumerRef`
   until the disks are erased, and only then goes back to the inventory:
-  `Available` again, or `Maintenance` if it was flagged. A machine releases
+  `Available` again, or `Maintenance` if it was flagged. The host's side of this is
+  built: whoever claimed a host with kubectl [gives it
+  back](hosts.md#giving-a-claimed-host-back) so today. The machine's side comes next: a
+  machine orders
   nothing while its cluster is paused, or while `clusterctl move`
   deletes it from the old management cluster (it marks such objects
   with `clusterctl.cluster.x-k8s.io/delete-for-move`:
@@ -1303,9 +1309,10 @@ Once the first targets work:
   balancer through ump: whether, and how.
 - **What happens to a server that a cluster gives back**: answered: its
   disks are erased by default, as they still hold the machine's bootstrap
-  data with the cluster's secrets, and that can be turned off. Not built
-  yet: today meshi never erases anything by itself, and the action
-  `release`, which is a person's, goes on erasing nothing.
+  data with the cluster's secrets, and that can be turned off. Built for
+  whoever claimed a host with kubectl ([giving a claimed host
+  back](hosts.md#giving-a-claimed-host-back)); machines of Cluster API are to order it
+  by themselves next. The action `release`, which is a person's, goes on erasing nothing.
 - **Upgrades without a spare host.** Should a host released during an
   upgrade go back to the same MachineDeployment or control plane
   first, as the Metal3 provider's `nodeReuse` does

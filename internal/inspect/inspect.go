@@ -500,6 +500,7 @@ var ErrPasswordInAnswer = errors.New("the server's answer holds the password; me
 // (Timeout, AcquireTimeout; or ctx's deadline when sooner). A look that
 // fails is no error: Result.Disks says why. Where the target asks for it, the
 // system's age comes last, within AgeTimeout more.
+// LetIn says of its error whether the server had let meshi in before.
 // Nothing it returns holds a password that the server may know, the
 // target's or one of its OtherPasswords, as Run's errors and facts end up in
 // the host's status, its events and the logs. For a target with a password,
@@ -514,10 +515,20 @@ func Run(ctx context.Context, t Target) (*Result, error) {
 		return nil, err
 	}
 	if slices.ContainsFunc(t.passwords(), func(p string) bool { return holdsText(res.Hardware, p) }) {
-		return nil, fmt.Errorf("inspecting %s: %w", net.JoinHostPort(t.Address, strconv.Itoa(portOf(t))), ErrPasswordInAnswer)
+		return nil, &insideError{fmt.Errorf("inspecting %s: %w", net.JoinHostPort(t.Address, strconv.Itoa(portOf(t))), ErrPasswordInAnswer)}
 	}
 	return res, nil
 }
+
+// insideError is an error of Run that came after the login had gone through.
+type insideError struct{ err error }
+
+func (e *insideError) Error() string { return e.err.Error() }
+func (e *insideError) Unwrap() error { return e.err }
+
+// LetIn says of an error of Run whether the server let meshi in before it: a system
+// runs there that takes the login, and did not say what it was asked.
+func LetIn(err error) bool { return errors.As(err, new(*insideError)) }
 
 // portOf is the target's SSH port.
 func portOf(t Target) int {
@@ -729,7 +740,7 @@ func LogIn(ctx context.Context, t Target, limit time.Duration) (*Login, error) {
 
 // run is Run before it checks the facts for the passwords (run checks
 // the answer they come from).
-func run(whole context.Context, t Target) (*Result, error) {
+func run(whole context.Context, t Target) (_ *Result, err error) {
 	limit := t.Mode.timeout()
 	ctx, cancel := context.WithTimeout(whole, limit)
 	defer cancel()
@@ -751,6 +762,11 @@ func run(whole context.Context, t Target) (*Result, error) {
 		return nil, err
 	}
 	defer in.Close()
+	defer func() {
+		if err != nil {
+			err = &insideError{err}
+		}
+	}()
 	from.loggedIn()
 	server, addr, user, logins := connection{client: in.Client, from: from}, in.addr, in.user, in.logins
 

@@ -14,6 +14,7 @@ import { Panel } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { dayAndTime } from '../../lib/decision';
 import { formatDateTime } from '../../lib/format';
+import { isGivenBack } from '../../lib/giveBack';
 import { holderText } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
 import { installProblem } from '../../lib/install';
@@ -338,7 +339,7 @@ function Buttons({
             Check again
           </Button>
         )}
-        {mayBeInRescue(host) && !moves(host) && (
+        {mayBeInRescue(host) && !moves(host) && !isGivenBack(host) && (
           <Button
             size="sm"
             icon={<Power className="size-3.5" />}

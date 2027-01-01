@@ -750,7 +750,7 @@ func (d *rescueHost) expectKeysListed() {
 func (d *rescueHost) expectNoSecrets() {
 	d.t.Helper()
 	acct, err := d.s.getAccount(d.key.Namespace, "rescue")
-	if err != nil {
+	if err != nil && !apierrors.IsNotFound(err) { // (a test may delete it)
 		d.t.Fatal(err)
 	}
 	kept := d.s.hostDisks(d.t, d.key)

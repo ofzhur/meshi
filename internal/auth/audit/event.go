@@ -162,6 +162,17 @@ const (
 	DisksDecided         = "disks.decided"
 	DisksDecisionRemoved = "disks.decision-removed"
 
+	// GiveBackOrdered is a claimed host that is to be given back, once for each
+	// order, as the host controller first sees it (actor meshi:host-controller):
+	// the consumer whose claim it is, disks (Erase or Keep), and what the order
+	// says of itself: by, at, provisioned. GiveBackEnded is the end of the claim:
+	// the consumer, erased, held, the operation, and what became of the disks. A
+	// person who gave up comes before that as GiveBackGivenUp. Who wrote the
+	// order is in the cluster's own audit log.
+	GiveBackOrdered = "giveback.ordered"
+	GiveBackEnded   = "giveback.ended"
+	GiveBackGivenUp = "giveback.given-up"
+
 	// DatabaseChangesLost is a database on a PostgreSQL server that may lack
 	// changes which were answered: another server has taken over, or a backup was
 	// put back. One process records it (actor meshi:database): why, and lostAt and
@@ -211,6 +222,7 @@ var Events = []string{
 	OperationSucceeded, OperationFailed, OperationCancelled,
 	AccountKeyRegistered,
 	DisksDecided, DisksDecisionRemoved,
+	GiveBackOrdered, GiveBackEnded, GiveBackGivenUp,
 	DatabaseChangesLost,
 	SecretSet, HostKeyForgotten, DatabaseRestored, DatabaseKeyAdded, DatabaseKeyRotated, DatabaseKeyForgotten,
 }

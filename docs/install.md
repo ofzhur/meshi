@@ -1048,7 +1048,9 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   install that was refused, without a word, and meshi then logs in to that server as the
   account says, which it may not take. With those of v0.1.0-rc.7 or older [an install of a
   claimed host](hosts.md#installing-a-claimed-host) ends `Failed` with such a message, and
-  nothing is written. A whole CRD that is missing is different: the
+  nothing is written. An order to [give one back](hosts.md#giving-a-claimed-host-back) is
+  dropped with them, and with an older CRD of `MeshiHostDisks` alone no disk is erased:
+  the give-back says so and tries again. A whole CRD that is missing is different: the
   release with [OS
   profiles](profiles.md) added the kind `MeshiOSProfile`, and without
   its CRD meshi stops two minutes after each start, with `failed to wait
@@ -1079,7 +1081,7 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
 
   | Back to | Read |
   |---|---|
-  | v0.1.0-rc.7 | *Claimed hosts that were installed* |
+  | v0.1.0-rc.7 | *Claimed hosts that were installed*, *Claimed hosts that are given back* |
   | v0.1.0-rc.6 | this, *An install that left the old system*, *Disks that an install wrote to*, *Talos* |
   | v0.1.0-rc.5 | these, *New servers* |
   | v0.1.0-rc.4 | these, *Servers that were there before*, *Servers that wait in the rescue system*, *The shutdown before the rescue system*, *Accounts that require the rescue system*, *The key at the ISP*, *Kept data*, *A server's own login* |
@@ -1399,6 +1401,25 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
 
   The older CRDs also drop `status.claimed`, the record of [the disks that a cluster
   took](reference.md#disksclaimed), at the next write of a `MeshiHostDisks`.
+- **Claimed hosts that are given back and `helm rollback`**: the release that [gives
+  claimed hosts back](hosts.md#giving-a-claimed-host-back) added the action `give-back`,
+  `spec.giveBack` and `status.giveBack` to MeshiHost, `status.claimed.erase` to
+  MeshiHostDisks, and the finalizer `meshi.zhurko.de/claimed` to every claimed host. A
+  release before it knows none of them. A give-back that is under way when you roll back
+  ends `Failed` without its cleanup: the server stays in the rescue system, an erase that
+  runs there goes on to its end, and the host stays claimed. The older CRDs drop
+  the order at the next write. So let give-backs end, or [give
+  up](hosts.md#when-a-give-back-does-not-get-through), before you roll back. This lists
+  them:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[] | select(.spec.giveBack)
+      | "\(.metadata.namespace)/\(.metadata.name) \(.status.giveBack.state)"'
+  ```
+
+  With the older release a claimed host that somebody deletes stays, and nothing gives
+  it back. Order it back after the next upgrade, or take the finalizer away as [an
+  uninstall](#uninstall) does.
 - **A server's own login and `helm rollback`**: the release with [logins
   of a server's own](hosts.md#a-server-with-a-login-of-its-own) added
   `spec.login` and `status.inspection.loginHostKey` to MeshiHost. A
@@ -1479,7 +1500,8 @@ Your servers at the ISPs are not touched either way.
 To remove everything, delete the users first, while meshi still runs, and
 uninstall it then. If you have clusters of Cluster API with meshi's kinds,
 delete those before (`kubectl delete cluster`), while Cluster API still
-finds what belongs to them:
+finds what belongs to them. [Give claimed hosts
+back](hosts.md#giving-a-claimed-host-back) before that, too, while meshi runs:
 
 ```console
 $ kubectl -n meshi-system delete muser,mrb --all
@@ -1505,6 +1527,17 @@ yourself, and the commands that wait go on:
 $ for user in $(kubectl -n meshi-system get muser -o name); do
     kubectl -n meshi-system patch "$user" --type merge -p '{"metadata":{"finalizers":null}}'
   done
+```
+
+Claimed hosts wait in the same way, with their accounts' and the CRD's deletion, as they
+carry the finalizer `meshi.zhurko.de/claimed` until they were given back. Without a meshi
+nothing stops or erases their servers. Once you have done that yourself:
+
+```console
+$ kubectl get mhost -A -o json | jq -r '.items[] | select(.spec.consumerRef) | "\(.metadata.namespace) \(.metadata.name)"' |
+    while read -r ns host; do
+      kubectl -n "$ns" patch mhost "$host" --type merge -p '{"metadata":{"finalizers":null}}'
+    done
 ```
 
 ### Installing again

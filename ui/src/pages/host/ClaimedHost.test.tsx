@@ -9,6 +9,7 @@ import type { HostDetail, Operation, Permission, Session } from '../../api/types
 import { acquisitionSetting, hold, installEntry, looked, rescue } from '../../test/fixtures';
 import { createMockState, mutations, syncAcquisition, type MockState } from '../../test/mockApi';
 import { noteDisks } from '../../test/mockDisks';
+import { giveBack } from '../../test/mockGiveBack';
 import { cameNew, provedNew, takesNewSince } from '../../test/mockNewServers';
 import { restartedAt } from '../../test/mockReturns';
 import { renderApp } from '../../test/render';
@@ -257,5 +258,55 @@ describe('what an operation left behind on a host that a cluster claimed since',
     const dialog = within(screen.getByRole('dialog', { name: 'Release worker-07?' }));
     await user.click(dialog.getByRole('button', { name: 'Release' }));
     expect(await dialog.findByRole('alert')).toHaveTextContent(REFUSED);
+  });
+});
+
+describe('a claimed host that is given back', () => {
+  it('says how far that is under who claimed it, and offers nothing that starts the server', async () => {
+    const op = operation({ action: 'give-back', state: 'Running', requestedBy: 'anna', startedAt: '2026-12-12T09:55:00Z', step: 'erase', stepIndex: 5, stepCount: 10 });
+    await open(claimed({ giveBack: giveBack(), lastOperation: op, rescue: rescue({ state: 'Moving' }) }));
+    expect(screen.getByTestId('overview-panel')).toHaveTextContent('MeshiMachine default/md-0-abcbeing erased, 31 %');
+    const strip = screen.getByTestId('last-operation');
+    expect(strip).toHaveTextContent('Give back');
+    expect(strip).toHaveTextContent('step 5 of 10: erasing the disks');
+    expect(cancel()).not.toBeInTheDocument();
+    for (const name of ['Power on', 'Reboot', 'Start from its disks…']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Power off' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Maintenance' })).toBeEnabled();
+  });
+
+  it('says when the next try is and why, and lets the server be switched off meanwhile', async () => {
+    const waits = giveBack({ state: 'Waiting', tries: 1, nextAt: '2026-12-12T10:05:00Z', message: 'S3Z9NB0K: input/output error at 12 %' });
+    const op = operation({ action: 'give-back', state: 'Failed', requestedBy: 'anna', finishedAt: '2026-12-12T10:00:00Z', message: waits.message });
+    const state = claimed({ giveBack: waits, lastOperation: op, power: 'unknown', rescue: rescue() });
+    const { user } = await open(state);
+    expect(screen.getByTestId('give-back')).toHaveTextContent('erasing failed, tries again at 10:05: S3Z9NB0K: input/output error at 12 %');
+    expect(screen.queryByRole('button', { name: 'Power on' })).not.toBeInTheDocument();
+    expect(buttons(screen.getByTestId('rescue-panel'))).toEqual(['Check again']);
+    await user.click(screen.getByRole('button', { name: 'More actions' }));
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Power off (hard)…']);
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'Power off' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Power off worker-07?' }));
+    await user.click(dialog.getByRole('checkbox', { name: /claimed by/ }));
+    await user.click(dialog.getByRole('button', { name: 'Power off' }));
+    await waitFor(() => expect(mutations(state).map((r) => r.body)).toEqual([{ action: 'power-off', force: true }]));
+  });
+
+  it('shows how the last one ended nowhere but in the history and the hold', async () => {
+    const note = 'not erased: may hold the secrets of default/md-0-abc; 31 % is done';
+    const state = createMockState();
+    Object.assign(hostOf(state), {
+      phase: 'Held', giveBack: giveBack({ state: 'Ended', message: `the claim of default/md-0-abc ended: ${note}; the host is held` }),
+      hold: hold({ reason: 'GivenBack', by: 'anna', at: '2026-12-12T09:50:00Z', note }),
+      history: [{ time: '2026-12-12T09:50:00Z', type: 'Operation', phase: '', action: 'give-back', state: 'Succeeded', operationID: ID, by: 'anna', message: 'the claim ended' }],
+    });
+    await open(state);
+    expect(screen.queryByTestId('give-back')).not.toBeInTheDocument();
+    expect(screen.getByTestId('hold-line')).toHaveTextContent('anna, 12 Dec: given back by a cluster');
+    expect(screen.getByTestId('hold-note')).toHaveTextContent(note);
+    expect(screen.getByRole('button', { name: 'Release…' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Reboot' })).toBeEnabled();
+    expect(screen.getByTestId('history-entry')).toHaveTextContent('Give back succeeded, asked by anna');
   });
 });

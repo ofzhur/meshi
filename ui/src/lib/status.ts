@@ -49,6 +49,7 @@ export const ACTION_LABEL: Record<HostAction, string> = {
   hold: 'Leave alone',
   release: 'Release',
   install: 'Install',
+  'give-back': 'Give back',
 };
 
 /** What an action does, for confirmations. */
@@ -70,6 +71,8 @@ export const ACTION_HELP: Record<HostAction, string> = {
   release: 'Ends the hold: from then on the host is used as every other one. The server and its disks stay as they are.',
   install:
     "Installs an operating system: meshi looks at the disks again, restarts the server into the ISP's rescue system, checks the disks once more against the decision about them, writes the new system and starts it. Afterwards the host is held until someone releases it.",
+  'give-back':
+    "Stops the system of the cluster that claimed the host, erases what the cluster left on the disks or switches the server off, and ends the claim. meshi asks for it by itself.",
 };
 
 export function isOperationActive(state: OperationState | undefined): boolean {
@@ -92,6 +95,7 @@ export const ACTION_PERMISSION: Record<HostAction, Permission | null> = {
   hold: 'hosts.update',
   release: 'hosts.install',
   install: 'hosts.install',
+  'give-back': 'hosts.install',
 };
 
 /** Whether an operation of several steps is under way (forward or its cleanup), as v1alpha1.StepsActive. */
@@ -102,10 +106,11 @@ export function stepsActive(op: Operation | null | undefined): boolean {
 /**
  * Whether an operation may be cancelled: a request that waits, or an
  * operation of several steps that runs and does not clean up. A running
- * operation of one step runs to its end; a cleanup cannot be cancelled.
+ * operation of one step runs to its end; a cleanup cannot be cancelled, and
+ * neither can a give-back: a part of the disks may be erased.
  */
 export function isCancellable(op: Operation | null | undefined): boolean {
-  if (!op) return false;
+  if (!op || op.action === 'give-back') return false;
   return op.state === 'Pending' || (stepsActive(op) && !op.cleanup);
 }
 
@@ -123,6 +128,18 @@ const STEP_LABEL: Partial<Record<HostAction, Record<string, string>>> = {
     'leave-rescue': 'setting the next start to the disks',
     stay: 'leaving the server in the rescue system',
     'boot-back': 'bringing the server back to its disks',
+  },
+  'give-back': {
+    check: 'finding out what is to be done',
+    'enter-rescue': 'starting the rescue system',
+    compare: 'comparing the disks with what the cluster left',
+    unbootable: 'making sure that nothing starts from the disks',
+    erase: 'erasing the disks',
+    collect: 'reading the hardware and the disks',
+    'leave-rescue': 'setting the next start to the disks',
+    stay: 'leaving the server in the rescue system',
+    'switch-off': 'switching the server off',
+    end: 'ending the claim',
   },
 };
 

@@ -131,7 +131,9 @@ at creation by the sync worker), `maintenance`, `description`, `price`
 currency three capitals, period month or hour) and `since` (a date),
 which meshi never writes and which win over `status.price` and the date
 of `status.firstSeen` (`EffectivePrice`, `Since` in `api/v1alpha1`),
-`consumerRef` (set by step 2's controller), `archive` (`HostArchive`:
+`consumerRef` (set by step 2's controller), `giveBack` (`HostGiveBack`: disks, by, at,
+provisioned, thenHold, giveUp; only beside `consumerRef`, and it goes only with that;
+[below](#giving-a-claimed-host-back)), `archive` (`HostArchive`:
 reason, archivedBy, archivedAt, and the effective price and date then,
 `NewArchive`; CEL refuses it together with `consumerRef`), `hold`
 (`HostHold`: reason, operationID, by, at, note; CEL refuses it together
@@ -157,9 +159,10 @@ drops it), `power`, `price` (decimal string), `hardware`, `details`
 `detailsUpdated`, `lastOperation`, `inspection`, `acquisition` (the
 record of the host's acquisitions, [below](#acquisition)), `waiting`
 (whether the server waits in the rescue system,
-[below](#a-server-that-waits-there)), conditions
+[below](#a-server-that-waits-there)), `giveBack` (how a claimed host is given back, or how
+that ended), conditions
 `Listed`, `Described`, `Inspected`, `Acquired`, `DisksFree`, `InRescue`,
-and `history`
+`Deleting` (only on a deleted host that is claimed), and `history`
 (`HistoryEntry`, at most `MaxHistory` = 100, `AppendHistory` drops the
 oldest; written by the controllers, and by the API for
 [a terminal](#terminals-on-hosts); the type is a pattern, not an
@@ -189,7 +192,7 @@ except meshi's own successful `refresh` and `inspect`, its own `acquire`
 that was no longer due, and a failure of meshi's own `refresh`,
 `inspect` or `acquire` right after a failure of the same action asked by
 meshi, whatever its message (a server that never lets meshi in would
-fill the history). A history from an older meshi is seeded with
+fill the history), and but for a try to give a host back that failed right after another. A history from an older meshi is seeded with
 `Discovered` (and `Missing`) at the controllers' first status write
 (every host is reconciled at start).
 
@@ -228,7 +231,9 @@ is how far an install that keeps the data came, where it wrote and did
 not go through.
 `status.afterwards` is the look after an install (`operationID`, `at`,
 `result` `Passed`, `Failed` or `NotLooked`, and what is `missing`)
-([OS installs](#os-installs)).
+([OS installs](#os-installs)). `status.claimed` is what a cluster's installs took
+([below](#installs-for-the-machine-that-claimed-the-host)), and its `erase` how far the
+erase of that is ([below](#giving-a-claimed-host-back)).
 
 It is a kind of its own because of its size: every list, watch and write
 of a host would carry it otherwise. The host has the summary for those,
@@ -570,7 +575,7 @@ operation of one step that is running in this process runs to its
 end.
 
 Operations of several steps (an action whose table entry has more than
-one step: `acquire-rescue` and `install`; a test action `test-steps` registered only
+one step: `acquire-rescue`, `install` and `give-back`; a test action `test-steps` registered only
 in the controller package's `TestMain` exercises what it does not). The
 code of each step is in `internal/controller/steps.go` (`stepsTable`; a
 unit test checks it against the action table): its run, its resume rule,
@@ -783,14 +788,15 @@ claimed host's machine goes once it went through
   of the host is requested or under way, and names who asked for it.
 - **Reasons.** A reason is a word the CRD checks by its form, not a
   list, so a later release can add one without a CRD change and an older
-  meshi still treats such a host as held. `install` writes `Install`.
+  meshi still treats such a host as held. `install` writes `Install`, and a
+  give-back that did not erase everything `GivenBack`.
 - **The sentences** that say who holds a host, since when and why
   (`HeldText`, `HeldRefusal`, `HoldProblem` in `api/v1alpha1/hold.go`)
   are shared by the API's refusals and the controller's; the UI has the
   same words for the hosts it shows (`ui/src/lib/hold.ts`).
 - **Deleting.** The API refuses to delete a held host and its account, in
-  the same checks that refuse a claimed host. A delete with kubectl is
-  not held back: there is no finalizer.
+  the same checks that refuse a claimed host. A delete of a held host with kubectl is
+  not held back; only a claimed one has a finalizer.
 
 ### A host's own login
 
@@ -2452,6 +2458,103 @@ the host's side and the machine's have to agree on, and
 - **The words.** The API's sentences and the notes of a person's install say to
   install again or to release. `goesOnText` replaces that where a machine asked,
   and keeps the beginning, which the UI knows the end of an install by.
+
+### Giving a claimed host back
+
+`spec.giveBack` is the order, `status.claimed` of the `MeshiHostDisks` the record of what
+the cluster took, and `status.giveBack` the answer ([giving a claimed host
+back](hosts.md#giving-a-claimed-host-back)). `api/v1alpha1/giveback.go` has the kinds and
+the sentences; in `internal/controller`, `give_back.go` has when a try begins and how a
+claim ends, `give_back_steps.go` the steps, and `give_back_disks.go` what the disks have
+to hold. Two rules stand above the rest: the claim is there until the disks are erased, the
+server is off or a person gave up; and nothing is erased because something is missing.
+
+- **The finalizer** `meshi.zhurko.de/claimed` is on every host with a `consumerRef`,
+  whoever wrote that (`keepClaim`, the first thing that a reconcile does). `deleted` says
+  of a host that is being deleted whether anything is still done with it: a claimed one
+  goes on. `noteDeletion` has it say so, in a condition and once in an event.
+- **The host controller asks for the action itself.** Once nothing else runs, it writes a
+  request for `give-back` (`syncGiveBack`), as `spec.giveBack.by`. The action's table entry says
+  `Own`: the API refuses it. A request without an order ends as `Failed`. Before it, the request of
+  an install in a machine's name is removed, which cancels it as a person does
+  (`giveBackFirst`); every other operation is waited for. What no reconcile tells of, a paused
+  or deleted account and the server in the listing, is looked at once a minute.
+- **What is known decides** (`giveBackWayOf`): `erase` with the record of this very machine and
+  the order `Erase`; `keep`; `unknown`, where the cluster's system may be there and no record says
+  on which disks; and `nothing`. Only the first erases.
+- **The steps.** `check` reads what the way needs. Where there is a record, to erase or to keep, it
+  first tries the system that runs: where that lets meshi in, it compares the disks there, since a
+  system with SSH is not the cluster's Talos. Until that is known, no cleanup touches the server
+  (`Others`, recorded before anything that may fail). A login that the server refuses, or that
+  nothing answers, says that nobody gets in; any other failure says nothing of the system, and ends
+  the try (`asked`, `inspect.LetIn`). After an install of Talos that went through it
+  tries that only with a login of the host's own (`RunsWithoutSSH`). Without a record there is nothing
+  to compare with: the server is switched off, whatever runs there.
+- **Another claim.** Every record before a side effect asks on the fresh host whether the order of this
+  very object is there still (the guard of `newGiveBackRun`). So does the progress line that ump's library
+  reports between the record and the side effect (`strict`), and a cleanup before it switches a server off:
+  whoever takes the claim away and gives the host to the next machine has nothing done to that one's
+  server.
+- **The power button** starts a server that is off. Where the ISP does not tell the power, it is
+  pressed once, in the first try, and only if something answers at the server's address (`goesOff`).
+  `enter-rescue` is that of an install, but takes the place of a rescue system that was armed
+  before (`rearm`): nobody else starts a claimed server. `compare` looks, finds the disks of the record
+  and proves them (below). `unbootable` and `erase` have the same code, which calls `install.Erase` of
+  ump's library: that starts the erase, or says how far it is, and returns. So no worker waits
+  for an erase; the step runs again every 15 seconds until nothing starts from the disks any
+  more, then once a minute. `collect`, `leave-rescue` and `stay` are those of `acquire-rescue`, whose
+  record the checkpoint embeds; the look of `collect` has to find the disks empty. `switch-off` is
+  the only step of `keep` and `unknown`, and of a person who gave up. `end` ends the claim, and does
+  not fail: it tries until it is through.
+- **What proves the disks** (`claimedLook.stillCluster`): the disk with the system has a partition
+  table of `status.claimed.tables`; or all are empty; or the machine's last install did not go
+  through, and its decision covers what is there (`installCovers`); or `status.claimed.erase` is there,
+  and the disk with the system has neither another partition table nor anything with a name on it
+  (`named`: an MBR has no GUID, and ump's record does not tell it from none). The decision alone proves
+  nothing, as one made without a look allows anything: each disk has to have the record's table, one
+  of the installs', or nothing with a name; and the one with the system not the record's table, once an
+  installer may have written. Against all of them speaks another operating system (`otherSystem`):
+  one on a disk of the record that is not the cluster's, or one that runs from anywhere else. Then
+  nothing at all is erased, and a person decides.
+- **Which disks are erased** (`claimedLook.disks`): they are found by serial number, WWID and
+  size (`claimedDisks`). One without any of these is found by its table, or as the only one of its
+  size, and erased where its table is the record's or the installs', or where an erase of it had
+  begun and it has none: ump's record knows it then. What ump does not write to, or is not the server's own,
+  is left out. What is left out or missing is named in the end, and the host is held: also a disk
+  without a number that looks empty, where the cluster may have written to it.
+- **The record of the erase** is ump's, and opaque to meshi. ump calls `Save` before its first
+  write and whenever it came further; `eraseSaves` writes it to `status.claimed.erase`, strictly, and
+  says no, so that nothing is written, where the order, the claim, the record or this process's hold on
+  the operation is gone. It looks at the host past the cache for that, before the write and after it. The
+  order and the record are two objects: an order taken back in the moment between that look and ump's
+  first write is seen at the next look, which ends the erase. The record goes as the next install of the
+  same machine adds its disks (`addClaimed`): it says nothing of what that one writes.
+- **`stoppedAt`** is written once: when ump says that nothing starts from the disks and none that may
+  hold the system is missing or left out; when the ISP says that the server is off; when the phase is
+  `Missing`; or as the claim ends. A machine of Cluster API is to go by it, and not to wait for the
+  erase.
+- **A try that fails** cleans up: it ends the erase (`install.StopErase`), and leaves the server
+  in the rescue system where nothing starts from its disks; else it switches the server off hard.
+  Then the next one comes (`giveBackEnded`, in the write that ends the operation), after 1, 5 and 15 minutes
+  and then every hour. Each begins at `check` and goes on from the record. An erase
+  that hangs ends with the deadline of the operation, 72 hours.
+- **Giving up** is looked at in every step. The erase is ended, or the server switched off hard, and the
+  note says what is done disk by disk. Where neither can be made sure of, it says what may still run there.
+  Without an account, or with a server that is not listed, the claim ends without an operation
+  (`endBlocked`).
+- **The end** (`endClaim`) goes in one order, and each part of it does nothing where it was done before.
+  First, on the `MeshiHostDisks`: the decision, after an erase whoever made it, else only that of the
+  machine; then `status.claimed`, and after an erase `status.written` and `status.lastCheck`. Then one
+  write on the host takes the claim, the order, the finalizer and the install's hold away, or
+  puts the hold `GivenBack` in its place. The status comes last. In between no other machine can
+  take the host, and after it nothing of the old one is left that would count against the next. A claim
+  that is another one's by then is not touched.
+- **The note of the hold** (`holdNote`) has the order's `thenHold` whole, since nothing else on the host
+  has that once the order is gone; what meshi knows of the disks is cut or left out where there is no room
+  for both, as `status.giveBack`, the history and the audit log have it. It is never empty where either
+  says something: an empty one means that nobody holds the host.
+- **After a database lost its last changes** a give-back does not go on where it was: the try ends, and
+  the next one looks at everything anew (`runSteps`). Without the record nothing is erased.
 
 ### Installs on a server that waits
 
@@ -4245,6 +4348,11 @@ with `-ldflags -X`.
   server or its account before the next leader looks, and has the lead end at each
   question that its move asks. In `taken_lost_test.go` another leader takes over such a
   cleanup before each of its writes.
+- [Giving a claimed host back](#giving-a-claimed-host-back) (`give_back_*_test.go` in
+  `internal/controller`), with ump's `installtest.Machine`, which plays the erase. meshi stops
+  after each write and each request, each write meets a conflict and loses its answer once, and
+  another meshi takes the operation before each write. One test takes each of the
+  three things away that an erase needs, and looks that nothing was written.
 - The commands: each one on a stopped meshi and through the socket of a
   running one, in `internal/command`, and again with the real binary in
   `cmd/meshi`, where `database rotate-key` and `database restore` are

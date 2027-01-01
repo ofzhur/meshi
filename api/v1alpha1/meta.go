@@ -103,6 +103,9 @@ const (
 	// ConditionAcquired (MeshiHost): acquisition does not keep the host
 	// from being Available (the Acquired... reasons).
 	ConditionAcquired = "Acquired"
+	// ConditionDeleting (MeshiHost): the object is being deleted, and stays until
+	// its server was given back. Only a deleted host that is claimed has it.
+	ConditionDeleting = "Deleting"
 	// ConditionValid (MeshiOSProfile): meshi's ump takes the profile;
 	// Unknown while the storage whose entries it names cannot be read.
 	ConditionValid = "Valid"
@@ -183,10 +186,11 @@ const LostClocks = time.Minute
 // MayHaveBegun says of a request that no record on its host speaks of whether its
 // operation may have begun all the same, and have done something to the server: the
 // database lost its last changes at lostAt, after the request was made, and the
-// record may be among them.
+// record may be among them. A give-back does not count: it begins anew, and looks at
+// everything itself.
 func (r *OperationRequest) MayHaveBegun(lostAt time.Time) bool {
 	info, _ := LookupAction(r.Action)
-	return (info.MultiStep() || IsPowerAction(r.Action)) && !r.RequestedAt.After(lostAt.Add(LostClocks))
+	return (info.MultiStep() && r.Action != ActionGiveBack || IsPowerAction(r.Action)) && !r.RequestedAt.After(lostAt.Add(LostClocks))
 }
 
 // String renders the request as the annotation's value.
