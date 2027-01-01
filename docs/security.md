@@ -1108,8 +1108,8 @@ back erased, and no person is asked. So list a namespace with care:
   `MeshiCluster` or a finalizer erases nothing, and neither does an object
   that has gone. Nor does deleting the namespace, although Kubernetes deletes every
   `Cluster` and `Machine` in it then: meshi goes by [what was deleted before
-  it](cluster-api.md#when-a-machine-goes). **Deleting Cluster API's CRDs does**: every
-  `Cluster` goes with them, and meshi cannot tell who wanted that.
+  it](cluster-api.md#when-a-machine-goes). And nor does deleting the CRDs of Cluster API, with which
+  every `Cluster` goes: a person decides about each server then.
 - **Only who may change meshi's installation changes the list.** The API and
   the UI show it nowhere and have no way to change it.
 - **Never a namespace of the inventory.** The Secrets with the credentials of

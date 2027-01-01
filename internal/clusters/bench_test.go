@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -38,8 +39,10 @@ import (
 // between two writes, and may have any one of them go wrong.
 type bench struct {
 	*running
-	// meshi reads past the caches and writes, with the rights of meshi and no others.
+	// meshi reads past the caches and writes, and asks is how it learns which kinds there are,
+	// with the rights of meshi and no others.
 	meshi    client.WithWatch
+	asks     *discovery.DiscoveryClient
 	side     *hostSide
 	profiles *osprofile.Cache
 	// r is the process that runs, and first the cluster of its machines.
@@ -121,6 +124,8 @@ func (b *bench) asMeshi(t *testing.T) client.WithWatch {
 	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper { return recorder{next: next, to: &b.asked} })
 	c, err := client.NewWithWatch(cfg, client.Options{Scheme: b.scheme})
 	must(t, err)
+	b.asks, err = discovery.NewDiscoveryClientForConfig(cfg)
+	must(t, err)
 	t.Cleanup(func() {
 		if refused := b.asked.refused(); len(refused) > 0 {
 			t.Errorf("refused, as no role gives it: %q", refused)
@@ -180,7 +185,13 @@ func (r *running) torn(t *testing.T, o client.Object) {
 	t.Helper()
 	o = o.DeepCopyObject().(client.Object)
 	must(t, client.IgnoreNotFound(r.admin.Delete(t.Context(), o)))
-	must(t, client.IgnoreNotFound(r.admin.Patch(t.Context(), o, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))))
+	r.freed(t, o)
+}
+
+// freed removes the finalizers of an object.
+func (s *apiServer) freed(t *testing.T, o client.Object) {
+	t.Helper()
+	must(t, client.IgnoreNotFound(s.admin.Patch(t.Context(), o, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))))
 }
 
 // now reads an object again; false where it is gone.
@@ -198,7 +209,7 @@ func (b *bench) begin() {
 	strict := client.WithFieldValidation(c, client.FieldValidation(metav1.FieldValidationStrict))
 	cached := caches{b}
 	b.r = &machineReconciler{
-		objects: cached, live: strict, every: time.Minute,
+		objects: cached, live: strict, group: groupAsker(b.asks), serves: b.asks.ServerResourcesForGroupVersionWithContext, every: time.Minute,
 		checker: checker{inventory: cached, live: c, namespace: b.stock, profiles: b.profiles},
 		claims: claims{inventory: inventory{cache: cached, live: c, namespace: b.stock, watched: []string{b.stock}, judged: &judged{every: time.Minute}, now: b.clock.Now},
 			hosts: strict, objects: c, one: &sync.Mutex{}, audit: &b.audit},

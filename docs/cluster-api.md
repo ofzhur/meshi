@@ -657,13 +657,7 @@ Everything else leaves the server as it is, and a person decides:
 | The namespace was deleted, and with it everything in it | The `MeshiMachine`s wait: `NamespaceDeleted`. Their servers run on and stay claimed, and the namespace stays `Terminating`. Where meshi's rights are Roles (`watchNamespaces` in the chart, unless `rbac.scope` is `cluster`), they go with the namespace: then meshi orders and says nothing more there | [Decide for each server](troubleshooting.md#a-namespace-with-clusters-stays-terminating). The message has the command that gives it back |
 | The `Cluster` was deleted, or a `Machine`, its `MachineSet` or its `MachineDeployment`, and the namespace after that | That was an order: meshi gives back the servers of what was deleted first, and no others. The same second does not count as before, and neither does a `TalosControlPlane` without its `Cluster`. Where meshi's rights are Roles, it gives back only what it came to before they went | For the others the row above. To be sure, [wait until the `Cluster` is gone](#list-a-namespace) |
 | The `MeshiCluster` was deleted | That is no order: for each machine the rows above hold | |
-
-> **Deleting Cluster API's CRDs is an order, for all clusters.** Kubernetes deletes every
-> object of a kind with its CRD, one by one: with the CRD of the `Cluster`s every `Cluster` in
-> every namespace. meshi cannot tell that from a person who deletes them, and the servers of
-> all listed namespaces come back erased. So do not run `clusterctl delete` with
-> `--include-crd` for Cluster API, or `kubectl delete -f` on its components, while a cluster
-> is to run on.
+| A CRD of Cluster API was deleted, as with `kubectl delete -f` on its components: that of the `Cluster`s, the `Machine`s, the `MachineSet`s, the `MachineDeployment`s or the `TalosControlPlane`s. Kubernetes deletes every object of the kind with it, in all namespaces | The `MeshiMachine`s wait: `CRDDeleted`. Their servers run on and stay claimed, and the CRD stays until its objects are gone. That holds also where somebody had deleted the `Cluster` before: meshi sees that the CRD goes, and not since when | [Decide for each server](troubleshooting.md#the-crds-of-cluster-api-were-deleted). The message has the command that gives it back |
 
 A host that is not given back for hours has the reason in `status.giveBack`
 ([when a give-back does not get
@@ -1277,9 +1271,9 @@ $ kubectl -n meshi-system delete muser,mrb --all
 ```
 
 Your servers are not touched either way: meshi never deletes or
-powers off a server because its object is gone. The CRDs of Cluster API
-itself are another matter: to delete them while meshi runs [erases the
-servers of the clusters](#when-a-machine-goes). So delete your clusters first, while
+powers off a server because its object is gone. Deleting the CRDs of Cluster API
+[gives no server back either](#when-a-machine-goes): every cluster is lost with them, and its
+servers run on. So delete your clusters first, while
 meshi and Cluster API run, if their servers are to be erased. Without meshi the
 `MeshiMachine`s wait for it, and nobody gives their servers back.
 

@@ -1288,8 +1288,8 @@ both: at every sync the account's value replaces the host's.
   does a `MachineHealthCheck`. It takes all of this: the `Machine`, found by its UID, is there
   and is being deleted; its `Cluster` is there; and Cluster API says that it waits for nothing
   but the server. A `MeshiMachine` that is deleted by itself, whose `Machine` is gone, or whose
-  cluster is paused orders nothing, and neither does deleting the whole namespace ([when a
-  machine goes](cluster-api.md#when-a-machine-goes)).
+  cluster is paused orders nothing, and neither does deleting the whole namespace or a CRD of
+  Cluster API ([when a machine goes](cluster-api.md#when-a-machine-goes)).
 - **Look for the machines of claimed hosts.** Once a minute meshi looks whether the machine
   that a host names is still there, and writes what it finds into the host's condition
   `ConsumerFound`. Nothing follows from it: a host whose machine is gone stays claimed, and its

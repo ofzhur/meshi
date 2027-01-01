@@ -181,7 +181,7 @@ func (n *namespace) build(objects cache.Cache) ([]controller.Controller, error) 
 	mm, err := controller.NewUnmanaged("meshimachine", controller.Options{
 		SkipNameValidation: &unchecked, Logger: log, MaxConcurrentReconciles: machineWorkers,
 		Reconciler: &machineReconciler{
-			objects: objects, live: n.live, every: n.Interval, claims: n.claiming(),
+			objects: objects, live: n.live, group: groupAsker(n.ask), serves: n.ask.ServerResourcesForGroupVersionWithContext, every: n.Interval, claims: n.claiming(),
 			checker: checker{inventory: n.inventory, live: n.live, namespace: n.Inventory, profiles: n.Profiles},
 		},
 	})

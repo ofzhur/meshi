@@ -49,6 +49,12 @@ import (
 // the servers that they may go, so what was deleted with its namespace was not ordered. What
 // was deleted before it was. That holds for the namespace that is there, and for an earlier one
 // of its name that somebody forced away with its objects still in it.
+//
+// With a CRD Kubernetes deletes every object of its kind, in every namespace. So nothing is
+// ordered while one goes that the machine hangs on. Since when it goes meshi cannot tell, and
+// so it does not count either what somebody deleted before. A machine that waits for that
+// waits for a person from then on. For where somebody forces a CRD away that hangs, and makes
+// it again, everything of its kind is there again, still being deleted, and nothing tells why.
 
 // goes goes on with a machine that is being deleted.
 func (p *pass) goes(ctx context.Context) (time.Duration, error) {
@@ -111,6 +117,9 @@ func (p *pass) goes(ctx context.Context) (time.Duration, error) {
 	if v1alpha1.GivingBack(h) {
 		return notReady(v1alpha1.ReasonGivingBack, givingBackText(h))
 	}
+	if saysNot(mm, v1alpha1.ConditionReady, v1alpha1.ReasonCRDDeleted) {
+		return r.every, p.write(ctx) // for good
+	}
 
 	// Past the cache: what it does not have is not proved to be gone, and what is ordered
 	// now is not taken back.
@@ -124,7 +133,7 @@ func (p *pass) goes(ctx context.Context) (time.Duration, error) {
 			return 0, err
 		}
 	}
-	byPerson := ": nothing was stopped or erased on the host " + h.Name + ". To give the server back: " + giveBackCommand(h)
+	byPerson := waitsForPerson(h)
 	if m == nil || cluster == nil {
 		what := "its Machine is"
 		if m != nil {
@@ -148,6 +157,14 @@ func (p *pass) goes(ctx context.Context) (time.Duration, error) {
 			return notReady(v1alpha1.ReasonNamespaceDeleted, why+byPerson)
 		}
 	}
+	// (Asked after the Machine and the Cluster were read: what was being deleted then, and its
+	// CRD is not now, was not deleted with that. And said before how far Cluster API is, as it
+	// is the only record, and as Cluster API may have gone with its CRDs and come no further.)
+	if why, err := r.withCRD(ctx, cluster, m); err != nil {
+		return 0, err
+	} else if why != "" {
+		return notReady(v1alpha1.ReasonCRDDeleted, why+byPerson)
+	}
 	switch {
 	case m.DeletionTimestamp == nil:
 		return notReady(v1alpha1.ReasonMachineNotDeleted, "delete the Machine instead. Its node will not be drained any more: drain it by hand first")
@@ -156,7 +173,7 @@ func (p *pass) goes(ctx context.Context) (time.Duration, error) {
 	case hidden:
 		return notReady(v1alpha1.ReasonMachineGone, "its Machine is being deleted, and meshi may not read the namespace "+mm.Namespace+" (the right get on namespaces), so it cannot tell whether somebody wanted that or the whole namespace is being deleted"+byPerson)
 	}
-	if orphan, err := orphaned(ctx, r.live, m, cluster, ns.DeletionTimestamp); err != nil {
+	if orphan, err := r.orphaned(ctx, m, cluster, ns.DeletionTimestamp); err != nil {
 		return 0, err
 	} else if orphan != "" {
 		return notReady(v1alpha1.ReasonMachineGone, orphan+byPerson)
@@ -173,6 +190,11 @@ func (p *pass) goes(ctx context.Context) (time.Duration, error) {
 		return 0, err
 	}
 	return notReady(v1alpha1.ReasonGivingBack, givingBackText(h))
+}
+
+// waitsForPerson is the end of what a machine says whose server only a person gives back.
+func waitsForPerson(h *v1alpha1.MeshiHost) string {
+	return ": nothing was stopped or erased on the host " + h.Name + ". To give the server back: " + giveBackCommand(h)
 }
 
 // wasStopped is why most machines may go.
@@ -281,14 +303,121 @@ func inDeletion(ctx context.Context, r client.Reader, cluster *clusterv1.Cluster
 	return going, hidden, nil
 }
 
+// withCRD says why the deletion of a Machine or its Cluster is no order, as a CRD goes that
+// the Machine hangs on; "" where none does.
+func (r *machineReconciler) withCRD(ctx context.Context, cluster *clusterv1.Cluster, m *clusterv1.Machine) (string, error) {
+	crds, err := r.crdsGoing(ctx, cluster, m)
+	if err != nil || len(crds) == 0 {
+		return "", err
+	}
+	return "CRDs are being deleted, or are gone, and every object of their kinds with them: " + strings.Join(crds, ", ") +
+		". meshi cannot tell whether somebody had deleted the Cluster " + cluster.Name + " or this machine before", nil
+}
+
+// crdsGoing names the CRDs that are being deleted, or are gone, of the kinds that a Machine
+// hangs on: those of Cluster API itself, of its control plane, and of what else owns it.
+//
+// The API server tells everybody which kinds it has. Of one whose CRD is being deleted nobody
+// can make an object, and the verb create is missing: so from before the first object is
+// deleted until the last one is gone. Since when that is so it does not tell, and the CRD
+// itself takes a right for the whole cluster. It is asked each time: the client keeps what it
+// heard once.
+func (r *machineReconciler) crdsGoing(ctx context.Context, cluster *clusterv1.Cluster, m *clusterv1.Machine) ([]string, error) {
+	var going []string
+	goes := func(kind schema.GroupKind) {
+		plural, _ := meta.UnsafeGuessKindToResource(kind.WithVersion("")) // (Cluster API asks for such names)
+		if name := plural.GroupResource().String(); !slices.Contains(going, name) {
+			going = append(going, name)
+		}
+	}
+	core, err := r.kindsOf(ctx, clusterv1.GroupVersion.String())
+	if err != nil {
+		return nil, err
+	}
+	for _, kind := range []string{"Cluster", "Machine", "MachineSet", "MachineDeployment"} {
+		if _, lives := findKind(core, kind); !lives {
+			goes(clusterv1.GroupVersion.WithKind(kind).GroupKind())
+		}
+	}
+	if ref := cluster.Spec.ControlPlaneRef; isControlPlane(m) && ref.IsDefined() {
+		if _, lives, err := r.served(ctx, ref.GroupKind()); err != nil {
+			return nil, err
+		} else if !lives {
+			goes(ref.GroupKind())
+		}
+	}
+	for _, ref := range m.OwnerReferences {
+		its, err := r.kindsOf(ctx, ref.APIVersion)
+		if err != nil {
+			return nil, err
+		}
+		// (of an owner whose kind is not there, orphaned says that it is gone)
+		if known, lives := findKind(its, ref.Kind); known && !lives {
+			goes(schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind).GroupKind())
+		}
+	}
+	return going, nil
+}
+
+// kindsOf asks the API server which kinds it has in a group and version, and what can be done
+// with each; none where it does not have that version.
+func (r *machineReconciler) kindsOf(ctx context.Context, version string) ([]metav1.APIResource, error) {
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
+	list, err := r.serves(ctx, version)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("asking the API server for the kinds of %s: %w", version, err)
+	}
+	return list.APIResources, nil
+}
+
+// findKind says whether a kind is one of some, and whether its CRD is not being deleted.
+func findKind(kinds []metav1.APIResource, kind string) (known, lives bool) {
+	for _, its := range kinds { // (a subresource has the kind too, and never create)
+		if its.Kind == kind {
+			known, lives = true, lives || slices.Contains(its.Verbs, "create")
+		}
+	}
+	return known, lives
+}
+
+// served is a kind in a version that the API server has now, nil where it has none, and
+// whether its CRD is not being deleted. The mapper of the client does not do for that: it
+// keeps the version that it heard of first, also once an upgrade of the provider took that
+// away.
+func (r *machineReconciler) served(ctx context.Context, kind schema.GroupKind) (now *schema.GroupVersionKind, lives bool, err error) {
+	asking, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
+	group, err := r.group(asking, kind.Group)
+	if apierrors.IsNotFound(err) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, fmt.Errorf("asking the API server for the versions of %s: %w", kind.Group, err)
+	}
+	for _, version := range group.Versions {
+		its, err := r.kindsOf(ctx, version.GroupVersion)
+		if err != nil {
+			return nil, false, err
+		}
+		if known, lives := findKind(its, kind.Kind); known {
+			in := kind.WithVersion(version.Version)
+			return &in, lives, nil
+		}
+	}
+	return nil, false, nil
+}
+
 // orphaned says of a Machine that is being deleted why nobody may have wanted that; "" where
 // somebody did. since is when its namespace was deleted, nil for one that stays.
-func orphaned(ctx context.Context, r client.Client, m *clusterv1.Machine, cluster *clusterv1.Cluster, since *metav1.Time) (string, error) {
+func (r *machineReconciler) orphaned(ctx context.Context, m *clusterv1.Machine, cluster *clusterv1.Cluster, since *metav1.Time) (string, error) {
 	const text = "its Machine is being deleted"
-	if why, err := unwanted(ctx, r, cluster, m, text); err != nil || why != "" {
+	if why, err := unwanted(ctx, r.live, cluster, m, text); err != nil || why != "" {
 		return why, err
 	}
-	return controlPlaneAlone(ctx, r, cluster, m, since, text)
+	return r.controlPlaneAlone(ctx, cluster, m, since, text)
 }
 
 // unwanted says of an object that is being deleted why nobody may have wanted that: nothing
@@ -340,19 +469,19 @@ func unwanted(ctx context.Context, r client.Reader, cluster *clusterv1.Cluster, 
 // own ownerReferences do not tell for long that Kubernetes deleted it: Cluster API writes the
 // UID that the Cluster has now into them, also while it is being deleted. Who wants a cluster
 // to go deletes its Cluster. What of the two is deleted only with the namespace says nothing.
-func controlPlaneAlone(ctx context.Context, r client.Client, cluster *clusterv1.Cluster, m *clusterv1.Machine, since *metav1.Time, text string) (string, error) {
+func (r *machineReconciler) controlPlaneAlone(ctx context.Context, cluster *clusterv1.Cluster, m *clusterv1.Machine, since *metav1.Time, text string) (string, error) {
 	ref := cluster.Spec.ControlPlaneRef
 	if !isControlPlane(m) || !ref.IsDefined() || deletedBefore(cluster, since) {
 		return "", nil
 	}
-	kind, err := r.RESTMapper().RESTMapping(ref.GroupKind())
-	if meta.IsNoMatchError(err) {
-		return "", nil
-	} else if err != nil {
-		return "", fmt.Errorf("asking for the version of the kind %s: %w", ref.GroupKind(), err)
+	kind, _, err := r.served(ctx, ref.GroupKind())
+	if err != nil {
+		return "", err
+	} else if kind == nil {
+		return "", fmt.Errorf("the API server does not have the kind %s any more", ref.GroupKind()) // (crdsGoing says so the next time)
 	}
 	what := ref.Kind + " " + ref.Name
-	o, err := ownerOf(ctx, r, cluster, kind.GroupVersionKind, ref.Name, "")
+	o, err := ownerOf(ctx, r.live, cluster, *kind, ref.Name, "")
 	switch {
 	case apierrors.IsForbidden(err):
 		return text + ", and meshi may not read its control plane (" + what + "), so it cannot tell whether somebody wanted that or Kubernetes did it after a restore", nil

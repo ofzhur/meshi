@@ -1572,6 +1572,7 @@ the machine configuration, or what the host says of its server.
 | `False` | `NotClaimed` | its host is not claimed for it any more |
 | `False` | `GivingBack` | its host is being given back, as a person ordered, while the machine is not being deleted; or the host went from the inventory during that |
 | `False` | `ForeignProviderID` | somebody wrote another provider ID while the server was being installed |
+| `False` | `CRDDeleted` | its `Cluster` or its `Machine` is being deleted with a CRD of Cluster API, as below; the server runs on. It stays so until the host is given back, whatever else becomes of it: `HostClaimed` says where the host is gone |
 
 `Ready` of a `MeshiMachine` that is being deleted and still has a host:
 
@@ -1581,6 +1582,7 @@ the machine configuration, or what the host says of its server.
 | `False` | `MachineNotDeleted` | its `Machine` is not being deleted, or Cluster API still waits for something else than the server |
 | `False` | `MachineGone` | its `Machine` or its `Cluster` is gone, or its `Machine` is being deleted and nothing that owns that is there any more, also where it goes along with an owner of which that is so, or with a control plane whose `Cluster` stays or goes only with the namespace; or meshi may not read what owns it, or the namespace. The message has the command that gives the host back |
 | `False` | `NamespaceDeleted` | its namespace is being deleted, and its `Machine`, its `Cluster` or an owner between them was not before that, by a second at least; or one of them was deleted before the namespace was made, as somebody forced an earlier one of that name away. The message has the command that gives the host back |
+| `False` | `CRDDeleted` | the CRD of its `Cluster`, its `Machine` or what owns that is being deleted, or is gone, and with it every object of the kind; also where the CRD is there again since. The message names the CRDs, and has the command that gives the host back |
 
 Without a host, `Ready` and `HostClaimed` of one that is being deleted have the reasons
 above: `HostDeleted`, `NotClaimed`, `ForeignProviderID` or `EarlierMachine`, and the message
