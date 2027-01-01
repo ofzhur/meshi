@@ -55,8 +55,8 @@ const bars = (el: HTMLElement) =>
     .getAllByTestId('disk-bar')
     .map((b) => within(b).queryAllByTestId('disk-piece').map((p) => p.textContent));
 
-// It says "last year" for what is a year old.
-beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-12T10:00:00Z') }));
+// It says "last month" or "last year" instead of "ago" on some days.
+beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-20T12:00:00Z') }));
 afterEach(() => void vi.useRealTimers());
 
 describe("a server's disks", () => {
