@@ -29,7 +29,7 @@ add the same ISP accounts:
   syncs every account on its own, which multiplies the requests to the
   ISP. Hetzner Robot allows 200 requests an hour per account: three
   installations syncing 30 servers every 15 minutes need about 370.
-- **Two clusters can claim the same server.** A claim (step 2's
+- **Two clusters can claim the same server.** A claim (the host's
   `consumerRef`) only protects a host within its own cluster; nothing
   stops another management cluster from installing over a server that
   is in use.
@@ -126,10 +126,8 @@ Whichever option, a claim is a lease, not a flag:
   operator to release.
 - **Release:** the holder orders the server back. What the cluster left on its
   disks is erased first, by default, and the claim ends after that; the
-  erasing can be turned off. The host controller does this today, for whoever
-  claimed the host ([giving a claimed host
-  back](hosts.md#giving-a-claimed-host-back)); that deleting a machine orders it
-  is not built yet ([releasing hosts](roadmap.md#what-meshi-provides)).
+  erasing can be turned off. Within one cluster it works like that today
+  ([when a machine goes](cluster-api.md#when-a-machine-goes)).
 
 ## What steps 1 and 2 keep open now
 

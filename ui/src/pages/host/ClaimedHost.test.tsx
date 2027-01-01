@@ -5,7 +5,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HostDetail, Operation, Permission, Session } from '../../api/types';
+import type { Condition, HostDetail, Operation, Permission, Session } from '../../api/types';
 import { acquisitionSetting, hold, installEntry, looked, rescue } from '../../test/fixtures';
 import { createMockState, mutations, syncAcquisition, type MockState } from '../../test/mockApi';
 import { noteDisks } from '../../test/mockDisks';
@@ -308,5 +308,27 @@ describe('a claimed host that is given back', () => {
     expect(screen.getByRole('button', { name: 'Release…' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Reboot' })).toBeEnabled();
     expect(screen.getByTestId('history-entry')).toHaveTextContent('Give back succeeded, asked by anna');
+  });
+});
+
+describe('a claimed host whose machine is gone', () => {
+  const message =
+    'its machine clusters/first-abc is gone, and nothing was erased: the server may still run it. To give it back: ' +
+    `kubectl -n default patch meshihost ${ROBOT} --type merge -p '{"spec":{"giveBack":{"disks":"Erase","by":"<your name>","provisioned":true}}}'`;
+  const conditions: Condition[] = [{ type: 'ConsumerFound', status: 'False', reason: 'ConsumerGone', message, lastTransitionTime: '2026-12-12T09:50:00Z' }];
+
+  it('says so under who claimed it, with what a person can do', async () => {
+    await open(claimed({ conditions }));
+    expect(screen.getByTestId('consumer-gone')).toHaveTextContent(message);
+  });
+
+  it('says nothing of it on any other host', async () => {
+    const first = await open(claimed({ conditions: [] }));
+    expect(screen.queryByTestId('consumer-gone')).not.toBeInTheDocument();
+    first.unmount();
+
+    // (nobody took the condition away yet)
+    await open(claimed({ consumer: null, phase: 'Available', conditions }));
+    expect(screen.queryByTestId('consumer-gone')).not.toBeInTheDocument();
   });
 });

@@ -12,10 +12,11 @@ func SameISP(h *MeshiHost, acct *MeshiAccount) bool {
 }
 
 // SameServer says whether other is the server of h, a host of acct, once more: another
-// account, in any namespace, lists the same server of the same ISP.
+// account, in any namespace, lists the same server of the same ISP, or somebody wrote a
+// second host for a server of this account.
 func SameServer(h *MeshiHost, acct *MeshiAccount, other *MeshiHost) bool {
-	if other.Namespace == h.Namespace && other.Spec.AccountRef.Name == h.Spec.AccountRef.Name {
+	if other.Namespace == h.Namespace && other.Name == h.Name || other.Spec.ServerID != h.Spec.ServerID {
 		return false
 	}
-	return other.Spec.ServerID == h.Spec.ServerID && SameISP(other, acct)
+	return other.Namespace == h.Namespace && other.Spec.AccountRef.Name == h.Spec.AccountRef.Name || SameISP(other, acct)
 }

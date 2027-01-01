@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/clusters"
 	"github.com/ofzhur/meshi/internal/osprofile"
 )
@@ -39,12 +40,13 @@ func (o Options) validateClusters() []error {
 
 // addClusters adds the controllers for clusters. A meshi with a database has none, and no
 // host there was ever claimed for one.
-func addClusters(mgr ctrl.Manager, opts Options, profiles *osprofile.Cache, log logr.Logger) error {
+func addClusters(mgr ctrl.Manager, opts Options, profiles *osprofile.Cache, rec audit.Recorder, log logr.Logger) error {
 	if opts.database != nil {
 		return nil
 	}
 	if err := clusters.Setup(mgr, clusters.Options{
-		Namespaces: opts.ClusterNamespaces, Inventory: opts.DefaultNamespace, Profiles: profiles, Interval: opts.clusterInterval, Log: log.WithName("clusters"),
+		Namespaces: opts.ClusterNamespaces, Inventory: opts.DefaultNamespace, Watched: opts.WatchNamespaces, Profiles: profiles, Interval: opts.clusterInterval,
+		Audit: rec, Log: log.WithName("clusters"),
 	}); err != nil {
 		return fmt.Errorf("setting up the controllers for clusters: %w", err)
 	}

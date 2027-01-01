@@ -6,10 +6,12 @@
 // controllers of the kinds MeshiCluster and MeshiMachine, in the namespaces that
 // somebody listed (--cluster-namespaces) and in no other.
 //
-// So far they check and say. A MeshiCluster gets its endpoint and its failure domains
-// reported. A MeshiMachine says what it waits for: Cluster API, a machine configuration
-// or an OS profile that is right, a host that is free; and which host it would take. It
-// takes none: nothing here writes to a host.
+// A MeshiCluster gets its endpoint and its failure domains reported. A MeshiMachine waits
+// for Cluster API, a machine configuration and an OS profile that are right, and a host
+// that is free. Then it claims that host, has it installed, and tells Cluster API. When its
+// Machine is deleted, it orders the host to be given back. Everything on a server is the
+// work of the host controller (internal/controller): what is written to a host here is the
+// claim, the request for an install, that order, and the condition ConsumerFound.
 //
 // The controllers run in the leader, outside of the manager's own: they need the kinds
 // of Cluster API, which may come after meshi and go before it. Without them a watch would
@@ -30,6 +32,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
@@ -41,13 +44,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/osprofile"
 )
 
 // The rights of the controllers in the listed namespaces. With them meshi neither makes
-// nor deletes an object of Cluster API, and reads a Secret only by its name.
+// nor deletes an object of Cluster API, and reads a Secret only by its name. What owns a
+// Machine it reads before it has a server erased (orphaned).
 //
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters;machines,verbs=get;list;watch,roleName=meshi-clusters
+// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machinedeployments;machinesets,verbs=get,roleName=meshi-clusters
+// +kubebuilder:rbac:groups=controlplane.cluster.x-k8s.io,resources=taloscontrolplanes,verbs=get,roleName=meshi-clusters
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiclusters;meshimachines;meshimachinetemplates,verbs=get;list;watch;update;patch,roleName=meshi-clusters
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiclusters/status;meshimachines/status,verbs=get;update;patch,roleName=meshi-clusters
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiclusters/finalizers;meshimachines/finalizers;meshimachinetemplates/finalizers,verbs=update,roleName=meshi-clusters
@@ -69,15 +76,19 @@ type Options struct {
 	// Namespaces are those whose clusters may take servers. Without one there are no
 	// clusters, and no controller starts.
 	Namespaces []string
-	// Inventory is the namespace whose hosts they may take.
+	// Inventory is the namespace whose hosts they may take, and Watched are all whose
+	// hosts meshi may read; none for every namespace.
 	Inventory string
+	Watched   []string
 	// Profiles reads ump's storage.
 	Profiles *osprofile.Cache
 	// Interval is DefaultInterval where it is 0.
 	Interval time.Duration
 	// Now is the clock; nil for the real one.
 	Now func() time.Time
-	Log logr.Logger
+	// Audit takes the events of the audit log; nil for none.
+	Audit audit.Recorder
+	Log   logr.Logger
 }
 
 // Setup adds the controllers for clusters to a manager, and what says at the start which
@@ -85,6 +96,9 @@ type Options struct {
 func Setup(mgr manager.Manager, o Options) error {
 	if o.Now == nil {
 		o.Now = time.Now
+	}
+	if o.Audit == nil {
+		o.Audit = audit.NopRecorder{}
 	}
 	o.Interval = cmp.Or(o.Interval, DefaultInterval)
 	if err := mgr.Add(&unlisted{hosts: mgr.GetClient(), namespaces: o.Namespaces, log: o.Log}); err != nil {
@@ -104,7 +118,7 @@ func Setup(mgr manager.Manager, o Options) error {
 	}
 	return mgr.Add(&controllers{
 		Options: o, cfg: cfg, http: mgr.GetHTTPClient(), scheme: scheme, ask: ask,
-		inventory: mgr.GetClient(), inventoryLive: mgr.GetAPIReader(), hosts: mgr.GetCache(),
+		inventory: mgr.GetClient(), inventoryLive: mgr.GetAPIReader(), hosts: mgr.GetCache(), claims: &sync.Mutex{}, judged: &judged{every: o.Interval},
 	})
 }
 
@@ -136,10 +150,15 @@ type controllers struct {
 	scheme *runtime.Scheme
 	ask    *discovery.DiscoveryClient
 
-	// The manager's: inventory reads hosts, accounts and profiles from its cache,
-	// inventoryLive past it, and hosts tells of changes.
-	inventory, inventoryLive client.Reader
-	hosts                    cache.Informers
+	// The manager's: inventory reads hosts, accounts and profiles from its cache and
+	// writes hosts, inventoryLive reads past it, and hosts tells of changes.
+	inventory     client.Client
+	inventoryLive client.Reader
+	hosts         cache.Informers
+	// claims has one machine of all namespaces claim a host at a time, and judged is what
+	// any of them found of the disks.
+	claims *sync.Mutex
+	judged *judged
 }
 
 // NeedLeaderElection has them run in the leader only.
@@ -224,6 +243,8 @@ func (c *controllers) run(ctx context.Context) (gone []string, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("making the client for clusters: %w", err)
 	}
+	// a CRD that is older than meshi would drop a new field without a word
+	live = client.WithFieldValidation(live, client.FieldValidation(metav1.FieldValidationStrict))
 
 	lost := make(chan struct{}, 1)
 	var all sync.WaitGroup

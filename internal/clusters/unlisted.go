@@ -19,9 +19,10 @@ import (
 // unlisted says once, when the leader starts, which namespaces have machines on hosts of
 // the inventory and are not listed: somebody took them off the list. Nothing happens to
 // their servers, and nobody looks after their MeshiMachines, so the log is the only
-// place that can say so.
+// place that can say so. It also takes the condition ConsumerFound off hosts that no listed
+// namespace has: nobody keeps it up to date there.
 type unlisted struct {
-	hosts      client.Reader
+	hosts      client.Client
 	namespaces []string
 	log        logr.Logger
 }
@@ -39,6 +40,11 @@ func (u *unlisted) Start(ctx context.Context) error {
 	}
 	count := map[string]int{}
 	for i := range all.Items {
+		if h := &all.Items[i]; unlistedConsumer(h, u.namespaces) {
+			if _, err := consumerFound(ctx, u.hosts, h.DeepCopy(), nil); err != nil {
+				u.log.Error(err, "a host may say of its machine what nobody knows any more", "host", h.Namespace+"/"+h.Name)
+			}
+		}
 		c := all.Items[i].Spec.ConsumerRef
 		if c == nil || c.Kind != "MeshiMachine" || c.Namespace == "" || slices.Contains(u.namespaces, c.Namespace) {
 			continue

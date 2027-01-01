@@ -32,7 +32,7 @@ wait for them:
 | [Two-factor sign-in from the start](#soon-two-factor-sign-in-from-the-start) | a new meshi asks for a person with a password and an app code instead of a shared token; can be turned off on purpose, and an update changes nobody's sign-in | done, in releases from v0.1.0-rc.6 on: a new meshi starts with it, with the chart, with clusterctl and without Kubernetes, and asks for a code again before somebody is let in or gets a right; the UI says what an installation from before lacks |
 | [Terminals on hosts](#soon-terminals-on-hosts) | a shell on a server with one click in the UI, for administrators with a second factor; off until somebody turns it on | done, in releases from v0.1.0-rc.7 on: a button on the host's page opens it, with the limits, the records and the ways out |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
-| [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, clusters with Talos on your own servers first | in progress: meshi has the kinds for Cluster API, checks the files of a cluster and says which servers fit; it takes none yet. A host that somebody claimed by hand can be installed for its cluster and given back, with the cluster's disks erased |
+| [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, clusters with Talos on your own servers first | in progress: the machines of a cluster take free hosts, get Talos installed, and give their servers back with the disks erased. That is tested with a Cluster API and servers that the tests play, and not with real ones yet. Cluster templates, other systems, and control planes in pods come next |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
 | [Add-ons](#add-ons) | CNI, DNS, authentication, backups, ingress and Cloudflare on those clusters, with their upgrades, once step 2 provisions | planned |
 | [Monitoring and self-recovery](#monitoring-and-self-recovery) | vital signs from a central monitoring system; power-cycling hung servers and alerts, off by default; once add-ons work | planned |
@@ -108,14 +108,12 @@ them. [Design](design.md) describes how.
 
 Step 1 does not provision anything. The fields step 2 needs are in the
 types already: a host's `spec.consumerRef` and the phase `Claimed`.
-meshi claims no host yet. Where somebody claims a host with kubectl, what is
-on the server is the cluster's: meshi refuses to install it, to move it to the
+What is on a claimed server is the cluster's, whoever claimed it: meshi refuses to install it, to move it to the
 rescue system, to hold or release it, and to decide about its disks, the API
 refuses to archive or delete it, and power actions need `force` ([claimed
 hosts](hosts.md#claimed-hosts)). Only an install in the name of the machine that
 claimed it runs there, of Talos so far, and gives the node its provider ID
-([installing a claimed host](hosts.md#installing-a-claimed-host)): the first piece
-of step 2 on the host's side.
+([installing a claimed host](hosts.md#installing-a-claimed-host)).
 
 ## First: inventory fixes
 
@@ -266,8 +264,8 @@ it ([security](security.md#restricting-meshi-to-namespaces)).
 
 Step 2 is affected: a cluster's `MeshiMachine`s live in the cluster's
 namespace, so with the one inventory namespace they claim hosts from
-another namespace, which is the [open question](#open-questions) on
-claims across namespaces.
+another namespace. They may where meshi's configuration lists theirs
+([a listed namespace](cluster-api.md#list-a-namespace)).
 
 ## Next: host acquisition and OS installs
 
@@ -623,7 +621,7 @@ decision about them, runs ump's installer with a profile (operating
 system, disk layout, users and their keys, userdata, firewall), starts
 the new system and looks at it, as `ump server reinstall` does
 ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/concepts.md#L126-L146)).
-Step 2 plans the same installation for hosts a cluster has claimed
+Step 2 runs the same installation on hosts that a cluster has claimed
 ([what meshi provides](#what-meshi-provides)).
 
 What it brought:
@@ -1017,13 +1015,13 @@ with the control plane and bootstrap providers you choose, then a
 Cluster API cluster whose machines are servers from the inventory.
 
 Built so far: the kinds `MeshiCluster`, `MeshiMachineTemplate` and
-`MeshiMachine`, in the namespaces that somebody lists. meshi [checks the files
-of a cluster](cluster-api.md#7-check-the-files-of-a-cluster) with Talos and
-says which servers fit. On the host's side, what a machine will ask for is
-there: [an install for it](hosts.md#installing-a-claimed-host), and [giving the host
-back](hosts.md#giving-a-claimed-host-back), with what the cluster left on the disks
-erased. Whoever claims a host with kubectl can use both. Next: machines
-that take a server by themselves, have it installed, and give it back.
+`MeshiMachine`, in the namespaces that somebody lists. A machine [takes a free
+server](cluster-api.md#7-clusters-on-your-servers) for a cluster with Talos, has it
+[installed](hosts.md#installing-a-claimed-host), reports it to Cluster API, and has it [given
+back](hosts.md#giving-a-claimed-host-back) as its `Machine` is deleted, with what the cluster
+left on the disks erased. **Not tried yet**: a real Cluster API with real
+servers. The tests play both. Next: that trial, files for a first cluster that
+were tried in it, and after that the other targets below.
 
 meshi becomes an infrastructure provider in Cluster API's sense (see
 the [Cluster API book](https://cluster-api.sigs.k8s.io/)): it gives a
@@ -1165,7 +1163,7 @@ clusterctl next to meshi ([Cluster API](cluster-api.md#step-2-a-cluster-from-the
   ready and the machine's bootstrap data is written, as the contract's
   reference workflow describes
   ([contract](https://cluster-api.sigs.k8s.io/developer/providers/contracts/infra-machine)),
-  it **claims** an `Available` host that matches the selector by
+  it **claims** (built) an `Available` host that matches the selector by
   setting the host's `spec.consumerRef`, with the API server's
   optimistic concurrency, so that two machines never get the same
   host. Hosts in `Maintenance`, `Pending`, `Missing`, `Held` or already
@@ -1187,6 +1185,7 @@ clusterctl next to meshi ([Cluster API](cluster-api.md#step-2-a-cluster-from-the
   system for its first boot. meshi reports the progress on the
   machine, goes on where it stopped after a restart, and needs no SSH
   into the new system, which Talos does not offer ([bootstrap data](cluster-api.md#bootstrap-data)).
+  Built for Talos: meshi tries three times on the same server, and then waits for a person.
   It is the installation that [OS installs without a
   cluster](#os-installs-without-a-cluster) brought first.
 - **Bootstrap data of any kind**: cloud-config, Ignition or a Talos
@@ -1228,7 +1227,7 @@ clusterctl next to meshi ([Cluster API](cluster-api.md#step-2-a-cluster-from-the
   control planes may use as failure domains, and a `MeshiMachine`
   claims only a host in the failure domain Cluster API gives it, so
   that control planes spread over locations ([failure domains](cluster-api.md#failure-domains)).
-  A machine also reports its server's addresses and its location.
+  A machine also reports its server's address and its location. Built.
 - **Networking**: the docs say which ports each combination needs
   ([addresses and ports](cluster-api.md#addresses-and-ports)) and which
   setups on Hetzner's networks were tested.
@@ -1251,21 +1250,19 @@ clusterctl next to meshi ([Cluster API](cluster-api.md#step-2-a-cluster-from-the
   workers are replaced; the control plane is upgraded as pods
   ([Kamaji](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/docs/content/guides/upgrade.md#L3-L13)).
   The cluster templates are meant to say which they use.
-- **Releasing hosts**: when a machine is deleted, it orders its host back, and
+- **Releasing hosts** (built): when a machine is deleted, it orders its host back, and
   meshi erases what the cluster left on the server's disks, as the bootstrap data on them
   holds the cluster's secrets. That is the default, and whoever writes
   the machine or its template can turn it off; the host is then `Held`
   until a person looks at the server. The host keeps its `consumerRef`
   until the disks are erased, and only then goes back to the inventory:
-  `Available` again, or `Maintenance` if it was flagged. The host's side of this is
-  built: whoever claimed a host with kubectl [gives it
-  back](hosts.md#giving-a-claimed-host-back) so today. The machine's side comes next: a
-  machine orders
+  `Available` again, or `Maintenance` if it was flagged
+  ([when a machine goes](cluster-api.md#when-a-machine-goes)). A machine orders
   nothing while its cluster is paused, or while `clusterctl move`
   deletes it from the old management cluster (it marks such objects
   with `clusterctl.cluster.x-k8s.io/delete-for-move`:
   [clusterctl](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/cmd/clusterctl/api/v1alpha3/annotations.go#L29-L33)),
-  and a host whose machine has gone is not released by itself.
+  and a host whose machine has gone is not released by itself: it says so, and a person decides.
 
 ### Later in step 2
 
@@ -1309,10 +1306,8 @@ Once the first targets work:
   balancer through ump: whether, and how.
 - **What happens to a server that a cluster gives back**: answered: its
   disks are erased by default, as they still hold the machine's bootstrap
-  data with the cluster's secrets, and that can be turned off. Built for
-  whoever claimed a host with kubectl ([giving a claimed host
-  back](hosts.md#giving-a-claimed-host-back)); machines of Cluster API are to order it
-  by themselves next. The action `release`, which is a person's, goes on erasing nothing.
+  data with the cluster's secrets, and that can be turned off. Built ([when a
+  machine goes](cluster-api.md#when-a-machine-goes)). The action `release`, which is a person's, goes on erasing nothing.
 - **Upgrades without a spare host.** Should a host released during an
   upgrade go back to the same MachineDeployment or control plane
   first, as the Metal3 provider's `nodeReuse` does
@@ -1334,17 +1329,17 @@ Once the first targets work:
   ([Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/api/core/v1beta2/common_types.go#L375-L401)).
   The inventory is one namespace by default
   ([one namespace](#one-namespace-unless-you-want-more)), and clusters
-  live in namespaces of their own, so claims will cross namespaces: a
-  machine claims a host in the inventory namespace. Answered: only
+  live in namespaces of their own, so claims cross namespaces: a
+  machine claims a host in the inventory namespace. Answered, and built: only
   clusters in namespaces that meshi's own configuration lists may do so.
   Whoever may create a `MeshiMachine` in a listed namespace may take every
-  free server that its selector finds. The list is there
-  ([security](security.md#clusters-and-who-may-take-servers)), the claims are
-  not built yet.
+  free server that its selector finds
+  ([security](security.md#clusters-and-who-may-take-servers)).
 - **`clusterctl move`.** It moves a cluster's `MeshiMachine`s but not
-  the hosts they hold, nor the accounts. Refuse the move for clusters
-  on meshi hosts, or let the new management cluster claim the hosts
-  again by provider ID ([Cluster API](cluster-api.md#what-you-need))?
+  the hosts they hold, nor the accounts. So meshi refuses the move for clusters
+  on its hosts today ([pause, move and
+  restore](cluster-api.md#pause-move-and-restore)). Should the new management
+  cluster claim the hosts again by their provider IDs instead?
 - **Kubernetes for kubeadm**: containerd, kubelet and kubeadm in ump's
   images, one image per Kubernetes minor version, or installed by the
   cluster template at the first boot?
@@ -1384,9 +1379,9 @@ Once the first targets work:
 What you can do now to be ready: label your hosts the way you will
 want to select them, put the servers that must never become cluster
 machines in maintenance ([hosts](hosts.md)), and keep your accounts in
-the one inventory namespace: step 2's machines will claim hosts from
+the one inventory namespace: machines claim hosts from
 there, whatever namespace their clusters live in. [Cluster
-API](cluster-api.md) sets up the management cluster today and sketches the step 2 flow and objects,
+API](cluster-api.md) sets up the management cluster and a cluster with Talos, and sketches the flow and objects
 for kubeadm and for Kamaji with Talos workers.
 
 ## After provisioning: clusters in the UI and add-ons

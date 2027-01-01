@@ -8,8 +8,10 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ofzhur/ump/pkg/disks"
@@ -65,6 +67,7 @@ const (
 	refusedElsewhere   refusal = "not in the rescue system"
 	refusedLeaves      refusal = "with something on a disk that is not erased"
 	refusedSystemDisks refusal = "whose decision gives Talos several disks"
+	refusedNotOwn      refusal = "whose decision erases a volume, a USB disk or a read-only disk"
 	refusedTwin        refusal = "in the inventory twice"
 )
 
@@ -72,7 +75,7 @@ const (
 var refusals = []refusal{
 	refusedClaimed, refusedPending, refusedHeld, refusedMaintenance, refusedBusy, refusedMissing, refusedArchived, refusedDeleted,
 	refusedLocation, refusedPaused, refusedNoAccount, refusedAccount, refusedNoAddress, refusedArch, refusedNetwork, refusedProfile, refusedStorage,
-	refusedNotLooked, refusedDisks, refusedElsewhere, refusedLeaves, refusedSystemDisks, refusedTwin,
+	refusedNotLooked, refusedDisks, refusedElsewhere, refusedLeaves, refusedSystemDisks, refusedNotOwn, refusedTwin,
 }
 
 // choice is what choose found.
@@ -109,32 +112,111 @@ type inventory struct {
 	// cache has the hosts and accounts of every namespace that meshi watches; live
 	// reads past it.
 	cache, live client.Reader
-	// namespace is the one whose hosts clusters may take.
+	// namespace is the one whose hosts clusters may take, and watched are all that
+	// meshi may read; none for every one.
 	namespace string
-	now       func() time.Time
+	watched   []string
+	// judged is what the last looks found of the disks of hosts; nil for nothing.
+	judged *judged
+	now    func() time.Time
+}
+
+// judged remembers which hosts no machine takes as of what is on their disks. The cache has
+// nothing of a MeshiHostDisks, as meshi never watches them: so without this every machine
+// that looks for a host would ask for those of every host that its labels fit, at each of its
+// looks. It holds for the host as it was then, and no longer than until the next look, as a
+// decision about the disks may change nothing of the host itself.
+type judged struct {
+	every time.Duration
+	mu    sync.Mutex
+	hosts map[types.NamespacedName]verdict
+}
+
+type verdict struct {
+	version string
+	at      time.Time
+	why     refusal
+}
+
+// of is what is remembered of a host; fits where that is nothing.
+func (j *judged) of(h *v1alpha1.MeshiHost, now time.Time) refusal {
+	if j == nil {
+		return fits
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if v := j.hosts[client.ObjectKeyFromObject(h)]; v.version == h.ResourceVersion && now.Sub(v.at) < j.every {
+		return v.why
+	}
+	return fits
+}
+
+// keep remembers what a look found of a host, and forgets what is too old.
+func (j *judged) keep(h *v1alpha1.MeshiHost, why refusal, now time.Time) {
+	if j == nil {
+		return
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	maps.DeleteFunc(j.hosts, func(_ types.NamespacedName, v verdict) bool { return now.Sub(v.at) >= j.every })
+	if j.hosts == nil {
+		j.hosts = map[types.NamespacedName]verdict{}
+	}
+	if why == fits {
+		delete(j.hosts, client.ObjectKeyFromObject(h))
+		return
+	}
+	j.hosts[client.ObjectKeyFromObject(h)] = verdict{version: h.ResourceVersion, at: now, why: why}
+}
+
+// cached are all hosts that meshi watches, as the cache has them. They are read only.
+func (in inventory) cached(ctx context.Context) ([]v1alpha1.MeshiHost, error) {
+	var all v1alpha1.MeshiHostList
+	if err := in.cache.List(ctx, &all, client.UnsafeDisableDeepCopy); err != nil {
+		return nil, fmt.Errorf("listing the hosts: %w", err)
+	}
+	return all.Items, nil
+}
+
+// everywhere are all hosts that meshi watches, read past the cache.
+func (in inventory) everywhere(ctx context.Context) ([]v1alpha1.MeshiHost, error) {
+	var out []v1alpha1.MeshiHost
+	watched := in.watched
+	if len(watched) == 0 {
+		watched = []string{metav1.NamespaceAll}
+	}
+	for _, ns := range watched {
+		var some v1alpha1.MeshiHostList
+		if err := in.live.List(ctx, &some, client.InNamespace(ns)); err != nil {
+			return nil, fmt.Errorf("listing the hosts past the cache: %w", err)
+		}
+		out = append(out, some.Items...)
+	}
+	return out, nil
 }
 
 // choose finds the host that a machine takes: of the inventory's namespace, free in
 // every respect that the machine's install will ask about, the first in the order of
-// inOrder. It writes nothing. Whoever claims the host writes it with the
-// resourceVersion that it has here: it was read past the cache and judged once more.
-func (in inventory) choose(ctx context.Context, w want) (choice, error) {
-	var all v1alpha1.MeshiHostList
-	// read only: also those of other namespaces, for the twins
-	if err := in.cache.List(ctx, &all, client.UnsafeDisableDeepCopy); err != nil {
-		return choice{}, fmt.Errorf("listing the hosts: %w", err)
-	}
+// inOrder. It writes nothing. all are the hosts of every namespace that meshi watches,
+// for the twins too. The host that it returns was read past the cache and judged once
+// more: whoever claims it writes it with the resourceVersion that it has here.
+func (in inventory) choose(ctx context.Context, w want, all []v1alpha1.MeshiHost) (choice, error) {
 	out := choice{refused: map[refusal]int{}}
-	var left []*v1alpha1.MeshiHost
-	for i := range all.Items {
-		h := &all.Items[i]
+	type candidate struct {
+		*v1alpha1.MeshiHost
+		acct *v1alpha1.MeshiAccount
+	}
+	var left []candidate
+	for i := range all {
+		h := &all[i]
 		if h.Namespace != in.namespace || !w.selector.Matches(labels.Set(h.Labels)) {
 			continue
 		}
 		why := taken(h, w)
+		var acct *v1alpha1.MeshiAccount
 		if why == fits {
 			var err error
-			if why, err = in.known(ctx, h, all.Items); err != nil {
+			if acct, why, err = in.known(ctx, h, all); err != nil {
 				return choice{}, err
 			}
 		}
@@ -142,11 +224,15 @@ func (in inventory) choose(ctx context.Context, w want) (choice, error) {
 			out.refused[why]++
 			continue
 		}
-		left = append(left, h)
+		left = append(left, candidate{h, acct})
 	}
-	slices.SortFunc(left, inOrder)
+	slices.SortFunc(left, func(a, b candidate) int { return inOrder(a.MeshiHost, b.MeshiHost) })
 	for _, h := range left {
-		now, why, err := in.judge(ctx, client.ObjectKeyFromObject(h), w, all.Items)
+		if why := w.installs(ctx, h.MeshiHost, h.acct); why != fits {
+			out.refused[why]++
+			continue
+		}
+		now, why, err := in.judge(ctx, client.ObjectKeyFromObject(h.MeshiHost), w, all)
 		switch {
 		case err != nil:
 			return choice{}, err
@@ -201,21 +287,23 @@ func taken(h *v1alpha1.MeshiHost, w want) refusal {
 	return fits
 }
 
-// known says what else keeps a machine from a host, as far as the cache tells. Many hosts
-// may have the labels and few be free, and each question past the cache is three requests.
-func (in inventory) known(ctx context.Context, h *v1alpha1.MeshiHost, others []v1alpha1.MeshiHost) (refusal, error) {
-	_, why, err := in.account(ctx, in.cache, h, others)
+// known says what else keeps a machine from a host, as far as the cache and the last looks
+// tell, and returns the host's account where nothing does. Many hosts may have the labels
+// and few be free, and each question past the cache is three requests.
+func (in inventory) known(ctx context.Context, h *v1alpha1.MeshiHost, others []v1alpha1.MeshiHost) (*v1alpha1.MeshiAccount, refusal, error) {
+	acct, why, err := in.account(ctx, in.cache, h, others)
 	if err != nil || why != fits {
-		return why, err
+		return nil, why, err
 	}
 	// The cache has nothing of the disks but what the host itself says.
 	switch c := meta.FindStatusCondition(h.Status.Conditions, v1alpha1.ConditionDisksFree); {
 	case c == nil, c.Status == metav1.ConditionTrue:
-		return fits, nil
 	case c.Reason == v1alpha1.DisksFreeNotLooked:
-		return refusedNotLooked, nil
+		return nil, refusedNotLooked, nil
+	default:
+		return nil, refusedDisks, nil
 	}
-	return refusedDisks, nil
+	return acct, in.judged.of(h, in.now()), nil
 }
 
 // account reads the account of a host with r, and says what of it keeps a machine from the
@@ -242,7 +330,7 @@ func (in inventory) account(ctx context.Context, r client.Reader, h *v1alpha1.Me
 
 // judge reads a host past the cache and says why a machine does not take it. The host is
 // nil where it is gone, or has not the labels any more. others are all hosts that meshi
-// knows.
+// watches.
 func (in inventory) judge(ctx context.Context, key types.NamespacedName, w want, others []v1alpha1.MeshiHost) (*v1alpha1.MeshiHost, refusal, error) {
 	var h v1alpha1.MeshiHost
 	if err := in.live.Get(ctx, key, &h); err != nil {
@@ -264,16 +352,30 @@ func (in inventory) judge(ctx context.Context, key types.NamespacedName, w want,
 	} else if why != fits {
 		return &h, why, nil
 	}
-	var kept v1alpha1.MeshiHostDisks
-	if err := in.live.Get(ctx, key, &kept); err != nil && !apierrors.IsNotFound(err) {
-		return nil, fits, fmt.Errorf("reading what is on the disks of the host %s: %w", key, err)
-	} else if err != nil {
-		return &h, refusedNotLooked, nil
+	kept, err := in.disks(ctx, key)
+	if err != nil {
+		return nil, fits, err
 	}
-	if why := ofDisks(&h, &kept, in.now()); why != fits {
+	why = refusedNotLooked
+	if kept != nil {
+		why = ofDisks(&h, kept, in.now())
+	}
+	if in.judged.keep(&h, why, in.now()); why != fits {
 		return &h, why, nil
 	}
 	return &h, w.installs(ctx, &h, acct), nil
+}
+
+// disks are what meshi keeps of a host's disks, read past the cache; nil where that is
+// nothing.
+func (in inventory) disks(ctx context.Context, key types.NamespacedName) (*v1alpha1.MeshiHostDisks, error) {
+	var kept v1alpha1.MeshiHostDisks
+	if err := in.live.Get(ctx, key, &kept); apierrors.IsNotFound(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("reading what is on the disks of the host %s: %w", key, err)
+	}
+	return &kept, nil
 }
 
 // ofAccount says what of its account keeps a machine from a host.
@@ -304,7 +406,9 @@ func ofDisks(h *v1alpha1.MeshiHost, kept *v1alpha1.MeshiHostDisks, now time.Time
 	}
 	stored := kept.Spec.Decision
 	if hostdisks.Void(h, stored) {
-		stored = nil
+		// (empty disks are free beside it, and no install goes on beside a decision that
+		// does not count)
+		return refusedDisks
 	}
 	if hostdisks.Elsewhere(h, stored) {
 		return refusedElsewhere
@@ -318,6 +422,9 @@ func ofDisks(h *v1alpha1.MeshiHost, kept *v1alpha1.MeshiHostDisks, now time.Time
 		if dec.Way == disks.WayDisks && systemDisks(dec) > 1 {
 			return refusedSystemDisks
 		}
+	}
+	if hostdisks.ErasesOthers(survey, dec) {
+		return refusedNotOwn
 	}
 	if hostdisks.LeavesData(survey, dec) {
 		return refusedLeaves

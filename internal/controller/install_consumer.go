@@ -129,9 +129,7 @@ func useOf(checked *install.CheckedDisks, disk *umpdisks.Disk) string {
 
 // serversOwn says whether a disk is the server's own: a volume of the provider, a USB
 // disk and a read-only one are never a cluster's.
-func serversOwn(disk *umpdisks.Disk) bool {
-	return !disk.ReadOnly && disk.Kind != umpdisks.DiskVolume && disk.Kind != umpdisks.DiskUSB
-}
+func serversOwn(disk *umpdisks.Disk) bool { return hostdisks.ServersOwn(disk) }
 
 // notOwn names the first disk that the installer writes to and that is none of the
 // server's own: a person's decision may choose a volume of the provider. Nobody would

@@ -249,8 +249,8 @@ Accounts from the values: {{ range $i, $a := .Values.accounts }}{{ if $i }}, {{ 
 {{- with include "meshi.clusterNamespaces" . | fromJsonArray }}
 
 Clusters (Cluster API): meshi looks after the MeshiClusters and MeshiMachines in
-{{ join ", " . }}, once the kinds of Cluster API are there, and says in
-their conditions what they wait for. This version takes no server for them.
+{{ join ", " . }}, once the kinds of Cluster API are there. Whoever may
+create a MeshiMachine there may take every free server, which is written over.
 {{- end }}
 {{- if .Release.IsUpgrade }}
 

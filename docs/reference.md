@@ -46,7 +46,7 @@ $ kubectl explain meshiuser.status --recursive
 
 The kinds for clusters live in the namespaces that `--cluster-namespaces`
 lists, beside the objects of Cluster API ([Cluster
-API](cluster-api.md#7-check-the-files-of-a-cluster)). A meshi with a database
+API](cluster-api.md#7-clusters-on-your-servers)). A meshi with a database
 does not have them:
 
 | | `MeshiCluster` | `MeshiMachineTemplate` | `MeshiMachine` |
@@ -485,8 +485,8 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `since` | string | | a date, `YYYY-MM-DD`, that exists; at most 10 characters | The day the server came to you, set by hand, from your order or contract. It wins over the date of `status.firstSeen`. meshi never writes it. |
 | `hold` | [HostHold](#hosthold) | | beside `consumerRef` only with the reason `Install` (`a claimed host cannot be held, but for an install`); not with `archive` (`a held host cannot be archived; release it first`) | Keeps the host as it is: nothing is installed on the server, no cluster claims the host, and meshi neither inspects nor acquires it by itself, until somebody releases it. Phase `Held`. The host controller sets it for the actions `hold` and `install` and removes it for `release`; meshi does neither by itself. See [held hosts](hosts.md#held-hosts-and-release). |
 | `login` | [HostLogin](#hostlogin) | | with `auth: Password` only with a `hostKey` | A login for this one server, which meshi uses instead of the account's SSH settings. The UI and the API ([a login for one server](api.md#a-login-for-one-server)) write it together with its [Secret](#host-login-secret). meshi removes it once an install has taken the server's old system away, and when the host is archived. |
-| `consumerRef` | ObjectReference | | not with `archive`; not set while there is a `hold` (`a held host cannot be claimed; release it first`) | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set by step 2's provisioning controller, and removed by the host controller once the host [was given back](hosts.md#giving-a-claimed-host-back); phase `Claimed`. What meshi allows and refuses meanwhile: [claimed hosts](hosts.md#claimed-hosts). |
-| `giveBack` | [HostGiveBack](#hostgiveback) | | only with `consumerRef` (`only a claimed host is given back`), which cannot change while it is there; it goes only together with that (`an order to give a host back goes only together with the claim; set giveBack.giveUp to end one that does not get through`) | The order to [give the host back](hosts.md#giving-a-claimed-host-back). The object that claimed it writes it, or a person with kubectl. The host controller removes it with the claim. |
+| `consumerRef` | ObjectReference | | not with `archive`; not set while there is a `hold` (`a held host cannot be claimed; release it first`) | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. meshi sets it as [a machine of a cluster takes the host](cluster-api.md#which-server-a-machine-gets), and it is removed by the host controller once the host [was given back](hosts.md#giving-a-claimed-host-back); phase `Claimed`. What meshi allows and refuses meanwhile: [claimed hosts](hosts.md#claimed-hosts). |
+| `giveBack` | [HostGiveBack](#hostgiveback) | | only with `consumerRef` (`only a claimed host is given back`), which cannot change while it is there; it goes only together with that (`an order to give a host back goes only together with the claim; set giveBack.giveUp to end one that does not get through`) | The order to [give the host back](hosts.md#giving-a-claimed-host-back). meshi writes it as the `Machine` of the host's machine [is deleted](cluster-api.md#when-a-machine-goes), or a person with kubectl. The host controller removes it with the claim. |
 | `archive` | [HostArchive](#hostarchive) | | not with `consumerRef` (`an archived host cannot be claimed`) or `hold` | Set when a person archives the host: a server you gave up. Phase `Archived`; meshi runs no operations on the host and counts it nowhere. Removing it restores the host. See [archiving a host](hosts.md#archiving-a-host). |
 
 ### MeshiHost status
@@ -1026,6 +1026,8 @@ the account's key.
 | `DisksFree` | `False` | `RunOut` | the decision loses something known and is older than 30 days: `the decision is older than 30 days`. Not while meshi sees the server ready in the rescue system, nor for 30 days after it last did ([when a decision holds](hosts.md#when-a-decision-holds)) |
 | `DisksFree` | `Unknown` | `NotLooked` | meshi has not read the disks: `meshi has not read its disks`; or an install wrote to the disks since, and the look had found them empty: `an install wrote to its disks since meshi last looked at them` |
 | `Deleting` | `True` | `Claimed` | the host is being deleted, and [stays while it is claimed](hosts.md#when-the-host-or-its-account-is-deleted): `it goes once its server was given back: order that in spec.giveBack`, or, once that is ordered, `..., which status.giveBack tells of` |
+| `ConsumerFound` | `False` | `ConsumerGone` | the host is claimed for a `MeshiMachine` of a [listed namespace](cluster-api.md#list-a-namespace) that is gone, or that no `Machine` owns any more: `its machine clusters/first-abc is gone, and nothing was erased: the server may still run it`, with the command that gives the host back. Also where the host was installed for a machine that is gone and another one has its name ([troubleshooting](troubleshooting.md#a-host-is-claimed-for-an-earlier-machine)) |
+| `ConsumerFound` | `False` | `ConsumerElsewhere` | that `MeshiMachine` has another host: the one in its `status.hostRef`, or the one with the server of its provider ID |
 
 A condition appears once it applies: a host that was never inspected
 has no `Inspected` condition. `Acquired` appears with the first sync
@@ -1037,7 +1039,11 @@ does not any more. `Deleting` is only on a deleted host that is claimed.
 controller has written since this version, `NotLooked` until a look or a
 decision; it writes it again after every look, every change of the
 decision, when the `MeshiHostDisks` is deleted, and when the decision
-runs out.
+runs out. `ConsumerFound` is there only while it is `False`: meshi looks once a
+minute, and takes it away once the machine is there, the host is being given back,
+the claim has ended, or the namespace is not listed any more. Nothing is done to the
+server for it
+([troubleshooting](troubleshooting.md#a-claimed-host-says-that-its-machine-is-gone)).
 
 ### Phase
 
@@ -1343,8 +1349,8 @@ web    debian-13   True    3d
 ## MeshiCluster
 
 The infrastructure of a `Cluster` of Cluster API whose machines are hosts of
-the inventory ([check the files of a
-cluster](cluster-api.md#7-check-the-files-of-a-cluster)). You write it, and
+the inventory ([clusters on your
+servers](cluster-api.md#7-clusters-on-your-servers)). You write it, and
 the `Cluster` names it in `spec.infrastructureRef`. meshi looks at it only in
 a [listed namespace](cluster-api.md#list-a-namespace).
 
@@ -1442,9 +1448,10 @@ It has no status. `kubectl get mmtemplate` shows its name, the OS profile
 ## MeshiMachine
 
 The infrastructure of a `Machine` of Cluster API: a host of the inventory.
-Cluster API makes it from a `MeshiMachineTemplate`. This meshi says what the
-machine waits for and which host fits, and takes none. The name has at most 63
-characters, as it can become the server's.
+Cluster API makes it from a `MeshiMachineTemplate`. meshi [claims a host for it,
+has it installed, and orders it
+back](cluster-api.md#7-clusters-on-your-servers) as its `Machine` is deleted. The
+name has at most 63 characters, as it can become the server's.
 
 ```yaml
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
@@ -1452,6 +1459,10 @@ kind: MeshiMachine
 metadata:
   name: first-workers-9d4wq
   namespace: clusters
+  annotations:
+    clusterctl.cluster.x-k8s.io/block-move: "true"
+  finalizers:
+  - meshi.zhurko.de/machine
 spec:
   hostSelector:
     matchLabels:
@@ -1461,14 +1472,26 @@ spec:
     source: published
   networkFromConfig: false
   disksOnReturn: Erase
+  providerID: meshi://hetzner-robot/2345679
 status:
-  conditions:
-  - type: HostClaimed
-    status: "False"
-    reason: NoHost
-    message: "5 hosts have these labels: 3 claimed, 2 pending"
-  # and Ready and Paused, see below
+  initialization:
+    provisioned: true
+  hostRef:
+    namespace: default
+    name: robot-main-2345679
+  addresses:
+  - type: ExternalIP
+    address: 192.0.2.18
+  failureDomain: fsn1-dc14
+  install:
+    operationID: machine-4f1c2d3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f-1
+    attempts: 1
+  # conditions: HostClaimed, Installed, Ready and Paused, see below
 ```
+
+The annotation has [`clusterctl move`](cluster-api.md#pause-move-and-restore) refuse
+the cluster. meshi writes it and the
+[finalizer](#owner-references-and-finalizers) before anything else.
 
 ### MeshiMachine spec
 
@@ -1478,27 +1501,91 @@ status:
 | `osProfile.name` | string | | required; 1–253 characters; immutable | What the server is installed with: a Talos [profile](profiles.md). |
 | `osProfile.source` | string | `published` | `published` or `own`; immutable | `own` is a [`MeshiOSProfile`](#meshiosprofile) in the inventory's namespace, not in the cluster's. |
 | `networkFromConfig` | boolean | `false` | immutable | The network in the machine configuration is right as it is, also where it does not name the server's address: as [for an install](#meshizhurkodeoperation). |
-| `disksOnReturn` | string | `Erase` | `Erase` or `Keep` | What is to happen to the server's disks when the machine goes. Nothing reads it yet. |
-| `providerID` | string | | 1–512 characters; immutable once set | The name under which Cluster API finds the machine's node. It is meshi's to write, which this version does not do yet: leave it out. A machine that has one gets no host. |
+| `disksOnReturn` | string | `Erase` | `Erase` or `Keep` | What happens to the server's disks when the machine goes: the `disks` of the [order](#hostgiveback) that meshi writes then. |
+| `providerID` | string | | 1–512 characters; immutable once set | The name under which Cluster API finds the machine's node, `meshi://<provider>/<server ID>`. meshi writes it once the server runs: leave it out. A machine that somebody else gave one gets no host. |
+
+### MeshiMachine status
+
+| Field | Type | Description |
+|---|---|---|
+| `initialization.provisioned` | boolean | `true` once Talos runs on the server. It stays so, whatever becomes of the server. |
+| `hostRef` | `{namespace, name}` | The machine's host. It is written right after the claim and stays for good; `HostClaimed` says whether the claim still stands. |
+| `addresses` | list of `{type, address}` | One, of the type `ExternalIP`: the server's main IPv4 address, or its IPv6 one where it has no other. |
+| `failureDomain` | string | The server's location, as the host's label `meshi.zhurko.de/location` names it. |
+| `install.operationID` | string | The [operation](#operationstatus) on the host that is the last attempt to install it: `machine-`, the UID of this object, and the number of the attempt. |
+| `install.attempts` | integer | That number, from 1 to 3. |
+| `install.retryAt` | time | When the next attempt is made, after one that failed. |
+| `conditions` | list of [conditions](#conditions) | `HostClaimed`, `Installed`, `Ready` and `Paused`, below. |
+
+Cluster API reads `spec.providerID`, `initialization`, `addresses`, `failureDomain` and
+the condition `Ready`, and copies them to the `Machine` each time it looks. meshi does not
+change the first four on a machine that runs.
 
 ### MeshiMachine conditions
 
-`status.conditions` is the whole status. `HostClaimed` says what the machine
-waits for, and `Ready` says the same. No message has a value of the machine
-configuration.
+`HostClaimed` says whether the machine has a host, and `Installed` how far the install
+is; it is there once the machine has a host. `Ready` has the reason and the message of
+whatever is missing. They name the host and the operation. No message has a value of
+the machine configuration, or what the host says of its server.
 
-| Type | Status | Reason | When |
-|---|---|---|---|
-| `HostClaimed`, `Ready` | `False` | `WaitingForCluster` | no `Machine` owns it, it does not have the label of its `Cluster`, or the `Cluster`'s infrastructure is not provisioned |
-| | | `WaitingForBootstrapData` | the `Machine` names no Secret with the machine configuration, that Secret is not there, or meshi may not read it, which the message says |
-| | | `WaitingForControlPlane` | it is a worker, and the cluster's control plane has not answered yet |
-| | | `WrongConfig` | the machine configuration cannot be installed: ump does not take it with the profile, it is for a worker where a control plane is wanted or the other way round, or its host name is not one or has a dot. The message has keys and line numbers |
-| | | `WrongProfile` | the profile is not there, is not for Talos, ump does not take it, or ump's storage cannot install it: it does not have that version of Talos, or its installer is too old. What is wrong with a `MeshiOSProfile` its own condition `Valid` says, and not this message |
-| | | `WaitingForStorage` | ump's storage, which has the published profiles, cannot be read |
-| | | `ForeignProviderID` | `spec.providerID` is set, and meshi did not do it |
-| | | `NoHost` | no host fits and is free. The message counts why: [a machine of a cluster waits for a host](troubleshooting.md#a-machine-of-a-cluster-waits-for-a-host) |
-| | | `ClaimsNone` | a host fits, which the message names, and this meshi claims none |
-| `Paused` | `True`, `False` | `Paused`, `NotPaused` | as for a [`MeshiCluster`](#meshicluster-conditions) |
+`HostClaimed` and `Ready`, until a host is claimed:
+
+| Status | Reason | When |
+|---|---|---|
+| `False` | `WaitingForCluster` | no `Machine` owns it, it does not have the label of its `Cluster`, or the `Cluster`'s infrastructure is not provisioned |
+| `False` | `WaitingForBootstrapData` | the `Machine` names no Secret with the machine configuration, that Secret is not there, or meshi may not read it, which the message says |
+| `False` | `WaitingForControlPlane` | it is a worker, and the cluster's control plane has not answered yet |
+| `False` | `WrongConfig` | the machine configuration cannot be installed: ump does not take it with the profile, it is for a worker where a control plane is wanted or the other way round, or its host name is not one or has a dot. The message has keys and line numbers |
+| `False` | `WrongProfile` | the profile is not there, is not for Talos, ump does not take it, or ump's storage cannot install it: it does not have that version of Talos, or its installer is too old. What is wrong with a `MeshiOSProfile` its own condition `Valid` says, and not this message |
+| `False` | `WaitingForStorage` | ump's storage, which has the published profiles, cannot be read |
+| `False` | `ForeignProviderID` | `spec.providerID` is set, and meshi did not do it |
+| `False` | `NoHost` | no host fits and is free. The message counts why: [a machine of a cluster waits for a host](troubleshooting.md#a-machine-of-a-cluster-waits-for-a-host) |
+| `False` | `EarlierMachine` | a host is claimed for another object of this name: it is being given back, its install still runs, or it was installed for that one and only a person knows whether this machine is the same one. Or the machine came back from a backup, and the account of its host was not synced yet. The message says which ([troubleshooting](troubleshooting.md#a-host-is-claimed-for-an-earlier-machine)) |
+
+`HostClaimed` after that:
+
+| Status | Reason | When |
+|---|---|---|
+| `True` | `Claimed` | the host in the message is this machine's |
+| `False` | `HostDeleted` | its host is not in the inventory any more; or the host object was made anew, and something that the message names has to end before meshi claims it again, such as a hold |
+| `False` | `GivingBack` | the host with the server of its `spec.providerID` was being given back before this object came, as after the restore of an older backup. The machine is not reported, and takes no other host: delete its `Machine` |
+| `False` | `NotClaimed` | its server is there, and not claimed for it any more. It stays so: meshi never claims that server for it again, unless a person [writes the claim](troubleshooting.md#after-a-restore) |
+
+`Installed`, and `Ready` with it while it is `False`:
+
+| Status | Reason | When |
+|---|---|---|
+| `False` | `Installing` | an install waits, runs, or failed and is tried again at the time in the message |
+| `False` | `HostRefuses` | something about the host keeps meshi from installing it, which the message says: it is in maintenance, its account is paused, or no decision about its disks holds any more, for example. No attempt is counted |
+| `False` | `GaveUp` | three installs failed |
+| `False` | `GivingBack`, `HostDeleted`, `NotClaimed` | the host went before the install was through |
+| `False` | `WaitingForCluster`, `WaitingForBootstrapData`, `WaitingForControlPlane`, `WrongConfig`, `WrongProfile`, `WaitingForStorage`, `ForeignProviderID` | as above: all of it has to be right before each attempt |
+| `True` | `Installed` | Talos runs there, and answered with a certificate of the cluster |
+
+`Ready` of a machine whose server was installed:
+
+| Status | Reason | When |
+|---|---|---|
+| `True` | `Installed` | nothing is wrong that meshi sees |
+| `False` | `ServerMissing` | the account does not list the server any more |
+| `False` | `HostDeleted` | its host is being deleted, or not in the inventory any more |
+| `False` | `NotClaimed` | its host is not claimed for it any more |
+| `False` | `GivingBack` | its host is being given back, as a person ordered, while the machine is not being deleted; or the host went from the inventory during that |
+| `False` | `ForeignProviderID` | somebody wrote another provider ID while the server was being installed |
+
+`Ready` of a `MeshiMachine` that is being deleted and still has a host:
+
+| Status | Reason | When |
+|---|---|---|
+| `False` | `GivingBack` | the host is being given back; the object goes once the cluster's system was stopped |
+| `False` | `MachineNotDeleted` | its `Machine` is not being deleted, or Cluster API still waits for something else than the server |
+| `False` | `MachineGone` | its `Machine` or its `Cluster` is gone, or its `Machine` is being deleted and nothing that owns that is there any more, also where it goes along with an owner of which that is so, or with a control plane whose `Cluster` stays; or meshi may not read what owns it. The message has the command that gives the host back |
+
+Without a host, `Ready` and `HostClaimed` of one that is being deleted have the reasons
+above: `HostDeleted`, `NotClaimed`, `ForeignProviderID` or `EarlierMachine`, and the message
+says when a person may remove the finalizer.
+
+`Paused` is as for a [`MeshiCluster`](#meshicluster-conditions).
 
 meshi looks again when something of the cluster or of a host changes, and
 once a minute at what nothing tells it of: the Secret, ump's storage and
@@ -1510,6 +1597,7 @@ the decisions about disks.
 |---|---|---|
 | NAME | `metadata.name` | always |
 | CLUSTER | the label `cluster.x-k8s.io/cluster-name` | always |
+| HOST | `status.hostRef.name` | always |
 | PROVIDER ID | `spec.providerID` | always |
 | READY | the status of condition `Ready` | always |
 | AGE | `metadata.creationTimestamp` | always |
@@ -2596,9 +2684,11 @@ makes its `Cluster` the owner of a `MeshiCluster`, and its `Machine` that of a
 Every claimed host (`spec.consumerRef`), whoever claimed it, carries the finalizer
 `meshi.zhurko.de/claimed`. The host controller puts it there, and takes it away with the
 claim: a host that is deleted, alone or with its account, stays until its server [was given
-back](hosts.md#when-the-host-or-its-account-is-deleted). meshi puts none on accounts, other
+back](hosts.md#when-the-host-or-its-account-is-deleted). Every `MeshiMachine` in a listed
+namespace carries the finalizer `meshi.zhurko.de/machine`, until the cluster's system on its
+server was stopped, or at once where it never had a server. meshi puts none on accounts, other
 hosts, `MeshiHostDisks`,
-OS profiles and the kinds for clusters: deleting them is not held up by meshi. A local `MeshiUser` carries the finalizer
+OS profiles, `MeshiCluster`s and `MeshiMachineTemplate`s: deleting them is not held up by meshi. A local `MeshiUser` carries the finalizer
 `auth.meshi.zhurko.de/credentials`: meshi deletes the user's
 credentials before the object goes. A user deleted while meshi does
 not run keeps the finalizer until meshi runs again or someone removes
@@ -2876,6 +2966,8 @@ commands and `database.changes-lost` have no address as `source` and no
 | `giveback.ordered` | a claimed host is [to be given back](hosts.md#giving-a-claimed-host-back) (actor `meshi:host-controller`, kind `System`), once for each order, as the host controller first sees it. `details` has the `consumer` whose claim it is, `disks` (`Erase` or `Keep`), and what the order says of itself: `by`, `at`, `provisioned` and `thenHold`. Who wrote it is in the cluster's own audit log |
 | `giveback.given-up` | a person gave up on it (`giveUp`); `details` has the `consumer`, the `operationID`, and as `message` what is known of the disks. `giveback.ended` follows |
 | `giveback.ended` | the claim ended (that actor); `details` has the `consumer`, the `operationID`, whether the disks were `erased` and the host is `held` (`true` or `false`), and as `message` what became of the disks. Where meshi was stopped right after the claim ended, it may come twice |
+| `host.claimed` | a [machine of a cluster](cluster-api.md#which-server-a-machine-gets) took a host (actor `meshi:cluster-machines`, kind `System`); the host is the `target`, and `details` has the `consumer`, `clusters/first-abc`. Its installs have the events of operations, and `giveback.ordered` says when it is to go back |
+| `host.consumer-gone` | a claimed host's machine is gone (that actor), once each time that meshi finds it; `details` has the `consumer` and as `reason` that of the condition [`ConsumerFound`](#meshihost-conditions). Nothing was done to the server |
 | `api.read` | a read, with `audit.reads: true` only |
 | `shell.opened` | a person opened [a terminal](security.md#the-terminal) on a host, or it did not open: then the `outcome` is `failure`, and the `reason` is the `problem` or the end's reason that [the API](api.md#a-terminal-on-a-host) gives (a missing right is `access.denied`). `details` has the terminal's `id`; `user`, `address`, `port`, `hostKey` and whose `login` it is (`rescue`, `host`, `installed`, `account`); `with`, the fingerprint of the key, `password`, or `none` where the server asked for nothing; `looked`, whether the person confirmed the host key `now` or somebody did `before`; the kind of second `factor` (`code`, `sign_in`) and when it was given (`factorAt`); meshi's own address and port of the connection (`localAddress`); and `endsAt`, the latest end. Each as far as it was known |
 | `shell.closed` | an open terminal ended; `reason` as the API gives it, and in `details` its `id`, the `duration`, and how many bytes went each way (`bytesToServer`, `bytesFromServer`). It is missing where meshi was killed or crashed, and may be where a leader of several [on PostgreSQL](install.md#when-another-server-takes-over) ended at once while something held the terminal |

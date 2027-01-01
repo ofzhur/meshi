@@ -140,9 +140,7 @@ func (r *HostReconciler) decisionFound(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiH
 // madeFor says whether a decision is one check makes for a server that
 // looks empty, on the request of by.
 func madeFor(kept *v1alpha1.DiskDecision, by string) bool {
-	dec, err := hostdisks.ReadDecision(kept)
-	return err == nil && dec.Allow == umpdisks.AllowBlank && dec.Way == umpdisks.WayErase &&
-		kept.Source == v1alpha1.DecisionByPerson && kept.By == cutBytes(by, v1alpha1.MaxDecisionBy)
+	return hostdisks.ForEmpty(kept, cutBytes(by, v1alpha1.MaxDecisionBy))
 }
 
 // makeDecision is the decision check makes for a server that looks empty:

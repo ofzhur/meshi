@@ -81,8 +81,8 @@ func TestEventNames(t *testing.T) {
 			t.Errorf("%q is not a known group's event", name)
 		}
 	}
-	if len(Events) != 67 {
-		t.Errorf("%d events, want the 67 of the docs", len(Events))
+	if len(Events) != 69 {
+		t.Errorf("%d events, want the 69 of the docs", len(Events))
 	}
 }
 

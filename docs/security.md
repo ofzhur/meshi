@@ -820,6 +820,7 @@ administrators cannot change them.
 | `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
 | `disks.decided`, `disks.decision-removed` | a decision about a server's disks saved or taken back through the API, with the person as the actor, or by a release (`disks=free`, `disks=ask`), recorded by the host controller with the actor `meshi:host-controller`, `operationID` and `requestedBy` ([deciding about the disks](#deciding-about-the-disks)); or by the account's rule for [new servers](#new-servers-that-meshi-restarts), with that actor, `source` `Policy`, `requestedBy` `meshi` and the `reason` `new server` |
 | `api.write` | every change to accounts, hosts and OS profiles, done or not (an allowed check of a profile, `?dryRun=true`, changes nothing and leaves none, and a profile's event does not hold its YAML); for a host action, its `action`, `force` and `params` in `details`; for a cancel, the operation's `id` and `action`; for a host's own login, what it does to it (`login`: `set`, `replaced`, `removed`) and the new one's kind, user, port and host key (`loginAuth`, `loginUser`, `loginPort`, `hostKey`; never the password or the key); for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value), whether it turned its acquisition `on` or `off` (`acquisition`) and the registration of its key at the ISP (`registerKey`), what [the three settings of the rescue system](#servers-that-wait-in-the-rescue-system) are and were (`rescueRequired` and `rescueRequiredBefore`: `on`, `off` or `not answered`; `trustFirstHostKey` and `trustFirstHostKeyBefore`, `newServers` and `newServersBefore`: `on` or `off`), `force` for another key while servers still let the old one in, and `account` when it is created with inspection settings |
+| `host.claimed`, `host.consumer-gone` | a [machine of a cluster](#clusters-and-who-may-take-servers) took a host, with the machine as `consumer`; and the machine of a claimed host is gone, with the `reason`, each time that meshi finds it. Nothing is done to the server then. The actor is `meshi:cluster-machines` |
 | `giveback.ordered`, `giveback.ended`, `giveback.given-up` | a claimed host is [to be given back](#a-server-that-a-cluster-gives-back), as the host controller first sees the order, with whose claim it is, whether its disks are to be erased, and who the order says it is from (`by`, which nobody checks: who wrote it is in the Kubernetes audit log); the claim ended, with what became of the disks; and before that, that a person gave up. The actor is `meshi:host-controller` |
 | `api.read` | every read, with `api.auth.audit.reads: true` only |
 | `shell.opened`, `shell.closed` | [a terminal](#the-terminal) on a server opened, or did not, and why; and one that was open ended, and why. With the person, their session, the user, address and host key, whether they had to confirm that key now, what meshi logged in with (a key's fingerprint, or `password`), its own address and port of the connection, how long it was open and how many bytes went each way. Never what was typed or shown |
@@ -984,7 +985,7 @@ more:
 | `""` | `secrets` | get, create, update, patch, delete | Read the credentials and SSH key Secrets the accounts name, the login Secrets of the hosts and the machine configurations of their installs; create, rotate and delete the Secrets the API manages. |
 | `""`, `events.k8s.io` | `events` | create, patch | Events about accounts, hosts and operations, and about its leader election. |
 | `coordination.k8s.io` | `leases` | get, list, watch, create, update, patch, delete | Leader election, in `meshi-system`. |
-| `cluster.x-k8s.io`, `infrastructure.cluster.x-k8s.io`, `""` | `clusters` and `machines`; `meshiclusters`, `meshimachines`, `meshimachinetemplates`; `secrets` | read; read and change; get by name | [Clusters](#clusters-and-who-may-take-servers), only with `clusters.namespaces`. meshi makes and deletes nothing there. [All of them](helm.md#rights) |
+| `cluster.x-k8s.io`, `controlplane.cluster.x-k8s.io`, `infrastructure.cluster.x-k8s.io`, `""` | `clusters` and `machines`; `machinedeployments`, `machinesets` and `taloscontrolplanes`; `meshiclusters`, `meshimachines`, `meshimachinetemplates`; `secrets` | read; get by name; read and change; get by name | [Clusters](#clusters-and-who-may-take-servers), only with `clusters.namespaces`. meshi makes and deletes nothing there. [All of them](helm.md#rights) |
 | `auth.meshi.zhurko.de` | `meshiusers`, `meshirolebindings`, `meshisessions` (and their status, and users' finalizers) | get, list, watch, create, update, patch, delete | Sign-in, in `meshi-system` only, with the Role `meshi-auth`; only when sessions can be on |
 | `""` | `secrets` in `meshi-system` | get, create, update, patch, delete | The keyring, local users' credentials, the bootstrap and reset passwords, client secrets; in the Role `meshi-auth` |
 
@@ -1085,15 +1086,27 @@ rules:
 meshi looks after clusters only in the namespaces that
 `--cluster-namespaces` lists (`clusters.namespaces` of the chart,
 `MESHI_CLUSTER_NAMESPACES` with clusterctl), by default in none ([list a
-namespace](cluster-api.md#list-a-namespace)). This version takes no server
-for a cluster. A later one will, so list a namespace as if it did:
+namespace](cluster-api.md#list-a-namespace)). There a [machine takes a free
+server](cluster-api.md#7-clusters-on-your-servers), has it written over, and gives it
+back erased, and no person is asked. So list a namespace with care:
 
 - **Whoever may create a `MeshiMachine` in a listed namespace may take every
   free server that a selector finds.** So may whoever creates a
-  `MeshiMachineTemplate` and something of Cluster API that uses it. The
+  `MeshiMachineTemplate` and something of Cluster API that uses it. A
+  `MeshiMachine` alone takes nothing: meshi waits for a `Machine` of Cluster API that
+  owns it, but cannot tell who made that. They decide what the server
+  becomes as well: the machine configuration is a Secret beside it. The
   servers that a person [left alone](hosts.md#held-hosts-and-release), whose
-  disks nobody freed, or that somebody else has are not free. To keep servers
+  disks nobody freed, or that somebody else has are not free, whatever a
+  `MeshiMachine` says: not by the provider ID of such a server either. To keep servers
   from clusters altogether, hold them, or use a meshi of their own.
+- **Whoever may delete a `Machine` there may have its server erased.** That is the normal
+  end of a machine, and it is not taken back: the [disks that the cluster
+  took](#a-server-that-a-cluster-gives-back) are erased, unless the template says
+  `disksOnReturn: Keep`. Scaling down, an update, deleting the cluster and a
+  `MachineHealthCheck` delete `Machine`s too. Deleting a `MeshiMachine`, the
+  `MeshiCluster` or a finalizer erases nothing, and neither does an object
+  that has gone.
 - **Only who may change meshi's installation changes the list.** The API and
   the UI show it nowhere and have no way to change it.
 - **Never a namespace of the inventory.** The Secrets with the credentials of
@@ -1101,14 +1114,18 @@ for a cluster. A later one will, so list a namespace as if it did:
   the Secrets beside it. meshi does not start with such a list. Leave
   `meshi-system` out as well, for the same reason: meshi does not check that.
 - **A machine tells something of the inventory.** Its conditions say how many
-  hosts have the labels that it asks for, what keeps them from being free, and
-  the name of one that fits. Nothing else of a host is in there: no address,
-  no reason of a hold, no name of who has it. A machine with `source: own`
+  hosts have the labels that it asks for, and what keeps them from being free. Once
+  it has one, its status has the host's name, the server's ID at the ISP, its address and
+  its location, and the conditions the operation's ID and step. Nothing else of a host
+  is in there: no reason of a hold, no name of who has it, and not why an install or
+  a give-back failed. A machine with `source: own`
   learns whether the inventory has a `MeshiOSProfile` of that name, and
   whether it is valid and for Talos; what is in it stays there, also where
   it is wrong.
 - **The machine configuration** of a cluster holds its keys. meshi reads it
-  from the Secret that the `Machine` names, checks it, and forgets it. Its
+  from the Secret that the `Machine` names and checks it. For each install it stores it in
+  the inventory's namespace, as [for a person's
+  install](#the-machine-configuration-of-talos), until that has ended. Its
   words about it are keys and line numbers. The conditions of Talos's
   bootstrap provider, which can quote a value of the file, are not repeated.
 
@@ -2104,9 +2121,10 @@ its disks before the claim ends.
 **What it takes.** This is the one thing that meshi erases without a decision about the
 disks. It takes three things together, and the lack of one is never a reason to erase:
 
-- The order, `spec.giveBack` with `disks: Erase`, on a host that is claimed. The API
-  writes no such order: whoever may patch `meshihosts` does. In a
-  management cluster these are to be meshi itself for its machines, and administrators.
+- The order, `spec.giveBack` with `disks: Erase`, on a host that is claimed. meshi writes
+  it for a machine of a cluster, while Cluster API deletes its `Machine` and waits for
+  nothing but the server ([when a machine goes](cluster-api.md#when-a-machine-goes)). The
+  API writes no such order; whoever may patch `meshihosts` in Kubernetes does.
 - meshi's record of the disks that installs of this machine took (`status.claimed`),
   written before their first write. Without it nothing is erased, whatever the order
   says: the server is switched off.
@@ -2114,7 +2132,7 @@ disks. It takes three things together, and the lack of one is never a reason to 
   before the first write ([what is erased](hosts.md#what-is-erased)). A server on
   which somebody installed or restored another system since is not touched.
 
-A claim, a machine, a host or an account that has disappeared erases nothing. The
+A claim, a machine, a cluster, a host or an account that has disappeared erases nothing. The
 API refuses the action from everybody. What the host controller cannot see
 through is a forged record: whoever may write `meshihostdisks/status` and `meshihosts`
 can have any server of the namespace erased ([what rights on meshi's objects

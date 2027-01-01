@@ -17,8 +17,8 @@ the customers' ISP accounts hold and what hardware they have, keeps them
 as Kubernetes objects, and serves an API and a web UI to see and operate
 them. Step 2 has a machine of Cluster API claim an available host from the
 inventory, and ump installs it. Its kinds, `MeshiCluster`, `MeshiMachine` and
-`MeshiMachineTemplate`, are there, with [controllers that check and claim
-nothing yet](#clusters). [Authentication](#authentication) says
+`MeshiMachineTemplate`, are there, with [controllers](#clusters) that do so
+with Talos. [Authentication](#authentication) says
 how people sign in and what they may do.
 
 ## Principles
@@ -26,8 +26,8 @@ how people sign in and what they may do.
 - **Kubernetes or a database of its own.** Accounts, hosts and OS
   profiles are custom resources in the management cluster, as Cluster
   API providers keep theirs (CAPH's `HetznerBareMetalHost`, Metal3's
-  `BareMetalHost`). The provisioning controller of step 2 claims hosts
-  with the API server's optimistic concurrency and owner references;
+  `BareMetalHost`). The machines of step 2 claim hosts
+  with the API server's optimistic concurrency;
   `kubectl get mhost` is the table; GitOps can create accounts. Where
   there is no Kubernetes, `--database` keeps the same objects in [an
   SQLite database](#the-store-in-sqlite), and meshi's code does not know
@@ -64,7 +64,9 @@ how people sign in and what they may do.
   it had waited there and restarted ([back after a
   restart](#back-after-a-restart)), or, where the account says so, when it is new,
   holds nothing but a fresh system, and nobody has used it ([new
-  servers](#new-servers)).
+  servers](#new-servers)). The machines of a cluster are the one exception, and only in
+  the namespaces that somebody listed for them: they take servers whose disks somebody
+  freed, and have them erased [when Cluster API deletes them](#when-a-machine-goes).
 
 ## Objects
 
@@ -131,7 +133,7 @@ at creation by the sync worker), `maintenance`, `description`, `price`
 currency three capitals, period month or hour) and `since` (a date),
 which meshi never writes and which win over `status.price` and the date
 of `status.firstSeen` (`EffectivePrice`, `Since` in `api/v1alpha1`),
-`consumerRef` (set by step 2's controller), `giveBack` (`HostGiveBack`: disks, by, at,
+`consumerRef` (set by [the machines' controller](#how-a-machine-takes-a-host)), `giveBack` (`HostGiveBack`: disks, by, at,
 provisioned, thenHold, giveUp; only beside `consumerRef`, and it goes only with that;
 [below](#giving-a-claimed-host-back)), `archive` (`HostArchive`:
 reason, archivedBy, archivedAt, and the effective price and date then,
@@ -737,7 +739,7 @@ Succeeded with `skipped: <why>`, without a login and without a history
 entry.
 
 Every reconcile also recomputes `status.phase` (the operators change
-`maintenance`, `archive` and, with kubectl, `hold`, step 2 sets
+`maintenance`, `archive` and, with kubectl, `hold`, a machine sets
 `consumerRef`), records the Archived or Restored event, removes the
 account's owner reference and the login from an archived host (one
 archived with kubectl), says anew what a host waits for that waits for its
@@ -2531,8 +2533,8 @@ server is off or a person gave up; and nothing is erased because something is mi
   same machine adds its disks (`addClaimed`): it says nothing of what that one writes.
 - **`stoppedAt`** is written once: when ump says that nothing starts from the disks and none that may
   hold the system is missing or left out; when the ISP says that the server is off; when the phase is
-  `Missing`; or as the claim ends. A machine of Cluster API is to go by it, and not to wait for the
-  erase.
+  `Missing`; or as the claim ends. A machine of Cluster API [goes by it](#when-a-machine-goes), and
+  does not wait for the erase.
 - **A try that fails** cleans up: it ends the erase (`install.StopErase`), and leaves the server
   in the rescue system where nothing starts from its disks; else it switches the server off hard.
   Then the next one comes (`giveBackEnded`, in the write that ends the operation), after 1, 5 and 15 minutes
@@ -3002,9 +3004,14 @@ deleted is named in the answer and in the log.
 
 `internal/clusters` has the controllers of `MeshiCluster` and `MeshiMachine`,
 for the namespaces that `--cluster-namespaces` lists ([Cluster
-API](cluster-api.md#7-check-the-files-of-a-cluster)). They check and say. They
-write to their own kinds alone: no host is claimed, no operation is asked for,
-and there is no finalizer.
+API](cluster-api.md#7-clusters-on-your-servers)). They do nothing to a server themselves. On a
+host they write three things, and the [host
+controller](#host-controller-meshihost-reconciler) does the rest: the claim
+(`spec.consumerRef`, with the finalizer), the [request for an
+install](#installs-for-the-machine-that-claimed-the-host) with the machine configuration
+beside it, and the [order to give the host back](#giving-a-claimed-host-back). Besides these
+only the condition `ConsumerFound`. What the host says they read, and never write: so either
+side can be stopped at any time, and the objects have all that the other one needs.
 
 - **They run beside the manager's controllers, not among them.** Cluster API
   may come after meshi and go before it, and a watch on a kind that is not
@@ -3027,7 +3034,8 @@ and there is no finalizer.
   `Cluster` or `Machine` that names the object.
 - **The order of a machine's questions** is that of its life: Cluster API, the
   bootstrap data, the control plane, the machine configuration and the profile,
-  the host. Nothing is to take a server while something else is missing.
+  the host. Nothing takes a server while something else is missing. The same questions
+  are asked before each install.
 - **The Secret with the machine configuration** is read by its name, past the
   cache, never listed and never watched; so a machine that waits for it looks
   once a minute. What is said about the file goes through
@@ -3047,10 +3055,165 @@ and there is no finalizer.
   the disks, that they are free outside the rescue system too, or that a disk
   which the install leaves alone is empty. Each reason has a word that the
   condition counts. People read it who may not see the inventory, so it says
-  what kind of obstacle there is, and nothing of a host.
+  what kind of obstacle there is, and nothing of a host. What the cached objects can tell
+  is asked before anything past the cache, and a host whose disks were not free is not read
+  again for a minute unless it changed (`judged`, which all listed namespaces share). Else
+  every machine that waits would read all of them once a minute.
+- **One look** (`pass` in `machine.go`) brings a machine as far as it goes. Every write has
+  the optimistic lock, and nothing goes on from a write that did not go through. The finalizer
+  `meshi.zhurko.de/machine` and the annotation with which `clusterctl move` is refused are written
+  first of all. Paused machines get one condition and nothing else.
+- **A machine's words** name the host and the operation, and never what the host says of
+  itself: an error there can have names and serial numbers, and who reads the machine may not
+  see the inventory.
 - **A namespace taken off the list**: nobody looks after its machines, and
   nothing happens to their servers. At its start the leader writes one line for
-  each such namespace that has servers.
+  each such namespace that has servers, and takes the condition `ConsumerFound` off their hosts, as
+  nobody keeps it up to date.
+
+#### How a machine takes a host
+
+`claim.go` has the one function that writes `spec.consumerRef`, and
+`TestWhoWritesTheClaim` looks that no other one does.
+
+- **Right before the install**, and after all other questions. The claim has the machine's
+  kind, namespace, name and UID, and no owner reference: garbage collection must never delete a host.
+- **Past the cache**, under a mutex that all listed namespaces share (`claims.take`): the
+  machine as it is now; all hosts, for one that names this machine already, as the answer of an
+  earlier write may have been lost; then the choice, whose host and disks were just read and
+  judged. The write has that `resourceVersion`. So two machines cannot take one host, and a
+  hold or an operation that came in between has it fail.
+- **The decision about the disks is an object of its own**, and no lock covers two. So after the
+  write meshi reads it once more (`stillFree`), and takes the claim back if the disks are not free by
+  then: a person may have decided for an install of their own. From the claim on nobody else
+  decides. The install looks too: it sends along no decision that is not for everybody, unless
+  it was made in the name of this very machine.
+- **Never a second host.** The mutex does not reach another process, and for a moment two
+  can take themselves for the leader. So whoever wrote a claim looks at all hosts once more
+  (`alone`). Of two that claimed for the same machine at least one sees the other's claim, and takes
+  its own back: from the host as it is at that moment, as the host's side writes to a host as soon as it
+  sees a claim. Nothing was asked of the server by then. If both take theirs back, each waits for a time
+  of its own before the next try, or they would do it again and again. Then `status.hostRef` is written,
+  and only after that anything is asked of the host. A process that stops before it took a claim back
+  leaves a host that is claimed for nothing. That host says so (`ConsumerElsewhere`), and a person gives
+  it back.
+- **A host may be claimed for an earlier object of the same name** (`earlier`): the UID in the claim
+  is another one then. That was this machine before a restore, or a machine that happened to have
+  the name. Only the provider ID tells them apart, which meshi alone writes and a backup has. With it
+  the machine has its host again. Without it, it waits (`EarlierMachine`), and nothing is written to the
+  host, as the other UID is what says all this: until the host was given back, until its install has
+  ended, or, where that went through, until a person says which it is. Where nothing was installed the
+  machine goes on with the host. It takes no other host meanwhile: an operation has the name of who asked,
+  and not the UID, and `alone` finds a double claim by the name.
+- **Its own host** (`own`) is the one in its status, or the one with the server of its provider ID. A
+  second host that names it, whoever wrote that, is never taken, ordered back, or a reason for the
+  machine to go. That host says `ConsumerElsewhere`.
+- **A machine that had a host gets no other one**, also where its status was lost: a host
+  that names it, and a `spec.providerID`, say that it had one. One with a provider ID that
+  no host bears out takes nothing (`ForeignProviderID`): whoever may write a `MeshiMachine` could name any
+  server there.
+
+#### How a machine is installed
+
+`install.go`. The request is that of a person's install, with `machine:<namespace>/<name>`
+as `requestedBy`.
+
+- **An attempt is counted before it is asked for**: `status.install` has the number and the
+  operation's ID, `machine-<UID>-<n>`. So no ID is used twice, and a meshi that stops between the
+  two writes loses an attempt and asks for nothing twice. The request goes before the
+  Secret with the machine configuration, which belongs to it. The install waits a minute for that, and
+  the next look stores it where it is missing.
+- **How an attempt ended** is read from the host. A refresh may take the place of
+  `status.lastOperation` right after the end, so `status.installs` counts as well: it has the
+  installs that went through. One that is in neither counts as failed.
+- **Three attempts on the same server**, the next ones after 1 and 5 minutes. Another server
+  is no better answer: where the template is wrong, each would be written over in turn.
+- **What only a person can change is no attempt** (`HostRefuses`). Before each one meshi asks what
+  the host's side would refuse, and waits. So maintenance, a paused account or a Secret of that
+  name do not use the attempts up, and neither does a decision about the disks that holds no more.
+- **The decision** is sent along by its hash (`decisionFor`), at each attempt the one that is on the
+  `MeshiHostDisks` then. That of the [account's rule](#new-servers) becomes the machine's own as the first
+  attempt starts, with the same hash.
+
+#### What Cluster API is told
+
+`report.go`. The provider ID is in the `spec`, and the rest in the `status`, which are two
+writes. The provider ID goes first: Cluster API reads it once `provisioned` is there. Where
+meshi stops in between, the next look finds the install on the host and writes the rest. The
+address is the server's main public one and no other: a further one may be the endpoint of the
+cluster, and what talks to a machine would reach another server there.
+
+After that nothing of a machine changes but `Ready`, which says what meshi sees of its host.
+
+#### When a machine goes
+
+`goes.go`. Cluster API keeps a `Machine` until its infrastructure is gone. So as long as the
+server is the cluster's, the `Machine` is there, and an object that has disappeared was torn away or is missing
+after a restore. That is never a permission to erase. The one that is: the `Machine`, found by its
+UID and past the cache, is being deleted, its `Cluster` is there, and its condition `Deleting` says that it
+waits for the infrastructure, which comes after the drain, the volumes and every hook. Everything else
+waits for a person, and the condition has the command.
+
+- **Kubernetes deletes too.** Its garbage collection deletes an object whose `ownerReferences` name
+  nothing that is there, by the UID. After a restore that is every `Machine` that came back with its old
+  references, and Cluster API then does with it what it does with any other. So before an order meshi asks
+  for the owners of the `Machine` (`orphaned`). A `MachineSet`, a control plane and the `Cluster` stay until
+  their machines are gone: where a person deleted one of them it is still there. One owner that is there,
+  by its UID, is enough, and a `Machine` without any owner is a person's. That takes the right to read
+  `machinedeployments`, `machinesets` and `taloscontrolplanes` by name. Where an owner is of a kind that
+  meshi may not read, nothing is ordered.
+- **An owner that is being deleted too proves nothing.** Kubernetes deletes a `MachineSet` in the same
+  way, its finalizer keeps it, and it has its machines deleted. So meshi asks for the owners of each such
+  owner as well, up to one that is not being deleted (`unwanted`). An owner that is younger than the deletion
+  does not count: somebody made it again and wrote its UID into an object that was going already.
+- **A control plane that goes without its `Cluster`** orders nothing either (`controlPlaneAlone`). It has all
+  control plane machines of its cluster deleted, whoever owns them, and its `ownerReferences` do not say for
+  long that Kubernetes deleted it: Cluster API writes the UID that the `Cluster` has now into them, also
+  during the deletion. So whoever wants a control plane to go deletes the `Cluster`, or gives its servers back by hand.
+- **What may have changed a moment ago is read past the cache** right before the order: a pause, the
+  annotation of a move, and `disksOnReturn`. An erase is not taken back.
+- The `MeshiMachine` goes at once where it never had a host, and else once `status.giveBack` of
+  its host has `stoppedAt`. The erase can take hours and does not hold up a cluster. `status.giveBack`
+  stays on the host after the end, so a machine learns of it also where nobody looked meanwhile. It counts
+  only for the machine whose claim it was: by the UID, or where that is another one after a restore, by
+  the name, for the server that is the machine's, and only if no install under that name began after the
+  stop. The age of the object says nothing, as a restored one is younger than what it had. Where the
+  host went from the inventory before anybody looked, nobody can tell whether the system was stopped, and a person decides.
+- A host whose server could not be installed is given back with `thenHold`, which has the last
+  error: free, the next machine would take the same broken server.
+- The deletion of a `MeshiCluster` or a namespace waits for nothing of meshi's. The
+  `MeshiMachine`s have the finalizer, and need neither.
+
+**`ConsumerFound`** (`consumers.go`): once a minute meshi looks whether the machine of each claimed host
+is there, first in the cache and then past it. A condition on the host says where it is not, and the
+audit log once. Nothing follows from it.
+
+#### After a restore
+
+Objects come back with other UIDs, from Velero without their status, and the hosts of a backup may be
+older than their claims. A machine finds its server again like this, and nothing is installed
+for it:
+
+- A host that names it, by namespace and name, and has the server of its provider ID is its host. The
+  machine is reported as it was, and only then the claim gets the new UID: that it is another one is what
+  tells a restored machine from one to which somebody wrote a provider ID. A host object that no sync has
+  written to since does not say of which provider it is, and the machine waits for that.
+- Where that host was being given back already, the backup is older than the deletion, and the machine is
+  not reported: Cluster API would count on a server that is being erased (`GivingBack`). It gets nothing
+  else, and goes once somebody deletes its `Machine`.
+- A host that names it, where it has no provider ID, may be that of [an earlier machine of its
+  name](#how-a-machine-takes-a-host).
+- Where none names it, but its status says that it ran, the host with the server of its
+  provider ID is claimed for it again (`again`), if nobody has that, no other host stands for the same
+  server, and nothing was done with the host since it was made. A hold, an operation, a decision about the
+  disks or a second host may pass, and the machine waits for that (`HostDeleted`). Only the hold that an
+  install or a give-back left means more than that. A claim that somebody ended
+  does not come back: a machine that said `NotClaimed`, or whose host was being given back, claims
+  nothing. Its own status is all that is left of that, as the new host object says nothing.
+- With the provider ID alone a person decides (`ForeignProviderID`), since anybody can write one.
+
+The host's side has a part in it: a host that was made anew, whose server was claimed, is [not
+taken for a new server](#new-servers).
 
 ### API server
 
@@ -4266,7 +4429,9 @@ records one exactly when the host's history gets the operation's entry
 (`recordOperation`): none for meshi's own successful refreshes and
 inspections and its skipped acquisitions, none for an automatic failure
 that repeats the one before (`automaticFailure`: any action meshi asked
-for itself).
+for itself). The machines' controller records claims and claims without a machine
+(`host.claimed`, `host.consumer-gone`) as `audit.SystemActor("cluster-machines")`; what follows a
+claim the host controller records.
 
 ## Flags (`meshi`)
 
@@ -4373,7 +4538,12 @@ with `-ldflags -X`.
   of a release of Cluster API, packed in `testdata`. The tests play Cluster API,
   and meshi runs as a user with the rights of `config/rbac` and no others. One
   compares what it asks for with what the role gives; another takes Cluster API's
-  kinds away while it runs. In `internal/manager` the binary itself starts with
+  kinds away while it runs. Most tests of a machine's life call its controller step by step
+  (`bench_test.go`), as a user that has meshi's roles and no other right, with a double of the host
+  controller (`hostside_test.go`): meshi stops after each write, each write meets a conflict or
+  loses its answer, and two controllers look after the same machines. `cluster_machines_test.go` in `internal/controller` has no double: the
+  machines' controller beside the real host controller, with the fake Hetzner APIs and
+  `installtest.Machine`, from the claim to the next machine on the same server. In `internal/manager` the binary itself starts with
   the flag, first without Cluster API.
 - Integration tests with the fake Hetzner APIs: an account syncs, hosts
   appear with hardware, a server that goes is Missing, operations run.
