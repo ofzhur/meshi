@@ -2287,7 +2287,15 @@ the second leaves the hold, `usedBy` and `status.written` as they are.
 
 **After a half-written install.** `check` marks the record `earlier`
 where the `MeshiHostDisks` has `status.written` of another operation
-whose entry in `status.installs` did not succeed. Such an install never runs `boot-back`, also where it writes nothing,
+whose entry in `status.installs` did not succeed. The server may still run the
+rescue system that it was left in, from memory. Where meshi does not know the
+host key of the server's own system, a login takes that one for it, as one that
+uses all disks; and by ump's rules nothing on a disk in use is what an install
+left there. So `look` leaves it out of what it compares and keeps
+(`withoutRescue`), and an inspection in between out of what it compares. A
+partition that is mounted there ends the install in `look`: `check-disks` comes
+after a restart, and would take it for the earlier install's.
+Such an install never runs `boot-back`, also where it writes nothing,
 and its message adds the same note. The one exception is an install that
 keeps the data, after one that wrote its system completely (`prev`): that
 system is not half-written, so where the install shut it down and did not

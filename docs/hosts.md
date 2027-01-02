@@ -2293,7 +2293,9 @@ The disks are looked at twice before anything is written:
   new. It would be lost`. Where
   meshi cannot log in, the server is off, or the user is not `root`,
   it goes on: the second look counts. On a server that waits in the rescue
-  system it is a look there.
+  system it is a look there. After an install that failed while writing, the
+  server may still run a rescue system. That system does not count, and what is
+  on the disks is compared as [below](#installing-again).
 - **Right before the first write** (`check-disks`), in ump's rescue
   system, with ump's rules. Any difference ends the install with nothing
   written, and the server starts its old system again: `Nothing was
@@ -2353,8 +2355,15 @@ looked at.
 
 What the first install wrote counts only as it left it: a disk whose
 partition table has another GUID than the install gave it, or a system
-that starts from it, is a difference like any other. After a server was
-repaired by hand, decide again.
+that starts from it, is a difference like any other. So is a partition of it
+that is mounted in the rescue system when meshi looks there; where meshi knows
+the host key of the server's own system, it does not log in there. What somebody
+adds under the partition table of the install counts as the install's, and the
+next one writes over it. So after a server was repaired by hand, decide again.
+
+Looking at the server in between (`inspect`) does the decision no harm. Where
+something changed, undo it (unmount the partition, put the disk back) and
+`inspect` again: the same decision holds then.
 
 Only an install that did not go through leaves half-written disks. One
 whose new system answered, and which was cancelled or ran out of time

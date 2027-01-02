@@ -35,8 +35,9 @@ const umpScript = "# ump-"
 type Server struct {
 	// Address is its IPv4 address.
 	Address string
-	// Facts are its hardware as its own system says it, Rescue as the ISP's
-	// rescue system does; the same as Facts when empty.
+	// Facts are its hardware as its own system says it, Rescue as a rescue
+	// system does. Without Rescue the ISP's says the same as Facts, and ump's
+	// that it runs from memory.
 	Facts, Rescue string
 	// Disks is what is on its disks.
 	Disks string
@@ -83,8 +84,13 @@ func (s Server) survey() (*disks.Survey, error) {
 // read the hardware with its recordings. What is on its disks the Machine knows
 // itself, also after an install.
 func (s Server) Answer(c *installtest.Command) (status int, handled bool) {
+	inRescue := c.System == installtest.SystemRescue || c.System == installtest.SystemImage
 	switch c.Line {
 	case inspect.LookCommand:
+		if inRescue {
+			inspecttest.LookInMemory(c)
+			return 0, false
+		}
 		c.Line = disks.Command
 		return 0, false
 	case inspect.DiskUseCommand, inspect.HoldDisksCommand, inspect.ReleaseDisksCommand:
@@ -95,8 +101,11 @@ func (s Server) Answer(c *installtest.Command) (status int, handled bool) {
 			c.Stdin = bytes.NewReader(script)
 			return 0, false
 		}
-		if c.System == installtest.SystemRescue && s.Rescue != "" {
+		switch {
+		case inRescue && s.Rescue != "":
 			return say(c, s.Rescue)
+		case c.System == installtest.SystemImage:
+			return say(c, inspecttest.InMemory(s.Facts))
 		}
 		return say(c, s.Facts)
 	case inspect.AgeCommand:

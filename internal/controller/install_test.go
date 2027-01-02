@@ -32,6 +32,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/hostdisks"
 	"github.com/ofzhur/meshi/internal/inspect"
+	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
 	"github.com/ofzhur/meshi/internal/osprofile"
 	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
 )
@@ -43,7 +44,8 @@ const installProfile = "ubuntu-24.04"
 // installHost is a rescueHost whose server meshi installs an operating
 // system on: its rescue image is the one meshi loads, its running system
 // lets the account's key in as root, and each of its systems answers
-// meshi's look at the disks from what is on them (installtest's disks).
+// meshi's look at the disks from what is on them (installtest's disks). ump's
+// rescue system answers an inspection as well, and says that it runs from memory.
 func (s *testSuite) installHost(t *testing.T, setup rescueSetup) *rescueHost {
 	t.Helper()
 	machine := setup.machine
@@ -53,17 +55,24 @@ func (s *testSuite) installHost(t *testing.T, setup rescueSetup) *rescueHost {
 		o.RunTime = 50 * time.Millisecond
 		rescue := o.Exec
 		o.Exec = func(c *installtest.Command) (int, bool) {
+			image := c.System == installtest.SystemImage
 			switch {
+			case c.Line == inspect.LookCommand && image:
+				inspecttest.LookInMemory(c)
+				return 0, false
 			case c.Line == inspect.LookCommand && c.System != installtest.SystemRescue:
 				// the machine answers ump's script itself
 				c.Line = umpdisks.Command
 				return 0, false
-			case c.Line == inspect.Command && c.System == installtest.SystemRunning && host != nil:
+			case c.Line == inspect.Command && (image || c.System == installtest.SystemRunning) && host != nil:
 				// what an inspection reads of the hardware
 				_, _ = io.Copy(io.Discard, c.Stdin)
 				host.mu.Lock()
 				out := host.output
 				host.mu.Unlock()
+				if image {
+					out = inspecttest.InMemory(out)
+				}
 				_, _ = io.WriteString(c.Stdout, out)
 				return 0, true
 			}

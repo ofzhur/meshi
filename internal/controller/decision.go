@@ -161,7 +161,8 @@ func changedWords(changed []string) string {
 // (before, nil without one), so that a person who decides from the
 // earlier one learns what came since; nil when there is nothing to
 // compare. Where the decision's install did not go through, what that one
-// wrote is no difference (hostdisks.Unfinished).
+// wrote is no difference (hostdisks.LeftBy), nor is the rescue system that it
+// left the server in.
 func checkLook(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, before, survey *umpdisks.Survey, kept *v1alpha1.DiskSurvey, operationID string) (*v1alpha1.DiskCheck, []string) {
 	check := &v1alpha1.DiskCheck{OperationID: operationID, At: kept.At, Survey: kept.Hash, Result: v1alpha1.DiskCheckSame}
 	if dec := d.Spec.Decision; dec != nil {
@@ -172,8 +173,8 @@ func checkLook(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, before, survey
 			return check, nil
 		}
 		var half *umpdisks.Written
-		if w := hostdisks.Unfinished(h, d); w != nil {
-			half = writtenOf(w)
+		if w := hostdisks.LeftBy(h, d); w != nil {
+			half, survey = writtenOf(w), withoutRescue(survey)
 		}
 		check.Differences = hostdisks.Differences(decision.Check(survey, half))
 		if len(check.Differences) == 0 {
@@ -195,6 +196,18 @@ func checkLook(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, before, survey
 		}
 	}
 	return check, nil
+}
+
+// withoutRescue is a look without the rescue system that it was made in, where the
+// login took that one for the server's own: it is named as the system that runs, and
+// its root is on none of the disks, so that it counts as one that uses all of them.
+func withoutRescue(survey *umpdisks.Survey) *umpdisks.Survey {
+	if !survey.InMemory {
+		return survey
+	}
+	out := *survey
+	out.Systems = slices.DeleteFunc(slices.Clone(survey.Systems), func(y umpdisks.System) bool { return y.Running && y.Root == "" })
+	return &out
 }
 
 // due is when the host's decision is to be judged again, from now: when it runs
