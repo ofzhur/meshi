@@ -18,10 +18,9 @@ meshi today, and what the rest of step 2 is to add. To make a cluster, start wit
 > the [machines of a cluster take servers of the
 > inventory](#7-clusters-on-your-servers): meshi claims a free host for each
 > machine, has Talos installed on it, and erases its disks when the machine
-> goes. [A first Talos cluster](#a-first-talos-cluster) is the way there. A check of
-> meshi goes it with the real Cluster API, on servers that it plays. **Nobody has tried it
-> with a real server yet.** Only Talos goes on the servers so
-> far. Cluster templates come with the rest of step 2
+> goes. [A first Talos cluster](#a-first-talos-cluster) is the way there, and says what was
+> tried: two servers of Hetzner Cloud, and **no dedicated server yet**. Only Talos goes on
+> the servers so far. Cluster templates come with the rest of step 2
 > ([roadmap](roadmap.md#step-2-provisioning)): until then
 > `clusterctl generate cluster --infrastructure meshi` has none to render,
 > and you write the files yourself.
@@ -31,7 +30,7 @@ meshi today, and what the rest of step 2 is to add. To make a cluster, start wit
 | `clusterctl init --infrastructure meshi`, `upgrade`, `delete` | yes | yes |
 | Accounts, hosts, the UI, the API, operations | yes | yes |
 | Labels, maintenance and holds to prepare hosts for clusters | yes | yes |
-| A `Cluster` with Talos on inventory hosts | yes, not tried on real servers | yes |
+| A `Cluster` with Talos on inventory hosts | yes, [tried on Hetzner Cloud](#a-first-talos-cluster) | yes |
 | A `Cluster` with another system, or with its control plane in pods | no | yes |
 | `clusterctl generate cluster --infrastructure meshi` | no | yes |
 | `clusterctl move` of a cluster on inventory hosts | no, [meshi refuses it](#pause-move-and-restore) | open |
@@ -250,6 +249,7 @@ take a held host or one in maintenance. So do this before you make one:
   workers.
 
 - **Leave the servers alone that must never become machines**: the
+  ones that the management cluster with meshi runs on, the
   database server, anything you run by hand. Their hosts are `Held`
   until somebody releases them
   ([held hosts](hosts.md#held-hosts-and-release)). In the UI, or:
@@ -746,13 +746,16 @@ From a management cluster with nothing in it to a Talos cluster whose nodes are
 to look if it goes another way. Why things are as they are stands in [clusters on your
 servers](#7-clusters-on-your-servers).
 
-> **What was tried, and what was not.** One of meshi's checks goes this way with the
-> commands and the files of this page (`hack/cluster-test.sh`), with the real Cluster API,
-> Talos's two providers and both ways of installing meshi. It plays the ISP and the
-> servers: meshi claims, installs and erases them as it would do with real ones, but no
-> Talos starts there, and another API server stands for the one of the new cluster.
-> **Nobody has gone this way with a real server yet.** So begin with servers that hold
-> nothing you need. What the check cannot do is named in the steps.
+> **What was tried, and what was not.** In January 2027 somebody went this way with the files of
+> this page and two small servers of Hetzner Cloud, four times over. Each time both nodes were `Ready`
+> within five minutes of `kubectl apply`, and the pods of a workload reached each other across the servers.
+> Tried as well: a worker replaced without a spare server, the cluster deleted, a server that kept its disks,
+> a namespace and a CRD deleted while the cluster ran, and an erase that was cut off twice, by a hard
+> reset and with meshi killed at the same moment. Two of meshi's checks go this way too: one with
+> both ways of installing meshi, on servers that it only plays (`hack/cluster-test.sh`), and one with
+> real Talos on [virtual machines](development.md#clusters-in-qemu).
+> **Nobody has gone it with a dedicated server yet**, as those of Hetzner Robot, nor with more than one
+> control plane server. So begin with servers that hold nothing you need.
 
 > **Every machine that goes has its server erased**: all its disks, with everything that the
 > pods kept there. That is so when you take a worker away, replace a server, install a new
@@ -877,6 +880,11 @@ $ kubectl get mhost
 ```
 
 They have other names than the ones on this page. Put yours into the commands from here on.
+
+**Does the management cluster itself run on servers of this account?** Then they are in this list
+too, and **Make ready for an install…** would shut them down like any other. So [hold
+them](#6-get-hosts-ready-for-clusters) before you go on. Nobody can move, install or claim a held
+host.
 
 Say with labels what each server is for. **Give `role=control-plane` to one server
 only**: the one whose address you take in the next step.

@@ -32,9 +32,9 @@ start](#quick-start) begins with the choice.
 > operates hosts (refresh, hardware inspection, power, reverse DNS, OS installs). Provisioning
 > hosts into clusters is step 2, and under way: in the namespaces that you
 > list, the machines of a cluster take free hosts, get Talos installed, and
-> give them back erased. Nobody has tried that with real servers yet. [A first
-> Talos cluster](docs/cluster-api.md#a-first-talos-cluster) is the way there, and the
-> [roadmap](docs/roadmap.md) says what comes next.
+> give them back erased. That was tried on two servers of Hetzner Cloud, and on no
+> dedicated one yet. [A first Talos cluster](docs/cluster-api.md#a-first-talos-cluster)
+> is the way there, and the [roadmap](docs/roadmap.md) says what comes next.
 
 ## What it does
 
