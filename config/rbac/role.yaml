@@ -37,31 +37,25 @@ rules:
   - infrastructure.cluster.x-k8s.io
   resources:
   - meshiclusters
-  - meshimachines
-  - meshimachinetemplates
   verbs:
-  - get
   - list
-  - patch
-  - update
   - watch
-- apiGroups:
-  - infrastructure.cluster.x-k8s.io
-  resources:
-  - meshiclusters/finalizers
-  - meshimachines/finalizers
-  - meshimachinetemplates/finalizers
-  verbs:
-  - update
 - apiGroups:
   - infrastructure.cluster.x-k8s.io
   resources:
   - meshiclusters/status
   - meshimachines/status
   verbs:
-  - get
   - patch
-  - update
+- apiGroups:
+  - infrastructure.cluster.x-k8s.io
+  resources:
+  - meshimachines
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

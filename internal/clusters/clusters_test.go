@@ -473,7 +473,7 @@ func TestNoNamespaces(t *testing.T) {
 // TestRights compares what the controllers ask for in a listed namespace with what the role
 // meshi-clusters gives, from the first look at a machine to its last. The rest of the suite
 // runs with that role alone, so nothing that they ask for is missing; here nothing is there
-// that nobody asks for, but for what is named.
+// that nobody asks for.
 func TestRights(t *testing.T) {
 	_, profiles := storage(t)
 	r := needAPIServer(t).run(t, false, profiles)
@@ -497,40 +497,22 @@ func TestRights(t *testing.T) {
 	}
 
 	given := map[string]bool{}
-	for _, rule := range rules(t, "meshi-clusters") {
-		for _, resource := range rule.Resources {
-			for _, verb := range rule.Verbs {
-				given[verb+" "+resource+" "+r.listed] = true
-			}
-		}
-	}
-	// What nobody asks for: meshi changes an object with patch and not with update, it reads
-	// its MeshiClusters from the cache and writes only their status, and the templates are
-	// Cluster API's to read.
-	unused := map[string]bool{}
-	for _, what := range []string{
-		"get meshiclusters", "update meshiclusters", "patch meshiclusters", "get meshiclusters/status", "update meshiclusters/status", "update meshiclusters/finalizers",
-		"update meshimachines", "get meshimachines/status", "update meshimachines/status", "update meshimachines/finalizers",
-		"get meshimachinetemplates", "list meshimachinetemplates", "watch meshimachinetemplates", "update meshimachinetemplates", "patch meshimachinetemplates", "update meshimachinetemplates/finalizers",
-	} {
-		if what += " " + r.listed; !given[what] {
-			t.Errorf("the role does not give %s any more", what)
-		}
-		unused[what] = true
+	for _, what := range flat(t, rules(t, "meshi-clusters")) {
+		given[what+" "+r.listed] = true
 	}
 	asked := map[string]bool{}
-	for _, what := range r.asked.list() {
+	for _, what := range r.asked.inGroups() {
 		if asked[what] = true; strings.HasSuffix(what, " "+r.listed) && !given[what] {
 			t.Errorf("the role does not give %s", what)
 		}
 		// (the machine configuration goes into a Secret beside the host, for its install)
-		if strings.Contains(what, " secrets ") && !slices.Contains([]string{"get secrets " + r.listed, "get secrets " + r.stock, "create secrets " + r.stock}, what) {
+		if strings.Contains(what, " /secrets ") && !slices.Contains([]string{"get /secrets " + r.listed, "get /secrets " + r.stock, "create /secrets " + r.stock}, what) {
 			t.Errorf("meshi asked to %s", what)
 		}
 	}
 	for what := range given {
-		if asked[what] == unused[what] {
-			t.Errorf("the role gives %s: asked for %v, named here as unused %v", what, asked[what], unused[what])
+		if !asked[what] {
+			t.Errorf("the role gives %s, and nobody asked for it", what)
 		}
 	}
 }

@@ -4572,7 +4572,7 @@ with `-ldflags -X`.
 - [Clusters](#clusters) (`internal/clusters`): on envtest alone, with the CRDs
   of a release of Cluster API, packed in `testdata`. The tests play Cluster API,
   and meshi runs as a user with the rights of `config/rbac` and no others. One
-  compares what it asks for with what the role gives; another takes Cluster API's
+  compares what it asks for with what the role gives, and neither may be more; another takes Cluster API's
   kinds away while it runs. Most tests of a machine's life call its controller step by step
   (`bench_test.go`), as a user that has meshi's roles and no other right, with a double of the host
   controller (`hostside_test.go`): meshi stops after each write, each write meets a conflict or
