@@ -24,6 +24,7 @@
 #            not the cluster's stays as it is
 #   second   the same servers as another cluster, of the Talos before, upgraded
 #   stop     meshi is killed in the middle of an install, and of an erase
+#   half     an install fails while it writes: the next one on the same disks goes through
 #   other    somebody else's system is on a worker's disk: nothing is erased
 #   keep     a server is given back with disksOnReturn: Keep
 #
@@ -81,7 +82,7 @@ WORKER=2345679
 SPARE=2345680
 declare -A ADDRESS=([$CONTROL_PLANE]=192.0.2.11 [$WORKER]=192.0.2.12 [$SPARE]=192.0.2.13)
 
-ALL=(cluster upgrade scale replace delete second stop other keep)
+ALL=(cluster upgrade scale replace delete second stop half other keep)
 
 refuse() {
 	echo "cluster-qemu: $*" >&2
@@ -851,6 +852,54 @@ part_stop() {
 	one_worker "$name" erase
 	for file in $(clusters_disks $SPARE); do erased "$file"; done
 	within 5 "$(host $SPARE) is Available again" phase_is $SPARE Available
+}
+
+# part_half: on the third server the program that writes Talos's image to the disk is
+# killed while it writes. Its cluster installs again by itself, on a disk that is
+# half-written.
+part_half() {
+	local name
+	need_one
+	[[ " ${SERVERS[$name]} " != *" $SPARE "* ]] || one_worker "$name"
+	kubectl label mhost "$(host $SPARE)" role=worker --overwrite
+	kubectl -n clusters scale machinedeployment "$name-workers" --replicas 2
+	within 30 "$(host $SPARE) is at the step run-installer of its install" step_is $SPARE install run-installer
+	check "the program that writes Talos's image was killed while it wrote" writer_killed $SPARE
+	within 10 "that install failed" same_installs $SPARE Failed
+	say "$(kubectl get mhost "$(host $SPARE)" -o jsonpath='{.status.lastOperation.message}')"
+	# (the next one begins a minute later)
+	check "$(host $SPARE) still runs ump's rescue system" in_rescue $SPARE test -e /etc/ump-rescue-version
+	check "its first disk is half-written: no partition table, and something else" half_written $SPARE
+	two_workers "$name"
+	check "the second install went through" same_installs $SPARE "Failed Succeeded"
+}
+# in_rescue NUMBER COMMAND...: runs in the rescue system of the server.
+in_rescue() {
+	local address=${ADDRESS[$1]}
+	shift
+	ssh -q -i "$WORK/account-key" -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "root@$address" "$@"
+}
+# writer_killed NUMBER: waits until the installer's dd writes an image, and kills it a
+# second later.
+writer_killed() {
+	# shellcheck disable=SC2016 # it runs there
+	in_rescue "$1" 'for i in $(seq 1500); do
+		if pgrep -f "d[d] of=/dev/[a-z]* bs=4M" >/dev/null; then sleep 1; pkill -KILL -f "d[d] of=/dev/[a-z]* bs=4M"; exit; fi
+		sleep 0.2
+	done
+	exit 1'
+}
+# same_installs NUMBER STATES: how the installs for the machine that has the server ended.
+same_installs() {
+	local machine
+	machine=$(kubectl get mhost "$(host "$1")" -o jsonpath='{.spec.consumerRef.name}')
+	same "$(kubectl get mhost "$(host "$1")" -o json | jq -r --arg by "machine:clusters/$machine" '[.status.history[] | select(.type == "Operation" and .action == "install" and .by == $by) | .state] | join(" ")')" "$2"
+}
+half_written() {
+	local left
+	left=$(left_on "$(clusters_disks "$1" | head -n 1)")
+	say "it has $left bytes that are not zero"
+	[[ -z $(tables "$1") ]] && ((left > 0))
 }
 
 # part_other: the system's disk of a worker gets another partition table and somebody's

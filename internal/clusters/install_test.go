@@ -228,6 +228,10 @@ func TestWhatOnlyAPersonCanLift(t *testing.T) {
 			},
 			reason: v1alpha1.ReasonHostRefuses, words: []string{"no decision about its disks holds any more", "Delete the Machine: the host is given back, a person decides about it"},
 		},
+		"its disks are not as decided": {
+			breaks: func(t *testing.T, b *bench) { b.looked(t, v1alpha1.DiskCheckDifferent) }, mends: func(t *testing.T, b *bench) { b.looked(t, v1alpha1.DiskCheckSame) },
+			reason: v1alpha1.ReasonHostRefuses, words: []string{"no decision about its disks holds any more"},
+		},
 		"its account is paused": {
 			breaks: func(t *testing.T, b *bench) { b.pausesAccount(t, true) }, mends: func(t *testing.T, b *bench) { b.pausesAccount(t, false) },
 			reason: v1alpha1.ReasonHostRefuses, words: []string{"no install on the host node-1 now: it is one of a paused account", "counts no attempt"},
@@ -294,6 +298,17 @@ func TestWhatOnlyAPersonCanLift(t *testing.T) {
 func (b *bench) pausesAccount(t *testing.T, paused bool) {
 	t.Helper()
 	change(t, b.apiServer, &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: b.stock, Name: account}}, func(a *v1alpha1.MeshiAccount) { a.Spec.Paused = paused })
+}
+
+// looked has a look at the disks of node-1 find this of the decision about them.
+func (b *bench) looked(t *testing.T, result v1alpha1.DiskCheckResult) {
+	t.Helper()
+	changeStatus(t, b.apiServer, &v1alpha1.MeshiHostDisks{ObjectMeta: metav1.ObjectMeta{Namespace: b.stock, Name: "node-1"}}, func(d *v1alpha1.MeshiHostDisks) {
+		d.Status.LastCheck = &v1alpha1.DiskCheck{OperationID: "look", At: d.Spec.Decision.At, Survey: d.Status.Survey.Hash, Decision: d.Spec.Decision.Hash, Result: result}
+		if result == v1alpha1.DiskCheckDifferent {
+			d.Status.LastCheck.Differences = []string{"nvme0n1p9 (ext4, 20 GB) is new. It would be lost"}
+		}
+	})
 }
 
 // lists has the provider list the server of node-1, or not.

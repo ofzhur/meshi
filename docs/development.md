@@ -855,11 +855,12 @@ that it names:
 | `delete` | the cluster is deleted. The disks are read from outside the servers: no secret of the cluster is on them, and no byte that is not zero. The same search finds secrets on each of them before, also on a worker's second disk, where a workload wrote some. The control plane's disk says of every discard that it did it, and keeps everything: only reading back and overwriting empty it. A disk that somebody added to a worker later is the same, byte for byte |
 | `second` | the same servers become another cluster, with the Talos version before, which is then upgraded |
 | `stop` | meshi is killed in the middle of an install, and in the middle of an erase: both go on |
+| `half` | the program that writes Talos's image is killed while it writes: the next install on the half-written disk goes through by itself |
 | `other` | the system disk of a worker gets another partition table and somebody's files, as after a restore. Its machine is deleted: nothing is erased, and the host is `Held` |
 | `keep` | a server is given back with `disksOnReturn: Keep`: it is switched off, and its disks are as they were |
 
 A part that needs a cluster makes one first. The job with `cluster` takes about
-35 minutes, the one with `stop` about 25. Both begin with about six minutes for
+35 minutes, the one with `stop` about 30. Both begin with about six minutes for
 the image, the management cluster and the servers' first start.
 
 Where something is not as it should be, the run stops there and writes what it
@@ -881,8 +882,6 @@ head of the script: it stops and says so.
 - A pulled plug is the end of QEMU. What a system wrote until then is in the file,
   also where it never asked the disk to keep it. So no write is ever lost, and a
   missing flush would not show.
-- No install fails here after it began to write. What the next attempt does then is
-  tested with servers that are played (`internal/controller`).
 - After an erase meshi looks at the disks once more by itself. That look finds them
   empty here each time, so the run would also go through without it.
 - No server has NVMe disks: with UEFI, QEMU's now and then do not start.

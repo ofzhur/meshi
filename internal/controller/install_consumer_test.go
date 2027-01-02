@@ -44,7 +44,7 @@ type clusterHost struct {
 var firstDisk = umpdisks.Wish{Way: umpdisks.WayDisks}
 
 // wishFor names the disks of firstDisk; any other wish stays as it is.
-func (d *clusterHost) wishFor(wish umpdisks.Wish) umpdisks.Wish {
+func (d *rescueHost) wishFor(wish umpdisks.Wish) umpdisks.Wish {
 	if wish.Way != umpdisks.WayDisks {
 		return wish
 	}
@@ -534,11 +534,12 @@ func TestInstallForClusterAgain(t *testing.T) {
 				var decision *v1alpha1.DiskDecision
 				switch on {
 				case "empty disks":
-					d, decision = s.clusterHost(t, rescueSetup{typ: robotType}, nil)
+					d, decision = s.clusterHost(t, rescueSetup{typ: robotType, host: ownKeyUnknown}, nil)
 				case "disks to erase":
-					d, decision = s.clusterHost(t, rescueSetup{typ: robotType}, &eraseWish)
+					d, decision = s.clusterHost(t, rescueSetup{typ: robotType, host: ownKeyUnknown}, &eraseWish)
 				default:
 					d, decision = s.ruledHost(t, robotType)
+					d.setStatus(ownKeyUnknown)
 				}
 				first, tables := d.tries(decision), 0
 				switch fails {

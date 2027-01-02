@@ -197,8 +197,7 @@ func useDecision(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, id string, n
 		return nil, fmt.Errorf("the decision about the disks of %s is used by operation %s, which runs", v1alpha1.Title(h), used)
 	}
 	use := &diskUse{kept: kept, decision: dec}
-	if w := d.Status.Written; w != nil && w.OperationID != id &&
-		(w.OperationID == kept.UsedBy && !installSucceeded(h, w.OperationID) || hostdisks.Unfinished(h, d) != nil) {
+	if w := hostdisks.LeftBy(h, d); w != nil && w.OperationID != id {
 		use.half, use.run = writtenOf(w), w.Run
 	}
 	return use, nil
@@ -306,9 +305,11 @@ func changedText(diffs []string) string {
 // is restarted, and compares them with the decision: what nobody agreed to
 // lose ends the install, and the server is not restarted. A server that is
 // off, lets nobody in, or not as root goes on: the look in ump's rescue
-// system counts. One that waits in the rescue system is looked at there; where
-// it is not, check decides again, and a system that nobody knows ends the
-// install (install_waiting.go).
+// system counts. Where an earlier install with the decision failed while it wrote,
+// the rescue system that the server still runs is left out of the look
+// (withoutRescue). One that waits in the rescue system is looked at there; where it
+// is not, check decides again, and a system that nobody knows ends the install
+// (install_waiting.go).
 func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 	run, out, ok := beginInstall(ctx, s, true)
 	if !ok {
@@ -365,6 +366,12 @@ func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 			return next(fmt.Sprintf("no look in the rescue system that the server waits in (%s): the disks are looked at in ump's", why))
 		}
 		return next(fmt.Sprintf("no look before the restart (%s): the disks are looked at in the rescue system", why))
+	}
+	if use.half != nil {
+		// else what the earlier install wrote would be new, and the host would say that
+		// the server has that system. What somebody mounted there still counts:
+		// check-disks looks after a restart, and sees no mount any more
+		res.Disks.Survey = withoutRescue(res.Disks.Survey)
 	}
 	news := r.keepLook(ctx, s.disks(), s.host, s.id, res.Disks, machineUUID(&res.Hardware))
 	now := r.now()

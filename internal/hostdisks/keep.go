@@ -66,6 +66,17 @@ func Unfinished(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks) *v1alpha1.Dis
 	return w
 }
 
+// LeftBy is Unfinished for a decision of any way: what an install wrote to by the
+// host's decision, which has its mark, where it did not go through. The next install
+// with that decision goes on with it, so what was written is nothing that somebody
+// put there since. nil for none.
+func LeftBy(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks) *v1alpha1.DisksWritten {
+	if d != nil && wroteBy(h, d, d.Spec.Decision) {
+		return d.Status.Written
+	}
+	return Unfinished(h, d)
+}
+
 // HalfWritten says whether an earlier install may have left the host's disks
 // half-written: status.written names one that did not go through, whatever
 // decision it wrote by, or the host is held for one (a database that lost its last

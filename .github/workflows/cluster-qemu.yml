@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        parts: ${{ fromJSON(inputs.parts != '' && format('[{0}]', toJSON(inputs.parts)) || '["cluster upgrade scale replace delete second", "stop other keep"]') }}
+        parts: ${{ fromJSON(inputs.parts != '' && format('[{0}]', toJSON(inputs.parts)) || '["cluster upgrade scale replace delete second", "stop half other keep"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
