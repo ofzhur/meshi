@@ -1,0 +1,84 @@
+# Packages of the UMP rescue image, one per line. The kernel
+# (linux-image-<arch>) is added by build.sh. Recommends are not installed.
+
+# init and base system
+systemd
+systemd-sysv
+systemd-resolved
+systemd-timesyncd
+udev
+dbus
+kmod
+util-linux
+procps
+bash
+# (in every Debian. install.sh asks with it whether somebody uses a disk)
+perl-base
+coreutils
+findutils
+grep
+sed
+gawk
+less
+tmux
+vim-tiny
+ca-certificates
+tzdata
+
+# network
+iproute2
+iputils-ping
+iputils-tracepath
+ethtool
+openssh-server
+openssh-client
+curl
+wget
+rsync
+netcat-openbsd
+
+# archives and images
+zstd
+xz-utils
+gzip
+bzip2
+tar
+cpio
+squashfs-tools
+kexec-tools
+
+# hardware and disks: what the UMP agent calls, plus what an operator wants
+pciutils
+usbutils
+dmidecode
+lshw
+nvme-cli
+smartmontools
+hdparm
+gdisk
+parted
+mdadm
+lvm2
+# thin pools are activated with it: without it the volumes of one are not
+# there for the installer's keep-data to find
+thin-provisioning-tools
+cryptsetup
+e2fsprogs
+xfsprogs
+btrfs-progs
+dosfstools
+efibootmgr
+ipmitool
+jq
+
+# firmware for server NICs and storage controllers (GPU, Wi-Fi, Bluetooth
+# and sound firmware is removed again by finish.sh)
+firmware-linux-free
+firmware-misc-nonfree
+firmware-realtek
+firmware-bnx2
+firmware-bnx2x
+firmware-qlogic
+firmware-cavium
+# the static shell and tools of the initramfs that mounts the system (init)
+busybox-static

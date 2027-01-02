@@ -1,251 +1,201 @@
-# Copyright 2026 Oleg Zhurko
-# Author: Oleg Zhurko <oleg@zhurko.de>
-# SPDX-License-Identifier: Apache-2.0
+# UMP — Universal Machine Provisioner
+#
+#   make              build ./ump for this machine
+#   make install      install ump into $(go env GOBIN), else $(go env GOPATH)/bin
+#   make check        gofmt, go vet, the tests and the script checks (what CI runs)
+#   make dist         cross-compile release binaries into dist/
+#   make packages     the deb and rpm packages into dist/pkg/
+#   make release      check, dist, packages; publish them and get.sh to the storage, attach the packages to the GitHub release
+#   make help         list the targets
+#
+# VERSION is taken from `git describe` (tags v*) and compiled into the
+# binary; override it with `make VERSION=v1.2.3`. Binaries are static
+# (CGO off), stripped and built with -trimpath.
 
-# meshi: CAPSHI, the Cluster API infrastructure provider "meshi".
-
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-IMG ?= ghcr.io/ofzhur/meshi:$(VERSION)
-
-CONTROLLER_GEN_VERSION ?= v0.23.0
-ENVTEST_K8S_VERSION ?= 1.34.1
-BIN := $(CURDIR)/bin
-CONTROLLER_GEN := go run sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
-SETUP_ENVTEST := go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.22
-
-# Helm and the chart's tools: the ones on PATH, else built into bin/ with
-# go install on first use.
-HELM_VERSION ?= v4.3.3
-KUBECONFORM_VERSION ?= v0.8.0
-HELM_DOCS_VERSION ?= v1.15.1
-HELM ?= $(or $(shell command -v helm 2>/dev/null),$(BIN)/helm)
-KUBECONFORM ?= $(or $(shell command -v kubeconform 2>/dev/null),$(BIN)/kubeconform)
-HELM_DOCS ?= $(or $(shell command -v helm-docs 2>/dev/null),$(BIN)/helm-docs)
-# The Kubernetes version the chart's manifests are validated against.
-KUBERNETES_VERSION ?= 1.34.0
-# The version of a release's chart and manifests: VERSION when it is a
-# semantic version (a tag, v0.1.0), else the chart's own.
-RELEASE_VERSION ?= $(shell echo '$(VERSION)' | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$$')
-# While go.mod replaces ump with a local checkout, images build with that
-# checkout as the build context "ump" (make docker-build-dev).
-UMP_DIR ?= ../ump
-# kind and the image make kind-test builds and installs.
-KIND ?= kind
-KIND_IMG ?= meshi:kind-test
-# make dist and make packages: the architectures, nfpm, which builds the
-# packages, and FORCE=1 for a version that ends with -dirty.
-DIST_ARCHS ?= amd64,arm64
+MODULE     := github.com/ofzhur/ump
+BINARY     := ump
+VERSION    ?= $(shell git describe --tags --match 'v*' --dirty 2>/dev/null || echo dev)
+BUILDFLAGS ?= -trimpath
+LDFLAGS    := -s -w -X $(MODULE)/internal/cli.Version=$(VERSION)
+PLATFORMS  ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
+# the packages: their architectures, and nfpm, which builds them (go install into a temporary directory)
+PKG_ARCHS    ?= amd64 arm64
 NFPM_VERSION ?= v2.48.0
-FORCE ?=
-PACKAGING = go run ./packaging -version '$(VERSION)' -arch '$(DIST_ARCHS)' -nfpm-version '$(NFPM_VERSION)' $(if $(filter 1,$(FORCE)),-dirty)
-# The images that make package-test installs the packages in, and those that
-# it also runs the service in, with systemd.
-PACKAGE_TEST_IMAGES ?= debian:12 debian:13 ubuntu:24.04 ubuntu:26.04 fedora:43 rockylinux/rockylinux:9 rockylinux/rockylinux:10
-SERVICE_TEST_IMAGES ?= debian:13
-# Those of the test with several machines and a PostgreSQL server: Debian or Ubuntu,
-# whose own server it takes.
-POSTGRES_TEST_IMAGES ?= debian:13
-# The sign-in of make dev: token (the shared tokens and two demo
-# accounts), all (sign-in sessions with local users and fake identity
-# providers, as make dev-auth) or none. DEV_FLAGS are further flags of
-# hack/devserver, for example DEV_FLAGS="--port 8081 --auth-idle-timeout 45s".
-DEV_AUTH ?= token
-DEV_FLAGS ?=
-# Where meshi keeps everything with make dev and make ui-e2e: sqlite (a new
-# database in a temporary directory) or kubernetes (envtest's
-# kube-apiserver and etcd, which make then downloads once).
-DEV_STORE ?= sqlite
-DEV_STORE_NEEDS := $(if $(filter kubernetes,$(DEV_STORE)),envtest)
-UMP_REPLACED := $(shell grep -Eq '^[[:space:]]*(replace[[:space:]]+)?github\.com/ofzhur/ump[[:space:]]+=>' go.mod && echo yes)
 
-.PHONY: all
+export CGO_ENABLED := 0
+
+# the images are built for both architectures; RESCUE_ARCH=amd64,
+# OS_ARCH=arm64 or FREEBSD_ARCH=arm64 limits a target to one, and the
+# QEMU test takes one
+IMAGE_ARCHS ?= amd64 arm64
+RESCUE_ARCH ?= $(IMAGE_ARCHS)
+OS_ARCH     ?= $(IMAGE_ARCHS)
+FREEBSD_ARCH ?= $(IMAGE_ARCHS)
+# the base images to build: OS_LIST="ubuntu-24.04 ubuntu-22.04 debian-13 debian-12" for others
+OS_LIST     ?= ubuntu-26.04
+# the FreeBSD releases to build and to test: FREEBSD_LIST=15.1 for one
+FREEBSD_LIST ?= 15.1 14.5
+# the Talos to test
+TALOS_OS    ?= talos-1.15
+TEST_ARCH   ?= $(shell uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+# the images carry the day they were built as their version
+IMAGE_VERSION ?= $(shell date -u +%Y.%m.%d)
+CONTAINER  ?= $(shell command -v docker || command -v podman)
+
+.PHONY: all build install test vet fmt fmt-check check scripts-check network-test install-guards-test disks-test keep-plan-test freebsd-plan-test freebsd-render-test talos-plan-test talos-test freebsd-install-test keep-loop-test keep-data-test erase-test erase-loop-test fuzz dist packages package-test notices release release-assets clean help images rescue-image rescue-test pxe-test pxe-install-test os-image freebsd-image freebsd-test freebsd-sources-test upload
+
 all: build
 
-##@ Development
+build: ## build ./ump for the current platform
+	go build $(BUILDFLAGS) -ldflags '$(LDFLAGS)' -o $(BINARY) ./cmd/ump
 
-.PHONY: generate
-generate: ## Generate deepcopy code, the CRDs and the RBAC role, and copy the CRDs into the chart.
-	$(CONTROLLER_GEN) object:headerFile=hack/boilerplate.go.txt paths=./api/...
-	$(CONTROLLER_GEN) crd rbac:roleName=meshi-manager paths=./api/... paths=./internal/... output:crd:artifacts:config=config/crd/bases output:rbac:artifacts:config=config/rbac
-	mkdir -p charts/meshi/files/crds && cp config/crd/bases/*.yaml charts/meshi/files/crds/
+install: ## install ump into GOBIN (or GOPATH/bin)
+	go install $(BUILDFLAGS) -ldflags '$(LDFLAGS)' ./cmd/ump
 
-.PHONY: fmt
-fmt: ## gofmt the Go code.
-	gofmt -w $$(git ls-files '*.go' 2>/dev/null || find . -name '*.go' -not -path './ui/*')
+test: ## run the tests (those of pkg/install take about 8 minutes, and go test ends at 10 by itself)
+	go test -timeout 30m ./...
 
-.PHONY: vet
-vet: ## go vet.
+vet: ## run go vet
 	go vet ./...
 
-.PHONY: envtest
-envtest: ## Download the envtest binaries (kube-apiserver, etcd) into bin/k8s; it tries for about four minutes, as GitHub refuses one now and then.
-	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || for pause in 10 30 60 120 0; do \
-		$(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(BIN)/k8s -p path >/dev/null && break; \
-		test $$pause -gt 0 || exit 1; \
-		echo "envtest: trying again in $$pause s" >&2; sleep $$pause; \
+fmt: ## format the sources with gofmt
+	gofmt -w cmd install internal pkg packaging profiles
+
+fmt-check:
+	@out="$$(gofmt -l cmd install internal pkg packaging profiles)"; \
+	if [ -n "$$out" ]; then echo "files need gofmt:"; echo "$$out"; exit 1; fi
+
+scripts-check: ## syntax-check the shell scripts of the rescue images, the installer and the packages
+	@for f in images/*.sh images/rescue/*.sh images/base/*.sh images/freebsd/*.sh images/talos/*.sh install/install.sh packaging/*.sh; do bash -n "$$f" || exit 1; done
+	@bash -n images/rescue/overlay/usr/local/sbin/ump-pxe
+	@bash -n images/rescue/overlay/usr/local/sbin/ump-install-run
+	@for f in images/rescue/finish.sh images/rescue/overlay/usr/local/sbin/ump-rescue-setup images/base/finish.sh images/freebsd/overlay/etc/rc.d/* install/get.sh packaging/scripts/*.sh; do sh -n "$$f" || exit 1; done
+	@for f in install/freebsd/install.sh images/test-freebsd-render.sh; do sh -n "$$f" || exit 1; done
+	@for f in install/survey.sh install/erase.sh; do sh -n "$$f" || exit 1; done
+
+network-test: ## render the network configuration of install.sh for every case and compare it with images/testdata/network (needs bash 4 or later and jq)
+	@images/test-network.sh
+
+install-guards-test: ## what install.sh makes sure of before it writes, for every machine of images/testdata/install-guards: the plan, the refusals, what is released and wiped, how a run ends, which files it asks for, what --checked refuses, the plans of the published layouts (needs bash 4 or later and jq)
+	@images/test-install-guards.sh
+
+keep-plan-test: ## make the keep-data plan of install.sh for every machine of images/testdata/keep-data and compare; check its guards (needs bash 4 or later and jq)
+	@images/test-keep-plan.sh
+
+freebsd-plan-test: ## plan FreeBSD with install.sh for every machine of images/testdata/freebsd and compare: the plan, the boot config and plan.json for its rescue system, the refusals; check the staging (needs bash 4 or later and jq)
+	@images/test-freebsd-plan.sh
+
+freebsd-render-test: ## render what install/freebsd/install.sh plans and writes (the disks of a plan found again, the partitions and the pool, rc.conf for every uplink, pf.conf, loader.conf, the record) and compare it with images/testdata/freebsd-render (needs sh and jq)
+	@images/test-freebsd-render.sh
+
+talos-plan-test: ## install Talos with install.sh and stub commands on every machine of images/testdata/talos and compare: the disk, the refusals, the order of the writes, what a failure at each step leaves; no word of the machine configuration may come out (needs bash 4 or later and jq)
+	@images/test-talos-plan.sh
+
+check: fmt-check vet test scripts-check network-test install-guards-test keep-plan-test freebsd-plan-test freebsd-render-test talos-plan-test ## gofmt, go vet, the tests, the script syntax checks, the network test, the test of what the installer checks before it writes, the keep-data plan test, the FreeBSD plan test, the render test of the installer for FreeBSD and the Talos plan test
+
+FUZZTIME ?= 10s
+
+fuzz: ## run each fuzz target for FUZZTIME (default 10s): the PXE server's TFTP packets, hellos and reports, Talos machine configurations, and the looks at disks
+	go test -run '^$$' -fuzz '^FuzzParse$$' -fuzztime $(FUZZTIME) ./internal/pxe/tftp
+	go test -run '^$$' -fuzz '^FuzzParseHello$$' -fuzztime $(FUZZTIME) ./internal/pxe
+	go test -run '^$$' -fuzz '^FuzzParseReport$$' -fuzztime $(FUZZTIME) ./internal/pxe
+	go test -run '^$$' -fuzz '^FuzzParse$$' -fuzztime $(FUZZTIME) ./internal/talos
+	go test -run '^$$' -fuzz '^FuzzEdits$$' -fuzztime $(FUZZTIME) ./internal/talos
+	go test -run '^$$' -fuzz '^FuzzParse$$' -fuzztime $(FUZZTIME) -fuzzminimizetime 10x ./pkg/disks
+
+dist: ## cross-compile into dist/ump-<os>-<arch> for $(PLATFORMS), with SHA256SUMS and VERSION
+	@rm -rf dist && mkdir -p dist
+	@for p in $(PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; out=dist/$(BINARY)-$$os-$$arch; \
+		if [ "$$os" = windows ]; then out=$$out.exe; fi; \
+		echo "  $$out"; \
+		GOOS=$$os GOARCH=$$arch go build $(BUILDFLAGS) -ldflags '$(LDFLAGS)' -o $$out ./cmd/ump || exit 1; \
 	done
-	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || { d=$$(ls -d $(BIN)/k8s/k8s/$(ENVTEST_K8S_VERSION)-* 2>/dev/null | head -1); mkdir -p $(BIN)/k8s/$(ENVTEST_K8S_VERSION) && cp $$d/* $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/; }
+	@cd dist && (command -v sha256sum >/dev/null && sha256sum $(BINARY)-* || shasum -a 256 $(BINARY)-*) > SHA256SUMS
+	@echo '$(VERSION)' > dist/VERSION
+	@images/notices.sh dist/THIRD_PARTY_NOTICES
+	@echo "  dist/SHA256SUMS dist/VERSION ($(VERSION)) dist/THIRD_PARTY_NOTICES"
 
-# PART=2/5 runs the second of five parts of the tests, as CI's jobs do
-# (hack/test-part.sh); without it all of them run.
-PART =
+notices: ## rewrite THIRD_PARTY_NOTICES from the Go modules compiled into ump
+	images/notices.sh THIRD_PARTY_NOTICES
 
-# How long the tests of one package may take, before go test ends them and
-# says which one hangs. On CI's machines internal/controller, the longest,
-# needs over an hour as a whole, and about ten minutes for one of twelve
-# parts, or twice that while other packages run beside it.
-TEST_TIMEOUT ?= $(if $(PART),30m,120m)
+packages: ## build the deb and rpm packages for PKG_ARCHS into dist/pkg/, with SHA256SUMS and VERSION (refuses a -dirty VERSION unless FORCE=1)
+	@VERSION='$(VERSION)' LDFLAGS='$(LDFLAGS)' ARCHS='$(PKG_ARCHS)' NFPM_VERSION='$(NFPM_VERSION)' packaging/build.sh
 
-GO_TEST = go test -race -count=1 -timeout=$(TEST_TIMEOUT) $(if $(PART),-exec '$(CURDIR)/hack/test-part.sh $(PART)')
+package-test: ## install, upgrade and remove the packages in Debian, Ubuntu, Fedora and Rocky containers, verify the units, run the check unit under systemd
+	packaging/test.sh
 
-# The packages whose tests need a store: they use internal/testenv.
-STORE_PACKAGES = $$(go list -f '{{.ImportPath}} {{join .TestImports " "}} {{join .XTestImports " "}}' ./... | grep ' github.com/ofzhur/meshi/internal/testenv' | cut -d ' ' -f 1)
+release: check dist packages ## check, dist, packages; publish the binaries (bin/), the packages (pkg/) and get.sh to UPLOAD_TARGET (s3://, scp:// or file://), then release-assets
+	images/upload.sh scripts bin pkg
+	@$(MAKE) --no-print-directory release-assets
 
-.PHONY: test
-test: test-envtest test-sqlite $(if $(MESHI_TEST_POSTGRES),test-postgres) ## Run the Go tests, those that need a store on each: envtest, SQLite, and PostgreSQL if MESHI_TEST_POSTGRES names a server (PART=2/5: the second of five parts).
+release-assets: ## attach dist/pkg/ to the GitHub release of VERSION (gh; DRY_RUN=1 says what it would do)
+	@if [ "$(DRY_RUN)" = 1 ]; then echo "would run: gh release upload $(VERSION) $(wildcard dist/pkg/*.deb dist/pkg/*.rpm) dist/pkg/SHA256SUMS --clobber"; \
+	elif gh release view '$(VERSION)' >/dev/null 2>&1; then gh release upload '$(VERSION)' dist/pkg/*.deb dist/pkg/*.rpm dist/pkg/SHA256SUMS --clobber; \
+	else echo "no GitHub release $(VERSION) yet: gh release create $(VERSION), then make release-assets"; fi
 
-.PHONY: test-envtest
-test-envtest: envtest ## Run the Go tests, with envtest's kube-apiserver and etcd as the store.
-	MESHI_TEST_STORE=envtest KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) $(GO_TEST) ./...
+clean: ## remove the binary and dist/
+	rm -rf $(BINARY) $(BINARY).exe dist
 
-.PHONY: test-sqlite
-test-sqlite: ## Run the Go tests that need a store, with SQLite as the store (no envtest).
-	@test -n "$(STORE_PACKAGES)" || { echo "STORE_PACKAGES in the Makefile finds no package whose tests use internal/testenv" >&2; exit 1; }
-	MESHI_TEST_STORE=sqlite $(GO_TEST) $(STORE_PACKAGES) ./internal/inprocess ./internal/sqlstore
+images: rescue-image os-image freebsd-image ## build every image for every architecture
 
-# The tests on PostgreSQL need a server, and a superuser of it:
-#   docker run --rm -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=meshi-test postgres:19
-#   export MESHI_TEST_POSTGRES=postgres://postgres:meshi-test@127.0.0.1:5432/postgres
-.PHONY: test-postgres
-test-postgres: test-postgres-server ## Run the Go tests that need a store, with PostgreSQL as the store (MESHI_TEST_POSTGRES names the server).
-	@test -n "$(STORE_PACKAGES)" || { echo "STORE_PACKAGES in the Makefile finds no package whose tests use internal/testenv" >&2; exit 1; }
-	MESHI_TEST_STORE=postgres $(GO_TEST) $(STORE_PACKAGES) ./internal/sqlstore
+rescue-image: ## build the rescue image for RESCUE_ARCH (default: amd64 and arm64) in a privileged Debian container
+	@for arch in $(RESCUE_ARCH); do \
+		$(CONTAINER) run --rm --privileged \
+			-v "$(CURDIR)/images/rescue:/work" -w /work -e VERSION=$(IMAGE_VERSION) debian:trixie ./build.sh $$arch || exit 1; \
+	done
 
-# One test lets the server crash, so nothing else may use it meanwhile: -p 1 is
-# one package after the other.
-.PHONY: test-postgres-store
-test-postgres-store: test-postgres-server ## Run the tests of the store alone, with PostgreSQL as the store, on a server that nobody else uses: one of them lets it crash.
-	MESHI_TEST_STORE=postgres MESHI_TEST_POSTGRES_ALONE=true $(GO_TEST) -p 1 ./internal/sqlstore ./internal/sqlstore/contract
+os-image: ## build the base image(s) (Ubuntu, Debian) of OS_LIST (default: ubuntu-26.04) for OS_ARCH (default: amd64 and arm64) in a privileged Debian container
+	@for os in $(OS_LIST); do for arch in $(OS_ARCH); do \
+		$(CONTAINER) run --rm --privileged \
+			-v "$(CURDIR)/images/base:/work" -w /work -e VERSION=$(IMAGE_VERSION) debian:trixie ./build.sh $$arch $$os || exit 1; \
+	done; done
 
-.PHONY: test-postgres-server
-test-postgres-server:
-	@test -n "$$MESHI_TEST_POSTGRES" || { echo "MESHI_TEST_POSTGRES has to name a PostgreSQL server for the tests, with a superuser: postgres://user:password@host:port/database" >&2; exit 1; }
+rescue-test: ## boot the built rescue image for TEST_ARCH (default: this machine's) in QEMU and check it over SSH
+	images/rescue/test-boot.sh $(TEST_ARCH)
 
-.PHONY: test-short
-test-short: ## Run the Go unit tests only (no envtest).
-	go test ./... -short -count=1
+freebsd-image: ## build the FreeBSD rescue image and the storage's files of the releases of FREEBSD_LIST (default: 15.1 and 14.5) for FREEBSD_ARCH (default: amd64 and arm64) in a Debian container without privileges
+	@$(CONTAINER) run --rm -v "$(CURDIR)/images/freebsd:/work" -w /work -e VERSION=$(IMAGE_VERSION) debian:trixie \
+		sh -c 'for release in $(FREEBSD_LIST); do for arch in $(FREEBSD_ARCH); do ./build.sh $$arch $$release || exit 1; done; done'
 
-##@ UI
+freebsd-test: ## boot the built FreeBSD rescue images of FREEBSD_LIST for TEST_ARCH (default: this machine's) in QEMU from a staged disk and check them over SSH (amd64: with UEFI and with BIOS, FIRMWARE=bios for one)
+	@for release in $(FREEBSD_LIST); do images/freebsd/test-boot.sh $(TEST_ARCH) $$release || exit 1; done
 
-.PHONY: ui-deps
-ui-deps: ## Install the UI's dependencies.
-	cd ui && npm ci
+freebsd-sources-test: ## check that the built FreeBSD files of FREEBSD_LIST for FREEBSD_ARCH go out with their source: src.txz as SHA256SUMS pins it, every package decided by images/freebsd/licenses.txt, and in packages-source.tar the port and every file of its distinfo for each package that asks for its source (no machine: bash, jq, tar, zstd)
+	@for release in $(FREEBSD_LIST); do for arch in $(FREEBSD_ARCH); do images/freebsd/test-sources.sh $$arch $$release || exit 1; done; done
 
-.PHONY: ui-build
-ui-build: ## Build the UI into ui/dist (embedded into the binary).
-	cd ui && npm run build
+pxe-test: ## boot a machine of TEST_ARCH over the network in QEMU against ump pxe serve: rescue by MAC, unknown MACs (FIRMWARE=bios on amd64)
+	images/test-pxe.sh $(TEST_ARCH)
 
-.PHONY: ui-test
-ui-test: ## Lint, type-check and unit-test the UI.
-	cd ui && npm run lint && npm run typecheck && npm test
+pxe-install-test: ## install a machine of TEST_ARCH unattended in QEMU from ump pxe serve, the base image of OS (default: ubuntu-26.04), and a second installation the disk guard refuses (FIRMWARE=bios on amd64)
+	images/test-pxe-install.sh $(TEST_ARCH)
 
-.PHONY: ui-e2e
-ui-e2e: ui-build $(DEV_STORE_NEEDS) ## Run the UI's Playwright tests against the dev server (which embeds ui/dist).
-	cd ui && DEV_STORE=$(DEV_STORE) KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) npm run e2e
+freebsd-install-test: ## install FreeBSD on a machine of TEST_ARCH in QEMU with install/freebsd/install.sh, from the FreeBSD rescue image on staged disks: the refusals, the installation, the new system (LAYOUT=zfs-mirror or zfs-raidz: also without its first disk; PLAN=none, SERIALS=1, LEFT=12, UPLINK=dhcp, AGAIN=1, FIRMWARE=bios on amd64: see the script)
+	images/freebsd/test-install.sh $(TEST_ARCH)
 
-##@ Build
+talos-test: ## install the Talos of TALOS_OS (default: talos-1.15), whose manifests images/talos/build.sh has made, on machines of TEST_ARCH in QEMU and start it: both firmwares, Hetzner Cloud, an older Talos, two disks as a mirror, installations that are broken off at each step, Debian over an old Talos too; all of it takes about 5 hours and 20 GB in /tmp (CASES="uefi bios" for some, STEPS=1/3 for a third of mirror-term and mirror-kill; see the script)
+	images/test-talos.sh $(TALOS_OS) $(TEST_ARCH) $(CASES)
 
-.PHONY: build
-build: ## Build bin/meshi (with whatever ui/dist holds).
-	VERSION='$(VERSION)' hack/build.sh $(BIN)/meshi
+disks-test: ## run install.sh on a machine of TEST_ARCH in QEMU on disks that it has to refuse or to leave alone: a kept array named md0, one disk with two paths, LVM on RAID 1 installed again, a file system without a mount point, an image that is missing, a volume group on a chosen and on a kept disk, a copy of a chosen disk, a dead disk; and with a decision about the disks (needs go): beside a kept volume group, with swapped names, with a volume that was added after it, with the old system replaced and its data kept (OS, default debian-13; CASES="no-image two-paths" for some)
+	ARCH=$(TEST_ARCH) images/test-disks.sh $(CASES)
 
-.PHONY: dev
-dev: $(DEV_STORE_NEEDS) ## Run meshi locally against fake Hetzner APIs (DEV_AUTH=token|all|none, DEV_STORE=sqlite|kubernetes).
-	KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) go run ./hack/devserver --store=$(DEV_STORE) --auth=$(DEV_AUTH) $(DEV_FLAGS)
+keep-loop-test: ## run the keep-data looks and writes of install.sh on file systems in loop devices: what a look leaves of them, installations that fail half-way and the next ones (as root on Linux; else in a privileged container)
+	CONTAINER=$(CONTAINER) images/test-keep-loop.sh
 
-.PHONY: dev-auth
-dev-auth: ## Run make dev with sign-in sessions: local users with TOTP, fake identity providers and role bindings.
-	$(MAKE) dev DEV_AUTH=all
+erase-test: ## erase disks of a machine of TEST_ARCH in QEMU with the library, and read them back with another program: with a discard, without one, with one that lies, with one that leaves something, cut off at every write, also over a mirror, the plug pulled, also right after the end, two callers (needs go; CASES="whole cut" for some, NODE for the disk of a Talos node)
+	ARCH=$(TEST_ARCH) images/test-erase.sh $(CASES)
 
-.PHONY: docker-build
-docker-build: ## Build the container image (from a go.mod that does not replace ump).
-	@if [ -n "$(UMP_REPLACED)" ]; then \
-		echo "docker-build: go.mod replaces github.com/ofzhur/ump with a local directory; a release image builds against a published ump." >&2; \
-		echo "  Drop the replace: go mod edit -dropreplace=github.com/ofzhur/ump && go get github.com/ofzhur/ump@<version>" >&2; \
-		echo "  or build with the checkout in UMP_DIR ($(UMP_DIR)): make docker-build-dev" >&2; \
-		exit 1; \
-	fi
-	docker build --build-arg VERSION=$(VERSION) -t $(IMG) .
+erase-loop-test: ## run install/erase.sh on loop devices in dash, bash and busybox: what is open on them closed first, what others use refused, a disk with a bad spot and one that hangs, cut off at every write, stopped (as root on Linux; else in a privileged container)
+	CONTAINER=$(CONTAINER) images/test-erase-loop.sh $(CASES)
 
-.PHONY: docker-build-dev
-docker-build-dev: ## Build the container image with the ump checkout in UMP_DIR (while go.mod replaces ump).
-	@test -f $(UMP_DIR)/go.mod || { echo "docker-build-dev: no ump checkout in UMP_DIR=$(UMP_DIR)" >&2; exit 1; }
-	docker build --build-context ump=$(UMP_DIR) --build-arg VERSION=$(VERSION) -t $(IMG) .
+keep-data-test: ## reinstall machines of TEST_ARCH with their data kept (install.sh --keep-data) in QEMU: the loop test in the rescue system, LVM, md, LUKS, btrfs, ZFS, a second attempt, the refusals (OS, default ubuntu-26.04, over OLD_OS, default debian-13; FIRMWARE=bios on amd64: GPT and MBR)
+	images/test-keep-data.sh $(TEST_ARCH)
 
-##@ Packages and Docker Compose
+upload: ## publish everything built (images, binaries, packages), the scripts and the profiles to UPLOAD_TARGET (s3://bucket, scp://host/path or file:///path)
+	images/upload.sh
 
-# The UI as it is now, with the packages that its lock file names.
-ui/node_modules/.package-lock.json: ui/package-lock.json
-	$(MAKE) ui-deps
-.PHONY: ui-now
-ui-now: ui/node_modules/.package-lock.json
-	$(MAKE) ui-build
+images/rescue/out/%/manifest.json:
+	$(MAKE) rescue-image RESCUE_ARCH=$*
 
-.PHONY: dist
-dist: ui-now ## Build a release's archives, packages and Docker Compose files into dist/ (FORCE=1 for uncommitted changes).
-	$(PACKAGING)
-
-.PHONY: packages
-packages: ui-now ## Build the deb and rpm packages into dist/ (FORCE=1 for uncommitted changes).
-	$(PACKAGING) -packages
-
-.PHONY: package-test
-package-test: ui-now ## Install, upgrade, run and remove the packages in containers (PACKAGE_TEST_IMAGES, SERVICE_TEST_IMAGES, POSTGRES_TEST_IMAGES).
-	PACKAGE_TEST_IMAGES='$(PACKAGE_TEST_IMAGES)' SERVICE_TEST_IMAGES='$(SERVICE_TEST_IMAGES)' POSTGRES_TEST_IMAGES='$(POSTGRES_TEST_IMAGES)' NFPM_VERSION='$(NFPM_VERSION)' packaging/test.sh
-
-.PHONY: compose-test
-compose-test: ## Build the image and run the Docker Compose files with it (deploy/compose/test.sh).
-	BUILD=$(if $(UMP_REPLACED),docker-build-dev,docker-build) deploy/compose/test.sh
-
-##@ Helm and releases
-
-# go-install-tool: go install $(2) into bin/ unless the command $(1) runs.
-define go-install-tool
-@command -v $(1) >/dev/null 2>&1 || { echo "installing $(2) into $(BIN)"; GOBIN=$(BIN) go install $(2); }
-endef
-
-.PHONY: tool-helm tool-kubeconform tool-helm-docs
-tool-helm:
-	$(call go-install-tool,$(HELM),helm.sh/helm/v4/cmd/helm@$(HELM_VERSION))
-tool-kubeconform:
-	$(call go-install-tool,$(KUBECONFORM),github.com/yannh/kubeconform/cmd/kubeconform@$(KUBECONFORM_VERSION))
-tool-helm-docs:
-	$(call go-install-tool,$(HELM_DOCS),github.com/norwoodj/helm-docs/cmd/helm-docs@$(HELM_DOCS_VERSION))
-
-.PHONY: chart-check
-chart-check: tool-helm tool-kubeconform ## Lint the chart and validate what it renders (kubeconform); CRDs in sync.
-	HELM=$(HELM) KUBECONFORM=$(KUBECONFORM) K8S_VERSION=$(KUBERNETES_VERSION) hack/chart-check.sh
-
-.PHONY: chart-docs
-chart-docs: tool-helm-docs ## Write the chart's README (values table) from values.yaml.
-	$(HELM_DOCS) --chart-search-root charts --template-files README.md.gotmpl --sort-values-order file
-
-.PHONY: chart-package
-chart-package: tool-helm ## Package the chart into out/ (version: RELEASE_VERSION, else the chart's).
-	mkdir -p out && printf '*\n' >out/.gitignore
-	$(HELM) package charts/meshi -d out $(if $(RELEASE_VERSION),--version $(patsubst v%,%,$(RELEASE_VERSION)) --app-version $(patsubst v%,%,$(RELEASE_VERSION)))
-
-.PHONY: release-manifests
-release-manifests: tool-helm ## Render clusterctl's infrastructure-components.yaml and metadata.yaml into out/.
-	HELM=$(HELM) VERSION=$(RELEASE_VERSION) hack/release-manifests.sh
-
-# The kind test's image has no attestation manifests: kind load cannot
-# import an image index whose attestation blobs docker save leaves out.
-.PHONY: kind-test
-kind-test: tool-helm ## Build the image, install the chart into a kind cluster and check it (hack/kind-test.sh).
-	BUILDX_NO_DEFAULT_ATTESTATIONS=1 $(MAKE) $(if $(UMP_REPLACED),docker-build-dev,docker-build) IMG=$(KIND_IMG)
-	HELM=$(HELM) KIND=$(KIND) IMG=$(KIND_IMG) hack/kind-test.sh
-
-.PHONY: help
-help: ## Show this help.
-	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*?##/ { printf "  %-18s %s\n", $$1, $$2 } /^##@/ { printf "\n%s\n", substr($$0, 5) }' $(MAKEFILE_LIST)
+help: ## list the targets
+	@awk -F ':.*## ' '/^[a-z-]+:.*## /{printf "  %-10s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
