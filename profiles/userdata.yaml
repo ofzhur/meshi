@@ -1,0 +1,89 @@
+# Named userdata for the profiles' userdata field; docs/userdata.md of
+# the ump repository (github.com/ofzhur/ump) describes the fields. An
+# entry runs as root in the freshly installed system, before its first
+# boot, with the network of the rescue system: install packages, drop
+# files, enable services. A profile lists names from here, in order
+# (userdata: [ubuntu, web]), or inline entries. A failing script fails
+# the installation.
+#
+#   type     bash (a script, for Ubuntu, Debian, Arch Linux and FreeBSD) or
+#            nix (a NixOS module, for NixOS)
+#   script   the script, or the module
+#
+# ump config userdata (ud) lists, prints, creates, edits and deletes them.
+# ump config os update replaces the published entry ubuntu and keeps yours.
+userdata:
+  ubuntu:
+    description: what every Ubuntu gets; nothing yet
+    type: bash
+    script: |
+      #!/bin/bash
+      # Runs as root in the freshly installed Ubuntu, before its first
+      # boot, with network. Put what every Ubuntu of yours needs here,
+      # or make your own entry (ump config userdata create NAME) and
+      # list it in the profile after this one.
+      set -euo pipefail
+      echo "userdata ubuntu: nothing to do on $(hostname)"
+      # apt-get install -y --no-install-recommends htop
+  debian:
+    description: what every Debian gets; nothing yet
+    type: bash
+    script: |
+      #!/bin/bash
+      # Runs as root in the freshly installed Debian, before its first
+      # boot, with network. Put what every Debian of yours needs here,
+      # or make your own entry (ump config userdata create NAME) and
+      # list it in the profile after this one.
+      set -euo pipefail
+      echo "userdata debian: nothing to do on $(hostname)"
+      # apt-get install -y --no-install-recommends htop
+  archlinux:
+    description: what every Arch Linux gets; nothing yet
+    type: bash
+    script: |
+      #!/bin/bash
+      # Runs as root in the freshly installed Arch Linux, before its first
+      # boot, with network. Put what every Arch Linux of yours needs here,
+      # or make your own entry (ump config userdata create NAME) and list
+      # it in the profile after this one.
+      set -euo pipefail
+      echo "userdata archlinux: nothing to do on $(hostname)"
+      # pacman -S --noconfirm --needed docker
+  cachyos:
+    description: what every CachyOS gets; nothing yet
+    type: bash
+    script: |
+      #!/bin/bash
+      # Runs as root in the freshly installed CachyOS, before its first
+      # boot, with network. Put what every CachyOS of yours needs here,
+      # or make your own entry (ump config userdata create NAME) and list
+      # it in the profile after this one.
+      set -euo pipefail
+      echo "userdata cachyos: nothing to do on $(hostname)"
+      # pacman -S --noconfirm --needed docker
+  freebsd:
+    description: what every FreeBSD gets; nothing yet
+    type: bash
+    script: |
+      #!/usr/local/bin/bash
+      # Runs as root in the freshly installed FreeBSD, before its first
+      # boot, with network. Put what every FreeBSD of yours needs here,
+      # or make your own entry (ump config userdata create NAME) and
+      # list it in the profile after this one.
+      set -euo pipefail
+      echo "userdata freebsd: nothing to do on $(hostname)"
+      # pkg install -y nginx
+      # sysrc nginx_enable=YES
+  nixos:
+    description: what every NixOS gets; nothing yet
+    type: nix
+    script: |
+      # A NixOS module, imported by /etc/nixos/configuration.nix next to
+      # UMP's own (/etc/nixos/ump); NixOS merges them, and what is set here
+      # wins over UMP's defaults. Put what every NixOS of yours needs here,
+      # or make your own entry (ump config userdata create NAME --from nixos)
+      # and list it in the profile after this one.
+      { config, lib, pkgs, ... }:
+      {
+        # environment.systemPackages = with pkgs; [ btop ];
+      }

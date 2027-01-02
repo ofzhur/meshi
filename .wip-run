@@ -1,0 +1,48 @@
+# the published rescue system, build.sh, then images/test-talos.sh:
+# qemu.sh [BREAK=other|talos] OS=OSES CASE... (STEPS=K/N as a case sets the variable). BREAK takes the new line out of the installer: the case has to fail then
+set -uo pipefail
+export KUBECONFIG=/dev/null
+mkdir -p out; arch=amd64 oses=talos-1.15 cases=() break_=""
+for x in "$@"; do case "$x" in OS=*) oses="${x#OS=}" ;; STEPS=*|BOOTS=*) export "${x?}" ;; BREAK=*) break_="${x#BREAK=}" ;; *) cases+=("$x") ;; esac; done
+sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+sudo apt-get update -qq >/dev/null 2>&1
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf ipxe-qemu jq python3 openssl curl openssh-client dosfstools xz-utils zstd >out/apt.txt 2>&1 || { tail -20 out/apt.txt; exit 9; }
+rm -f out/apt.txt
+[ ! -e /dev/kvm ] || sudo chmod 666 /dev/kvm
+echo "machine: $(uname -srm), $(nproc) cores, $(free -m | awk '/^Mem/ {print $2}') MB, $(df -h --output=avail /tmp | tail -1) free in /tmp, KVM $([ -w /dev/kvm ] && echo yes || echo no), $(qemu-system-x86_64 --version | head -1)"
+case "$break_" in
+other) sed -i "s/^old_talos_away .*/:/" install/install.sh ;;
+talos) sed -i "s/^\told_talos_away \"\$tl_places\" || die .*/\t:/" install/install.sh ;;
+esac
+# (for the trial alone: when each machine with BIOS sent its first packet, and what came of it)
+cat > /tmp/first.py <<'PY'
+import os, struct, sys
+d = sys.argv[1]
+b = open(d + '/packets', 'rb').read(40)
+what = open(d + '/what').read().strip()
+if len(b) < 40:
+    print(os.path.basename(d), 'no packet', what)
+else:
+    s, u = struct.unpack_from('<II', b, 24)
+    print(os.path.basename(d), 'first packet after %.1f s' % (s + u / 1e6 - os.stat(d + '/pid').st_mtime), what)
+PY
+python3 - <<'PY'
+p = 'images/test-talos.sh'; s = open(p).read()
+a = '	for t in "${try[@]}"; do stop "$t"; said='
+assert s.count(a) == 1
+s = s.replace(a, '	for t in "${try[@]}"; do [ ! -f "$WORK/run/$t/packets" ] || python3 -I /tmp/first.py "$WORK/run/$t" >> "$LOGS/first.txt"; done\n' + a)
+open(p, 'w').write(s)
+PY
+echo "install.sh: $(sha256sum install/install.sh | cut -c1-16)${break_:+, broken for the test: $break_}"
+d=images/rescue/out/$arch; mkdir -p "$d"
+curl -fsS --retry 5 -o "$d/manifest.json" "https://ump.zhurko.de/dl/rescue/$arch/manifest.json" || exit 9
+for f in vmlinuz initrd.zst; do curl -fsS --retry 5 -o "$d/$f" "https://ump.zhurko.de/dl/rescue/$arch/$f" && echo "$(jq -r ".files[\"$f\"].sha256" "$d/manifest.json")  $d/$f" | sha256sum -c || exit 9; done
+rc=0
+for os in ${oses//,/ }; do
+	case $os in talos-1.14) v=1.14.9 ;; talos-1.15) v=1.15.0 ;; esac
+	UNSIGNED=1 bash images/talos/build.sh "$v" >/dev/null 2>&1 || exit 9
+	mkdir -p "out/$os"; LOGS=$PWD/out/$os bash images/test-talos.sh "$os" "$arch" "${cases[@]}" 2>&1 | tee "out/$os.txt" || rc=1
+	df -h / | tail -1
+done
+for f in out/*/first.txt; do sort "$f" | awk '{k = $1 " " $NF ($2 == "no" ? " (no packet)" : ""); n[k]++; if ($2 != "no") {if (!(k in a) || $5 < a[k]) a[k] = $5; if ($5 > z[k]) z[k] = $5}} END {for (k in n) print k ": " n[k] " times, first packet after " a[k] " to " z[k] " s"}' | sort; done
+exit $rc

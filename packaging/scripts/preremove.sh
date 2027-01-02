@@ -1,18 +1,17 @@
 #!/bin/sh
-# Copyright 2026 Oleg Zhurko
-# Author: Oleg Zhurko <oleg@zhurko.de>
-# SPDX-License-Identifier: Apache-2.0
-
-# Before meshi is removed (deb prerm, rpm %preun), and not before an
-# upgrade: the service stops, and is not enabled any more.
+# Before ump is removed (deb prerm remove, rpm %preun 0), not before an
+# upgrade: the PXE servers and checks stop, and no site stays enabled.
 set -e
 case "$1" in
-remove | 0) ;;
-*) exit 0 ;;
+remove|0) ;;
+*) exit 0 ;;   # deb: upgrade, deconfigure, failed-upgrade; rpm: an upgrade
 esac
+command -v systemctl >/dev/null 2>&1 || exit 0
 if [ -d /run/systemd/system ]; then
-	systemctl stop meshi.service || true
+	systemctl stop 'ump-pxe@*.service' 'ump-pxe-check@*.service' || true
 fi
-if command -v systemctl >/dev/null 2>&1; then
-	systemctl --no-reload disable meshi.service >/dev/null 2>&1 || true
-fi
+for link in /etc/systemd/system/*.wants/ump-pxe@*.service; do
+	[ -L "$link" ] || continue
+	systemctl --no-reload disable "${link##*/}" >/dev/null 2>&1 || rm -f "$link"
+done
+exit 0

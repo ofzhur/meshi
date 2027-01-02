@@ -1,0 +1,124 @@
+# Packages of the UMP base images (Ubuntu and Debian), one per line. The
+# kernel and the boot loader packages of the architecture are added by
+# build.sh. Recommends are not installed. A line may end with
+# "@suite,suite" to be taken for those suites only, or "!suite" for all
+# but that one (Ubuntu: resolute is 26.04, noble 24.04, jammy 22.04;
+# Debian: trixie is 13, bookworm 12).
+
+# init and base system
+systemd
+systemd-sysv
+systemd-resolved !jammy
+systemd-timesyncd
+# systemd's sysctl defaults, a package of their own on Debian 13: ping as a
+# user needs their net.ipv4.ping_group_range (ping has no capability there)
+linux-sysctl-defaults @trixie
+udev
+dbus
+kmod
+apt
+apt-utils
+ubuntu-keyring @resolute,noble,jammy
+debian-archive-keyring @trixie,bookworm
+ca-certificates
+tzdata
+sudo
+bash
+bash-completion
+coreutils
+util-linux
+procps
+less
+vim
+tmux
+htop
+rsync
+curl
+wget
+gnupg
+logrotate
+python3
+
+# boot
+initramfs-tools
+zstd
+grub2-common
+efibootmgr
+
+# disks
+lvm2
+mdadm
+e2fsprogs
+xfsprogs
+btrfs-progs
+dosfstools
+gdisk
+parted
+smartmontools
+nvme-cli
+hdparm
+
+# network
+netbase
+netplan.io
+nftables
+iproute2
+iputils-ping
+ethtool
+openssh-server
+openssh-client
+mtr-tiny
+tcpdump
+
+# hardware
+pciutils
+usbutils
+dmidecode
+lshw
+
+# performance
+tuned
+cpufrequtils !trixie
+numactl
+
+# tools
+jq
+unzip
+xz-utils
+bzip2
+git
+
+
+# analysis: who logged in and when (last, from wtmpdb), load and I/O
+# history (sar, iostat, mpstat, pidstat; atop), what a process does
+# (strace, ltrace, lsof, pstree), disks (ncdu) and the network (dig,
+# traceroute, iftop, nethogs, socat)
+wtmpdb @resolute,trixie
+libpam-wtmpdb @resolute,trixie
+
+# Debian's kernel package carries no firmware (Ubuntu's linux-firmware
+# comes with linux-image-generic): the firmware of server NICs and
+# storage controllers
+firmware-linux-free @trixie,bookworm
+firmware-misc-nonfree @trixie,bookworm
+firmware-realtek @trixie,bookworm
+firmware-bnx2 @trixie,bookworm
+firmware-bnx2x @trixie,bookworm
+firmware-qlogic @trixie,bookworm
+firmware-cavium @trixie,bookworm
+sysstat
+atop
+iotop-c
+lsof
+strace
+ltrace !bookworm
+psmisc
+ncdu
+bind9-dnsutils
+traceroute
+iftop
+nethogs
+tree
+socat
+ipcalc
+whois
