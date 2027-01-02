@@ -786,6 +786,29 @@ describe('a terminal that does not open', () => {
     expect(second.messages()[0]?.ticket).not.toBe(s.messages()[0]?.ticket);
   });
 
+  it('says nothing more to a page that was closed while meshi was asked', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    try {
+      let asked = false;
+      const { unmount } = openPage({
+        overrides: [
+          http.post('*/api/v1/session/factor', () => {
+            asked = true;
+            return new Promise<never>(() => undefined);
+          }),
+        ],
+      });
+      await waitFor(() => expect(asked).toBe(true));
+      unmount();
+      // As after the last test of a file. A page that still says something makes React look
+      // for the window: nobody catches that error, and vitest fails for it.
+      vi.stubGlobal('window', undefined);
+      await vi.advanceTimersByTimeAsync(READ_MS + 500);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('blames a proxy only where an ordinary request gets through', async () => {
     const { unmount } = openPage({ ticket: true });
     const s = await socket();
