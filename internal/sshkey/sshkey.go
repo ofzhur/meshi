@@ -1,238 +1,208 @@
-// Copyright 2026 Oleg Zhurko
-// Author: Oleg Zhurko <oleg@zhurko.de>
-// SPDX-License-Identifier: Apache-2.0
-
-// Package sshkey is an account's SSH key: the key meshi makes for an
-// account, the public half meshi shows of a key, and the loading of the
-// key an account names. The API, both controllers and the operations
-// that log in with the key share it, and internal/hostlogin its parser.
-//
-// Code that puts the account's key anywhere (a server's authorized_keys,
-// a rescue system) takes the public line from the signer its own Load
-// returned, never from the account's status.ssh, which is for display.
+// Package sshkey reads SSH public keys and computes the fingerprints
+// providers identify registered keys by.
 package sshkey
 
 import (
-	"context"
 	"crypto/ed25519"
+	"crypto/md5"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"github.com/ofzhur/meshi/api/v1alpha1"
-	"github.com/ofzhur/meshi/internal/ispclient"
-	"github.com/ofzhur/meshi/internal/secrets"
 )
 
-// SecretName is the name of the Secret meshi keeps an account's key in:
-// <account>-ssh.
-func SecretName(account string) string { return account + "-ssh" }
-
-// Comment is the comment of an account's key: meshi:<namespace>/<account>.
-func Comment(namespace, account string) string {
-	return "meshi:" + namespace + "/" + account
+// Key is one SSH public key.
+type Key struct {
+	// Type is the key type, e.g. ssh-ed25519.
+	Type string
+	// Blob is the decoded key material.
+	Blob []byte
+	// Comment is the trailing comment of the authorized_keys line.
+	Comment string
 }
 
-// Generate makes a new key for an account: an Ed25519 key pair, the
-// private half in OpenSSH PEM form with the account's Comment. It
-// returns the private half, for the account's Secret only, and the
-// public half.
-func Generate(namespace, account string) ([]byte, ssh.PublicKey, error) {
+// Parse reads one authorized_keys line.
+func Parse(line string) (*Key, error) {
+	fields := strings.Fields(strings.TrimSpace(line))
+	if len(fields) < 2 {
+		return nil, errors.New("not an SSH public key (expected: type base64-blob [comment])")
+	}
+	if strings.HasPrefix(fields[0], "#") {
+		return nil, errors.New("not an SSH public key (a comment line)")
+	}
+	blob, err := base64.StdEncoding.DecodeString(fields[1])
+	if err != nil || len(blob) < 4 {
+		return nil, errors.New("not an SSH public key (the key material is not base64)")
+	}
+	k := &Key{Type: fields[0], Blob: blob}
+	if len(fields) > 2 {
+		k.Comment = strings.Join(fields[2:], " ")
+	}
+	return k, nil
+}
+
+// ReadFile reads the first public key of a file, such as ~/.ssh/id_ed25519.pub.
+func ReadFile(path string) (*Key, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		k, err := Parse(line)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		return k, nil
+	}
+	return nil, fmt.Errorf("%s: no public key found", path)
+}
+
+// Line renders the key as an authorized_keys line.
+func (k *Key) Line() string {
+	s := k.Type + " " + base64.StdEncoding.EncodeToString(k.Blob)
+	if k.Comment != "" {
+		s += " " + k.Comment
+	}
+	return s
+}
+
+// FingerprintMD5 returns the legacy colon-separated MD5 fingerprint, the
+// form Hetzner and OVH use to identify keys.
+func (k *Key) FingerprintMD5() string {
+	sum := md5.Sum(k.Blob)
+	h := hex.EncodeToString(sum[:])
+	parts := make([]string, 0, len(h)/2)
+	for i := 0; i+2 <= len(h); i += 2 {
+		parts = append(parts, h[i:i+2])
+	}
+	return strings.Join(parts, ":")
+}
+
+// FingerprintSHA256 returns the fingerprint as ssh-keygen shows it.
+func (k *Key) FingerprintSHA256() string {
+	sum := sha256.Sum256(k.Blob)
+	return "SHA256:" + strings.TrimRight(base64.StdEncoding.EncodeToString(sum[:]), "=")
+}
+
+// DefaultPaths are the public key files tried when none is given, in
+// order of preference.
+func DefaultPaths() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, n := range []string{"id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"} {
+		out = append(out, filepath.Join(home, ".ssh", n))
+	}
+	return out
+}
+
+// Generate creates an ed25519 key pair: the private key in OpenSSH format
+// at path (mode 0600, never overwriting an existing file) and the public
+// key at path + ".pub".
+func Generate(path, comment string) (*Key, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return nil, nil, fmt.Errorf("generating an Ed25519 key: %w", err)
+		return nil, err
 	}
-	block, err := ssh.MarshalPrivateKey(priv, Comment(namespace, account))
+	block, err := ssh.MarshalPrivateKey(priv, comment)
 	if err != nil {
-		return nil, nil, fmt.Errorf("encoding the new key: %w", err)
+		return nil, err
 	}
 	sshPub, err := ssh.NewPublicKey(pub)
 	if err != nil {
-		return nil, nil, fmt.Errorf("encoding the new key's public half: %w", err)
+		return nil, err
 	}
-	return pem.EncodeToMemory(block), sshPub, nil
-}
-
-// Public is the public half of a key as meshi shows it.
-type Public struct {
-	// Line is the key as an authorized_keys line, without options and
-	// without a line break: type, base64 and the comment
-	// meshi:<namespace>/<account>.
-	Line string
-	// SHA256 is the key's SHA256 fingerprint, SHA256:...
-	SHA256 string
-	// MD5 is the key's MD5 fingerprint, aa:bb:..., as Hetzner Robot shows
-	// keys.
-	MD5 string
-}
-
-// Describe is the public half of an account's key as meshi shows it.
-func Describe(pub ssh.PublicKey, namespace, account string) Public {
-	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
-	return Public{
-		Line:   line + " " + Comment(namespace, account),
-		SHA256: ssh.FingerprintSHA256(pub),
-		MD5:    ssh.FingerprintLegacyMD5(pub),
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+	if comment != "" {
+		line += " " + comment
 	}
-}
-
-// Annotation is the value of an account's meshi.zhurko.de/ssh-key
-// annotation for a key written into its Secret <account>-ssh: generated
-// says whether meshi made it.
-func Annotation(generated bool, pub ssh.PublicKey) string {
-	word := v1alpha1.SSHKeyGiven
-	if generated {
-		word = v1alpha1.SSHKeyGenerated
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
 	}
-	return word + " " + ssh.FingerprintSHA256(pub)
-}
-
-// Generated says whether pub, the key read from sec, is one meshi made
-// for the account: the account's sshKeyRef names <account>-ssh, sec is
-// that Secret and one meshi manages for the account (ManagedSecret), and
-// the account's meshi.zhurko.de/ssh-key annotation says generated with
-// pub's SHA256 fingerprint. A key changed with kubectl is then given.
-func Generated(acct *v1alpha1.MeshiAccount, sec *corev1.Secret, pub ssh.PublicKey) bool {
-	name := SecretName(acct.Name)
-	in := acct.Spec.Inspection
-	if in == nil || in.SSHKeyRef == nil || in.SSHKeyRef.Name != name {
-		return false
-	}
-	if sec == nil || sec.Name != name || sec.Namespace != acct.Namespace || !ManagedSecret(sec, acct) {
-		return false
-	}
-	return acct.Annotations[v1alpha1.AnnotationSSHKey] == Annotation(true, pub)
-}
-
-// ManagedSecret says whether a Secret is one meshi made for the account,
-// so that the API may replace or delete it: labeled managed-by meshi,
-// with the account label naming this account, without meshi's
-// system-secret label, and, when it has owners, owned by the account
-// (its UID too, when the account has one). A Secret labeled for another
-// account, or one without owners whose account label names another
-// account, is not.
-func ManagedSecret(sec *corev1.Secret, acct *v1alpha1.MeshiAccount) bool {
-	if sec.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedByMeshi || ispclient.CheckAccountSecret(sec) != nil {
-		return false
-	}
-	if sec.Labels[v1alpha1.LabelAccount] != v1alpha1.LabelValue(acct.Name) {
-		return false
-	}
-	if len(sec.OwnerReferences) == 0 {
-		return true
-	}
-	for _, ref := range sec.OwnerReferences {
-		if ref.Kind == "MeshiAccount" && ref.Name == acct.Name && (acct.UID == "" || ref.UID == acct.UID) {
-			return true
-		}
-	}
-	return false
-}
-
-// Info is what Load says about the key besides the signer.
-type Info struct {
-	// Public is the key's public half (Describe).
-	Public Public
-	// Generated says that meshi made the key (Generated).
-	Generated bool
-}
-
-// What is wrong with an account's key Secret: Load's errors match one of
-// these (errors.Is), or ispclient.ErrSystemSecret for one meshi writes for
-// itself, or ispclient.ErrHostSecret for that of a host's own login, or
-// the API server's not-found error (apierrors.IsNotFound).
-var (
-	// ErrNoKeyRef: the account names no key Secret.
-	ErrNoKeyRef = errors.New("the account names no SSH key secret (spec.inspection.sshKeyRef)")
-	// ErrNoKey: the Secret has no ssh-privatekey.
-	ErrNoKey = errors.New("the secret has no " + v1alpha1.SSHPrivateKey)
-	// ErrUnusable: the Secret's ssh-privatekey is no key meshi can use.
-	ErrUnusable = errors.New("the " + v1alpha1.SSHPrivateKey + " is no usable private key")
-)
-
-// loadError is an error of Load: its own message, and what it wraps
-// for errors.Is and errors.As.
-type loadError struct {
-	msg  string
-	errs []error
-}
-
-func (e *loadError) Error() string   { return e.msg }
-func (e *loadError) Unwrap() []error { return e.errs }
-
-// Load reads the key the account's spec.inspection.sshKeyRef names, by name
-// through reader (the API reader: Secrets are not cached, listed or watched),
-// refuses a Secret an account may not read (ispclient.CheckAccountSecret),
-// and parses its ssh-privatekey. It returns the signer and what it is. Its
-// errors name the Secret, never its data.
-func Load(ctx context.Context, reader client.Reader, acct *v1alpha1.MeshiAccount) (ssh.Signer, Info, error) {
-	in := acct.Spec.Inspection
-	if in == nil || in.SSHKeyRef == nil {
-		return nil, Info{}, fmt.Errorf("account %s: %w", acct.Name, ErrNoKeyRef)
-	}
-	key := types.NamespacedName{Namespace: acct.Namespace, Name: in.SSHKeyRef.Name}
-	var sec corev1.Secret
-	if err := reader.Get(ctx, key, &sec); err != nil {
-		return nil, Info{}, fmt.Errorf("reading the inspection secret %s: %w", key, err)
-	}
-	if err := ispclient.CheckAccountSecret(&sec); err != nil {
-		return nil, Info{}, &ispclient.Error{Reason: ispclient.ReasonSecretNotAllowed, Err: fmt.Errorf("the inspection secret %s: %w", key, err)}
-	}
-	data := sec.Data[v1alpha1.SSHPrivateKey]
-	if len(data) == 0 {
-		return nil, Info{}, &loadError{msg: fmt.Sprintf("the inspection secret %s has no %s", key, v1alpha1.SSHPrivateKey), errs: []error{ErrNoKey}}
-	}
-	signer, err := Parse(data, key.String())
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return nil, Info{}, err
+		return nil, err
 	}
-	pub := signer.PublicKey()
-	return signer, Info{Public: Describe(pub, acct.Namespace, acct.Name), Generated: Generated(acct, &sec, pub)}, nil
+	if err := pem.Encode(f, block); err != nil {
+		f.Close()
+		os.Remove(path)
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(path)
+		return nil, err
+	}
+	if err := os.WriteFile(path+".pub", []byte(line+"\n"), 0o644); err != nil {
+		os.Remove(path)
+		return nil, err
+	}
+	return Parse(line)
 }
 
-// Parse reads the private key that a Secret holds under ssh-privatekey. Its
-// error (ErrUnusable) names the Secret, never its data.
-func Parse(data []byte, secret string) (ssh.Signer, error) {
-	signer, err := ssh.ParsePrivateKey(data)
-	if err != nil {
-		return nil, &loadError{
-			msg:  fmt.Sprintf("the %s of secret %s is no usable private key (a key with a passphrase is not): %v", v1alpha1.SSHPrivateKey, secret, err),
-			errs: []error{ErrUnusable, err},
+// Ensure returns the public key of the key pair at path, generating the
+// pair when the private key does not exist yet.
+func Ensure(path, comment string) (key *Key, created bool, err error) {
+	if _, err := os.Stat(path); err == nil {
+		k, err := ReadFile(path + ".pub")
+		if err != nil {
+			return nil, false, fmt.Errorf("%s exists but its public key cannot be read: %w", path, err)
 		}
+		return k, false, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, false, err
 	}
-	return signer, nil
+	k, err := Generate(path, comment)
+	if err != nil {
+		return nil, false, err
+	}
+	return k, true, nil
 }
 
-// Problem is what an account's status.ssh says for an error of Load, in
-// meshi's own words, never key material: the Secret named is not there, is
-// one meshi writes for itself or the one of a host's own login, has no
-// ssh-privatekey, or holds no usable key. "" for an error that says nothing
-// about the Secret (the API server could not be read).
-func Problem(err error, secret string) string {
-	var pme *ssh.PassphraseMissingError
+// DefaultComment names a generated key after the user and machine.
+func DefaultComment() string {
+	host, _ := os.Hostname()
+	user := os.Getenv("USER")
+	if user == "" {
+		user = os.Getenv("USERNAME")
+	}
 	switch {
-	case err == nil:
-		return ""
-	case apierrors.IsNotFound(err):
-		return fmt.Sprintf("secret %s is not there", secret)
-	case errors.Is(err, ispclient.ErrSystemSecret):
-		return fmt.Sprintf("secret %s is one meshi writes for itself (label %s); an account cannot use it", secret, secrets.LabelSystemSecret)
-	case errors.Is(err, ispclient.ErrHostSecret):
-		return fmt.Sprintf("secret %s is the one of a host's own login (label %s); an account cannot use it", secret, v1alpha1.LabelHost)
-	case errors.Is(err, ErrNoKey):
-		return fmt.Sprintf("secret %s has no %s", secret, v1alpha1.SSHPrivateKey)
-	case errors.As(err, &pme):
-		return fmt.Sprintf("the %s of secret %s is protected by a passphrase; meshi needs a key without one", v1alpha1.SSHPrivateKey, secret)
-	case errors.Is(err, ErrUnusable):
-		return fmt.Sprintf("the %s of secret %s is no private key meshi can read (OpenSSH or PEM; ed25519, ECDSA or RSA)", v1alpha1.SSHPrivateKey, secret)
+	case user != "" && host != "":
+		return "ump@" + user + "@" + host
+	case host != "":
+		return "ump@" + host
 	}
-	return ""
+	return "ump"
+}
+
+// DefaultIdentityFiles returns the user's standard private key files that
+// exist, the ones ssh would try on its own. They are passed explicitly
+// when another identity is added, because an explicit identity replaces
+// ssh's defaults.
+func DefaultIdentityFiles() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, n := range []string{"id_ed25519", "id_ecdsa", "id_rsa", "id_ed25519_sk", "id_ecdsa_sk"} {
+		p := filepath.Join(home, ".ssh", n)
+		if _, err := os.Stat(p); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
 }
