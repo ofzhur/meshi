@@ -1,0 +1,84 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Clusters of real Talos on servers that are virtual machines, with a fake
+# provider in front of them (hack/cluster-qemu.sh): installed, upgraded,
+# scaled, replaced, deleted, erased, and taken again. Each of the two jobs has
+# a machine of its own with a management cluster and three servers.
+#
+# Nothing starts it by itself: somebody does before a release, and after a
+# change of what installs or erases a server of a cluster: Actions, "Clusters
+# in QEMU", "Run workflow", or `gh workflow run cluster-qemu.yml --ref <branch>`,
+# with `-f parts="cluster delete"` for some of the parts only
+# (docs/development.md, "Clusters in QEMU").
+
+name: Clusters in QEMU
+
+on:
+  workflow_dispatch:
+    inputs:
+      parts:
+        description: The parts of hack/cluster-qemu.sh to run, separated by spaces, in one job. Empty runs all of them, in two.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cluster-qemu-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: meshi
+
+jobs:
+  cluster:
+    name: ${{ matrix.parts }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        parts: ${{ fromJSON(inputs.parts != '' && format('[{0}]', toJSON(inputs.parts)) || '["cluster upgrade scale replace delete second", "stop other keep"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+          fetch-depth: 0
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v4.3.3
+      # The pinned kind, as in the full checks.
+      - name: kind
+        run: GOBIN="$RUNNER_TEMP/bin" go install sigs.k8s.io/kind@v0.33.0
+      - name: QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf zstd cpio jq
+      - name: The parts
+        env:
+          PARTS: ${{ matrix.parts }}
+          THROWAWAY: "1"
+        run: make cluster-qemu PARTS="$PARTS" KIND="$RUNNER_TEMP/bin/kind"
+      - name: What there was to see
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cluster-qemu-${{ strategy.job-index }}
+          path: meshi/out/cluster-qemu/
+          if-no-files-found: ignore
+          retention-days: 7

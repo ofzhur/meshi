@@ -254,6 +254,14 @@ cluster-test: tool-helm envtest ## Build the image, and make a first Talos clust
 	BUILDX_NO_DEFAULT_ATTESTATIONS=1 $(MAKE) $(if $(UMP_REPLACED),docker-build-dev,docker-build) IMG=$(CLUSTER_IMG)
 	HELM=$(HELM) KIND=$(KIND) CLUSTERCTL=$(CLUSTERCTL) KUBERNETES_BIN=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) IMG=$(CLUSTER_IMG) hack/cluster-test.sh
 
+# It changes the network of the machine that it runs on, which has to be one to
+# throw away: THROWAWAY=1 says so.
+.PHONY: cluster-qemu
+cluster-qemu: tool-helm ## Build the image and run clusters of real Talos on virtual machines (hack/cluster-qemu.sh); PARTS="cluster delete" runs some parts.
+	BUILDX_NO_DEFAULT_ATTESTATIONS=1 $(MAKE) $(if $(UMP_REPLACED),docker-build-dev,docker-build) IMG=$(KIND_IMG)
+	mkdir -p out && printf '*\n' >out/.gitignore
+	HELM=$(HELM) KIND=$(KIND) IMG=$(KIND_IMG) hack/cluster-qemu.sh $(PARTS)
+
 .PHONY: help
 help: ## Show this help.
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*?##/ { printf "  %-18s %s\n", $$1, $$2 } /^##@/ { printf "\n%s\n", substr($$0, 5) }' $(MAKEFILE_LIST)

@@ -24,12 +24,38 @@ const (
 	Booting = "booting"
 )
 
+// Machine plays a server of the fakes (SetMachine): its power, its resets and
+// its rescue system. An installtest.Machine is one that a test can log in to
+// over SSH; hack/qemurobot has one that runs a virtual machine. The fakes call
+// it while they answer a request.
+type Machine interface {
+	// System is what it runs, one of installtest's words.
+	System() string
+	Power() provider.PowerState
+	PowerOn()
+	PowerOff()
+	Reset()
+	// Arm arms the rescue system for the next boot, with these lines of
+	// authorized_keys, and returns the host keys that it will show.
+	Arm(keys []string) ([]ssh.PublicKey, error)
+	Armed() bool
+	Disarm()
+	HostKeys(system string) []ssh.PublicKey
+}
+
+// Buttoned is a Machine whose system hears the power button: a short press of it
+// (Robot's reset "power") while the machine is on is a request to shut down, and
+// the system takes its time, or no notice. A Machine without is off at once.
+type Buttoned interface {
+	PressButton()
+}
+
 // boots is what a server runs and whether its rescue system is armed for
 // the next boot. Without a Machine the fakes keep it themselves; with one
 // (SetMachine), which a test can log in to over SSH, the Machine says what
 // it is, and the fakes pass on what their API is asked for.
 type boots struct {
-	machine *installtest.Machine
+	machine Machine
 	// rescue says that the last boot started the rescue system.
 	rescue bool
 	// ignores says that the system that runs takes no notice of the power
@@ -120,7 +146,7 @@ func (r HostKeyReport) of(keys []ssh.PublicKey) ([]robotHostKey, error) {
 // the Machine, and what the API says of them comes from it, as do the
 // host keys of the rescue system. The fake calls the Machine while it
 // answers a request: the Machine's Effect must not call the fake.
-func (r *Robot) SetMachine(number int, m *installtest.Machine) error {
+func (r *Robot) SetMachine(number int, m Machine) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s, ok := r.servers[number]
@@ -225,6 +251,21 @@ func (s *robotServer) setPower(on bool) {
 	s.Power = map[bool]string{true: "running", false: "shut off"}[on]
 }
 
+// press presses the power button for a moment: a server that is off starts, and
+// the system of one that is on shuts it down, unless it ignores the button.
+func (s *robotServer) press() {
+	button, own := s.boots.machine.(Buttoned)
+	switch {
+	case !s.on():
+		s.setPower(true)
+	case s.boots.ignores:
+	case own:
+		button.PressButton()
+	default:
+		s.setPower(false)
+	}
+}
+
 // restart resets a server that is on; one that is off stays off, as
 // Robot's sw and hw resets leave it.
 func (s *robotServer) restart() {
@@ -267,7 +308,7 @@ func (s *robotServer) disarm() {
 }
 
 // SetMachine gives a server a Machine, as Robot.SetMachine does.
-func (c *Cloud) SetMachine(id int64, m *installtest.Machine) error {
+func (c *Cloud) SetMachine(id int64, m Machine) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, ok := c.servers[id]; !ok {
